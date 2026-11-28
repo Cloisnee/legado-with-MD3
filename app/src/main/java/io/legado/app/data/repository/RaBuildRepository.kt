@@ -43,6 +43,8 @@ import io.legado.app.domain.model.readaloud.v4.RaSegment
 import io.legado.app.domain.model.readaloud.v4.RaSegmentOverride
 import io.legado.app.domain.model.readaloud.v4.RaTextAliasEdge
 import io.legado.app.domain.model.readaloud.v4.quotedSubjects
+import io.legado.app.domain.model.readaloud.v4.reachableTextAliases
+import io.legado.app.domain.model.readaloud.v4.supportsTextAlias
 import io.legado.app.domain.model.readaloud.v4.TEXT_ALIAS_PROOF
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.readaloud.audio.AudioPlanStore
@@ -209,6 +211,24 @@ class RaBuildRepository(
         database.withTransaction {
             val (bookKey, sourceKey, chapter, hash) = build
             if (!matchesInput(build, input)) return@withTransaction null
+            val current = dao.getBuild(bookKey, sourceKey, chapter)
+            val correction = dao.latestUserReanalysis(bookKey, sourceKey, chapter, hash, resolverVersion)
+            if (correction != null) {
+                // An explicit correction belongs to this source and exact body. If it cannot
+                // be restored safely, the caller must analyze here instead of copying a donor.
+                if (current?.analysisId == correction.id ||
+                    !canPublish(RaIdentityCommit(correction.toDomain(), build), current)
+                ) return@withTransaction null
+                val own = reuseDonor(correction, historical = true) ?: return@withTransaction null
+                val overrides = dao.overrides(bookKey, chapter).associateBy { it.paragraphIndex to it.textHash }
+                val revised = own.segments.mapNotNull { row ->
+                    val override = overrides[row.paragraphIndex to MD5Utils.md5Encode16(row.text)] ?: return@mapNotNull null
+                    row.toDomain().applyOverride(override).toEntity()
+                }
+                if (revised.isNotEmpty()) dao.upsertSegments(revised)
+                dao.upsertBuild(build.copy(analysisId = correction.id).toEntity())
+                return@withTransaction sourceKey
+            }
             val candidates = dao.currentAnalysesByContentHash(bookKey, chapter, hash, resolverVersion)
             if (candidates.any { it.sourceKey == sourceKey && hasCurrentOrigin(it) }) return@withTransaction null
             val donor = candidates.firstNotNullOfOrNull {
@@ -218,7 +238,7 @@ class RaBuildRepository(
                     .firstNotNullOfOrNull { reuseDonor(it, historical = true) }
                 ?: return@withTransaction null
             val (old, oldSegments, speakers) = donor
-            if (!canPublish(RaIdentityCommit(old.toDomain(), build), dao.getBuild(bookKey, sourceKey, chapter))) {
+            if (!canPublish(RaIdentityCommit(old.toDomain(), build), current)) {
                 return@withTransaction null
             }
             // A new publication must not pick up a READY plan from a previous copy of this text.
@@ -266,6 +286,9 @@ class RaBuildRepository(
 
     private suspend fun hasCurrentOrigin(analysis: RaChapterAnalysisEntity): Boolean {
         if (analysis.origin != RaAnalysisOrigin.CROSS_SOURCE_REUSE.storageValue) return true
+        if (dao.latestUserReanalysis(analysis.bookKey, analysis.sourceKey, analysis.chapterIndex,
+                analysis.contentHash, analysis.resolverVersion) != null
+        ) return false
         val lineage = observationOf(analysis)
         val original = dao.getAnalysisById(lineage.optString("reusedFromAnalysisId")) ?: return false
         return original.createdAt == lineage.optLong("reusedFromCreatedAt") &&
@@ -702,7 +725,7 @@ class RaBuildRepository(
 
     private data class PublishedProof(
         val decision: RaIdentityDecisionEntity,
-        val speaker: RaLocalSpeakerEntity,
+        val ownerId: String,
         val aliasNames: Set<String>,
         val evidenceIds: List<String>,
         val edge: RaTextAliasEdge? = null,
@@ -718,21 +741,22 @@ class RaBuildRepository(
     ): PublishedProof? {
         if (!decision.isProof()) return null
         val actor = decision.chosenCharacterId ?: return null
-        val speaker = dao.localSpeaker(decision.localSpeakerId) ?: return null
-        if (speaker.characterId != actor) return null
+        val ownerId = decision.localSpeakerId
+        val speaker = dao.localSpeaker(ownerId)
+        val owner = speaker?.characterId ?: dao.localMention(ownerId)?.characterId
+        if (owner != actor) return null
         val ids = jsonArrayToList(decision.evidenceIds)
         if (ids.isEmpty()) return null
-        val ownNames = jsonArrayToList(speaker.surfaceNames) + speaker.primaryName
-        if (decision.isBindingProof()) {
-            return PublishedProof(decision, speaker, RaNameUtils.normalizeAll(ownNames).toSet(), ids)
-        }
         val edge = RaTextAliasEdge.fromReason(decision.reason)
         if (edge != null) {
             val excerpt = ids.singleOrNull()?.let(evidence::get)?.toDomain() ?: return null
-            if (!excerpt.isVerifiedEqualityFor(speaker) || RaNameUtils.normalize(excerpt.objectText) != edge.other ||
-                edge.subject !in excerpt.quotedSubjects(listOf(edge.subject))
-            ) return null
-            return PublishedProof(decision, speaker, setOf(edge.subject, edge.other), ids, edge)
+            if (!excerpt.supportsTextAlias(edge, ownerId)) return null
+            return PublishedProof(decision, ownerId, setOf(edge.subject, edge.other), ids, edge)
+        }
+        if (speaker == null) return null
+        val ownNames = jsonArrayToList(speaker.surfaceNames) + speaker.primaryName
+        if (decision.isBindingProof()) {
+            return PublishedProof(decision, ownerId, RaNameUtils.normalizeAll(ownNames).toSet(), ids)
         }
         val legacy = ids.mapNotNull(evidence::get).map { it.toDomain() }.filter { it.isVerifiedEqualityFor(speaker) }
         if (decision.reason == LEGACY_ALIAS_LINK) {
@@ -744,12 +768,12 @@ class RaBuildRepository(
             val edge = if (subject != null && excerpt != null && ids.size == 1) {
                 RaTextAliasEdge(subject, RaNameUtils.normalize(excerpt.objectText))
             } else null
-            return PublishedProof(decision, speaker, introduced, ids, edge, legacyChapter = chapter)
+            return PublishedProof(decision, ownerId, introduced, ids, edge, legacyChapter = chapter)
         }
         val excerpt = legacy.singleOrNull() ?: return null
         val subject = excerpt.quotedSubjects(listOf(speaker.primaryName)).singleOrNull() ?: return null
         val other = RaNameUtils.normalize(excerpt.objectText)
-        return PublishedProof(decision, speaker, setOf(subject, other), ids, RaTextAliasEdge(subject, other))
+        return PublishedProof(decision, ownerId, setOf(subject, other), ids, RaTextAliasEdge(subject, other))
     }
 
     private fun RaEvidence.isVerifiedEqualityFor(speaker: RaLocalSpeakerEntity) =
@@ -801,12 +825,14 @@ class RaBuildRepository(
                 alias.isGeneric || alias.source in dependentAliases ||
                     (alias.source == "ai" && (alias.normalized to alias.firstChapter) in legacyNames)
             }.mapTo(HashSet()) { it.normalized }
-            val reachable = reachableAliases(roots, candidates)
+            val reachable = reachableTextAliases(roots, candidates.mapNotNull { proof ->
+                proof.edge?.let { it to proof.evidenceIds.single() }
+            })
             val complete = candidates.filter { proof -> proof.binding || proof.edge?.subject in reachable }
             val liveNames = complete.flatMapTo(HashSet()) { it.aliasNames }
-            val liveBindings = complete.filter { it.binding }.mapTo(HashSet()) { it.speaker.id }
-            for (path in lostPaths.filter { it.binding }.distinctBy { it.speaker.id }) {
-                val speaker = dao.localSpeaker(path.speaker.id) ?: continue
+            val liveBindings = complete.filter { it.binding }.mapTo(HashSet()) { it.ownerId }
+            for (path in lostPaths.filter { it.binding }.distinctBy { it.ownerId }) {
+                val speaker = dao.localSpeaker(path.ownerId) ?: continue
                 if (speaker.characterId != actor || speaker.id in liveBindings ||
                     speaker.resolution != RaResolution.RESOLVED.storageValue
                 ) continue
@@ -831,29 +857,6 @@ class RaBuildRepository(
             }.map { it.copy(source = RaCharacterAlias.BATCH_LINK_SOURCE, updatedAt = now) }
             if (downgraded.isNotEmpty()) characterDao.upsertAliases(downgraded)
         }
-    }
-
-    /** One search per affected character, over only the accepted and surviving evidence edges. */
-    private fun reachableAliases(roots: Set<String>, proofs: List<PublishedProof>): Map<String, Pair<String, String>?> {
-        val edges = HashMap<String, MutableList<Pair<String, String>>>()
-        for (proof in proofs) {
-            val (a, b) = proof.edge ?: continue
-            val evidenceId = proof.evidenceIds.single()
-            edges.getOrPut(a) { ArrayList() }.add(b to evidenceId)
-            edges.getOrPut(b) { ArrayList() }.add(a to evidenceId)
-        }
-        val reachable = HashMap<String, Pair<String, String>?>()
-        roots.forEach { reachable[it] = null }
-        val pending = ArrayDeque(roots)
-        while (pending.isNotEmpty()) {
-            val name = pending.removeFirst()
-            for ((neighbor, evidenceId) in edges[name].orEmpty()) {
-                if (neighbor in reachable) continue
-                reachable[neighbor] = name to evidenceId
-                pending.add(neighbor)
-            }
-        }
-        return reachable
     }
 
     private suspend fun restoreMergeSnapshot(

@@ -19,6 +19,7 @@ import io.legado.app.domain.model.readaloud.v4.RaCharacter
 import io.legado.app.domain.model.readaloud.v4.RaCharacterAlias
 import io.legado.app.domain.model.readaloud.v4.RaCharacterStatus
 import io.legado.app.domain.model.readaloud.v4.RaCharacterView
+import io.legado.app.domain.model.readaloud.v4.RaEvidence
 import io.legado.app.domain.model.readaloud.v4.RaIdentityDecision
 import io.legado.app.domain.model.readaloud.v4.RaIdentityLink
 import io.legado.app.domain.model.readaloud.v4.RaIds
@@ -30,6 +31,8 @@ import io.legado.app.domain.model.readaloud.v4.RaResolution
 import io.legado.app.domain.model.readaloud.v4.RaVerdict
 import io.legado.app.domain.model.readaloud.v4.RaVoiceProfile
 import io.legado.app.domain.model.readaloud.v4.RaVoiceProfileKind
+import io.legado.app.domain.model.readaloud.v4.RaTextAliasEdge
+import io.legado.app.domain.model.readaloud.v4.supportsTextAlias
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -631,6 +634,29 @@ class RaCharacterRepository(
     override suspend fun decisionsForCharacter(characterId: String): List<RaIdentityDecision> =
         withContext(Dispatchers.IO) {
             dao.decisionsForCharacter(characterId).map(RaIdentityDecisionEntity::toDomain)
+        }
+
+    override suspend fun retainedTextAliasProofs(characterId: String): Map<RaIdentityDecision, RaEvidence> =
+        withContext(Dispatchers.IO) {
+            val proofs = dao.decisionsForCharacter(characterId).mapNotNull { row ->
+                val edge = RaTextAliasEdge.fromReason(row.reason) ?: return@mapNotNull null
+                val decision = row.toDomain()
+                if (decision.evidenceIds.size == 1) decision to edge else null
+            }
+            val evidence = proofs.map { it.first.evidenceIds.single() }.distinct().chunked(500)
+                .flatMap { buildDao.evidenceByIds(it) }.associateBy { it.id }
+            val owners = HashMap<String, String?>()
+            buildMap {
+                for ((decision, edge) in proofs) {
+                    val excerpt = evidence[decision.evidenceIds.single()]?.toDomain() ?: continue
+                    if (!excerpt.supportsTextAlias(edge, decision.localSpeakerId)) continue
+                    val owner = owners.getOrPut(decision.localSpeakerId) {
+                        buildDao.localSpeaker(decision.localSpeakerId)?.characterId
+                            ?: buildDao.localMention(decision.localSpeakerId)?.characterId
+                    }
+                    if (owner == characterId) put(decision, excerpt)
+                }
+            }
         }
 
     override suspend fun saveAttribute(observation: RaAttributeObservation) =

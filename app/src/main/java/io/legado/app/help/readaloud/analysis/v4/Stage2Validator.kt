@@ -69,7 +69,6 @@ class Stage2Validator(
     private val isBareClassWord: (String) -> Boolean,
     private val isSpecialClassWord: (String) -> Boolean,
     private val log: (String) -> Unit,
-    private val canMergeSpeakers: (List<String>, List<String>) -> Boolean = { _, _ -> true },
 ) {
 
     private val pronouns = setOf("你", "我", "他", "她", "它", "祂")
@@ -83,13 +82,18 @@ class Stage2Validator(
         var age: String,
         val genderSource: String,
         val ageSource: String,
-        var minSeq: Int = Int.MAX_VALUE,
     ) {
         val allNames: List<String>
             get() = (listOf(name) + aliases).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     }
 
     fun validate(raw: String, expectedCount: Int): ValidateOutcome<Stage2Payload> {
+        val parsed = parse(raw, expectedCount)
+        val payload = parsed.data ?: return parsed
+        return ValidateOutcome(payload.mergeSpeakers({ _, _ -> true }, log))
+    }
+
+    internal fun parse(raw: String, expectedCount: Int): ValidateOutcome<Stage2Payload> {
         val json = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         val root = runCatching { JSONObject(json) }.getOrNull()
             ?: return ValidateOutcome(null, "返回不是JSON对象")
@@ -209,25 +213,10 @@ class Stage2Validator(
             return ValidateOutcome(null, "角色「${unreferenced.first().name}」未被任何序号引用")
         }
 
-        val confirmedSame = parseAliasEqualPairs(root)
         val calibrated = speakersRaw.map { calibrate(it) }
-        calibrated.forEach { c ->
-            c.minSeq = sm.entries.filter { it.value == c.key }.minOfOrNull { it.key } ?: Int.MAX_VALUE
-        }
-        val keyRemap = HashMap<String, String>()
-        val merged = localNormalize(calibrated, sm, keyRemap, confirmedSame)
-        sm.forEach { (n, v) ->
-            var current = v
-            var guard = 0
-            while (keyRemap.containsKey(current) && guard++ < 20) {
-                current = keyRemap.getValue(current)
-            }
-            sm[n] = current
-        }
-        val mentions = parseMentions(root, merged)
-        val evidence = parseEvidence(root, merged, mentions, keyRemap)
-
-        val speakers = merged.map { c ->
+        val mentions = parseMentions(root, calibrated)
+        val evidence = parseEvidence(root, calibrated, mentions)
+        val speakers = calibrated.map { c ->
             Stage2Speaker(
                 key = c.key,
                 name = c.name,
@@ -288,87 +277,6 @@ class Stage2Validator(
         return item
     }
 
-    private fun localNormalize(
-        list: List<Raw>,
-        sm: MutableMap<Int, String>,
-        keyRemap: MutableMap<String, String>,
-        confirmedSame: Set<Pair<String, String>>,
-    ): List<Raw> {
-        val work = ArrayList(list)
-        var changed = true
-        var guard = 80
-        while (changed && guard-- > 0) {
-            changed = false
-            var i = 0
-            while (i < work.size) {
-                var j = i + 1
-                while (j < work.size) {
-                    val a = work[i]
-                    val b = work[j]
-                    if (a.roleType == "路人" || b.roleType == "路人") {
-                        j++
-                        continue
-                    }
-                    if (!isSamePerson(a, b, confirmedSame) || !canMergeSpeakers(a.allNames, b.allNames)) {
-                        j++
-                        continue
-                    }
-                    val winner = if (b.minSeq < a.minSeq) b else a
-                    val loser = if (winner === a) b else a
-                    log("本地归一：${loser.name} 并入 ${winner.name}")
-                    val tokens = LinkedHashSet(winner.aliases)
-                    loser.allNames.forEach { n -> if (n != winner.name) tokens.add(n) }
-                    winner.aliases = tokens.distinct()
-                    sm.forEach { (n, v) -> if (v == loser.key) sm[n] = winner.key }
-                    keyRemap[loser.key] = winner.key
-                    work.remove(loser)
-                    changed = true
-                }
-                i++
-            }
-        }
-        return work
-    }
-
-    private fun isSamePerson(
-        a: Raw,
-        b: Raw,
-        confirmedSame: Set<Pair<String, String>>,
-    ): Boolean {
-        if (confirmedSame.isEmpty()) return false
-        val aTokens = a.allNames + a.key
-        val bTokens = b.allNames + b.key
-        return confirmedSame.any { (x, y) ->
-            (x in aTokens && y in bTokens) || (x in bTokens && y in aTokens)
-        }
-    }
-
-    private fun parseAliasEqualPairs(root: JSONObject): Set<Pair<String, String>> {
-        val arr = root.optJSONArray("evidence") ?: root.optJSONArray("证据") ?: return emptySet()
-        val out = HashSet<Pair<String, String>>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            if (RaEvidenceType.fromStorage(o.optString("type").trim().uppercase()) != RaEvidenceType.ALIAS_EQUAL) {
-                continue
-            }
-            val subject = o.optString("subject").trim()
-            val obj = o.optString("object").trim()
-            val quote = o.optString("quote").trim()
-            if (subject.isEmpty() || obj.isEmpty() || quote.isEmpty()) continue
-            val ch = o.optInt("ch", chapterIndex + 1)
-            val p = o.optInt("p", 0)
-            val located = when (ch) {
-                chapterIndex + 1 -> p >= 1 &&
-                    paragraphs.firstOrNull { it.index == p - 1 }?.text?.contains(quote) == true
-                prevChapter -> lineContains(prevText, p, quote)
-                nextChapter -> lineContains(nextText, p, quote)
-                else -> false
-            }
-            if (located) out.add(subject to obj)
-        }
-        return out
-    }
-
     private fun parseMentions(root: JSONObject, speakers: List<Raw>): List<Stage2Speaker> {
         val arr = root.optJSONArray("mentions") ?: root.optJSONArray("提及") ?: return emptyList()
         val keys = speakers.map { it.key }.toSet()
@@ -400,7 +308,6 @@ class Stage2Validator(
         root: JSONObject,
         speakers: List<Raw>,
         mentions: List<Stage2Speaker>,
-        keyRemap: Map<String, String>,
     ): List<Stage2Evidence> {
         val arr = root.optJSONArray("evidence") ?: root.optJSONArray("证据") ?: return emptyList()
         val allKeys = speakers.map { it.key }.toSet() + mentions.map { it.key }.toSet()
@@ -412,19 +319,7 @@ class Stage2Validator(
             c.aliases.forEach { byName[it] = c.key }
         }
         mentions.forEach { m -> byName[m.name] = m.key }
-        fun canonicalKey(raw: String): String? {
-            val base = when {
-                raw in allKeys -> raw
-                keyRemap.containsKey(raw) -> keyRemap.getValue(raw)
-                else -> byName[raw] ?: return null
-            }
-            var current = base
-            var guard = 0
-            while (keyRemap.containsKey(current) && guard++ < 20) {
-                current = keyRemap.getValue(current)
-            }
-            return current
-        }
+        fun canonicalKey(raw: String): String? = raw.takeIf { it in allKeys } ?: byName[raw]
         val out = ArrayList<Stage2Evidence>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
@@ -432,11 +327,7 @@ class Stage2Validator(
             val subjectRaw = o.optString("subject").trim()
             val subjectKey = canonicalKey(subjectRaw) ?: continue
             val objectRaw = o.optString("object").trim()
-            val objectKey = if (objectRaw in allKeys || keyRemap.containsKey(objectRaw)) {
-                canonicalKey(objectRaw)
-            } else {
-                null
-            }
+            val objectKey = objectRaw.takeIf { it in allKeys }
             val objectText = if (objectKey != null) {
                 byKey[objectKey]?.name ?: mentionNames[objectKey].orEmpty()
             } else {
@@ -507,12 +398,6 @@ class Stage2Validator(
         return out
     }
 
-    private fun lineContains(text: String, p: Int, quote: String): Boolean {
-        if (p < 1) return false
-        val lines = text.split('\n').filter { it.isNotBlank() }
-        return p <= lines.size && lines[p - 1].contains(quote)
-    }
-
     private fun locateInChapter(quote: String): Triple<Int, Int, Int>? {
         paragraphs.forEach { p ->
             val idx = p.text.indexOf(quote)
@@ -548,4 +433,58 @@ class Stage2Validator(
             "女童", "少女", "女青年", "女中年", "女老年", "系统",
         )
     }
+}
+
+
+/** Apply only verified chapter evidence, with the identity constraints at the point of publication. */
+internal fun Stage2Payload.mergeSpeakers(
+    canMerge: (List<String>, List<String>) -> Boolean,
+    log: (String) -> Unit = {},
+): Stage2Payload {
+    val verified = evidence.filter { it.verified && it.scope == RaEvidenceScope.MAIN_TEXT }
+    val equalities = verified.filter { it.type == RaEvidenceType.ALIAS_EQUAL }
+    if (speakers.size < 2 || equalities.isEmpty()) return this
+    val denials = verified.filter { it.type == RaEvidenceType.CONTRADICTION }
+    val keys = seqMap.toMutableMap()
+    val groups = speakers.associateByTo(LinkedHashMap()) { it.key }
+    val remap = speakers.associate { it.key to it.key }.toMutableMap()
+    val firstLine = seqMap.entries.groupingBy { it.value }.fold(Int.MAX_VALUE) { first, entry ->
+        minOf(first, entry.key)
+    }
+    fun crosses(proof: Stage2Evidence, from: Stage2Speaker, to: Stage2Speaker): Boolean {
+        if (remap[proof.subjectKey] != from.key) return false
+        return proof.objectKey?.let { remap[it] == to.key } ?: (proof.objectText in to.allNames)
+    }
+
+    // Each successful pass eliminates a key. Retain every original key in the remap for
+    // evidence and constraints on speakers that have already joined a group.
+    var changed: Boolean
+    do {
+        changed = false
+        for (proof in equalities) {
+            val from = groups[remap[proof.subjectKey]] ?: continue
+            val to = groups.values.singleOrNull { it.key != from.key && crosses(proof, from, it) } ?: continue
+            if (from.roleType == "路人" || to.roleType == "路人" || !canMerge(from.allNames, to.allNames) ||
+                denials.any { crosses(it, from, to) || crosses(it, to, from) }
+            ) continue
+            val (winner, loser) = if (firstLine.getValue(from.key) < firstLine.getValue(to.key)) {
+                from to to
+            } else to to from
+            groups[winner.key] = winner.copy(aliases = (winner.aliases + loser.allNames).distinct() - winner.name)
+            groups.remove(loser.key)
+            remap.replaceAll { _, current -> if (current == loser.key) winner.key else current }
+            changed = true
+            log("本地归一：${loser.name} 并入 ${winner.name}")
+        }
+    } while (changed)
+    if (groups.size == speakers.size) return this
+    keys.replaceAll { _, key -> remap[key] ?: key }
+    return copy(
+        seqMap = keys,
+        speakers = groups.values.toList(),
+        evidence = evidence.map { proof ->
+            proof.copy(subjectKey = remap[proof.subjectKey] ?: proof.subjectKey,
+                objectKey = proof.objectKey?.let { remap[it] ?: it })
+        },
+    )
 }

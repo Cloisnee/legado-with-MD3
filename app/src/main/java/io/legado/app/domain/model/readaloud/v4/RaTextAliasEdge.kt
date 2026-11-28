@@ -31,3 +31,32 @@ internal fun RaEvidence.quotedSubjects(names: Collection<String>): List<String> 
     }
     return subjects.filterNot { name -> subjects.any { it.length > name.length && name in it } }
 }
+
+
+/** Each reachable name records its predecessor and supporting evidence. */
+internal fun reachableTextAliases(
+    roots: Set<String>,
+    proofs: Iterable<Pair<RaTextAliasEdge, String>>,
+): Map<String, Pair<String, String>?> {
+    val neighbors = HashMap<String, MutableList<Pair<String, String>>>()
+    for ((edge, evidenceId) in proofs) {
+        neighbors.getOrPut(edge.subject) { ArrayList() }.add(edge.other to evidenceId)
+        neighbors.getOrPut(edge.other) { ArrayList() }.add(edge.subject to evidenceId)
+    }
+    val reachable = roots.associateWithTo(HashMap<String, Pair<String, String>?>()) { null }
+    val queue = ArrayDeque(roots)
+    while (queue.isNotEmpty()) {
+        val name = queue.removeFirst()
+        for ((neighbor, evidenceId) in neighbors[name].orEmpty()) {
+            if (neighbor in reachable) continue
+            reachable[neighbor] = name to evidenceId
+            queue.add(neighbor)
+        }
+    }
+    return reachable
+}
+
+internal fun RaEvidence.supportsTextAlias(edge: RaTextAliasEdge, ownerId: String): Boolean =
+    verified && scope == RaEvidenceScope.MAIN_TEXT && type == RaEvidenceType.ALIAS_EQUAL &&
+        subjectLocalId == ownerId && RaNameUtils.normalize(objectText) == edge.other &&
+        edge.subject in quotedSubjects(listOf(edge.subject))

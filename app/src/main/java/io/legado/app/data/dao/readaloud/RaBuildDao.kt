@@ -112,6 +112,19 @@ interface RaBuildDao {
         resolverVersion: String,
     ): List<RaChapterAnalysisEntity>
 
+    @Query(
+        "select * from ra_chapter_analysis where bookKey = :bookKey and sourceKey = :sourceKey " +
+            "and chapterIndex = :chapterIndex and contentHash = :contentHash and resolverVersion = :resolverVersion " +
+            "and status = 'RESOLVED' and origin = 'USER_REANALYZE' order by createdAt desc, rowid desc limit 1"
+    )
+    suspend fun latestUserReanalysis(
+        bookKey: String,
+        sourceKey: String,
+        chapterIndex: Int,
+        contentHash: String,
+        resolverVersion: String,
+    ): RaChapterAnalysisEntity?
+
     // Select one authoritative edition per source before applying donor quality checks.
     @Query(
         "select a.* from ra_chapter_analysis a inner join ra_chapter_build b " +
@@ -326,6 +339,9 @@ interface RaBuildDao {
     suspend fun deleteLocalSpeakersOfBook(bookKey: String)
 
     // ---------------- 旁白提及 ----------------
+    @Query("select * from ra_local_mention where id = :id limit 1")
+    suspend fun localMention(id: String): RaLocalMentionEntity?
+
 
     @Query("select * from ra_local_mention where analysisId = :analysisId")
     suspend fun localMentions(analysisId: String): List<RaLocalMentionEntity>

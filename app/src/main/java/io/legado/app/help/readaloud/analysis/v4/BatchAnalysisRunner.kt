@@ -18,6 +18,7 @@ import io.legado.app.domain.model.readaloud.v4.RaAnalysisStatus
 import io.legado.app.domain.model.readaloud.v4.RaChapterBuild
 import io.legado.app.domain.model.readaloud.v4.RaChapterState
 import io.legado.app.domain.model.readaloud.v4.RaEvidence
+import io.legado.app.domain.model.readaloud.v4.RaEvidenceType
 import io.legado.app.domain.model.readaloud.v4.RaLocalMention
 import io.legado.app.domain.model.readaloud.v4.RaLocalSpeaker
 import io.legado.app.domain.model.readaloud.v4.RaResolution
@@ -341,7 +342,7 @@ class BatchAnalysisRunner(
             val restored = runCatching {
                 val snapshot = JSONObject(analysis.observationJson)
                 val payload = Stage2Payload(seqMap, restoredEntries(snapshot, "speakers"),
-                    restoredEntries(snapshot, "mentions"), emptyList())
+                    restoredEntries(snapshot, "mentions"), restoredEvidence(snapshot, evidence))
                 val savedContexts = snapshot.getJSONObject("contexts")
                 val contexts = savedContexts.keys().asSequence().associateWith(savedContexts::getString)
                 payload to contexts
@@ -781,9 +782,8 @@ class BatchAnalysisRunner(
             },
             isSpecialClassWord = { word -> word.trim() in specialWords },
             log = { message -> AppLog.putAnalysis("【V4·${text.chapterLabel}·阶段2】$message") },
-            canMergeSpeakers = resolver.chapterMergeGuard(bookKey),
         )
-        val outcome = validator.validate(json, expected)
+        val outcome = validator.parse(json, expected)
         val payload = outcome.data ?: run {
             AppLog.putAnalysis("【V4·${text.chapterLabel}·阶段2】校验失败：${outcome.failReason.take(160)}")
             return null
@@ -810,19 +810,15 @@ class BatchAnalysisRunner(
         )
         val evidence = ObservationAssembly.buildEvidence(analysisId, bookKey, payload.evidence)
         val contexts = ObservationAssembly.buildContextBySpeaker(text.paragraphs, bound, payload.seqMap, speakers)
-        fun packEntries(entries: List<Stage2Speaker>) = JSONArray().apply {
-            entries.forEach { speaker ->
-                put(JSONObject().apply {
-                    put("key", speaker.key); put("name", speaker.name)
-                    put("aliases", JSONArray(speaker.aliases)); put("roletype", speaker.roleType)
-                    put("gender", speaker.gender); put("age", speaker.ageBand)
-                    put("genderSource", speaker.genderSource); put("ageSource", speaker.ageSource)
-                })
-            }
-        }
         val snapshot = JSONObject().apply {
-            put("speakers", packEntries(payload.speakers)); put("mentions", packEntries(payload.mentions))
+            put("speakers", packEntries(payload.speakers))
+            put("mentions", packEntries(payload.mentions))
             put("contexts", JSONObject(contexts))
+            val objectKeys = JSONObject()
+            payload.evidence.zip(evidence).forEach { (proof, row) ->
+                proof.objectKey?.let { objectKeys.put(row.id, it) }
+            }
+            if (objectKeys.length() > 0) put("evidenceObjectKeys", objectKeys)
             text.cachedBody?.let {
                 put("bodyUrl", it.bookUrl)
                 put("bodyHash", it.hash)
@@ -893,6 +889,43 @@ class BatchAnalysisRunner(
             batchId = batchId,
             build = extractionBuild,
         ))
+    }
+
+    private fun packEntries(entries: List<Stage2Speaker>) = JSONArray().apply {
+        entries.forEach { speaker ->
+            put(JSONObject().apply {
+                put("key", speaker.key)
+                put("name", speaker.name)
+                put("aliases", JSONArray(speaker.aliases))
+                put("roletype", speaker.roleType)
+                put("gender", speaker.gender)
+                put("age", speaker.ageBand)
+                put("genderSource", speaker.genderSource)
+                put("ageSource", speaker.ageSource)
+            })
+        }
+    }
+
+    private fun restoredEvidence(snapshot: JSONObject, evidence: List<RaEvidence>): List<Stage2Evidence> {
+        val keys = snapshot.optJSONObject("evidenceObjectKeys")
+        return evidence.map { row ->
+            val parts = if (row.type == RaEvidenceType.RELATION) row.objectText.split('|', limit = 3) else emptyList()
+            Stage2Evidence(
+                type = row.type,
+                subjectKey = row.subjectLocalId.removePrefix("${row.analysisId}#"),
+                objectKey = keys?.optString(row.id)?.takeIf { it.isNotEmpty() }
+                    ?: parts.getOrNull(2)?.takeIf { it.isNotEmpty() },
+                objectText = parts.firstOrNull() ?: row.objectText,
+                chapter = row.sourceChapter,
+                paragraphIndex = row.paragraphIndex,
+                start = row.start,
+                end = row.end,
+                quote = row.excerpt,
+                relation = parts.getOrNull(1).orEmpty(),
+                scope = row.scope,
+                verified = row.verified,
+            )
+        }
     }
 
     /** 本章 seqmap 引用的每个说话人键都必须在本次响应的实体表中定义。 */
@@ -1022,12 +1055,14 @@ class BatchAnalysisRunner(
             sourceKey = sourceKey,
         )
         val ready = try {
-            val answers = resolver.prepareBatch(bookKey, convergenceInputs(bookKey, sourceKey, extracted), context)
+            val prepared = mergeExtractedSpeakers(bookKey, extracted)
+            val answers = resolver.prepareBatch(bookKey, convergenceInputs(bookKey, sourceKey, prepared), context)
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
                 val committed = raBuild.commitIdentity(targets) { eligible ->
                     if (eligible.isEmpty()) return@commitIdentity emptyList()
-                    val active = eligible.map { itemsById.getValue(it.analysis.id) }
+                    val active = mergeExtractedSpeakers(bookKey, eligible.map { itemsById.getValue(it.analysis.id) })
+                    val activeById = active.associateBy { it.analysisId }
                     // 按事务内仍有效的观察包和锚点收敛，部分失效的章不会贡献别名或证据。
                     val inputs = convergenceInputs(bookKey, sourceKey, active)
                     val resolutions = resolver.applyBatch(bookKey, inputs, answers)
@@ -1050,25 +1085,31 @@ class BatchAnalysisRunner(
                     val characterIds = assigned.mapNotNullTo(LinkedHashSet()) { it.characterId }
                     casting.ensureDefaultProfiles(bookKey, characterIds.mapNotNull { raCharacters.character(it) }, "后台")
                     for (target in eligible) {
-                        val item = itemsById.getValue(target.analysis.id)
+                        val item = activeById.getValue(target.analysis.id)
                         val speakers = speakersByChapter.getValue(item.text.chapterIndex)
-                        val charBySpeaker = speakers.associate { it.id to it.characterId }
-                        val segments = raBuild.segments(item.analysisId).map { segment ->
-                            val characterId = segment.localSpeakerId?.let(charBySpeaker::get)
-                            if (characterId == null) segment else segment.copy(characterId = characterId)
-                        }
+                        val keyToCharacter = speakers.associate { it.localKey to requireNotNull(it.characterId) }
+                        val segments = SpeakerBinder.bind(raBuild.segments(item.analysisId), speakers, keyToCharacter,
+                            item.payload.seqMap)
                         check(segments.none { it.roleType != SpeechRoleType.Narrator &&
                             (it.seq <= 0 || it.localSpeakerId == null || it.characterId == null) })
-                        val keyToCharacter = speakers.mapNotNull { speaker ->
-                            speaker.characterId?.let { speaker.localKey to it }
-                        }.toMap()
+                        val mentions = item.mentions.map { mention ->
+                            val resolution = resolutions[mention.id] ?: return@map mention
+                            mention.copy(characterId = resolution.characterId, resolution = resolution.resolution)
+                        }
+                        val analysis = if (item === itemsById[item.analysisId]) target.analysis else {
+                            val snapshot = JSONObject(target.analysis.observationJson)
+                                .put("speakers", packEntries(item.payload.speakers))
+                                .put("contexts", JSONObject(item.contextBySpeaker))
+                            snapshot.remove("evidenceObjectKeys")
+                            target.analysis.copy(observationJson = snapshot.toString())
+                        }
                         val (attributes, relations) = ObservationAssembly.collectObservations(
                             bookKey, item.text.chapterIndex, item.payload.speakers, keyToCharacter, item.evidence,
                             batchAnalysisId = item.analysisId,
                         )
                         val publication = raBuild.saveAnalysisBundle(
-                            analysis = target.analysis,
-                            segments = segments, localSpeakers = speakers, localMentions = item.mentions, evidence = item.evidence,
+                            analysis = analysis,
+                            segments = segments, localSpeakers = speakers, localMentions = mentions, evidence = item.evidence,
                             build = target.build, attributes = attributes, relations = relations,
                             expectedExtraction = target.expectedExtraction,
                             input = target.input,
@@ -1107,6 +1148,21 @@ class BatchAnalysisRunner(
         return Convergence(ready, extracted.map { it.text.chapterIndex }.filterNot { it in ready })
     }
 
+    /** Extraction preserves the model keys so a user constraint saved before convergence still applies. */
+    private suspend fun mergeExtractedSpeakers(bookKey: String, items: List<Extracted>): List<Extracted> {
+        val guard = resolver.chapterMergeGuard(bookKey)
+        return items.map { item ->
+            val payload = item.payload.mergeSpeakers(guard)
+            if (payload === item.payload) return@map item
+            val keys = payload.speakers.mapTo(HashSet()) { it.key }
+            item.copy(
+                payload = payload,
+                evidence = ObservationAssembly.buildEvidence(item.analysisId, bookKey, payload.evidence),
+                contextBySpeaker = item.contextBySpeaker.filterKeys { it in keys },
+            )
+        }
+    }
+
     private suspend fun convergenceInputs(
         bookKey: String,
         sourceKey: String,
@@ -1118,13 +1174,18 @@ class BatchAnalysisRunner(
         val context = raBuild.currentBatchAnalyses(bookKey, sourceKey, scopes, pendingChapters, generation)
             .filter { it.resolverVersion == SpeechAnalysisPipelineV4.RESOLVER_VERSION }
         return extracted.map { item ->
+            val original = raBuild.localSpeakers(item.analysisId)
+            val speakers = if (original.size == item.payload.speakers.size) original else {
+                ObservationAssembly.buildLocalSpeakers(item.analysisId, item.payload.speakers, true, item.batchId)
+            }
             IdentityResolver.BatchChapterInput(
                 chapterIndex = item.text.chapterIndex,
                 chapterLabel = item.text.chapterLabel,
-                speakers = raBuild.localSpeakers(item.analysisId),
+                speakers = speakers,
                 evidence = item.evidence,
                 contextBySpeaker = item.contextBySpeaker,
                 batchId = item.batchId,
+                mentions = item.mentions,
             )
         } + context.map { analysis ->
             IdentityResolver.BatchChapterInput(

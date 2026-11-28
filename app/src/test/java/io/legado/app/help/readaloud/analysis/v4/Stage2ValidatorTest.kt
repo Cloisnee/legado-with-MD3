@@ -3,6 +3,7 @@ package io.legado.app.help.readaloud.analysis.v4
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceScope
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -155,6 +156,30 @@ class Stage2ValidatorTest {
                          {"key":"L1","name":"沈七","aliases":[]}]}
         """.trimIndent()
         assertNull(validator().validate(raw, 2).data)
+    }
+
+    @Test
+    fun `located neighbor quote is retained without merging the speaking keys`() {
+        val raw = """
+            {"seqmap":{"1":"L1","2":"L2"},
+             "speakers":[{"key":"L1","name":"张三"},{"key":"L2","name":"李四"}],
+             "evidence":[{"type":"ALIAS_EQUAL","subject":"L1","object":"L2","ch":99,"p":1,
+               "quote":"张三就是李四"}]}
+        """.trimIndent()
+        val validator = Stage2Validator(
+            paragraphs = listOf(CanonicalSpeechParagraph(0, "张三说：“坐吧。”李四答道：“请进。”", 0)),
+            chapterIndex = 99,
+            prevText = "坊间有人误传张三就是李四。",
+            nextText = "",
+            prevChapter = 99,
+            isBareClassWord = { false },
+            isSpecialClassWord = { false },
+            log = {},
+        )
+        val payload = requireNotNull(validator.validate(raw, 2).data)
+        assertEquals(mapOf(1 to "L1", 2 to "L2"), payload.seqMap)
+        assertEquals(RaEvidenceScope.CONTEXT_CLUE, payload.evidence.single().scope)
+        assertFalse(payload.evidence.single().verified)
     }
 
     @Test

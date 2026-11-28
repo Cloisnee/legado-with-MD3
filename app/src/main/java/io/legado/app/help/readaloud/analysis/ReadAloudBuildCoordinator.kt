@@ -437,6 +437,10 @@ class ReadAloudBuildCoordinator(
                         resolverVersion = SpeechAnalysisPipelineV4.RESOLVER_VERSION,
                         input = input,
                     )
+                    if (reusedSource == task.sourceKey) {
+                        emitReady(task, text, message = "已就绪", usedAi = true)
+                        return
+                    }
                     if (reusedSource != null) {
                         AppLog.putAnalysis("【V4·${labelFor(text, task.chapterIndex)}·换源复用】同正文分析来自 $reusedSource")
                         emitReady(task, text, message = "换源复用", usedAi = false)

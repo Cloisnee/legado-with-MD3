@@ -32,6 +32,7 @@ import io.legado.app.help.readaloud.analysis.v4.Stage2Payload
 import io.legado.app.help.readaloud.analysis.v4.Stage2Speaker
 import io.legado.app.help.readaloud.analysis.v4.Stage2Validator
 import io.legado.app.help.readaloud.analysis.v4.V4Prompts
+import io.legado.app.help.readaloud.analysis.v4.mergeSpeakers
 import io.legado.app.help.readaloud.audio.AudioLaneScan
 import io.legado.app.help.readaloud.audio.AudioPlan
 import io.legado.app.help.readaloud.audio.AudioPlanItem
@@ -388,7 +389,6 @@ BGM 建议缺段从值集补全。
                     chapterLabel = chapterLabel,
                     bareWords = bareWordsCache,
                     specialWords = specialWordsCache,
-                    canMergeSpeakers = resolver.chapterMergeGuard(bookKey),
                 )
                 if (s2 != null) {
                     usedAi2 = true
@@ -406,13 +406,13 @@ BGM 建议缺段从值集补全。
             }
 
             // ===== 身份收敛（V4-2 完整版：候选召回 + AI 三态） =====
-            val localSpeakers = ObservationAssembly.buildLocalSpeakers(analysisId, stage2?.speakers.orEmpty())
-            val localMentions = ObservationAssembly.buildLocalMentions(analysisId, stage2?.mentions.orEmpty())
-            val evidence = ObservationAssembly.buildEvidence(analysisId, bookKey, stage2?.evidence.orEmpty())
-            val seqMap = stage2?.seqMap.orEmpty()
-            val contextBySpeaker = ObservationAssembly.buildContextBySpeaker(paragraphs, segments, seqMap, localSpeakers)
+            // Keep the original speaking keys until the Room publication can read the latest constraints.
+            val prepared = stage2?.mergeSpeakers(resolver.chapterMergeGuard(bookKey))
+            val preparedSpeakers = ObservationAssembly.buildLocalSpeakers(analysisId, prepared?.speakers.orEmpty())
             val answers = resolver.prepareChapter(
-                bookKey, chapterIndex, chapterLabel, localSpeakers, evidence, contextBySpeaker,
+                bookKey, chapterIndex, chapterLabel, preparedSpeakers,
+                ObservationAssembly.buildEvidence(analysisId, bookKey, prepared?.evidence.orEmpty()),
+                ObservationAssembly.buildContextBySpeaker(paragraphs, segments, prepared?.seqMap.orEmpty(), preparedSpeakers),
                 aiContext?.copy(kind = AiTaskKind.RESOLVE),
             )
 
@@ -506,6 +506,13 @@ BGM 建议缺段从值集补全。
             currentCoroutineContext().ensureActive()
             val published = withContext(NonCancellable) {
                 raBuild.commitIdentity(listOf(RaIdentityCommit(analysis, build, input = input))) { eligible ->
+                    val payload = if (eligible.isEmpty()) stage2 else stage2?.mergeSpeakers(
+                        resolver.chapterMergeGuard(bookKey),
+                    ) { message -> AppLog.putAnalysis("【V4·$chapterLabel·阶段2】$message") }
+                    val localSpeakers = ObservationAssembly.buildLocalSpeakers(analysisId, payload?.speakers.orEmpty())
+                    val localMentions = ObservationAssembly.buildLocalMentions(analysisId, payload?.mentions.orEmpty())
+                    val evidence = ObservationAssembly.buildEvidence(analysisId, bookKey, payload?.evidence.orEmpty())
+                    val seqMap = payload?.seqMap.orEmpty()
                     if (eligible.isEmpty()) {
                         // 旧结果可留作历史观察包，不能为全书新增身份或改写既有身份。
                         val historical = if (stage2Failed) analysis else analysis.copy(status = RaAnalysisStatus.EXTRACTED)
@@ -515,7 +522,8 @@ BGM 建议缺段从值集补全。
                         return@commitIdentity false
                     }
                     val result = resolver.applyChapter(
-                        bookKey, chapterIndex, localSpeakers, localMentions, evidence, contextBySpeaker, answers,
+                        bookKey, chapterIndex, localSpeakers, localMentions, evidence,
+                        ObservationAssembly.buildContextBySpeaker(paragraphs, bound, seqMap, localSpeakers), answers,
                     )
                     val keyToCharacter = result.resolutions.mapValues { it.value.characterId }
                     val updatedSpeakers = localSpeakers.map { speaker ->
@@ -524,16 +532,20 @@ BGM 建议缺段从值集补全。
                             characterId = resolution.characterId, resolution = resolution.resolution,
                         )
                     }
+                    val updatedMentions = localMentions.map { mention ->
+                        val resolution = result.mentionResolutions[mention.id] ?: return@map mention
+                        mention.copy(characterId = resolution.characterId, resolution = resolution.resolution)
+                    }
                     val characters = keyToCharacter.values.distinct().mapNotNull { raCharacters.character(it) }
                     casting.ensureDefaultProfiles(bookKey, characters, chapterLabel)
                     val (attributeObs, relationObs) = ObservationAssembly.collectObservations(
-                        bookKey, chapterIndex, stage2?.speakers.orEmpty(), keyToCharacter, evidence,
+                        bookKey, chapterIndex, payload?.speakers.orEmpty(), keyToCharacter, evidence,
                     )
                     val publication = raBuild.saveAnalysisBundle(
                         analysis = analysis,
                         segments = SpeakerBinder.bind(bound, localSpeakers, keyToCharacter, seqMap),
                         localSpeakers = updatedSpeakers,
-                        localMentions = localMentions,
+                        localMentions = updatedMentions,
                         evidence = evidence,
                         build = build,
                         attributes = attributeObs,
@@ -553,8 +565,9 @@ BGM 建议缺段从值集补全。
             }
             if (!published) return@withContext null
             val publishedSegments = raBuild.segments(analysisId)
+            val speakerCount = publishedSegments.mapNotNull { it.localSpeakerId }.distinct().size
             AppLog.putAnalysis(
-                "【V4·$chapterLabel·落库】完成：段 ${bound.size}、人物 ${localSpeakers.size}、AI=$usedAi2" +
+                "【V4·$chapterLabel·落库】完成：段 ${bound.size}、人物 $speakerCount、AI=$usedAi2" +
                     (if (stage2Failed) "（阶段2失败，标记 FAILED 待重试）" else ""),
             )
 
@@ -589,30 +602,10 @@ BGM 建议缺段从值集补全。
             val current = raBuild.getBuild(analysis.bookKey, analysis.sourceKey, analysis.chapterIndex)
             if (current?.analysisId != analysis.id || current.state != RaChapterState.IDENTITY_READY) return@withLock
             if (raDirection.plan(analysis.id, "PLAYBACK_BASE")?.status == "READY") {
-                val cached = AudioPlanStore.load(bookName, bookUrl, analysis.chapterIndex)
-                if (cached?.analysisId == analysis.id && cached.scriptHash == analysis.contentHash) return@withLock
                 raBuild.commitDirection(analysis, input) {
                     val plan = raDirection.plan(analysis.id, "PLAYBACK_BASE")
                         ?.takeIf { it.status == "READY" } ?: return@commitDirection
-                    val lanes = raDirection.audio(plan.id).map { row ->
-                        AudioPlanItem(
-                            para = row.para, type = row.type, tag = row.tag, desc = row.desc,
-                            delayMs = row.delayMs.toLong(), posRatio = row.posRatio, hold = row.hold,
-                            theme = row.theme, scene = row.scene, mood = row.mood, speed = row.speed,
-                            anchor = row.anchor,
-                        )
-                    }.groupBy { it.type }
-                    if (lanes.isEmpty()) {
-                        AudioPlanStore.delete(bookName, setOf(bookUrl), setOf(analysis.chapterIndex))
-                    } else {
-                        AudioPlanStore.save(bookName, bookUrl, analysis.chapterIndex, AudioPlan(
-                            scriptHash = analysis.contentHash,
-                            ambience = lanes[AudioTagCodec.TYPE_AMB].orEmpty(),
-                            bgm = lanes[AudioTagCodec.TYPE_BGM].orEmpty(),
-                            sfx = lanes[AudioTagCodec.TYPE_SFX].orEmpty(),
-                            analysisId = analysis.id,
-                        ))
-                    }
+                    restorePlaybackFile(bookName, bookUrl, analysis, plan)
                 }
                 return@withLock
             }
@@ -659,6 +652,57 @@ BGM 建议缺段从值集补全。
             if (publishDirection(bookName, bookUrl, analysis, segments, emotions, audioPlan, input)) {
                 AppLog.putAnalysis("【V4·$label·前台补做】完成：情绪 ${emotions.size}、${audioPlan.countsText()}")
             }
+        }
+    }
+
+    private suspend fun restorePlaybackFile(
+        bookName: String,
+        bookUrl: String,
+        analysis: RaAnalysis,
+        plan: RaDirectionPlan,
+    ) {
+        val chapter = analysis.chapterIndex
+        val cached = AudioPlanStore.load(bookName, bookUrl, chapter)
+            ?.takeIf { it.scriptHash == analysis.contentHash }
+        if (cached?.analysisId == analysis.id && cached.directorRevision == plan.directorRevision) return
+
+        val audio = raDirection.audio(plan.id)
+        val lanes = audio.map { row ->
+            AudioPlanItem(
+                para = row.para, type = row.type, tag = row.tag, desc = row.desc,
+                delayMs = row.delayMs.toLong(), posRatio = row.posRatio, hold = row.hold,
+                theme = row.theme, scene = row.scene, mood = row.mood, speed = row.speed,
+                anchor = row.anchor,
+            )
+        }.groupBy { it.type }
+        val playback = AudioPlan(
+            scriptHash = analysis.contentHash,
+            ambience = lanes[AudioTagCodec.TYPE_AMB].orEmpty(),
+            bgm = lanes[AudioTagCodec.TYPE_BGM].orEmpty(),
+            sfx = lanes[AudioTagCodec.TYPE_SFX].orEmpty(),
+            analysisId = analysis.id,
+            directorRevision = plan.directorRevision,
+        )
+        // V4-2 wrote BGM hold as a boolean in Room. Recover the count only from a
+        // legacy file whose remaining fields agree with the current Room plan.
+        if (plan.directorRevision == 1L && cached != null && cached.analysisId.isEmpty() &&
+            cached.ambience == playback.ambience && cached.sfx == playback.sfx &&
+            cached.bgm.size == playback.bgm.size && cached.bgm.zip(playback.bgm).all { (old, row) ->
+                old == row || (row.hold == 1 && old.hold > 1 && old.copy(hold = 1) == row)
+            } && cached.bgm != playback.bgm
+        ) {
+            val exactHolds = cached.bgm.iterator()
+            val recovered = audio.map { row ->
+                if (row.type == AudioTagCodec.TYPE_BGM) row.copy(hold = exactHolds.next().hold) else row
+            }
+            val revision = plan.directorRevision + 1
+            raDirection.savePlan(plan.copy(directorRevision = revision), raDirection.lines(plan.id), recovered)
+            AudioPlanStore.save(bookName, bookUrl, chapter,
+                playback.copy(source = cached.source, bgm = cached.bgm, directorRevision = revision))
+        } else if (playback.isEmpty) {
+            AudioPlanStore.delete(bookName, setOf(bookUrl), setOf(chapter))
+        } else {
+            AudioPlanStore.save(bookName, bookUrl, chapter, playback)
         }
     }
 
@@ -718,6 +762,8 @@ BGM 建议缺段从值集补全。
             }
         }
         return raBuild.commitDirection(analysis, input) {
+            val priorRevision = raDirection.plan(analysis.id, "PLAYBACK_BASE")?.directorRevision ?: 0L
+            val revision = priorRevision + 1
             raDirection.savePlan(
                 plan = RaDirectionPlan(
                     id = planId,
@@ -726,7 +772,7 @@ BGM 建议缺段从值集补全。
                     chapterIndex = analysis.chapterIndex,
                     module = "PLAYBACK_BASE",
                     status = "READY",
-                    directorRevision = 1,
+                    directorRevision = revision,
                     identityRevisionSnapshot = 0,
                     origin = "FOREGROUND",
                 ),
@@ -736,7 +782,8 @@ BGM 建议缺段从值集补全。
             if (audioPlan == null) {
                 AudioPlanStore.delete(bookName, setOf(bookUrl), setOf(analysis.chapterIndex))
             } else {
-                AudioPlanStore.save(bookName, bookUrl, analysis.chapterIndex, audioPlan.copy(analysisId = analysis.id))
+                AudioPlanStore.save(bookName, bookUrl, analysis.chapterIndex,
+                    audioPlan.copy(analysisId = analysis.id, directorRevision = revision))
             }
         }
     }
@@ -867,7 +914,6 @@ BGM 建议缺段从值集补全。
         chapterLabel: String,
         bareWords: Set<String>,
         specialWords: Set<String>,
-        canMergeSpeakers: (List<String>, List<String>) -> Boolean,
     ): Stage2Payload? {
         val prev = ObservationAssembly.takeContextByParagraphs(prevText, cfg.prevLimit, fromTail = true)
         val next = ObservationAssembly.takeContextByParagraphs(nextText, cfg.nextLimit, fromTail = false)
@@ -908,7 +954,6 @@ BGM 建议缺段从值集补全。
             isBareClassWord = { word -> word.trim().let { it.isNotEmpty() && (it.length <= 1 || it in bareWords) } },
             isSpecialClassWord = { word -> word.trim() in specialWords },
             log = { message -> AppLog.putAnalysis("【V4·$chapterLabel·阶段2】$message") },
-            canMergeSpeakers = canMergeSpeakers,
         )
         return ai.completeValidated(
             refs,
@@ -918,7 +963,7 @@ BGM 建议缺段从值集补全。
             logTag = "${chapterLabel}·阶段2",
             context = aiContext?.copy(kind = AiTaskKind.STAGE2),
         ) { raw ->
-            validator.validate(raw, expectedCount)
+            validator.parse(raw, expectedCount)
         }
     }
 

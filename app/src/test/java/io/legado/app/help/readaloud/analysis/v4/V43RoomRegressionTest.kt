@@ -16,6 +16,7 @@ import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.v4.RaAnalysis
 import io.legado.app.domain.model.readaloud.v4.RaAnalysisStatus
 import io.legado.app.domain.model.readaloud.v4.RaChapterState
+import io.legado.app.domain.model.readaloud.v4.RaCharacterAlias
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceScope
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceType
 import io.legado.app.domain.model.readaloud.v4.RaVoiceProfileKind
@@ -334,6 +335,36 @@ class V43RoomRegressionTest {
         }
     }
 
+    @Test fun `legacy BGM duration survives repeat playback and a new address`() = runBlocking {
+        val text = chapter(0, "张三说：“咱们又见面了。”")
+        val requests = AtomicInteger()
+        fixture("audioDirector", handler = { request, exchange ->
+            requests.incrementAndGet()
+            val reply = if (request.getString("model") == "audioDirector") {
+                """{"items":[{"type":"bgm","para":1,"frag":1,"theme":"武侠","scene":"日常","mood":"平静","speed":"慢速","hold":19}]}"""
+            } else """{"seqmap":{"1":"L1"},"speakers":[{"key":"L1","name":"张三"}]}"""
+            exchange.reply(reply)
+        }) { f ->
+            val book = "v42-upgrade-audio"
+            val url = "https://fixture.invalid/$book"
+            val analysis = requireNotNull(f.pipeline().run(url, book, book, "src", 0, text.paragraphs, "", "")).analysis
+            val currentFile = requireNotNull(AudioPlanStore.load(book, url, 0))
+            val plan = requireNotNull(f.direction.plan(analysis.id, "PLAYBACK_BASE"))
+            val bgm = f.direction.audio(plan.id).single()
+            f.direction.savePlan(plan, f.direction.lines(plan.id), listOf(bgm.copy(hold = 1)))
+            assertTrue(AudioPlanStore.save(book, url, 0, currentFile.copy(analysisId = "", directorRevision = 0)))
+            repeat(2) {
+                f.prepare(url, book, "src", 0, text.paragraphs, bookName = book)
+                assertEquals(19, AudioPlanStore.load(book, url, 0)?.bgm?.single()?.hold)
+            }
+            val alternate = "$url/alternate"
+            f.prepare(alternate, book, "src", 0, text.paragraphs, bookName = book)
+            assertEquals(19, AudioPlanStore.load(book, alternate, 0)?.bgm?.single()?.hold)
+            assertEquals(19, f.direction.audio(plan.id).single().hold)
+            assertEquals(2, requests.get())
+        }
+    }
+
     @Test fun `existing user constraint keeps two speaking keys through stage 2 and playback`() = runBlocking {
         val text = chapter(0, "张三就是李四。张三说：“坐吧。”李四说：“请进。”")
         val reply = """{"seqmap":{"1":"L1","2":"L2"},
@@ -354,6 +385,90 @@ class V43RoomRegressionTest {
             assertEquals(listOf("李四"), f.people.aliasesOf(b.id).map { it.surface })
             assertEquals(listOf("张三"), f.people.aliasesOf(a.id).map { it.surface })
             assertEquals("user", f.people.linksOfBook(book).single().source)
+        }
+    }
+
+    @Test fun `recovered batch honors a user constraint saved after extraction`() = runBlocking {
+        val text = chapter(0, "张三就是陆无双。张三说：“坐吧。”陆无双说：“请进。”")
+        val reply = row(1, "张三").apply {
+            getJSONObject("seqmap").put("2", "B2")
+            getJSONObject("localSpeakers").put("B2", JSONObject().put("name", "陆无双"))
+            put("evidence", JSONArray().put(JSONObject().put("type", "ALIAS_EQUAL").put("subject", "B1")
+                .put("object", "B2").put("ch", 1).put("p", 1).put("quote", "张三就是陆无双")))
+        }
+        val requests = AtomicInteger()
+        fixture(handler = { _, exchange -> requests.incrementAndGet(); exchange.reply(batch(reply)) }) { f ->
+            for (excluded in listOf(false, true)) {
+                val key = "recover-stage2-guard-$excluded"
+                val first = f.person(key, "张三", emptyList())
+                val second = f.person(key, "陆无双", emptyList())
+                f.people.setDefaultVoice(first.id, "first", "fixture")
+                f.people.setDefaultVoice(second.id, "second", "fixture")
+                val interrupt = IllegalStateException("测试在观察包提交后中断")
+                val initial = runCatching {
+                    f.runner().run(key, "src", listOf(text), key, onChapterReady = { _, ready ->
+                        if (!ready) throw interrupt
+                    })
+                }
+                assertEquals(interrupt.message, initial.exceptionOrNull()?.message)
+                val extracted = requireNotNull(f.builds.getBuild(key, "src", 0))
+                assertEquals(RaChapterState.EXTRACTED, extracted.state)
+                assertEquals(2, f.builds.localSpeakers(requireNotNull(extracted.analysisId)).size)
+                if (excluded) f.people.saveCannotLink(key, first.id, second.id, "user")
+                assertEquals(listOf(0), f.runner().convergeExisting(key, "src", listOf(text)).ready)
+                val current = requireNotNull(f.builds.getBuild(key, "src", 0)?.analysisId)
+                val read = f.prepare("fixture", key, "src", 0, text.paragraphs, bookName = key)
+                    .filter { it.segment.seq > 0 }
+                if (excluded) {
+                    assertEquals(listOf(first.id, second.id), read.map { it.segment.characterId })
+                    assertEquals(listOf("first", "second"), read.map { it.voice?.id })
+                    assertEquals(2, f.builds.localSpeakers(current).size)
+                } else {
+                    assertEquals(1, f.builds.localSpeakers(current).size)
+                    assertEquals(1, read.map { it.segment.characterId }.distinct().size)
+                }
+            }
+            assertEquals(2, requests.get())
+        }
+    }
+
+    @Test fun `deleting narration proof revokes only its dependent aliases`() = runBlocking {
+        val first = chapter(0, "张三说：“到了。”")
+        val reveal = chapter(1, "张三就是青衣客。李四说：“你好。”")
+        val alias = chapter(2, "青衣客说：“又见面了。”")
+        fun speaker(name: String) = """{"seqmap":{"1":"L1"},"speakers":[{"key":"L1","name":"$name"}]}"""
+        val narration = JSONObject(speaker("李四")).apply {
+            put("mentions", JSONArray().put(JSONObject().put("key", "M1").put("name", "张三"))
+                .put(JSONObject().put("key", "M2").put("name", "未报姓名的访客")))
+            put("evidence", JSONArray().put(JSONObject().put("type", "ALIAS_EQUAL").put("subject", "M1")
+                .put("object", "青衣客").put("ch", 2).put("p", 1).put("quote", "张三就是青衣客")))
+        }
+        fixture(handler = { request, exchange ->
+            val prompt = request.getJSONArray("messages").optJSONObject(1)?.optString("content").orEmpty()
+            val reply = when {
+                "你好" in prompt -> narration.toString()
+                "到了" in prompt -> speaker("张三")
+                else -> speaker("青衣客")
+            }
+            exchange.reply(reply)
+        }) { f ->
+            val book = "narration-proof-deletion"
+            val fixed = f.person(book, "张三", emptyList())
+            val url = "https://fixture.invalid/$book"
+            requireNotNull(f.pipeline().run(url, book, book, "src", 0, first.paragraphs, "", ""))
+            val fact = requireNotNull(f.pipeline().run(url, book, book, "src", 1, reveal.paragraphs, "", "")).analysis
+            assertEquals(mapOf("M1" to fixed.id, "M2" to null),
+                f.builds.localMentions(fact.id).associate { it.localKey to it.characterId })
+            f.people.setDefaultVoice(fixed.id, "original", "fixture")
+            val known = requireNotNull(f.pipeline().run(url, book, book, "src", 2, alias.paragraphs, "", ""))
+            assertEquals(fixed.id, known.segments.single { it.seq == 1 }.characterId)
+            f.builds.deleteChapters(book, "src", listOf(1))
+            assertEquals(RaCharacterAlias.BATCH_LINK_SOURCE,
+                f.people.aliasesOf(fixed.id).single { it.surface == "青衣客" }.source)
+            assertEquals("original", f.prepare(url, book, "src", 2, alias.paragraphs, bookName = book)
+                .single { it.segment.seq == 1 }.voice?.id)
+            val new = requireNotNull(f.pipeline().run(url, book, book, "src", 3, alias.paragraphs, "", ""))
+            assertNotEquals(fixed.id, new.segments.single { it.seq == 1 }.characterId)
         }
     }
 

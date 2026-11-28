@@ -4,6 +4,7 @@ import io.legado.app.domain.model.readaloud.v4.RaAttributeObservation
 import io.legado.app.domain.model.readaloud.v4.RaCharacter
 import io.legado.app.domain.model.readaloud.v4.RaCharacterAlias
 import io.legado.app.domain.model.readaloud.v4.RaCharacterView
+import io.legado.app.domain.model.readaloud.v4.RaEvidence
 import io.legado.app.domain.model.readaloud.v4.RaIdentityDecision
 import io.legado.app.domain.model.readaloud.v4.RaIdentityLink
 import io.legado.app.domain.model.readaloud.v4.RaLocalSpeaker
@@ -120,6 +121,9 @@ interface RaCharacterGateway {
     )
 
     suspend fun decisionsForCharacter(characterId: String): List<RaIdentityDecision>
+
+    /** Existing alias decisions backed by a verified quotation and its original local attribution. */
+    suspend fun retainedTextAliasProofs(characterId: String): Map<RaIdentityDecision, RaEvidence> = emptyMap()
 
     suspend fun saveAttribute(observation: RaAttributeObservation)
 

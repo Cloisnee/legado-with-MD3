@@ -72,7 +72,7 @@ interface RaBuildGateway {
 
     suspend fun analysisById(id: String): RaAnalysis?
 
-    /** Copy a matching, reusable analysis from another source and return its source key on publication. */
+    /** Publish a matching correction or donor and return the source key of that analysis. */
     suspend fun reuseAnalysis(
         build: RaChapterBuild,
         resolverVersion: String,
