@@ -207,17 +207,17 @@ class RaBuildRepository(
         build: RaChapterBuild,
         resolverVersion: String,
         input: RaBuildInput,
+        allowCrossSource: Boolean,
     ): String? = withContext(Dispatchers.IO) {
         database.withTransaction {
             val (bookKey, sourceKey, chapter, hash) = build
-            if (!matchesInput(build, input)) return@withTransaction null
             val current = dao.getBuild(bookKey, sourceKey, chapter)
             val correction = dao.latestUserReanalysis(bookKey, sourceKey, chapter, hash, resolverVersion)
             if (correction != null) {
                 // An explicit correction belongs to this source and exact body. If it cannot
                 // be restored safely, the caller must analyze here instead of copying a donor.
-                if (current?.analysisId == correction.id ||
-                    !canPublish(RaIdentityCommit(correction.toDomain(), build), current)
+                if ((current?.analysisId == correction.id && current.state == RaChapterState.IDENTITY_READY.storageValue) ||
+                    !canPublish(RaIdentityCommit(correction.toDomain(), build), current) || !matchesInput(build, input)
                 ) return@withTransaction null
                 val own = reuseDonor(correction, historical = true) ?: return@withTransaction null
                 val overrides = dao.overrides(bookKey, chapter).associateBy { it.paragraphIndex to it.textHash }
@@ -229,6 +229,7 @@ class RaBuildRepository(
                 dao.upsertBuild(build.copy(analysisId = correction.id).toEntity())
                 return@withTransaction sourceKey
             }
+            if (!allowCrossSource) return@withTransaction null
             val candidates = dao.currentAnalysesByContentHash(bookKey, chapter, hash, resolverVersion)
             if (candidates.any { it.sourceKey == sourceKey && hasCurrentOrigin(it) }) return@withTransaction null
             val donor = candidates.firstNotNullOfOrNull {

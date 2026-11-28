@@ -72,11 +72,12 @@ interface RaBuildGateway {
 
     suspend fun analysisById(id: String): RaAnalysis?
 
-    /** Publish a matching correction or donor and return the source key of that analysis. */
+    /** Restore the local correction first, optionally reuse a donor, and return the selected source key. */
     suspend fun reuseAnalysis(
         build: RaChapterBuild,
         resolverVersion: String,
         input: RaBuildInput,
+        allowCrossSource: Boolean = true,
     ): String?
 
     suspend fun latestAnalysisForSource(bookKey: String, sourceKey: String, chapterIndex: Int): RaAnalysis?

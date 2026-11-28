@@ -14,18 +14,25 @@ import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.gateway.OtherSettingsGateway
 import io.legado.app.domain.gateway.ReadSettingsGateway
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
+import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.v4.RaAnalysis
+import io.legado.app.domain.model.readaloud.v4.RaAnalysisOrigin
+import io.legado.app.domain.model.readaloud.v4.RaAnalysisStatus
+import io.legado.app.domain.model.readaloud.v4.RaCharacterAlias
 import io.legado.app.domain.model.readaloud.v4.RaChapterState
 import io.legado.app.domain.model.settings.OtherSettings
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.model.settings.ReadSettings
+import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
+import io.legado.app.domain.usecase.PrepareChapterSpeechPlanUseCase
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner
 import io.legado.app.help.readaloud.analysis.v4.IdentityResolver
 import io.legado.app.help.readaloud.analysis.v4.ObservationAssembly
 import io.legado.app.help.readaloud.analysis.v4.VoiceCastingService
+import io.legado.app.help.readaloud.playback.SpeechVoiceSource
 import io.legado.app.support.InMemoryAppDatabaseFixture
 import io.legado.app.utils.MD5Utils
 import kotlinx.coroutines.*
@@ -114,6 +121,142 @@ class ReadAloudBuildCoordinatorRoomTest {
                     assertEquals(originalActor, f.builds.localSpeakers(original.analysisId).single().characterId)
                 }
                 println("R3-5 event=$event changed=$change requests=${f.calls.filter { it.second > 1 }} budget=${state.budgetLeft}")
+            } finally { withContext(NonCancellable) { coordinator.stopSession().joinAll() } }
+        }
+    }
+
+    @Test fun `restored body keeps the user reanalysis from either lane`() = runBlocking {
+        for (background in listOf(false, true)) restoredCorrection(background, safe = true)
+    }
+
+    @Test fun `an unsafe historical correction falls back to analysis of the restored body`() = runBlocking {
+        restoredCorrection(background = true, safe = false)
+    }
+
+    private suspend fun restoredCorrection(background: Boolean, safe: Boolean) {
+        val old = "张三离开后，李四说：“请留步。”"
+        val edited = "张三说：“这是一版新正文。”"
+        val correcting = AtomicBoolean()
+        fixture("restore-correction-$background-$safe", chapterCount = 2, onStage2 = { exchange, body ->
+            val name = if (correcting.get()) "李四" else "张三"
+            exchange.reply(if ("【批次正文】" in body) batchResponse(batchRow(2, name)) else singleResponse(name))
+        }) { f ->
+            f.save(1, old)
+            val initial = f.analyze(1)
+            val initialActor = requireNotNull(f.builds.segments(initial.id).single { it.seq == 1 }.characterId)
+            f.people.setDefaultVoice(initialActor, "original-voice", "fixture")
+            correcting.set(true)
+            val correction = f.analyze(1, force = true)
+            correcting.set(false)
+            val fixedActor = requireNotNull(f.builds.segments(correction.id).single { it.seq == 1 }.characterId)
+            f.people.setDefaultVoice(fixedActor, "corrected-voice", "fixture")
+            assertNotEquals(initialActor, fixedActor)
+            assertEquals(RaAnalysisOrigin.USER_REANALYZE, correction.origin)
+            assertEquals("corrected-voice", f.play(1).voice?.id)
+            f.save(1, edited)
+            assertNotEquals(correction.contentHash, f.analyze(1).contentHash)
+            if (!safe) {
+                f.people.attachAliases(f.bookKey, fixedActor, listOf("李四"), 1, RaCharacterAlias.BATCH_LINK_SOURCE)
+            }
+            f.save(1, old)
+            val before = f.calls.toList()
+            val coordinator = f.coordinator()
+            try {
+                val opening = if (background) 0 else 1
+                withTimeout(30_000) {
+                    coordinator.events.onSubscription { coordinator.startSession(f.book, opening, paused = true) }
+                        .first { it.chapterIndex == opening }
+                }
+                if (background) {
+                    coordinator.resumeBackground()
+                    val settled = withTimeout(30_000) { coordinator.status.first {
+                        it.state in setOf(ReadAloudBuildCoordinator.BackgroundState.WAITING_CACHE,
+                            ReadAloudBuildCoordinator.BackgroundState.BUDGET_REACHED)
+                    } }
+                    assertEquals(if (safe) 1 else 0, settled.budgetLeft)
+                    val analysisId = requireNotNull(f.builds.getBuild(f.bookKey, f.sourceKey, 1)?.analysisId)
+                    if (safe) assertEquals(correction.id, analysisId)
+                    else assertEquals(RaAnalysisOrigin.BACKGROUND_BATCH, f.builds.analysisById(analysisId)?.origin)
+                    withTimeout(30_000) {
+                        coordinator.events.onSubscription { coordinator.onChapterChanged(f.book.bookUrl, 1) }
+                            .first { it.chapterIndex == 1 }
+                    }
+                }
+                val live = requireNotNull(f.builds.getBuild(f.bookKey, f.sourceKey, 1))
+                if (safe) assertEquals(correction.id, live.analysisId)
+                assertEquals(correction.contentHash, live.contentHash)
+                assertEquals(RaChapterState.IDENTITY_READY, live.state)
+                val line = f.play(1)
+                assertEquals(if (safe) fixedActor else initialActor, line.segment.characterId)
+                assertEquals(if (safe) "corrected-voice" else "original-voice", line.voice?.id)
+                assertEquals(if (safe) before else before + ("stage2" to 2), f.calls.toList())
+                assertEquals(if (safe) 1 else 0, coordinator.status.value.budgetLeft)
+            } finally { withContext(NonCancellable) { coordinator.stopSession().joinAll() } }
+        }
+    }
+
+    @Test fun `failed chapter can build a different cached body on restart without a save event`() =
+        rebuildAfterFailure(restart = true)
+
+    @Test fun `cache save wakes an exhausted chapter but only different text is submitted`() =
+        rebuildAfterFailure(restart = false)
+
+    private fun rebuildAfterFailure(restart: Boolean) = runBlocking {
+        val old = "张三说：“旧版。”"
+        val changed = "李四说：“新版。”"
+        fixture("failed-body-$restart", chapterCount = 2, onStage2 = { exchange, body ->
+            exchange.reply(when {
+                "旧版" in body -> "{}"
+                "【批次正文】" in body -> batchResponse(batchRow(2, "李四"))
+                else -> singleResponse("李四")
+            })
+        }) { f ->
+            f.configure(budget = 2)
+            f.write(1, old)
+            repeat(3) { assertEquals(RaAnalysisStatus.FAILED, f.analyze(1).status) }
+            val failed = requireNotNull(f.builds.getBuild(f.bookKey, f.sourceKey, 1))
+            assertEquals(3, failed.attempts)
+            assertEquals(RaChapterState.FAILED, failed.state)
+            val callsBefore = f.calls.toList()
+            val coordinator = f.coordinator()
+            suspend fun settle() = withTimeout(30_000) {
+                coordinator.status.first { it.state == ReadAloudBuildCoordinator.BackgroundState.WAITING_CACHE }
+            }
+            suspend fun start() {
+                withTimeout(30_000) {
+                    coordinator.events.onSubscription { coordinator.startSession(f.book, 0, paused = true) }
+                        .first { it.chapterIndex == 0 }
+                }
+                coordinator.resumeBackground()
+            }
+            try {
+                start()
+                assertEquals(2, settle().budgetLeft)
+                assertEquals(callsBefore, f.calls.toList())
+                assertEquals(failed, f.builds.getBuild(f.bookKey, f.sourceKey, 1))
+                val mtime = f.file(1).lastModified()
+                if (restart) {
+                    coordinator.stopSession().joinAll()
+                    f.write(1, changed)
+                    assertTrue(f.file(1).setLastModified(mtime))
+                    start()
+                } else {
+                    f.save(1, old)
+                    f.write(1, changed)
+                    assertTrue(f.file(1).setLastModified(mtime))
+                    ChapterContentEvents.saved(f.book.bookUrl, 1)
+                }
+                val text = requireNotNull(f.texts.load(f.book, 1, false))
+                assertNotEquals(failed.contentHash, text.contentHash)
+                val settled = withTimeout(30_000) { coordinator.status.first {
+                    it.state == ReadAloudBuildCoordinator.BackgroundState.WAITING_CACHE && it.budgetLeft == 1
+                } }
+                val live = requireNotNull(f.builds.getBuild(f.bookKey, f.sourceKey, 1))
+                assertEquals(text.contentHash, live.contentHash)
+                assertEquals(RaChapterState.IDENTITY_READY, live.state)
+                assertEquals(0, live.attempts)
+                assertEquals(callsBefore + ("stage2" to 2), f.calls.toList())
+                assertEquals(1, settled.budgetLeft)
             } finally { withContext(NonCancellable) { coordinator.stopSession().joinAll() } }
         }
     }
@@ -472,6 +615,11 @@ class ReadAloudBuildCoordinatorRoomTest {
             direction, catalog, resolver, casting, words, models, ai, config)
         val runner = BatchAnalysisRunner(builds, people, resolver, casting, models, ai, config, words, pipeline(builds))
         val texts = ChapterTextProvider(db.bookChapterDao, read)
+        private val prepare = PrepareChapterSpeechPlanUseCase(BuildSpeechPlanUseCase(people, object : SpeechVoiceSource {
+            override suspend fun byTag(tag: String) = ReadAloudVoice(tag, "tts_server", "fixture", tag, tag)
+            override suspend fun narrator() = byTag("narrator")
+            override suspend fun defaultDialog(gender: String, seed: Int) = byTag("dialogue")
+        }), builds, direction, catalog, pipeline(builds), config)
         var preload = 0
         private val settings = object : ReadAloudSettingsGateway {
             override val currentSettings get() = ReadAloudSettings(audioPreDownloadNum = preload)
@@ -489,6 +637,15 @@ class ReadAloudBuildCoordinatorRoomTest {
             assertTrue(config.save(AnalysisConfigStore.Config(bgSessionBudget = budget, bgBatchMaxChapters = maxBatch,
                 prevLimit = 0, nextLimit = 0)))
         }
+
+        suspend fun analyze(index: Int, force: Boolean = false): RaAnalysis {
+            val text = requireNotNull(texts.load(book, index, false))
+            return requireNotNull(pipeline(builds).run(book.bookUrl, book.name, bookKey, sourceKey, index,
+                text.paragraphs, "", "", force = force)).analysis
+        }
+
+        suspend fun play(index: Int) = prepare(book.bookUrl, bookKey, sourceKey, index,
+            requireNotNull(texts.load(book, index, false)).paragraphs, bookName = book.name).single { it.segment.seq == 1 }
 
         fun save(index: Int, text: String) = BookHelp.saveText(book, chapters[index], text)
         fun file(index: Int) = BookHelp.getChapterContentFile(book, chapters[index])
@@ -563,7 +720,7 @@ class ReadAloudBuildCoordinatorRoomTest {
                     } finally { exchange.close() }
                 }
                 try {
-                    TEXTS.forEachIndexed { index, text -> fixture.write(index, text) }
+                    TEXTS.take(chapterCount).forEachIndexed { index, text -> fixture.write(index, text) }
                     fixture.configure(budget = 1)
                     server.start()
                     test(fixture)
@@ -571,6 +728,9 @@ class ReadAloudBuildCoordinatorRoomTest {
             }
         } finally { stopKoin() }
     }
+
+    private fun singleResponse(name: String) =
+        """{"seqmap":{"1":"L1"},"speakers":[{"key":"L1","name":"$name","roletype":"核心"}]}"""
 
     private fun batchRow(chapter: Int, name: String) = JSONObject()
         .put("type", "chapter").put("ch", chapter).put("seqmap", JSONObject().put("1", "B1"))

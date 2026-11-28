@@ -295,7 +295,6 @@ class BatchAnalysisRunner(
                 state = RaChapterState.IDENTITY_READY,
                 analysisId = analysisId,
                 failReason = "",
-                attempts = older?.attempts ?: 0,
                 createdAt = older?.createdAt ?: now,
                 updatedAt = text.loadedAt,
             ),
@@ -834,7 +833,6 @@ class BatchAnalysisRunner(
             state = RaChapterState.EXTRACTED,
             analysisId = analysisId,
             failReason = "",
-            attempts = older?.attempts ?: 0,
             createdAt = older?.createdAt ?: now,
             updatedAt = text.loadedAt,
         )

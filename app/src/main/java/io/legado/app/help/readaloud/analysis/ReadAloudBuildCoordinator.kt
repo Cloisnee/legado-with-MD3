@@ -109,7 +109,7 @@ class ReadAloudBuildCoordinator(
         var activeChapter: Int? = null
         var background: Job? = null
         var watcher: Job? = null
-        // 只由后台 worker 访问。保留核验结果，不改变 READY 记录的发布时间。
+        // 只由后台 worker 访问。记录同正文的 READY 或已达重试上限的 FAILED。
         val verifiedCache = HashMap<Int, VerifiedCache>()
         val changedCache = ConcurrentHashMap<Int, Any>()
     }
@@ -404,6 +404,16 @@ class ReadAloudBuildCoordinator(
             if (!raBuild.canUseGeneration(task.bookKey, task.chapterIndex, input.generation) || !input.matchesContent()) return
             if (!task.force) {
                 val build = raBuild.getBuild(task.bookKey, task.sourceKey, task.chapterIndex)
+                val reusedSource = reuseSavedAnalysis(task.bookKey, task.sourceKey, text, build, input,
+                    allowCrossSource = attempt == 0)
+                if (reusedSource != null) {
+                    val sameSource = reusedSource == task.sourceKey
+                    if (!sameSource) {
+                        AppLog.putAnalysis("【V4·${labelFor(text, task.chapterIndex)}·换源复用】同正文分析来自 $reusedSource")
+                    }
+                    emitReady(task, text, message = if (sameSource) "已就绪" else "换源复用", usedAi = sameSource)
+                    return
+                }
                 val analysis = build?.analysisId?.let { raBuild.analysisById(it) }
                 if (build?.contentHash == text.contentHash && analysis?.resolverVersion == SpeechAnalysisPipelineV4.RESOLVER_VERSION) {
                     if (build.state == RaChapterState.IDENTITY_READY && analysis.status == RaAnalysisStatus.RESOLVED &&
@@ -424,27 +434,6 @@ class ReadAloudBuildCoordinator(
                             emitReady(task, text, message = "已就绪", usedAi = true)
                             return
                         }
-                    }
-                }
-                if (attempt == 0) {
-                    val reusedSource = raBuild.reuseAnalysis(
-                        build = RaChapterBuild(
-                            bookKey = task.bookKey, sourceKey = task.sourceKey, chapterIndex = task.chapterIndex,
-                            contentHash = text.contentHash, state = RaChapterState.IDENTITY_READY,
-                            attempts = build?.attempts ?: 0, createdAt = build?.createdAt ?: text.loadedAt,
-                            updatedAt = text.loadedAt,
-                        ),
-                        resolverVersion = SpeechAnalysisPipelineV4.RESOLVER_VERSION,
-                        input = input,
-                    )
-                    if (reusedSource == task.sourceKey) {
-                        emitReady(task, text, message = "已就绪", usedAi = true)
-                        return
-                    }
-                    if (reusedSource != null) {
-                        AppLog.putAnalysis("【V4·${labelFor(text, task.chapterIndex)}·换源复用】同正文分析来自 $reusedSource")
-                        emitReady(task, text, message = "换源复用", usedAi = false)
-                        return
                     }
                 }
             }
@@ -560,7 +549,7 @@ class ReadAloudBuildCoordinator(
                     raBuild.transitionBuild(build, build.copy(
                         state = RaChapterState.CACHED,
                     ), input = RaBuildInput(s.buildGeneration))
-                } else if (build?.state == RaChapterState.IDENTITY_READY) {
+                } else if (build?.state == RaChapterState.IDENTITY_READY || build?.retryLimitReached == true) {
                     s.changedCache[saved.chapterIndex] = Any()
                 }
                 synchronized(lock) {
@@ -609,8 +598,15 @@ class ReadAloudBuildCoordinator(
                     val texts = extracted.mapNotNull { chapter ->
                         val beforeLoad = raBuild.getBuild(s.bookKey, s.sourceKey, chapter)
                         val text = textProvider.load(s.book, chapter, allowDownload = false)
-                        if (text == null) markNoContent(s.book.bookUrl, s.bookKey, s.sourceKey, chapter, beforeLoad, s.buildGeneration)
-                        text?.toBatchText(RaBuildInput(s.buildGeneration, text.matchesContent))
+                        if (text == null) {
+                            markNoContent(s.book.bookUrl, s.bookKey, s.sourceKey, chapter, beforeLoad, s.buildGeneration)
+                            return@mapNotNull null
+                        }
+                        val input = RaBuildInput(s.buildGeneration, text.matchesContent)
+                        if (reuseSavedAnalysis(s.bookKey, s.sourceKey, text, beforeLoad, input, allowCrossSource = false) != null) {
+                            return@mapNotNull null
+                        }
+                        text.toBatchText(input)
                     }
                     if (texts.isEmpty()) continue
                     if (!canStartBackground(s, window)) continue
@@ -656,9 +652,15 @@ class ReadAloudBuildCoordinator(
                     if (s.changedCache[chapter] !== change || cachedModifiedAt(s.book, chapterInfo) != modifiedAt) {
                         reselect = true
                     } else if (text == null) {
-                        markNoContent(s.book.bookUrl, s.bookKey, s.sourceKey, chapter, beforeLoad, s.buildGeneration)
+                        if (beforeLoad != null && beforeLoad.retryLimitReached) {
+                            // A missing/invalid cache entry does not reset failures for the old, valid body.
+                            s.verifiedCache[chapter] = VerifiedCache(beforeLoad, modifiedAt)
+                            if (change != null) s.changedCache.remove(chapter, change)
+                        } else {
+                            markNoContent(s.book.bookUrl, s.bookKey, s.sourceKey, chapter, beforeLoad, s.buildGeneration)
+                        }
                         reselect = true
-                    } else if (reuseCachedIdentity(s, text, modifiedAt)) {
+                    } else if (verifyCachedBuild(s, text, modifiedAt)) {
                         if (change != null) s.changedCache.remove(chapter, change)
                         reselect = true
                     } else {
@@ -833,7 +835,7 @@ class ReadAloudBuildCoordinator(
                 contentHash = text.contentHash,
                 state = RaChapterState.FAILED,
                 failReason = "后台分析失败",
-                attempts = (existing?.attempts ?: 0) + 1,
+                attempts = (existing?.takeIf { it.contentHash == text.contentHash }?.attempts ?: 0) + 1,
                 createdAt = existing?.createdAt ?: text.loadedAt,
                 updatedAt = text.loadedAt,
             ), input = text.input).also { if (it) charge(s) }
@@ -920,12 +922,38 @@ class ReadAloudBuildCoordinator(
     private fun cachedModifiedAt(book: Book, chapter: BookChapter): Long =
         runCatching { BookHelp.getChapterContentFile(book, chapter).lastModified() }.getOrDefault(0L)
 
-    /** 同一份已解析正文不提交给模型，也不占用本次建库额度。 */
-    private suspend fun reuseCachedIdentity(s: Session, text: ChapterTextProvider.Text, modifiedAt: Long): Boolean {
-        val current = raBuild.getBuild(s.bookKey, s.sourceKey, text.chapterIndex) ?: return false
-        if (current.contentHash != text.contentHash ||
-            (current.state != RaChapterState.IDENTITY_READY && current.state != RaChapterState.STALE)
-        ) return false
+    private suspend fun reuseSavedAnalysis(
+        bookKey: String,
+        sourceKey: String,
+        text: ChapterTextProvider.Text,
+        current: RaChapterBuild?,
+        input: RaBuildInput,
+        allowCrossSource: Boolean,
+    ): String? = raBuild.reuseAnalysis(
+        build = RaChapterBuild(
+            bookKey = bookKey, sourceKey = sourceKey, chapterIndex = text.chapterIndex,
+            contentHash = text.contentHash, state = RaChapterState.IDENTITY_READY,
+            createdAt = current?.createdAt ?: text.loadedAt, updatedAt = text.loadedAt,
+        ),
+        resolverVersion = SpeechAnalysisPipelineV4.RESOLVER_VERSION,
+        input = input,
+        allowCrossSource = allowCrossSource,
+    )
+
+    private val RaChapterBuild.retryLimitReached: Boolean
+        get() = state == RaChapterState.FAILED && attempts >= 3
+
+    /** 复用本源纠正，或核验正文是否仍对应已就绪或已达重试上限的记录。 */
+    private suspend fun verifyCachedBuild(s: Session, text: ChapterTextProvider.Text, modifiedAt: Long): Boolean {
+        val current = raBuild.getBuild(s.bookKey, s.sourceKey, text.chapterIndex)
+        val input = RaBuildInput(s.buildGeneration, text.matchesContent)
+        if (reuseSavedAnalysis(s.bookKey, s.sourceKey, text, current, input, allowCrossSource = false) != null) return true
+        if (current == null || current.contentHash != text.contentHash) return false
+        if (current.retryLimitReached) {
+            s.verifiedCache[text.chapterIndex] = VerifiedCache(current, modifiedAt)
+            return true
+        }
+        if (current.state != RaChapterState.IDENTITY_READY && current.state != RaChapterState.STALE) return false
         val analysis = current.analysisId?.let { raBuild.analysisById(it) } ?: return false
         if (analysis.status != RaAnalysisStatus.RESOLVED || analysis.contentHash != text.contentHash ||
             analysis.resolverVersion != SpeechAnalysisPipelineV4.RESOLVER_VERSION
@@ -933,7 +961,7 @@ class ReadAloudBuildCoordinator(
         val ready = if (current.state == RaChapterState.IDENTITY_READY) current else {
             // 早期会话可能只根据缓存时间写过 STALE；正文未变时恢复同一指针。
             current.copy(state = RaChapterState.IDENTITY_READY, failReason = "").also {
-                if (!raBuild.transitionBuild(current, it, input = RaBuildInput(s.buildGeneration, text.matchesContent))) return true // 指针已变，交回选批重读。
+                if (!raBuild.transitionBuild(current, it, input = input)) return true // 指针已变，交回选批重读。
             }
         }
         s.verifiedCache[text.chapterIndex] = VerifiedCache(ready, modifiedAt)
@@ -953,13 +981,15 @@ class ReadAloudBuildCoordinator(
             val hasContent = s.book.isLocal || BookHelp.hasContent(s.book, chapter)
             val fileUpdated = cachedModifiedAt(s.book, chapter)
             val state = when {
-                build?.state == RaChapterState.IDENTITY_READY && hasContent &&
-                    (s.changedCache.containsKey(chapter.index) || (fileUpdated > build.updatedAt &&
-                        s.verifiedCache[chapter.index] != VerifiedCache(build, fileUpdated))) -> RaChapterState.STALE
+                !hasContent && build?.retryLimitReached == true -> RaChapterState.NO_CONTENT
+                build != null && hasContent && (build.state == RaChapterState.IDENTITY_READY || build.retryLimitReached) &&
+                    (s.changedCache.containsKey(chapter.index) ||
+                        ((fileUpdated > build.updatedAt || build.retryLimitReached) &&
+                            s.verifiedCache[chapter.index] != VerifiedCache(build, fileUpdated))) -> RaChapterState.STALE
                 build == null -> if (hasContent) RaChapterState.CACHED else RaChapterState.NO_CONTENT
                 build.state == RaChapterState.IDENTITY_READY || build.state == RaChapterState.SKIPPED_EMPTY ||
                     build.state == RaChapterState.EXTRACTED || build.state == RaChapterState.STALE -> build.state
-                build.state == RaChapterState.FAILED && build.attempts >= 3 -> build.state
+                build.retryLimitReached -> build.state
                 build.state == RaChapterState.FAILED ->
                     if (hasContent) RaChapterState.CACHED else RaChapterState.NO_CONTENT
                 build.state == RaChapterState.NO_CONTENT ->

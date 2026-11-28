@@ -709,6 +709,39 @@ class IdentityResolver(
         val finalIds = ordered.flatMap { it.speakers }.mapNotNull { it.characterId }.distinct()
             .associateWith { characters.finalCharacterId(it) }
         val cannotPairs = cannotPairs(bookKey)
+        val mentions = ordered.filter { it.publish }.flatMap { chapter ->
+            chapter.mentions.map { chapter.chapterIndex to it }
+        }
+        val mentionSubjects = mentions.map { (chapter, mention) ->
+            chapter to mention.toSpeakerForLookup().withoutProofObjects(evidenceBySpeaker[mention.id].orEmpty())
+        }
+        val recorded = HashSet<Triple<String, String, String>>()
+        val anchoredMentions = if (collect == null) resolveTextMentions(bookKey, mentions, evidenceBySpeaker) else emptyMap()
+        if (anchoredMentions.isNotEmpty()) {
+            // Give verified narration a chance to establish aliases before allocating speaker IDs.
+            // Existing bindings and independently anchored speaker claims can still veto an alias.
+            val speakersWithOwners = speakersByChapter.mapNotNull { (chapter, speaker) ->
+                val previous = speaker.characterId?.let(finalIds::get)
+                val proofs = evidenceBySpeaker[speaker.id].orEmpty().filter {
+                    it.verified && it.scope == RaEvidenceScope.MAIN_TEXT && it.sourceChapter == chapter + 1
+                }
+                val denials = proofs.objectsOf(RaEvidenceType.CONTRADICTION)
+                val names = speaker.surfaceNames + speaker.primaryName
+                val equalities = speaker.textEqualities(proofs)
+                val proofTarget = if (previous == null && equalities.isNotEmpty()) {
+                    val owners = namedCharacters(bookKey, names).mapTo(HashSet()) { it.id }
+                    aliasEqualTarget(bookKey, equalities, denials, owners, cannotPairs)?.id
+                } else null
+                val actor = previous ?: proofTarget ?: uniqueAliasTarget(bookKey, names, denials)?.id
+                actor?.let { speaker.id to Resolution(it, speaker.resolution, false) }
+            }.toMap()
+            val subjects = speakersByChapter + mentionSubjects
+            registerTextAliases(bookKey, subjects, evidenceBySpeaker, speakersWithOwners + anchoredMentions, cannotPairs,
+                eligible = subjects.filter { (chapter, speaker) ->
+                    chapter in publishChapters || speaker.characterId != null
+                }.mapTo(HashSet()) { it.second.id },
+                onlyWriters = anchoredMentions.keys, recorded = recorded)
+        }
         val proposedGroups = LinkedHashMap<String, MutableList<Pair<Int, RaLocalSpeaker>>>()
         val byChapter = ordered.associateBy { it.chapterIndex }
         for ((chapter, speaker) in speakersByChapter) {
@@ -1049,19 +1082,16 @@ class IdentityResolver(
             assign(key, members, resolution, seed = members.first().second.id.takeIf { resolution.created })
         }
         if (collect == null && evidenceBySpeaker.values.any { evidence -> evidence.any { it.type == RaEvidenceType.ALIAS_EQUAL } }) {
-            val mentions = ordered.filter { it.publish }.flatMap { chapter ->
-                chapter.mentions.map { chapter.chapterIndex to it }
-            }
-            val knownMentions = resolveTextMentions(bookKey, mentions, evidenceBySpeaker)
-            val subjects = speakersByChapter + mentions.filter { it.second.id in knownMentions }.map { (chapter, mention) ->
-                chapter to mention.toSpeakerForLookup().withoutProofObjects(evidenceBySpeaker[mention.id].orEmpty())
-            }
+            val proofOwners = recorded.mapTo(HashSet()) { it.first }
+            val knownMentions = resolveTextMentions(bookKey, mentions, evidenceBySpeaker) +
+                anchoredMentions.filterKeys { it in proofOwners }
+            val subjects = speakersByChapter + mentionSubjects.filter { it.second.id in knownMentions }
             out.putAll(knownMentions)
             registerTextAliases(bookKey, subjects, evidenceBySpeaker, out, cannotPairs,
                 eligible = subjects.filter { (chapter, speaker) ->
                     chapter in publishChapters || speaker.characterId != null
                 }.mapTo(HashSet()) { it.second.id },
-                revisions = revisions.keys)
+                revisions = revisions.keys, recorded = recorded)
         }
         return out
     }
@@ -1111,6 +1141,8 @@ class IdentityResolver(
         cannotPairs: Set<Pair<String, String>>,
         eligible: Set<String> = resolved.keys,
         revisions: Set<String> = emptySet(),
+        onlyWriters: Set<String>? = null,
+        recorded: MutableSet<Triple<String, String, String>> = HashSet(),
     ) {
         val textBySpeaker = evidenceBySpeaker.mapValues { (_, evidence) -> evidence.filter {
             it.verified && it.scope == RaEvidenceScope.MAIN_TEXT
@@ -1124,7 +1156,7 @@ class IdentityResolver(
             RaNameUtils.normalizeAll(speaker.surfaceNames + speaker.primaryName).map { it to (chapter to speaker.id) }
         }.groupBy({ it.first }, { it.second })
         val byActor = speakers.filter { (_, speaker) ->
-            speaker.id in eligible && speaker.id !in revisions && resolved[speaker.id]?.resolution == RaResolution.RESOLVED
+            speaker.id in (onlyWriters ?: eligible) && speaker.id !in revisions && resolved[speaker.id]?.resolution == RaResolution.RESOLVED
         }.groupBy { (_, speaker) -> resolved.getValue(speaker.id).characterId }
 
         for ((actor, subjects) in byActor) {
@@ -1162,7 +1194,9 @@ class IdentityResolver(
                         peer != ownerId && (otherChapter == chapter || resolved[peer] != null) &&
                             resolved[peer]?.characterId != actor
                     } && claimsByObject[name].orEmpty().none { claim ->
-                        resolved[claim.subjectLocalId]?.characterId?.let { it != actor } == true
+                        val owner = resolved[claim.subjectLocalId]?.characterId
+                        // During early registration, an unassigned speaker's competing claim is still unresolved.
+                        owner != actor && (owner != null || onlyWriters != null)
                     }
 
             val candidates = ArrayList<TextAliasClaim>()
@@ -1192,9 +1226,9 @@ class IdentityResolver(
             }
             val reachable = reachableTextAliases(roots,
                 paths.map { (edge, proof) -> edge to proof.id } + candidates.map { it.edge to it.proof.id })
-            val recorded = retained.keys.mapNotNull { decision ->
+            retained.keys.mapNotNullTo(recorded) { decision ->
                 decision.evidenceIds.singleOrNull()?.let { Triple(decision.localSpeakerId, decision.reason, it) }
-            }.toHashSet()
+            }
             for ((_, speaker, proof, edge) in candidates) {
                 if (edge.subject !in reachable) continue
                 val reason = edge.reason()

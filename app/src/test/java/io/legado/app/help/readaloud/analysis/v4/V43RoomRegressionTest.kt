@@ -432,6 +432,83 @@ class V43RoomRegressionTest {
         }
     }
 
+    @Test fun `verified narration keeps the original voice when both chapters are in one batch`() = runBlocking {
+        narrationAndFollowingSpeaker(together = false, proof = true)
+        narrationAndFollowingSpeaker(together = true, proof = true)
+    }
+
+    @Test fun `narration alias prepass needs proof and respects contradictions and different person constraints`() = runBlocking {
+        narrationAndFollowingSpeaker(together = true, proof = false)
+        narrationAndFollowingSpeaker(together = true, proof = true, contradiction = true)
+        narrationAndFollowingSpeaker(together = true, proof = true, cannot = true)
+    }
+
+    private suspend fun narrationAndFollowingSpeaker(
+        together: Boolean,
+        proof: Boolean,
+        contradiction: Boolean = false,
+        cannot: Boolean = false,
+    ) {
+        val quote = "张三就是青衣客"
+        val denial = "张三绝不是青衣客"
+        val reveal = chapter(1, "$quote。${if (contradiction) "$denial。" else ""}李四说：“你好。”")
+        val following = chapter(2, "青衣客说：“又见面了。”")
+        val middle = row(2, "李四").put("mentions", JSONArray().put(JSONObject().put("key", "M1").put("name", "张三")))
+        val evidence = JSONArray()
+        if (proof) evidence.put(JSONObject().put("type", "ALIAS_EQUAL").put("subject", "M1")
+            .put("object", "青衣客").put("ch", 2).put("p", 1).put("quote", quote))
+        if (contradiction) evidence.put(JSONObject().put("type", "CONTRADICTION").put("subject", "M1")
+            .put("object", "青衣客").put("ch", 2).put("p", 1).put("quote", denial))
+        middle.put("evidence", evidence)
+        val last = row(3, "青衣客", "B2")
+        fixture(handler = { request, exchange ->
+            val prompt = request.getJSONArray("messages").getJSONObject(1).getString("content")
+            exchange.reply(batch(*listOf(2 to middle, 3 to last).filter { (ch, _) -> "=== ch=$ch ===" in prompt }
+                .map { it.second }.toTypedArray()))
+        }) { f ->
+            val book = "mention-batch-$together-$proof-$contradiction-$cannot"
+            val url = "https://fixture.invalid/$book"
+            val actor = f.person(book, "张三", emptyList())
+            f.people.setDefaultVoice(actor.id, "original-voice", "fixture")
+            val excluded = if (cannot) f.person(book, "青衣客", emptyList()).also { other ->
+                f.people.saveCannotLink(book, actor.id, other.id, "user", emptyList())
+            } else null
+            val runner = f.runner()
+            val batches = if (together) listOf(listOf(reveal, following)) else listOf(listOf(reveal), listOf(following))
+            for (texts in batches) {
+                val result = runner.run(book, "src", texts, "narration-$together")
+                assertEquals(texts.map { it.chapterIndex }, result.ready)
+                assertTrue(result.failed.isEmpty())
+            }
+            val revealId = requireNotNull(f.builds.getBuild(book, "src", 1)?.analysisId)
+            if (proof) {
+                val mention = f.builds.localMentions(revealId).single()
+                assertEquals(actor.id, mention.characterId)
+                val fact = f.builds.evidence(revealId).single { it.type == RaEvidenceType.ALIAS_EQUAL }
+                assertTrue(fact.verified)
+                assertEquals(RaEvidenceScope.MAIN_TEXT, fact.scope)
+                assertEquals(mention.id, fact.subjectLocalId)
+            }
+            val play = f.prepare(url, book, "src", 2, following.paragraphs, bookName = book).single { it.segment.seq == 1 }
+            val aliases = f.people.aliasesOf(actor.id).filter { it.surface == "青衣客" }
+            if (proof && !contradiction && !cannot) {
+                assertEquals(actor.id, play.segment.characterId)
+                assertEquals("original-voice", play.voice?.id)
+                assertEquals(RaCharacterAlias.BATCH_PROOF_SOURCE, aliases.single().source)
+                assertEquals(1, f.people.retainedTextAliasProofs(actor.id).size)
+                assertEquals(setOf("张三", "李四"), f.people.charactersRaw(book).map { it.displayName }.toSet())
+                f.builds.deleteChapters(book, "src", listOf(1))
+                assertEquals(RaCharacterAlias.BATCH_LINK_SOURCE,
+                    f.people.aliasesOf(actor.id).single { it.surface == "青衣客" }.source)
+            } else {
+                assertNotEquals(actor.id, play.segment.characterId)
+                assertNotEquals("original-voice", play.voice?.id)
+                assertTrue(aliases.isEmpty())
+                if (excluded != null) assertEquals(excluded.id, play.segment.characterId)
+            }
+        }
+    }
+
     @Test fun `deleting narration proof revokes only its dependent aliases`() = runBlocking {
         val first = chapter(0, "张三说：“到了。”")
         val reveal = chapter(1, "张三就是青衣客。李四说：“你好。”")

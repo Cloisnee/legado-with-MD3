@@ -499,7 +499,7 @@ BGM 建议缺段从值集补全。
                 state = if (stage2Failed) RaChapterState.FAILED else RaChapterState.IDENTITY_READY,
                 analysisId = analysisId,
                 failReason = if (stage2Failed) "阶段2未完成：未配置模型或调用失败" else "",
-                attempts = (olderBuild?.attempts ?: 0) + if (stage2Failed) 1 else 0,
+                attempts = if (stage2Failed) (olderBuild?.takeIf { it.contentHash == contentHash }?.attempts ?: 0) + 1 else 0,
                 createdAt = olderBuild?.createdAt ?: now,
                 updatedAt = taskStartedAt,
             )
