@@ -194,7 +194,7 @@ class RaBuildPublicationTest {
             emptyList(), emptyList(), emptyList(), build(donor, 100)))
         val input = RaBuildInput(builds.generation())
         val local = analysis("local", donor.contentHash).copy(sourceKey = "local", origin = RaAnalysisOrigin.BACKGROUND_BATCH)
-        val matching = build(local, 200)
+        val matching = build(local, 200).copy(sourceKey = local.sourceKey)
         val target = build(donor, 300).copy(sourceKey = local.sourceKey, analysisId = null)
         assertEquals(RaBuildPublication.PUBLISHED, builds.saveAnalysisBundle(local, emptyList(),
             emptyList(), emptyList(), emptyList(), matching))
@@ -206,7 +206,7 @@ class RaBuildPublicationTest {
             local.copy(id = "old-resolver", sourceKey = "old-resolver", resolverVersion = "old"),
         )) {
             assertEquals(RaBuildPublication.PUBLISHED, builds.saveAnalysisBundle(obsolete, emptyList(),
-                emptyList(), emptyList(), emptyList(), build(obsolete, 200)))
+                emptyList(), emptyList(), emptyList(), build(obsolete, 200).copy(sourceKey = obsolete.sourceKey)))
             assertNotNull(builds.reuseAnalysis(target.copy(sourceKey = obsolete.sourceKey),
                 donor.resolverVersion, input))
             val published = requireNotNull(builds.getAnalysis(donor.bookKey, obsolete.sourceKey, 0,
