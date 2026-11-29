@@ -230,6 +230,13 @@ class RaBuildRepository(
                 return@withTransaction sourceKey
             }
             if (!allowCrossSource) return@withTransaction null
+            // A local observation may have been committed after the coordinator's lookup.
+            if (current?.state == RaChapterState.EXTRACTED.storageValue && current.contentHash == hash) {
+                val local = current.analysisId?.let { dao.getAnalysisById(it) }
+                if (local?.status == RaAnalysisStatus.EXTRACTED.storageValue && local.contentHash == hash &&
+                    local.resolverVersion == resolverVersion && local.observationJson.isNotBlank()
+                ) return@withTransaction null
+            }
             val candidates = dao.currentAnalysesByContentHash(bookKey, chapter, hash, resolverVersion)
             if (candidates.any { it.sourceKey == sourceKey && hasCurrentOrigin(it) }) return@withTransaction null
             val donor = candidates.firstNotNullOfOrNull {

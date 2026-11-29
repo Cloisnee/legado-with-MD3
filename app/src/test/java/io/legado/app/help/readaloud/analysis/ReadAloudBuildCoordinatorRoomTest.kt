@@ -10,6 +10,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.repository.*
 import io.legado.app.domain.gateway.RaBookIdentityGateway
 import io.legado.app.domain.gateway.RaBuildGateway
+import io.legado.app.domain.gateway.RaBuildInput
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.gateway.OtherSettingsGateway
 import io.legado.app.domain.gateway.ReadSettingsGateway
@@ -20,6 +21,7 @@ import io.legado.app.domain.model.readaloud.v4.RaAnalysis
 import io.legado.app.domain.model.readaloud.v4.RaAnalysisOrigin
 import io.legado.app.domain.model.readaloud.v4.RaAnalysisStatus
 import io.legado.app.domain.model.readaloud.v4.RaCharacterAlias
+import io.legado.app.domain.model.readaloud.v4.RaChapterBuild
 import io.legado.app.domain.model.readaloud.v4.RaChapterState
 import io.legado.app.domain.model.settings.OtherSettings
 import io.legado.app.domain.model.settings.ReadAloudSettings
@@ -121,6 +123,69 @@ class ReadAloudBuildCoordinatorRoomTest {
                     assertEquals(originalActor, f.builds.localSpeakers(original.analysisId).single().characterId)
                 }
                 println("R3-5 event=$event changed=$change requests=${f.calls.filter { it.second > 1 }} budget=${state.budgetLeft}")
+            } finally { withContext(NonCancellable) { coordinator.stopSession().joinAll() } }
+        }
+    }
+
+    @Test fun `resuming converges a saved local extraction before reusing another source`() =
+        resumeLocalExtraction(lateCommit = false)
+
+    @Test fun `an extraction committed during reuse selection is converged without another request`() =
+        resumeLocalExtraction(lateCommit = true)
+
+    private fun resumeLocalExtraction(lateCommit: Boolean) = runBlocking {
+        fixture("local-extraction-$lateCommit", chapterCount = 2, onStage2 = { exchange, body ->
+            exchange.reply(if ("【批次正文】" in body) batchResponse(batchRow(2, "李四")) else singleResponse("张三"))
+        }) { f ->
+            f.save(1, "张三离开后，李四说：“请留步。”")
+            val donor = f.analyze(1, source = "old-source")
+            val oldActor = requireNotNull(f.builds.segments(donor.id).single { it.seq == 1 }.characterId)
+            val localActor = f.people.ensureCharacter(f.bookKey, "李四", "核心", "男", "男青年", 0,
+                emptyList(), "ACTIVE", "ai", "default").id
+            assertNotEquals(oldActor, localActor)
+            f.people.setDefaultVoice(oldActor, "zhang", "fixture")
+            f.people.setDefaultVoice(localActor, "li", "fixture")
+
+            val text = requireNotNull(f.texts.load(f.book, 1, false))
+            assertEquals(donor.contentHash, text.contentHash)
+            suspend fun saveLocalExtraction(): String {
+                val interrupted = runCatching {
+                    f.runner.run(f.bookKey, f.sourceKey, listOf(text.asBatch()), "local-extraction",
+                        onChapterReady = { _, ready -> if (!ready) error("local observation committed") })
+                }
+                assertEquals("local observation committed", interrupted.exceptionOrNull()?.message)
+                val saved = requireNotNull(f.builds.getBuild(f.bookKey, f.sourceKey, 1))
+                assertEquals(RaChapterState.EXTRACTED, saved.state)
+                val id = requireNotNull(saved.analysisId)
+                assertEquals("李四", f.builds.localSpeakers(id).single().primaryName)
+                assertEquals(listOf("stage2" to 2, "stage2" to 2), f.calls.toList())
+                return id
+            }
+
+            val localId = CompletableDeferred<String>()
+            if (!lateCommit) localId.complete(saveLocalExtraction())
+            val gateway = object : RaBuildGateway by f.builds {
+                override suspend fun reuseAnalysis(
+                    build: RaChapterBuild, resolverVersion: String, input: RaBuildInput, allowCrossSource: Boolean,
+                ): String? {
+                    if (allowCrossSource && !localId.isCompleted) localId.complete(saveLocalExtraction())
+                    return f.builds.reuseAnalysis(build, resolverVersion, input, allowCrossSource)
+                }
+            }
+            val coordinator = f.coordinator(coordinatorBuilds = gateway)
+            try {
+                withTimeout(30_000) {
+                    coordinator.events.onSubscription { coordinator.startSession(f.book, 1, paused = true) }
+                        .first { it.chapterIndex == 1 }
+                }
+                val resumed = requireNotNull(f.builds.getBuild(f.bookKey, f.sourceKey, 1))
+                assertEquals(RaChapterState.IDENTITY_READY, resumed.state)
+                assertTrue(localId.isCompleted)
+                assertEquals(localId.await(), resumed.analysisId)
+                val line = f.play(1)
+                assertEquals(localActor, line.segment.characterId)
+                assertEquals("li", line.voice?.id)
+                assertEquals(listOf("stage2" to 2, "stage2" to 2), f.calls.toList())
             } finally { withContext(NonCancellable) { coordinator.stopSession().joinAll() } }
         }
     }
@@ -638,9 +703,9 @@ class ReadAloudBuildCoordinatorRoomTest {
                 prevLimit = 0, nextLimit = 0)))
         }
 
-        suspend fun analyze(index: Int, force: Boolean = false): RaAnalysis {
+        suspend fun analyze(index: Int, force: Boolean = false, source: String = sourceKey): RaAnalysis {
             val text = requireNotNull(texts.load(book, index, false))
-            return requireNotNull(pipeline(builds).run(book.bookUrl, book.name, bookKey, sourceKey, index,
+            return requireNotNull(pipeline(builds).run(book.bookUrl, book.name, bookKey, source, index,
                 text.paragraphs, "", "", force = force)).analysis
         }
 

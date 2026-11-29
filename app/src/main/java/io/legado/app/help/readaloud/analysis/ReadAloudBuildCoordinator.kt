@@ -402,16 +402,10 @@ class ReadAloudBuildCoordinator(
         repeat(3) { attempt ->
             if (task.cacheRefresh && refreshPriority(task) == null) return
             if (!raBuild.canUseGeneration(task.bookKey, task.chapterIndex, input.generation) || !input.matchesContent()) return
+            val build = if (task.force) null else raBuild.getBuild(task.bookKey, task.sourceKey, task.chapterIndex)
             if (!task.force) {
-                val build = raBuild.getBuild(task.bookKey, task.sourceKey, task.chapterIndex)
-                val reusedSource = reuseSavedAnalysis(task.bookKey, task.sourceKey, text, build, input,
-                    allowCrossSource = attempt == 0)
-                if (reusedSource != null) {
-                    val sameSource = reusedSource == task.sourceKey
-                    if (!sameSource) {
-                        AppLog.putAnalysis("【V4·${labelFor(text, task.chapterIndex)}·换源复用】同正文分析来自 $reusedSource")
-                    }
-                    emitReady(task, text, message = if (sameSource) "已就绪" else "换源复用", usedAi = sameSource)
+                if (reuseSavedAnalysis(task.bookKey, task.sourceKey, text, build, input, allowCrossSource = false) != null) {
+                    emitReady(task, text, message = "已就绪", usedAi = true)
                     return
                 }
                 val analysis = build?.analysisId?.let { raBuild.analysisById(it) }
@@ -436,6 +430,18 @@ class ReadAloudBuildCoordinator(
                         }
                     }
                 }
+                if (attempt == 0) {
+                    val reusedSource = reuseSavedAnalysis(task.bookKey, task.sourceKey, text, build, input,
+                        allowCrossSource = true)
+                    if (reusedSource != null) {
+                        val sameSource = reusedSource == task.sourceKey
+                        if (!sameSource) {
+                            AppLog.putAnalysis("【V4·${labelFor(text, task.chapterIndex)}·换源复用】同正文分析来自 $reusedSource")
+                        }
+                        emitReady(task, text, message = if (sameSource) "已就绪" else "换源复用", usedAi = sameSource)
+                        return
+                    }
+                }
             }
             when (val acquire = jobs.acquire(key)) {
                 is ChapterJobRegistry.Acquire.Join -> {
@@ -444,6 +450,11 @@ class ReadAloudBuildCoordinator(
                 }
                 is ChapterJobRegistry.Acquire.Owner -> {
                     try {
+                        // A background ticket can publish and complete before foreground acquires it.
+                        if (!task.force && raBuild.getBuild(task.bookKey, task.sourceKey, task.chapterIndex) != build) {
+                            acquire.ticket.complete(ChapterJobRegistry.Outcome.CANCELLED)
+                            return@repeat
+                        }
                         val result = pipeline.run(
                             bookUrl = task.bookUrl,
                             bookName = task.book.name,

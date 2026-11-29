@@ -187,6 +187,34 @@ class RaBuildPublicationTest {
         assertNull(builds.getBuild("bk", "late-copy", 0))
     }
 
+    @Test fun `cross source reuse cannot replace a matching local extraction`() = runBlocking {
+        val donor = analysis("donor", "h", RaAnalysisStatus.RESOLVED)
+        val line = RaSegment("donor-line", donor.id, donor.bookKey, 0, 0, 0, 2, 0, "原文", SpeechRoleType.Narrator)
+        assertEquals(RaBuildPublication.PUBLISHED, builds.saveAnalysisBundle(donor, listOf(line),
+            emptyList(), emptyList(), emptyList(), build(donor, 100)))
+        val input = RaBuildInput(builds.generation())
+        val local = analysis("local", donor.contentHash).copy(sourceKey = "local", origin = RaAnalysisOrigin.BACKGROUND_BATCH)
+        val matching = build(local, 200)
+        val target = build(donor, 300).copy(sourceKey = local.sourceKey, analysisId = null)
+        assertEquals(RaBuildPublication.PUBLISHED, builds.saveAnalysisBundle(local, emptyList(),
+            emptyList(), emptyList(), emptyList(), matching))
+        assertNull(builds.reuseAnalysis(target, donor.resolverVersion, input))
+        assertEquals(matching, builds.getBuild(local.bookKey, local.sourceKey, local.chapterIndex))
+
+        for (obsolete in listOf(
+            local.copy(id = "old-text", sourceKey = "old-text", contentHash = "different"),
+            local.copy(id = "old-resolver", sourceKey = "old-resolver", resolverVersion = "old"),
+        )) {
+            assertEquals(RaBuildPublication.PUBLISHED, builds.saveAnalysisBundle(obsolete, emptyList(),
+                emptyList(), emptyList(), emptyList(), build(obsolete, 200)))
+            assertNotNull(builds.reuseAnalysis(target.copy(sourceKey = obsolete.sourceKey),
+                donor.resolverVersion, input))
+            val published = requireNotNull(builds.getAnalysis(donor.bookKey, obsolete.sourceKey, 0,
+                donor.contentHash, donor.resolverVersion))
+            assertEquals(RaAnalysisOrigin.CROSS_SOURCE_REUSE, published.origin)
+        }
+    }
+
     @Test fun `only independently resolved retained editions can be reused from history`() = runBlocking {
         val words = WordLibraryRepository(ApplicationProvider.getApplicationContext())
         val characters = RaCharacterRepository(db, db.raCharacterDao, db.raBuildDao, words)
