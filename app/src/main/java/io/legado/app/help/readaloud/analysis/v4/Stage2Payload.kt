@@ -1,0 +1,95 @@
+package io.legado.app.help.readaloud.analysis.v4
+
+import io.legado.app.domain.model.readaloud.v4.RaEvidenceScope
+import io.legado.app.domain.model.readaloud.v4.RaEvidenceType
+
+/** 阶段2 输出：章内说话人（本地卡键）。 */
+data class Stage2Speaker(
+    val key: String,
+    val name: String,
+    val aliases: List<String> = emptyList(),
+    val roleType: String = "",
+    val gender: String = "",
+    val ageBand: String = "",
+    val genderSource: String = "inferred",
+    val ageSource: String = "inferred",
+) {
+    val allNames: List<String>
+        get() = (listOf(name) + aliases).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+}
+
+/** 阶段2 输出：一条原文证据。 */
+data class Stage2Evidence(
+    val type: RaEvidenceType,
+    val subjectKey: String,
+    val objectKey: String?,
+    val objectText: String,
+    val chapter: Int,
+    val paragraphIndex: Int,
+    val start: Int,
+    val end: Int,
+    val quote: String,
+    val detail: String = "",
+    val scope: RaEvidenceScope = RaEvidenceScope.MAIN_TEXT,
+    val verified: Boolean = true,
+)
+
+data class Stage2Payload(
+    val seqMap: Map<Int, String>,
+    val speakers: List<Stage2Speaker>,
+    val mentions: List<Stage2Speaker>,
+    val evidence: List<Stage2Evidence>,
+)
+
+/** Apply only verified chapter evidence, with the identity constraints at the point of publication. */
+internal fun Stage2Payload.mergeSpeakers(
+    canMerge: (List<String>, List<String>) -> Boolean,
+    log: (String) -> Unit = {},
+): Stage2Payload {
+    val verified = evidence.filter { it.verified && it.scope == RaEvidenceScope.MAIN_TEXT }
+    val equalities = verified.filter { it.type == RaEvidenceType.ALIAS_EQUAL }
+    if (speakers.size < 2 || equalities.isEmpty()) return this
+    val denials = verified.filter { it.type == RaEvidenceType.CONTRADICTION }
+    val keys = seqMap.toMutableMap()
+    val groups = speakers.associateByTo(LinkedHashMap()) { it.key }
+    val remap = speakers.associate { it.key to it.key }.toMutableMap()
+    val firstLine = seqMap.entries.groupingBy { it.value }.fold(Int.MAX_VALUE) { first, entry ->
+        minOf(first, entry.key)
+    }
+    fun crosses(proof: Stage2Evidence, from: Stage2Speaker, to: Stage2Speaker): Boolean {
+        if (remap[proof.subjectKey] != from.key) return false
+        return proof.objectKey?.let { remap[it] == to.key } ?: (proof.objectText in to.allNames)
+    }
+
+    // Each successful pass eliminates a key. Retain every original key in the remap for
+    // evidence and constraints on speakers that have already joined a group.
+    var changed: Boolean
+    do {
+        changed = false
+        for (proof in equalities) {
+            val from = groups[remap[proof.subjectKey]] ?: continue
+            val to = groups.values.singleOrNull { it.key != from.key && crosses(proof, from, it) } ?: continue
+            if (from.roleType == "路人" || to.roleType == "路人" || !canMerge(from.allNames, to.allNames) ||
+                denials.any { crosses(it, from, to) || crosses(it, to, from) }
+            ) continue
+            val (winner, loser) = if (firstLine.getValue(from.key) < firstLine.getValue(to.key)) {
+                from to to
+            } else to to from
+            groups[winner.key] = winner.copy(aliases = (winner.aliases + loser.allNames).distinct() - winner.name)
+            groups.remove(loser.key)
+            remap.replaceAll { _, current -> if (current == loser.key) winner.key else current }
+            changed = true
+            log("本地归一：${loser.name} 并入 ${winner.name}")
+        }
+    } while (changed)
+    if (groups.size == speakers.size) return this
+    keys.replaceAll { _, key -> remap[key] ?: key }
+    return copy(
+        seqMap = keys,
+        speakers = groups.values.toList(),
+        evidence = evidence.map { proof ->
+            proof.copy(subjectKey = remap[proof.subjectKey] ?: proof.subjectKey,
+                objectKey = proof.objectKey?.let { remap[it] ?: it })
+        },
+    )
+}

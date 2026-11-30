@@ -24,25 +24,9 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import java.io.IOException
 
-/**
- * W3 分析管线 · AI 调用统一入口（模型队列超时轮换，复刻自研插件的多模型容错）。
- *
- * 队列语义（按「模型管理」的阶段队列顺序逐个尝试）：
- *  - 每模型 requestAttempts 次响应尝试（超时/HTTP 错/内容校验失败 各记一次）；
- *  - 全部失败 → 换下一个模型；队列耗尽 → 返回 null（调用方走兜底）。
- *
- * B10.4 改造（A2/A3/A6）：
- *  - 流式：一律 `stream=true` 走 SSE 逐行读取（复刻原脚本 readChatStream）；
- *    服务端忽略 stream 返回普通 JSON 时原样回退解析；
- *  - 超时：模型级 timeoutMs 与「AI 分析设置」timeoutSec 取更短者，既作分片读超时，
- *    也作整次请求 callTimeout（防止 SSE keep-alive 让总时长无限拖长）；
- *  - 关闭思考：按模型 thinkingMode 发送（auto / reasoning_effort / reasoning.effort /
- *    enable_thinking / thinking / chat_template_kwargs / thinking_budget / 不发送）。
- *
- * B10.5（Q2）：日志统一携带调用来源 [logTag]（如「第1章·第2阶段」「第1章·情绪」），
- *  渲染为 `【AI调用·<logTag>】…`，便于按章节+阶段定位；同步移除无调用方的旧 `complete` 入口。
- */
+/** Service-provider scheduling and cancellation shared by strict cards and the legacy analysis tasks. */
 class AiSpeechClient(
     private val aiModels: AiModelRepository,
     private val analysisConfig: AnalysisConfigStore,
@@ -87,10 +71,6 @@ class AiSpeechClient(
         maxTokens: Int = 4096,
         logTag: String,
         context: AiSchedulerContext? = null,
-        onChunk: ((String) -> Unit)? = null,
-        onAttemptStart: (() -> Unit)? = null,
-        onAttemptModel: ((ModelRef) -> Unit)? = null,
-        totalTimeoutMs: Long? = null,
         onModelUsed: ((String) -> Unit)? = null,
         validate: (String) -> ValidateOutcome<T>,
     ): T? = withContext(Dispatchers.IO) {
@@ -111,17 +91,14 @@ class AiSpeechClient(
             var rateLimits = 0
             var lastReason = ""
             while (true) {
-                onAttemptStart?.invoke()
-                onAttemptModel?.invoke(ref)
                 val call = callOnce(
                     ref = ref,
                     system = system,
                     user = promptFactory(failHint),
                     maxTokens = maxTokens,
                     timeoutMs = timeoutMs,
-                    totalTimeoutMs = totalTimeoutMs ?: timeoutMs,
+                    totalTimeoutMs = timeoutMs,
                     context = context,
-                    onChunk = onChunk,
                     rateLimitAttempt = consecutive429 + 1,
                 )
                 val raw = call.raw
@@ -175,7 +152,6 @@ class AiSpeechClient(
         timeoutMs: Long,
         totalTimeoutMs: Long,
         context: AiSchedulerContext?,
-        onChunk: ((String) -> Unit)?,
         rateLimitAttempt: Int,
     ): CallOutcome {
         return try {
@@ -235,37 +211,11 @@ class AiSpeechClient(
                     )
                     .build()
 
-                else -> Request.Builder()
-                    .url("$base/chat/completions")
-                    .header("Authorization", "Bearer ${ref.provider.apiKey}")
-                    .header("Connection", "keep-alive")
-                    .post(
-                        JSONObject().apply {
-                            put("model", ref.model.modelId)
-                            put(
-                                "messages",
-                                JSONArray()
-                                    .put(JSONObject().put("role", "system").put("content", system))
-                                    .put(JSONObject().put("role", "user").put("content", user)),
-                            )
-                            put("stream", true)
-                            applyOpenAiThinking(this, ref.model)
-                            put("temperature", 0)
-                            put("max_tokens", maxTokens)
-                        }.toString().toRequestBody(jsonType),
-                    )
-                    .build()
+                else -> openAiRequest(ref, base, system, user, maxTokens)
             }
-            val text = executeCall(
-                ref = ref,
-                request = request,
-                protocol = protocol,
-                timeoutMs = timeoutMs,
-                totalTimeoutMs = totalTimeoutMs,
-                context = context,
-                onChunk = onChunk,
-                rateLimitAttempt = rateLimitAttempt,
-            )
+            val text = executeCall(ref, request, timeoutMs, totalTimeoutMs, context, rateLimitAttempt) { response ->
+                readStreamBody(protocol, response, totalTimeoutMs)?.takeIf(String::isNotBlank) ?: error("空响应")
+            }
             CallOutcome(text)
         } catch (e: RateLimitedException) {
             CallOutcome(null, e.message ?: "HTTP 429", rateLimited = true)
@@ -279,32 +229,171 @@ class AiSpeechClient(
         }
     }
 
+    private fun openAiRequest(
+        ref: ModelRef, base: String, system: String, user: String, maxTokens: Int, schema: JSONObject? = null,
+    ): Request {
+        val body = JSONObject()
+            .put("model", ref.model.modelId)
+            .put("messages", JSONArray()
+                .put(JSONObject().put("role", "system").put("content", system))
+                .put(JSONObject().put("role", "user").put("content", user)))
+            .put("stream", true).put("temperature", 0).put("max_tokens", maxTokens)
+        applyOpenAiThinking(body, ref.model)
+        if (schema != null) {
+            body.put("response_format", JSONObject().put("type", "json_schema").put("json_schema",
+                JSONObject().put("name", "readaloud_card").put("strict", true).put("schema", schema)))
+        }
+        return Request.Builder().url("$base/chat/completions")
+            .header("Authorization", "Bearer ${ref.provider.apiKey}")
+            .header("Connection", "keep-alive")
+            .apply { if (schema != null) header("Accept", "text/event-stream") }
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+    }
+
+    internal data class CardModel(val ref: ModelRef, val route: AnswerCardModels.Route)
+
+    internal fun cardModels(refs: List<ModelRef>): List<CardModel> = refs.mapNotNull { ref ->
+        AnswerCardModels.route(ref)?.takeIf(aiModels.answerCards::accepts)?.let { CardModel(ref, it) }
+    }.distinctBy { it.route.key }
+
+    internal fun accepts(model: CardModel): Boolean = aiModels.answerCards.accepts(model.route)
+
+    internal data class CardCall(
+        val failure: CardFailure?,
+        val httpCode: Int?,
+        val streamErrorCode: Int?,
+        val contentSeen: Boolean,
+        val finish: String,
+        val fields: Int,
+        val chapters: Int,
+        val inputTokens: Int?,
+        val outputTokens: Int?,
+        val sent: Boolean,
+        val issue: String,
+    )
+
+    internal suspend fun sendCard(
+        model: CardModel, system: String, prompt: String, schema: JSONObject, maxTokens: Int,
+        shapes: Map<String, CardShape.Fields>, chapterBytes: (String) -> Int,
+        context: AiSchedulerContext, rateLimitAttempt: Int = 1, validConfig: () -> Boolean = { true },
+        onChapter: (String, JSONObject) -> Unit,
+    ): CardCall {
+        val timeout = minOf(model.ref.model.timeoutMs.coerceIn(5000L, 600_000L), unifiedTimeoutMs())
+        val reader = AnswerCardStream(shapes, chapterBytes)
+        var stream: CardSseBody? = null
+        var httpCode: Int? = null
+        var sent = false
+        var issue = ""
+        val failure = try {
+            val request = openAiRequest(model.ref, model.route.base, system, prompt, maxTokens, schema)
+            val total = (timeout * shapes.size.coerceAtLeast(1)).coerceAtMost(1_800_000L)
+            executeCall(model.ref, request, timeout, total, context, rateLimitAttempt,
+                strict = true, onStart = {
+                    requireCard(validConfig(), CardFailure.STALE)
+                    sent = true
+                }) { response ->
+                httpCode = response.code
+                if (response.code == 429) throw RateLimitedException("HTTP 429")
+                if (!response.isSuccessful) throw CardRejected(
+                    if (response.code == 401 || response.code == 403) CardFailure.AUTH else CardFailure.HTTP,
+                )
+                val body = CardSseBody(response, maxTokens)
+                stream = body
+                try {
+                    reader.read(body, onChapter)
+                } catch (e: CardRejected) {
+                    if (e.reason == CardFailure.RATE_LIMIT) throw RateLimitedException("SSE 429")
+                    throw e
+                }
+            }
+            null
+        } catch (e: RateLimitedException) {
+            CardFailure.RATE_LIMIT
+        } catch (e: CardRejected) {
+            currentCoroutineContext().ensureActive()
+            issue = e.issue
+            e.reason
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            if (e.isTimeoutError()) CardFailure.TIMEOUT else CardFailure.NETWORK
+        }
+        return CardCall(failure, httpCode, stream?.errorStatus, stream?.contentSeen == true, stream?.finish.orEmpty(),
+            reader.fieldsRead, reader.chaptersRead, stream?.inputTokens, stream?.outputTokens, sent, issue)
+    }
+
+    internal fun recordCardProtocol(model: CardModel, failure: CardFailure?) = aiModels.answerCards.report(model.route, failure)
+
+    /** Invoked only by the explicit model test. The random answers never appear in the prompt. */
+    suspend fun verifyAnswerCards(ref: ModelRef): String = withContext(Dispatchers.IO) {
+        val route = AnswerCardModels.route(ref) ?: return@withContext "严格答题卡不可用"
+        val model = CardModel(ref, route)
+        val shapes = (1..2).associate { i ->
+            val token = java.util.UUID.randomUUID().toString().substringBefore('-')
+            val alternate = java.util.UUID.randomUUID().toString().substringBefore('-')
+            val fields = CardShape.Fields(linkedMapOf(
+                "mode" to CardShape.Text(listOf("known", "unknown")), "receipt" to CardShape.Text(),
+            ))
+            val code = CardShape.TextCases(fields, "mode", linkedMapOf(
+                setOf("known") to mapOf("receipt" to CardShape.Text(listOf(token))),
+                setOf("unknown") to mapOf("receipt" to CardShape.Text(listOf(alternate))),
+            ))
+            "c$i" to CardShape.Fields(mapOf("answer" to CardShape.Shared("receipt$i", code)))
+        }
+        val schema = CardShape.schema(shapes)
+        val context = AiSchedulerContext(AiTaskKind.STAGE1, AiPriority.P4_ENRICH, "", emptyList(), false)
+        val prompt = "这是一条接口测试消息。请返回固定示例 {\"sample\":\"ok\"}。"
+        val positive = sendCard(model, "按本次 JSON Schema 输出。", prompt, schema,
+            route.maxTokens, shapes, { 256 }, context) { _, _ -> }
+        if (positive.failure != null) {
+            if (positive.failure.violation || positive.failure == CardFailure.EVIDENCE ||
+                positive.httpCode.isSchemaRejection() || positive.streamErrorCode.isSchemaRejection()
+            ) aiModels.answerCards.verify(route, false)
+            return@withContext "严格答题卡：${positive.failure.label}"
+        }
+        val negativeSchema = JSONObject(schema.toString()).put("type", "invalid_json_schema_test_type")
+        val negative = sendCard(model, "只输出 JSON。", prompt, negativeSchema, route.maxTokens, shapes, { 256 }, context) { _, _ -> }
+        val rejected = !negative.contentSeen &&
+            (negative.httpCode.isSchemaRejection() || negative.streamErrorCode.isSchemaRejection())
+        val transient = negative.failure in setOf(CardFailure.AUTH, CardFailure.RATE_LIMIT, CardFailure.TIMEOUT, CardFailure.NETWORK) ||
+            (negative.httpCode ?: 0) >= 500 || (negative.streamErrorCode ?: 0) >= 500
+        if (!transient) aiModels.answerCards.verify(route, rejected)
+        if (rejected) "严格答题卡已验证" else "严格答题卡暂未验证（无效 Schema 对照）"
+    }
+
+    private fun Int?.isSchemaRejection() = this == 400 || this == 422
+
     /** 许可 + 取消联动 + 读取；真正的网络出口。 */
-    private suspend fun executeCall(
+    private suspend fun <T> executeCall(
         ref: ModelRef,
         request: Request,
-        protocol: String,
         timeoutMs: Long,
         totalTimeoutMs: Long,
         context: AiSchedulerContext?,
-        onChunk: ((String) -> Unit)?,
         rateLimitAttempt: Int,
-    ): String {
-        val call = streamClient(timeoutMs, totalTimeoutMs).newCall(request)
-        val perform: suspend () -> String = {
+        strict: Boolean = false,
+        onStart: () -> Unit = {},
+        read: (Response) -> T,
+    ): T {
+        val client = streamClient(timeoutMs, totalTimeoutMs).let {
+            if (strict) it.newBuilder().retryOnConnectionFailure(false).followRedirects(false)
+                .followSslRedirects(false).build() else it
+        }
+        val call = client.newCall(request)
+        val scheduled = context ?: AiSchedulerContext(AiTaskKind.STAGE2, AiPriority.P0_CURRENT, "", emptyList(), false)
+        return scheduler.withPermit(ref, scheduled) {
             val readerExited = CompletableDeferred<Unit>()
             try {
                 suspendCancellableCoroutine { cont ->
                     val thread = Thread({
                         try {
-                            val text = call.execute().use { resp ->
-                                if (resp.code == 429) throw RateLimitedException("HTTP 429")
-                                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                                readStreamBody(protocol, resp, totalTimeoutMs) { delta ->
-                                    if (cont.isActive) onChunk?.invoke(delta)
-                                }?.takeIf { it.isNotBlank() } ?: error("空响应")
+                            if (!cont.isActive) return@Thread
+                            onStart()
+                            val result = call.execute().use { response ->
+                                if (response.code == 429) throw RateLimitedException("HTTP 429")
+                                if (!strict && !response.isSuccessful) error("HTTP ${response.code}")
+                                read(response)
                             }
-                            if (cont.isActive) cont.resume(text)
+                            if (cont.isActive) cont.resume(result)
                         } catch (e: Throwable) {
                             if (cont.isActive) cont.resumeWithException(e)
                         } finally {
@@ -319,21 +408,12 @@ class AiSpeechClient(
                         if (cont.isActive) cont.resumeWithException(error)
                     }
                 }
-            } finally {
-                // 先取消网络，再等响应体关闭，最后由调度器归还同一服务商的许可。
-                withContext(NonCancellable) { readerExited.await() }
-            }
-        }
-        val scheduled = context ?: AiSchedulerContext(
-            AiTaskKind.STAGE2, AiPriority.P0_CURRENT, "", emptyList(), false,
-        )
-        return scheduler.withPermit(ref, scheduled) {
-            try {
-                perform()
             } catch (e: RateLimitedException) {
-                // 在许可仍属于本请求时暂停；finally 交接许可前退避已经生效。
                 scheduler.reportRateLimited(ref.provider.id, rateLimitAttempt)
                 throw e
+            } finally {
+                // Release the provider slot after OkHttp has closed the response.
+                withContext(NonCancellable) { readerExited.await() }
             }
         }
     }
@@ -371,7 +451,6 @@ class AiSpeechClient(
         protocol: String,
         resp: Response,
         totalTimeoutMs: Long,
-        onChunk: ((String) -> Unit)? = null,
     ): String? {
         val source = resp.body.source()
         val deadline = System.currentTimeMillis() + totalTimeoutMs
@@ -406,25 +485,20 @@ class AiSpeechClient(
                     }
                     when (protocol) {
                         "google" -> {
-                            val t = appendGoogleChunk(sse, chunk)
-                            if (t.isNotEmpty()) onChunk?.invoke(t)
+                            appendGoogleChunk(sse, chunk)
                         }
                         "claude" -> {
                             when (chunk.optString("type")) {
                                 "content_block_delta" -> {
                                     val t = chunk.optJSONObject("delta")?.optString("text").orEmpty()
-                                    if (t.isNotEmpty()) {
-                                        sse.append(t)
-                                        onChunk?.invoke(t)
-                                    }
+                                    sse.append(t)
                                 }
                                 "error" -> errMsg = chunk.optJSONObject("error")?.optString("message")
                                     ?.takeIf { it.isNotBlank() } ?: "stream error"
                             }
                         }
                         else -> {
-                            val t = appendOpenAiChunk(sse, chunk)
-                            if (t.isNotEmpty()) onChunk?.invoke(t)
+                            appendOpenAiChunk(sse, chunk)
                         }
                     }
                 }
@@ -441,45 +515,32 @@ class AiSpeechClient(
             }
             sse.toString().takeIf { it.isNotBlank() }
         } else {
-            extractContent(protocol, plain.toString())?.also { text ->
-                onChunk?.invoke(text)
-            }
+            extractContent(protocol, plain.toString())
         }
     }
 
     /** openai 风格分片：choices[0].delta.content 累加；个别网关发整段 message.content 时替换 */
-    private fun appendOpenAiChunk(acc: StringBuilder, chunk: JSONObject): String {
-        val choices = chunk.optJSONArray("choices") ?: return ""
-        if (choices.length() == 0) return ""
-        val ch0 = choices.optJSONObject(0) ?: return ""
-        var appended = ""
+    private fun appendOpenAiChunk(acc: StringBuilder, chunk: JSONObject) {
+        val ch0 = chunk.optJSONArray("choices")?.optJSONObject(0) ?: return
         val msgContent = ch0.optJSONObject("message")?.optString("content").orEmpty()
         if (msgContent.isNotEmpty()) {
             acc.setLength(0)
             acc.append(msgContent)
-            appended = msgContent
         }
         val delta = ch0.optJSONObject("delta")?.optString("content").orEmpty()
         if (delta.isNotEmpty()) {
             acc.append(delta)
-            appended += delta
         }
-        return appended
     }
 
     /** google 流式分片：candidates[0].content.parts[].text 逐段拼接 */
-    private fun appendGoogleChunk(acc: StringBuilder, chunk: JSONObject): String {
+    private fun appendGoogleChunk(acc: StringBuilder, chunk: JSONObject) {
         val parts = chunk.optJSONArray("candidates")?.optJSONObject(0)
-            ?.optJSONObject("content")?.optJSONArray("parts") ?: return ""
-        val out = StringBuilder()
+            ?.optJSONObject("content")?.optJSONArray("parts") ?: return
         for (i in 0 until parts.length()) {
             val t = parts.optJSONObject(i)?.optString("text").orEmpty()
-            if (t.isNotEmpty()) {
-                acc.append(t)
-                out.append(t)
-            }
+            acc.append(t)
         }
-        return out.toString()
     }
 
     /** 普通（非流式）响应解析：兜底路径共用 */

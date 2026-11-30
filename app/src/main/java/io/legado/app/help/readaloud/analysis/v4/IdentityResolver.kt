@@ -231,6 +231,15 @@ class IdentityResolver(
         // 按出场顺序处理；确定性链接优先于候选召回
         speakersToResolve.forEach { speaker ->
             val currentChapter = chaptersOf(speaker).minOrNull() ?: chapterIndex
+            if (speaker.primaryName.isEmpty() && speaker.surfaceNames.isEmpty()) {
+                // A card explicitly returned U. This row is only a local FK carrier and has no identity claims.
+                if (collect == null) {
+                    val placeholder = createCharacter(currentChapter, speaker, RaCharacterStatus.PROVISIONAL)
+                    created.add(placeholder)
+                    resolutions[speaker.localKey] = Resolution(placeholder.id, RaResolution.PROVISIONAL, true)
+                }
+                return@forEach
+            }
             val verifiedMain = verifiedBySpeaker[speaker.id].orEmpty()
             val contradictions = verifiedMain.objectsOf(RaEvidenceType.CONTRADICTION)
             val equalities = speaker.textEqualities(verifiedMain)
@@ -876,6 +885,27 @@ class IdentityResolver(
                     ) {
                         peers.drop(1).forEach {
                             if (join(peers.first().id, it.id)) proofEdges.add(ProofEdge(peers.first().id, it.id))
+                        }
+                    }
+                }
+            }
+            // An answer may reuse B1 for unrelated speakers in independently completed chapters.
+            // Two distinct verified speaking names need a text proof or an independent shared owner.
+            for (i in components.indices) {
+                for (other in components.subList(i + 1, components.size)) {
+                    for ((_, first) in components[i]) for ((_, second) in other) {
+                        val a = first.id
+                        val b = second.id
+                        val owner = targets[a]?.id
+                        if ((owner != null && owner == targets[b]?.id) ||
+                            names.getValue(a).any { it in names.getValue(b) }
+                        ) continue
+                        if (verifiedByMember.getValue(a).any { it.type == RaEvidenceType.SPEAKER_ATTRIBUTION } &&
+                            verifiedByMember.getValue(b).any { it.type == RaEvidenceType.SPEAKER_ATTRIBUTION }
+                        ) {
+                            separated.getOrPut(a) { HashSet() }.add(b)
+                            separated.getOrPut(b) { HashSet() }.add(a)
+                            conflict = true
                         }
                     }
                 }

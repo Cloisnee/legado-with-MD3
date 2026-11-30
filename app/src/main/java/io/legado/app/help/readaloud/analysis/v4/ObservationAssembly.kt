@@ -14,10 +14,6 @@ import io.legado.app.domain.model.readaloud.v4.RaRelationObservation
 import io.legado.app.domain.model.readaloud.v4.RaResolution
 import io.legado.app.domain.model.readaloud.v4.RaSegment
 import io.legado.app.help.readaloud.analysis.QuoteSpeechRules
-import io.legado.app.help.readaloud.analysis.SpeechSelectionAssembly
-import io.legado.app.help.readaloud.analysis.ValidateOutcome
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * 单章与批量共用的观察包装配层（03 §2.2/§3）：
@@ -38,15 +34,6 @@ object ObservationAssembly {
                 TextUnit(u.start, u.end, p.text.substring(u.start, u.end))
             }
             if (units.isEmpty()) null else ParaUnits(p.index, units)
-        }
-    }
-
-    fun buildUnitsText(cands: List<ParaUnits>): String = buildString {
-        cands.forEach { c ->
-            append("〖第").append(c.paraIndex + 1).append("段〗\n")
-            c.units.forEachIndexed { i, u ->
-                append("[").append(i + 1).append("] ").append(u.text).append("\n")
-            }
         }
     }
 
@@ -119,7 +106,7 @@ object ObservationAssembly {
         source = SpeechResolutionSource.Rule,
     )
 
-    /** 编号渲染（B31：[n]〔content（外层引号已去除）〕/ [N]旁白；一行一项、段间空行）——发给第2阶段/情绪 */
+    /** 编号渲染（B31：[n]〔content（外层引号已去除）〕/ [N]旁白；一行一项、段间空行）——发给旧情绪接口 */
     fun renderNumbered(segments: List<RaSegment>): String {
         val sb = StringBuilder()
         var n = 0
@@ -172,9 +159,7 @@ object ObservationAssembly {
             roleType = entry.roleType,
             gender = entry.gender,
             ageBand = entry.ageBand,
-            batchEntityId = if (batchEntityIdFromKey) {
-                batchScope?.takeIf { it.isNotBlank() }?.let { "$it#${entry.key}" } ?: entry.key
-            } else null,
+            batchEntityId = if (batchEntityIdFromKey && entry.name.isNotEmpty()) batchScope?.let { "$it#${entry.key}" } else null,
             resolution = RaResolution.PENDING,
         )
     }
@@ -207,21 +192,14 @@ object ObservationAssembly {
         entries: List<Stage2Evidence>,
     ): List<RaEvidence> = entries.map { e ->
         val subjectLocalId = "$analysisId#${e.subjectKey}"
+        val objectText = when (e.type) {
+            RaEvidenceType.RELATION -> "${e.objectText}|${e.detail}|${e.objectKey.orEmpty()}"
+            RaEvidenceType.VOICE_STATE -> "${e.objectText}|${e.detail}"
+            else -> e.objectText
+        }
         RaEvidence(
-            id = SpeechIdentity.evidenceId(
-                analysisId = analysisId,
-                sourceChapter = e.chapter,
-                paragraphIndex = e.paragraphIndex,
-                start = e.start,
-                type = e.type.storageValue,
-                subjectLocalId = subjectLocalId,
-                objectText = if (e.type == RaEvidenceType.RELATION && e.relation.isNotBlank()) {
-                    "${e.objectText}|${e.relation}|${e.objectKey.orEmpty()}"
-                } else {
-                    e.objectText
-                },
-                quote = e.quote,
-            ),
+            id = SpeechIdentity.evidenceId(analysisId, e.chapter, e.paragraphIndex, e.start,
+                e.type.storageValue, subjectLocalId, objectText, e.quote),
             bookKey = bookKey,
             analysisId = analysisId,
             sourceChapter = e.chapter,
@@ -231,16 +209,8 @@ object ObservationAssembly {
             excerpt = e.quote,
             type = e.type,
             subjectLocalId = subjectLocalId,
-            objectText = if (e.type == RaEvidenceType.RELATION && e.relation.isNotBlank()) {
-                "${e.objectText}|${e.relation}|${e.objectKey.orEmpty()}"
-            } else {
-                e.objectText
-            },
-            scope = if (e.scope == RaEvidenceScope.CONTEXT_CLUE) {
-                RaEvidenceScope.CONTEXT_CLUE
-            } else {
-                RaEvidenceScope.MAIN_TEXT
-            },
+            objectText = objectText,
+            scope = e.scope,
             verified = e.verified,
         )
     }
@@ -257,7 +227,7 @@ object ObservationAssembly {
         segments.filter { it.seq > 0 }.forEach { segment ->
             val key = seqMap[segment.seq] ?: return@forEach
             if (key == "N" || out.containsKey(key)) return@forEach
-            byKey[key] ?: return@forEach
+            if (byKey[key]?.primaryName.isNullOrEmpty()) return@forEach
             val index = paragraphs.indexOfFirst { it.index == segment.paragraphIndex }
             if (index < 0) return@forEach
             val from = (index - 1).coerceAtLeast(0)
@@ -364,8 +334,8 @@ object ObservationAssembly {
                 s
             } else {
                 n++
-                val reference = seqMap[n]
-                if (reference.isNullOrBlank() || reference == "N") {
+                val reference = seqMap.getValue(n)
+                if (reference == "N") {
                     s.copy(
                         roleType = SpeechRoleType.Narrator,
                         surfaceName = "",
@@ -379,81 +349,12 @@ object ObservationAssembly {
                         surfaceName = "",
                         characterId = null,
                         source = SpeechResolutionSource.Ai,
-                        confidence = 0.9f,
+                        confidence = if (reference.startsWith('U')) 0f else 0.9f,
                         seq = n,
                     )
                 }
             }
         }
-    }
-
-    /** 判定结构校验（B31.1：段号/长度/缺段 全量收集 → 带理由 failHint 重试；宽容解析 串/数组/布尔） */
-    fun validateSelection(
-        extractJson: (String) -> JSONObject?,
-        raw: String,
-        unitCounts: Map<Int, Int>,
-    ): ValidateOutcome<Map<Int, BooleanArray>> {
-        val root = extractJson(raw) ?: return ValidateOutcome(null, "返回不是JSON对象")
-        val list = root.optJSONArray("段落") ?: root.optJSONArray("段") ?: root.optJSONArray("paragraphs")
-            ?: return ValidateOutcome(null, "缺少段落列表字段")
-        val totalParas = unitCounts.size
-        val map = HashMap<Int, BooleanArray>()
-        val seen = HashSet<Int>()
-        val errs = ArrayList<String>()
-        for (i in 0 until list.length()) {
-            val item = list.optJSONObject(i)
-            if (item == null) {
-                errs.add("存在非对象的段落条目")
-                continue
-            }
-            val nRaw: Any? = if (item.has("段号")) item.opt("段号") else item.opt("id")
-            if (nRaw == null) {
-                errs.add("存在缺少段号的条目")
-                continue
-            }
-            val n = nRaw.toString().trim().toIntOrNull()
-            if (n == null) {
-                errs.add("段号不是整数：「$nRaw」")
-                continue
-            }
-            if (n < 1 || n > totalParas) {
-                errs.add("段号越界：$n（全文共${totalParas}段）")
-                continue
-            }
-            if (n in seen) {
-                errs.add("段号重复：$n")
-                continue
-            }
-            seen.add(n)
-            val maxU = unitCounts[n - 1] ?: 0
-            val rawFlag: Any? = when {
-                item.has("判定") -> item.opt("判定")
-                item.has("flags") -> item.opt("flags")
-                item.has("标记") -> item.opt("标记")
-                else -> null
-            }
-            val flags = SpeechSelectionAssembly.parseFlags(jsonToPlainFlags(rawFlag), maxU)
-            if (flags == null) {
-                errs.add("第${n}段判定缺失或长度不符（本段共${maxU}片）")
-                continue
-            }
-            map[n - 1] = flags
-        }
-        // B31.1：缺段=校验失败——带理由打回重析（不再宽容转旁白）
-        val missing = unitCounts.filter { (para, cnt) -> cnt > 0 && para !in map }.keys.sorted()
-        if (missing.isNotEmpty()) {
-            val shown = missing.take(8).joinToString("、") { (it + 1).toString() }
-            val tail = if (missing.size > 8) "…等${missing.size}个" else ""
-            errs.add("缺少判定的段落：$shown$tail（每段都必须输出与片段数等长的判定数组）")
-        }
-        if (errs.isNotEmpty()) return ValidateOutcome(null, errs.joinToString("；"))
-        return ValidateOutcome(map)
-    }
-
-    /** JSONArray → 纯 Kotlin 结构（供 [SpeechSelectionAssembly.parseFlags] 宽容解析） */
-    private fun jsonToPlainFlags(v: Any?): Any? = when (v) {
-        is JSONArray -> (0 until v.length()).map { v.opt(it) }
-        else -> v
     }
 
 }

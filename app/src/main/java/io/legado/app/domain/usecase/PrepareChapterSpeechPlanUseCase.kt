@@ -10,6 +10,7 @@ import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.v4.RaAnalysis
 import io.legado.app.domain.model.readaloud.v4.RaAnalysisStatus
+import io.legado.app.domain.model.readaloud.v4.RaChapterState
 import io.legado.app.domain.gateway.RaDirectionLine
 import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
 import io.legado.app.help.readaloud.analysis.SpeechAnalysisPipelineV4
@@ -67,7 +68,11 @@ class PrepareChapterSpeechPlanUseCase(
                 if (it is CancellationException) throw it
                 AnalysisConfigStore.Config()
             }
-            if (!cfg.fallbackDefaultVoice) {
+            val chaptersFailed = raBuild.getBuild(bookKey, sourceKey, chapterIndex)?.let {
+                it.contentHash == contentHash && it.state == RaChapterState.FAILED
+            } == true
+            if (chaptersFailed) AppLog.putAudio("【V4·$chLabel·开播】答题卡未完成，使用快速链")
+            if (!cfg.fallbackDefaultVoice && !chaptersFailed) {
                 AppLog.putAudio("【V4·$chLabel·开播】等待身份分析（最长 ${cfg.waitAnalysisSec}s）")
                 analysis = awaitAnalysisReady(
                     bookKey = bookKey,
@@ -133,6 +138,12 @@ class PrepareChapterSpeechPlanUseCase(
                 )
             }.getOrNull()
             if (analysis != null && analysis.status == RaAnalysisStatus.RESOLVED) return analysis
+            val build = raBuild.getBuild(bookKey, sourceKey, chapterIndex)
+            if (build?.contentHash == contentHash && build.state == RaChapterState.FAILED) return null
+            if (build?.state != RaChapterState.EXTRACTED && !pipeline.hasCardModels()) {
+                AppLog.putAudio("【答题卡·开播】等待模型验证，使用快速链")
+                return null
+            }
             if (System.currentTimeMillis() >= deadline) return null
             currentCoroutineContext().ensureActive()
             delay(1_000)

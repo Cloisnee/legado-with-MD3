@@ -2,7 +2,11 @@ package io.legado.app.data.repository
 
 import android.app.Application
 import com.github.jing332.compat.fs.TtsDirProvider
+import io.legado.app.help.readaloud.analysis.AnswerCardQualifications
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -118,6 +122,17 @@ data class AiModelsConfig(
 )
 
 class AiModelRepository(private val app: Application) {
+
+    companion object {
+        private val _changes = MutableStateFlow(0L)
+        internal val changes = _changes.asStateFlow()
+        private val _cardRevision = MutableStateFlow(0L)
+        internal val cardRevision = _cardRevision.asStateFlow()
+    }
+
+    internal val answerCards by lazy {
+        AnswerCardQualifications(File(app.filesDir, "readaloud-card-capabilities")) { _changes.update { it + 1 } }
+    }
 
     private fun file(): File =
         File(TtsDirProvider.baseDir(app), "_store/ai_models.json")
@@ -320,9 +335,25 @@ class AiModelRepository(private val app: Application) {
             o.put("audioSeeded", true)
             val f = file()
             f.parentFile?.mkdirs()
-            f.writeText(o.toString())
+            val text = o.toString()
+            val previous = if (f.exists()) runCatching { parse(JSONObject(f.readText().removePrefix("\uFEFF"))) }.getOrNull() else null
+            f.writeText(text)
+            if (previous?.cardConfiguration() != cfg.cardConfiguration()) {
+                _cardRevision.update { it + 1 }
+                _changes.update { it + 1 }
+            }
             true
         }.getOrDefault(false)
+    }
+
+    private fun AiModelsConfig.cardConfiguration(): Triple<List<AiProvider>, List<AiModelEntry>, AiStageAssignments> {
+        val ids = (stages.stage1 + stages.stage2).toSet()
+        val active = models.filter { it.id in ids }.map {
+            it.copy(testOk = null, testLatencyMs = null, testMessage = null, testAt = 0)
+        }
+        val providerIds = active.mapTo(HashSet()) { it.providerId }
+        return Triple(providers.filter { it.id in providerIds }, active,
+            AiStageAssignments(stage1 = stages.stage1, stage2 = stages.stage2))
     }
 
     /**

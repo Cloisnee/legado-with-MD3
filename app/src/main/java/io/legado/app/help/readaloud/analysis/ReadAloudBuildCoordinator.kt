@@ -5,6 +5,7 @@ import io.legado.app.data.dao.BookChapterDao
 import io.legado.app.data.dao.BookDao
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.repository.AiModelRepository
 import io.legado.app.data.repository.sourceKeyOf
 import io.legado.app.domain.gateway.RaBookIdentityGateway
 import io.legado.app.domain.gateway.RaBuildGateway
@@ -34,6 +35,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,6 +72,8 @@ class ReadAloudBuildCoordinator(
     enum class BackgroundState {
         RUNNING,
         WAITING_CACHE,
+        WAITING_MODELS,
+        WAITING_CAPACITY,
         BUDGET_REACHED,
         PAUSED,
         STOPPED,
@@ -109,6 +114,7 @@ class ReadAloudBuildCoordinator(
         var activeChapter: Int? = null
         var background: Job? = null
         var watcher: Job? = null
+        var configWatcher: Job? = null
         // 只由后台 worker 访问。记录同正文的 READY 或已达重试上限的 FAILED。
         val verifiedCache = HashMap<Int, VerifiedCache>()
         val changedCache = ConcurrentHashMap<Int, Any>()
@@ -199,6 +205,7 @@ class ReadAloudBuildCoordinator(
             val old = session
             old?.background?.cancel()
             old?.watcher?.cancel()
+            old?.configWatcher?.cancel()
             if (old != null && !old.stopping) {
                 old.pendingForeground.clear()
                 old.foregroundWake.cancel()
@@ -274,10 +281,12 @@ class ReadAloudBuildCoordinator(
         current.stopping = true
         current.background?.cancel()
         current.watcher?.cancel()
-        // 已入队的前台预加载继续跑完。
+        current.configWatcher?.cancel()
+        current.pendingForeground.clear()
+        current.worker?.cancel()
         current.foregroundWake.close()
         setStatus(BackgroundState.STOPPED, current)
-        listOfNotNull(starting, current.worker, current.background, current.watcher)
+        listOfNotNull(starting, current.worker, current.background, current.watcher, current.configWatcher)
     }
 
     fun reanalyze(bookUrl: String, chapterIndex: Int) {
@@ -418,9 +427,6 @@ class ReadAloudBuildCoordinator(
                         if (!task.cacheRefresh) emitReady(task, text, message = "已就绪", usedAi = true)
                         return
                     }
-                    if (task.cacheRefresh && build.state == RaChapterState.FAILED && analysis.status == RaAnalysisStatus.FAILED) {
-                        return // Cache events do not retry a failed analysis of identical text.
-                    }
                     if (build.state == RaChapterState.EXTRACTED) {
                         val local = batch.convergeExisting(task.bookKey, task.sourceKey,
                             listOf(text.toBatchText(input)), task.priority)
@@ -429,6 +435,9 @@ class ReadAloudBuildCoordinator(
                             return
                         }
                     }
+                }
+                if (task.cacheRefresh && build?.contentHash == text.contentHash && build.state == RaChapterState.FAILED) {
+                    return // A save event alone does not retry a terminal failure of identical text.
                 }
                 if (attempt == 0) {
                     val reusedSource = reuseSavedAnalysis(task.bookKey, task.sourceKey, text, build, input,
@@ -538,7 +547,7 @@ class ReadAloudBuildCoordinator(
     private fun emitReady(task: ForegroundTask, text: ChapterTextProvider.Text, message: String, usedAi: Boolean) {
         if (!text.matchesContent()) return
         synchronized(lock) {
-            if (task.sessionId != null && session?.id != task.sessionId) return
+            if (task.sessionId != null && (session?.id != task.sessionId || session?.stopping == true)) return
             if (!raBuild.canUseGeneration(task.bookKey, task.chapterIndex, task.buildGeneration)) return
             if (task.cacheRefresh && refreshPriority(task) == null) return
             session?.wake?.trySend(Unit)
@@ -552,6 +561,17 @@ class ReadAloudBuildCoordinator(
     // ---------------- 后台 ----------------
 
     private fun startContentWatcher(s: Session) {
+        s.configWatcher = scope.launch {
+            combine(AiModelRepository.changes, AnalysisConfigStore.changes) { models, analysis -> models to analysis }
+                .drop(1).collect {
+                    synchronized(lock) {
+                        if (session === s && !s.stopping) {
+                            s.window.chapters.forEach { chapter -> enqueueForeground(s, chapter, cacheRefresh = false) }
+                            s.wake.trySend(Unit)
+                        }
+                    }
+                }
+        }
         s.watcher = scope.launch {
             ChapterContentEvents.events.collect { saved ->
                 if (saved.bookUrl != s.book.bookUrl) return@collect
@@ -560,7 +580,7 @@ class ReadAloudBuildCoordinator(
                     raBuild.transitionBuild(build, build.copy(
                         state = RaChapterState.CACHED,
                     ), input = RaBuildInput(s.buildGeneration))
-                } else if (build?.state == RaChapterState.IDENTITY_READY || build?.retryLimitReached == true) {
+                } else {
                     s.changedCache[saved.chapterIndex] = Any()
                 }
                 synchronized(lock) {
@@ -576,6 +596,9 @@ class ReadAloudBuildCoordinator(
     private fun startBackgroundWorker(s: Session) {
         s.background = scope.launch {
             val deferredRecovery = HashSet<Int>()
+            val blockedBodies = HashMap<Int, Long>()
+            var modelChanges = -1L
+            var analysisChanges = -1L
             var observedGeneration = -1L
             while (isActive) {
                 val selection = synchronized(lock) {
@@ -594,6 +617,13 @@ class ReadAloudBuildCoordinator(
                     if (it is CancellationException) throw it
                     AnalysisConfigStore.Config()
                 }
+                val modelRevision = AiModelRepository.changes.value
+                val analysisRevision = AnalysisConfigStore.changes.value
+                if (modelChanges != modelRevision || analysisChanges != analysisRevision) {
+                    blockedBodies.clear()
+                    modelChanges = modelRevision
+                    analysisChanges = analysisRevision
+                }
                 val signalled = s.wake.tryReceive().isSuccess
                 if (observedGeneration != window.generation || signalled) {
                     deferredRecovery.clear()
@@ -606,6 +636,7 @@ class ReadAloudBuildCoordinator(
                     .take(minOf(budgetLeft, cfg.bgBatchMaxChapters))
                     .toSet()
                 if (extracted.isNotEmpty()) {
+                    if (deferForForeground(s)) continue
                     val texts = extracted.mapNotNull { chapter ->
                         val beforeLoad = raBuild.getBuild(s.bookKey, s.sourceKey, chapter)
                         val text = textProvider.load(s.book, chapter, allowDownload = false)
@@ -628,25 +659,23 @@ class ReadAloudBuildCoordinator(
                 }
                 val occupied = jobs.occupiedChapters(s.bookKey, s.sourceKey)
                 val chapters = bookChapterDao.getChapterList(s.book.bookUrl)
-                val tokenEstimates = chapters.associate { chapter ->
-                    chapter.index to estimateChapterTokens(s.book, chapter)
-                }
+                val blocked = chapters.filter { blockedBodies[it.index] == cachedModifiedAt(s.book, it) &&
+                    !s.changedCache.containsKey(it.index) }.mapTo(HashSet()) { it.index }
                 val batchIndices = BatchSelector.nextBatch(
                     states = states,
                     anchor = window.anchor,
                     fgWindow = window.chapters,
                     budgetLeft = budgetLeft,
                     maxBatch = cfg.bgBatchMaxChapters,
-                    chapterOutputTokens = tokenEstimates,
-                    outputTokenCap = (cfg.maxOutputTokens * 0.8).toInt().coerceAtLeast(1),
-                    occupied = occupied,
+                    occupied = occupied + blocked,
                 )
                 if (batchIndices == null) {
-                    setStatus(BackgroundState.WAITING_CACHE, s, states)
+                    setStatus(if (blocked.isEmpty()) BackgroundState.WAITING_CACHE else BackgroundState.WAITING_CAPACITY, s, states)
                     s.wake.receive()
                     deferredRecovery.clear()
                     continue
                 }
+                if (deferForForeground(s)) continue
                 val metadata = chapters.associateBy { it.index }
                 val texts = ArrayList<BatchAnalysisRunner.ChapterText>()
                 var reselect = false
@@ -675,6 +704,8 @@ class ReadAloudBuildCoordinator(
                         if (change != null) s.changedCache.remove(chapter, change)
                         reselect = true
                     } else {
+                        blockedBodies.remove(chapter)
+                        if (change != null) s.changedCache.remove(chapter, change)
                         texts.add(text.toBatchText(RaBuildInput(s.buildGeneration, text.matchesContent)))
                     }
                 }
@@ -682,52 +713,45 @@ class ReadAloudBuildCoordinator(
                 if (reselect) continue
                 if (!canStartBackground(s, window)) continue
                 val started = System.currentTimeMillis()
-                val outcome = runBatchDegraded(s, window, texts)
-                setStatus(BackgroundState.RUNNING, s, computeStates(s))
+                val outcome = runBatchOnce(s, window, texts)
+                for (chapter in outcome.overCapacity + outcome.deferred) {
+                    val info = metadata.getValue(chapter)
+                    val body = texts.first { it.chapterIndex == chapter }
+                    if (body.input?.matchesContent() == true) {
+                        blockedBodies[chapter] = cachedModifiedAt(s.book, info)
+                        if (chapter in outcome.overCapacity) {
+                            AppLog.putAnalysis("【答题卡·后台】第${chapter + 1}章 ${CardFailure.CAPACITY.label}")
+                        }
+                    }
+                }
+                val nextState = if (outcome.waitingForModels) BackgroundState.WAITING_MODELS else BackgroundState.RUNNING
+                setStatus(nextState, s, computeStates(s))
                 AppLog.putAnalysis(
                     "【V4·后台】批次 ${texts.first().chapterIndex + 1}~${texts.last().chapterIndex + 1} " +
                         "完成：就绪 ${outcome.ready.size}、失败 ${outcome.failed.size}、" +
                         "待收敛 ${outcome.extracted.size}，${(System.currentTimeMillis() - started) / 1000}s，" +
                         "额度剩余 ${s.budgetLeft}",
                 )
+                if (outcome.waitingForModels && modelRevision == AiModelRepository.changes.value &&
+                    analysisRevision == AnalysisConfigStore.changes.value
+                ) s.wake.receive()
             }
         }
     }
+
+    // Only defer work after finding a runnable chapter. Cache status must remain available
+    // while foreground analysis is waiting. The foreground worker wakes this loop on completion.
+    private suspend fun deferForForeground(s: Session): Boolean {
+        if (!synchronized(lock) { hasForegroundWork(s) }) return false
+        s.wake.receive()
+        return true
+    }
+
+    // Called with lock held.
+    private fun hasForegroundWork(s: Session) = s.activeJob != null || s.pendingForeground.isNotEmpty()
 
     private fun canStartBackground(s: Session, window: Window): Boolean = synchronized(lock) {
-        session === s && !s.paused && !s.stopping && s.budgetLeft > 0 && s.window == window
-    }
-
-    private suspend fun runBatchDegraded(
-        s: Session,
-        window: Window,
-        texts: List<BatchAnalysisRunner.ChapterText>,
-    ): BatchAnalysisRunner.Outcome {
-        val first = runBatchOnce(s, window, texts)
-        val ready = first.ready.toMutableList()
-        val extracted = first.extracted.toMutableList()
-        val failed = first.failed.toMutableSet()
-        if (failed.size > 1) {
-            val failedTexts = texts.filter { it.chapterIndex in failed }
-            for (half in failedTexts.chunked((failedTexts.size + 1) / 2)) {
-                if (!canStartBackground(s, window)) break
-                val outcome = runBatchOnce(s, window, half)
-                ready.addAll(outcome.ready)
-                extracted.addAll(outcome.extracted)
-                half.forEach { failed.remove(it.chapterIndex) }
-                failed.addAll(outcome.failed)
-            }
-        }
-        val terminalFailures = ArrayList<Int>()
-        for (text in texts.filter { it.chapterIndex in failed }) {
-            if (!canStartBackground(s, window)) break
-            when (runSingle(s, window, text)) {
-                true -> ready.add(text.chapterIndex)
-                false -> terminalFailures.add(text.chapterIndex)
-                null -> Unit
-            }
-        }
-        return BatchAnalysisRunner.Outcome(ready.distinct(), terminalFailures, extracted.distinct())
+        session === s && !s.paused && !s.stopping && s.budgetLeft > 0 && s.window == window && !hasForegroundWork(s)
     }
 
     private suspend fun runBatchOnce(
@@ -782,8 +806,20 @@ class ReadAloudBuildCoordinator(
                         batch.convergeExisting(s.bookKey, s.sourceKey, runnable,
                             onChapterReady = onChapterReady, control = control)
                     } else {
-                        batch.run(s.bookKey, s.sourceKey, runnable, "bg_${System.currentTimeMillis()}",
+                        val revision = AiModelRepository.cardRevision.value
+                        val settings = AnalysisConfigStore.changes.value
+                        val result = batch.run(s.bookKey, s.sourceKey, runnable, "bg_${System.currentTimeMillis()}",
                             onChapterReady = onChapterReady, control = control)
+                        val charged = result.failed.filter { chapter ->
+                            val text = runnable.first { it.chapterIndex == chapter }
+                            val original = requireNotNull(text.input)
+                            val checked = original.copy(matchesContent = {
+                                revision == AiModelRepository.cardRevision.value && settings == AnalysisConfigStore.changes.value &&
+                                    original.matchesContent()
+                            })
+                            markFailed(s, text.copy(input = checked), result.failureReasons.getValue(chapter))
+                        }
+                        result.copy(failed = charged, deferred = result.failed.filterNot { it in charged }.toSet())
                     }
                 }.await()
             }
@@ -799,7 +835,8 @@ class ReadAloudBuildCoordinator(
             )
         } catch (e: Exception) {
             AppLog.putAnalysis("【V4·后台】批次异常：${e.localizedMessage}", e)
-            outcome = BatchAnalysisRunner.Outcome(failed = runnable.map { it.chapterIndex })
+            // Infrastructure exceptions do not consume a chapter or create a tight retry loop.
+            outcome = BatchAnalysisRunner.Outcome(waitingForModels = true)
         } finally {
             controlKeys.forEach { jobs.releaseControl(it, control) }
             owned.forEach { (chapter, ticket) ->
@@ -816,7 +853,7 @@ class ReadAloudBuildCoordinator(
                 }
             }
         }
-        return BatchAnalysisRunner.Outcome(
+        return outcome.copy(
             ready = (earlyReady.toList() + outcome.ready).distinct(),
             failed = outcome.failed.filterNot {
                 it in earlyReady || it in earlyExtracted || it in outcome.ready || it in outcome.extracted
@@ -831,11 +868,11 @@ class ReadAloudBuildCoordinator(
         s.budgetLeft--
     }
 
-    private suspend fun markFailed(s: Session, text: BatchAnalysisRunner.ChapterText): Boolean {
+    private suspend fun markFailed(s: Session, text: BatchAnalysisRunner.ChapterText, reason: String): Boolean {
         val existing = raBuild.getBuild(s.bookKey, s.sourceKey, text.chapterIndex)
         if (existing != null && (existing.updatedAt > text.loadedAt ||
                 existing.state == RaChapterState.EXTRACTED ||
-                (existing.state == RaChapterState.IDENTITY_READY && existing.contentHash == text.contentHash))
+                existing.state == RaChapterState.IDENTITY_READY)
         ) return false
         currentCoroutineContext().ensureActive()
         return withContext(NonCancellable) {
@@ -845,7 +882,7 @@ class ReadAloudBuildCoordinator(
                 chapterIndex = text.chapterIndex,
                 contentHash = text.contentHash,
                 state = RaChapterState.FAILED,
-                failReason = "后台分析失败",
+                failReason = reason,
                 attempts = (existing?.takeIf { it.contentHash == text.contentHash }?.attempts ?: 0) + 1,
                 createdAt = existing?.createdAt ?: text.loadedAt,
                 updatedAt = text.loadedAt,
@@ -853,82 +890,7 @@ class ReadAloudBuildCoordinator(
         }
     }
 
-    /** true=成功，false=失败，null=已有前台任务（不重复计数）。 */
-    private suspend fun runSingle(
-        s: Session,
-        window: Window,
-        text: BatchAnalysisRunner.ChapterText,
-    ): Boolean? {
-        val input = requireNotNull(text.input)
-        if (!raBuild.canUseGeneration(s.bookKey, text.chapterIndex, input.generation) || !input.matchesContent()) return null
-        val key = ChapterJobRegistry.Key(
-            bookKey = s.bookKey,
-            sourceKey = s.sourceKey,
-            chapterIndex = text.chapterIndex,
-            contentHash = text.contentHash,
-            resolverVersion = SpeechAnalysisPipelineV4.RESOLVER_VERSION,
-            stage = "EXTRACT",
-        )
-        val ticket = jobs.acquireBackground(key) ?: return null
-        val control = AiRequestControl(incremental = false)
-        var published: RaAnalysisStatus? = null
-        var outcome = ChapterJobRegistry.Outcome.CANCELLED
-        return try {
-            ticket.bindControl(control)
-            if (!canStartBackground(s, window)) return null
-            val result = coroutineScope {
-                async {
-                    control.bind(currentCoroutineContext()[Job])
-                    pipeline.run(
-                        bookUrl = s.book.bookUrl,
-                        bookName = s.book.name,
-                        bookKey = s.bookKey,
-                        sourceKey = s.sourceKey,
-                        chapterIndex = text.chapterIndex,
-                        paragraphs = text.paragraphs,
-                        prevChapterText = text.prevText,
-                        nextChapterText = text.nextText,
-                        aiContext = AiSchedulerContext(AiTaskKind.STAGE1, AiPriority.P3_BACKGROUND,
-                            s.bookKey, listOf(text.chapterIndex), preemptible = true, control = control, sourceKey = s.sourceKey),
-                        taskStartedAt = text.loadedAt,
-                        skipLegacyAudio = true,
-                        onPublished = { status -> published = status; charge(s) },
-                        input = input,
-                    )
-                }.await()
-            }
-            when (result?.analysis?.status) {
-                RaAnalysisStatus.RESOLVED -> { outcome = ChapterJobRegistry.Outcome.SUCCESS; true }
-                RaAnalysisStatus.FAILED -> { outcome = ChapterJobRegistry.Outcome.FAILED; false }
-                else -> null // 旧版本仅留历史，或已由前台发布。
-            }
-        } catch (e: CancellationException) {
-            if (!currentCoroutineContext().isActive) throw e
-            null
-        } catch (e: Exception) {
-            AppLog.putAnalysis("【V4·后台】单章重试失败：${e.localizedMessage}", e)
-            if (published == RaAnalysisStatus.FAILED || (published == null && markFailed(s, text))) {
-                outcome = ChapterJobRegistry.Outcome.FAILED
-                false
-            } else null
-        } finally {
-            if (published == RaAnalysisStatus.RESOLVED) outcome = ChapterJobRegistry.Outcome.SUCCESS
-            else if (published == RaAnalysisStatus.FAILED) outcome = ChapterJobRegistry.Outcome.FAILED
-            jobs.releaseControl(key, control)
-            ticket.complete(outcome)
-        }
-    }
-
     // ---------------- 状态 ----------------
-
-    private fun estimateChapterTokens(book: Book, chapter: BookChapter): Int {
-        val bytes = runCatching {
-            BookHelp.getChapterContentFile(book, chapter).length()
-        }.getOrDefault(0L)
-        val chars = if (bytes > 0L) (bytes / 3L).coerceAtLeast(1L) else 2_000L
-        val dialogues = (chars / 40L).toInt().coerceAtLeast(1)
-        return (dialogues * 60 + 800).coerceIn(400, 30_000)
-    }
 
     private fun cachedModifiedAt(book: Book, chapter: BookChapter): Long =
         runCatching { BookHelp.getChapterContentFile(book, chapter).lastModified() }.getOrDefault(0L)

@@ -46,7 +46,8 @@ class VoiceCastingService(
         val existing = characters.voiceProfiles(bookKey)
         val existingByCharacter = existing.groupBy { it.characterId }
         val need = charactersInChapter.filter { character ->
-            existingByCharacter[character.id].orEmpty().none { it.kind == RaVoiceProfileKind.DEFAULT }
+            character.displayName.isNotBlank() &&
+                existingByCharacter[character.id].orEmpty().none { it.kind == RaVoiceProfileKind.DEFAULT }
         }
         if (need.isEmpty()) return
 

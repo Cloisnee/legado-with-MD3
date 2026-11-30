@@ -134,8 +134,9 @@ class ReadAloudBuildCoordinatorRoomTest {
         resumeLocalExtraction(lateCommit = true)
 
     private fun resumeLocalExtraction(lateCommit: Boolean) = runBlocking {
-        fixture("local-extraction-$lateCommit", chapterCount = 2, onStage2 = { exchange, body ->
-            exchange.reply(if ("【批次正文】" in body) batchResponse(batchRow(2, "李四")) else singleResponse("张三"))
+        val donorReply = AtomicBoolean(true)
+        fixture("local-extraction-$lateCommit", chapterCount = 2, onStage2 = { exchange, _ ->
+            exchange.reply(singleResponse(if (donorReply.getAndSet(false)) "张三" else "李四"))
         }) { f ->
             f.save(1, "张三离开后，李四说：“请留步。”")
             val donor = f.analyze(1, source = "old-source")
@@ -204,7 +205,7 @@ class ReadAloudBuildCoordinatorRoomTest {
         val correcting = AtomicBoolean()
         fixture("restore-correction-$background-$safe", chapterCount = 2, onStage2 = { exchange, body ->
             val name = if (correcting.get()) "李四" else "张三"
-            exchange.reply(if ("【批次正文】" in body) batchResponse(batchRow(2, name)) else singleResponse(name))
+            exchange.reply(singleResponse(name))
         }) { f ->
             f.save(1, old)
             val initial = f.analyze(1)
@@ -271,14 +272,13 @@ class ReadAloudBuildCoordinatorRoomTest {
         val changed = "李四说：“新版。”"
         fixture("failed-body-$restart", chapterCount = 2, onStage2 = { exchange, body ->
             exchange.reply(when {
-                "旧版" in body -> "{}"
-                "【批次正文】" in body -> batchResponse(batchRow(2, "李四"))
+                "旧版" in body -> "{\"c2\":{\"answers\":{\"s1\":{\"name\":\"张三\",\"ref\":\"U\",\"basis\":\"unknown\",\"at\":\"none\",\"quote\":\"无明确依据\"}},\"people\":[],\"mentions\":[],\"evidence\":[]}}"
                 else -> singleResponse("李四")
             })
         }) { f ->
             f.configure(budget = 2)
             f.write(1, old)
-            repeat(3) { assertEquals(RaAnalysisStatus.FAILED, f.analyze(1).status) }
+            repeat(3) { assertNull(f.tryAnalyze(1)) }
             val failed = requireNotNull(f.builds.getBuild(f.bookKey, f.sourceKey, 1))
             assertEquals(3, failed.attempts)
             assertEquals(RaChapterState.FAILED, failed.state)
@@ -392,14 +392,14 @@ class ReadAloudBuildCoordinatorRoomTest {
                     exchange.responseHeaders.set("Content-Type", "text/event-stream")
                     exchange.sendResponseHeaders(200, 0)
                     exchange.responseBody.use { output ->
-                        val prefix = batchResponse(batchRow(2, "张三")).substringBefore("{\"type\":\"end\"}")
+                        val prefix = AnswerCardHttpFixture.prefix(batchResponse(batchRow(2, "张三")))
                         val delta = JSONObject().put("delta", JSONObject().put("content", prefix))
                         output.write("data: ${JSONObject().put("choices", JSONArray().put(delta))}\n\n".toByteArray())
                         output.flush()
                         check(tail.await(80, TimeUnit.SECONDS))
                     }
                 }
-                "【本章正文】ch=9" in body -> {
+                "=== ch=9 ===" in body -> {
                     assertEquals(1L, tail.count)
                     jumpRequest.complete(Unit)
                     exchange.reply("""{"seqmap":{"1":"L1"},"speakers":[{"key":"L1","name":"李四","roletype":"核心"}]}""")
@@ -658,6 +658,70 @@ class ReadAloudBuildCoordinatorRoomTest {
         } }
     }
 
+    @Test fun `background waits for the opening foreground chapter before sending cards`() = runBlocking {
+        val opening = CompletableDeferred<Unit>()
+        val releaseOpening = CompletableDeferred<Unit>()
+        val background = CompletableDeferred<Unit>()
+        fixture("card-session-opening", chapterCount = 2, onStage2 = { exchange, body ->
+            val chapter = if ("=== ch=1 ===" in body) 1 else 2
+            if (chapter == 2) background.complete(Unit)
+            exchange.reply(batchResponse(batchRow(chapter, "张三")))
+        }) { f ->
+            f.write(0, "张三说：“先走。”")
+            f.configure(budget = 1, stage1 = true)
+            val openingGate = object : RaBuildGateway by f.builds {
+                override suspend fun getAnalysis(
+                    bookKey: String, sourceKey: String, chapterIndex: Int, contentHash: String, resolverVersion: String,
+                ): RaAnalysis? {
+                    if (chapterIndex == 0) {
+                        opening.complete(Unit)
+                        releaseOpening.await()
+                    }
+                    return f.builds.getAnalysis(bookKey, sourceKey, chapterIndex, contentHash, resolverVersion)
+                }
+            }
+            val coordinator = f.coordinator(pipelineBuilds = openingGate)
+            try {
+                coordinator.startSession(f.book, 0)
+                withTimeout(25_000) { opening.await() }
+                assertNull(withTimeoutOrNull(2_000) { background.await() })
+                assertTrue(f.calls.isEmpty())
+                releaseOpening.complete(Unit)
+                val done = withTimeout(25_000) { coordinator.status.first {
+                    it.state == ReadAloudBuildCoordinator.BackgroundState.BUDGET_REACHED
+                } }
+                assertEquals(2, done.builtChapters)
+                assertEquals(listOf("stage1" to 1, "stage2" to 1, "stage1" to 2, "stage2" to 2), f.calls.toList())
+            } finally {
+                releaseOpening.complete(Unit)
+                withContext(NonCancellable) { coordinator.stopSession().joinAll() }
+            }
+        }
+    }
+
+    @Test fun `unverified queues suspend without generation attempts or charge then wake on validation`() = runBlocking {
+        fixture("card-capability-wake", chapterCount = 2) { f ->
+            f.configure(budget = 1, qualify = false)
+            val coordinator = f.coordinator()
+            try {
+                coordinator.startSession(f.book, 0)
+                val waiting = withTimeout(25_000) { coordinator.status.first {
+                    it.state == ReadAloudBuildCoordinator.BackgroundState.WAITING_MODELS
+                } }
+                assertEquals(1, waiting.budgetLeft)
+                assertTrue(f.calls.isEmpty() && f.stage1Calls.isEmpty())
+                assertTrue(f.builds.builds(f.bookKey, f.sourceKey).isEmpty())
+                f.approveCards()
+                val ready = withTimeout(25_000) { coordinator.status.first {
+                    it.state == ReadAloudBuildCoordinator.BackgroundState.BUDGET_REACHED
+                } }
+                assertEquals(0, ready.budgetLeft)
+                assertEquals(listOf("stage2" to 2), f.calls.toList())
+                assertEquals(RaChapterState.IDENTITY_READY, f.builds.getBuild(f.bookKey, f.sourceKey, 1)?.state)
+            } finally { withContext(NonCancellable) { coordinator.stopSession().joinAll() } }
+        }
+    }
+
     private class Fixture(
         app: Application, val book: Book, private val chapters: List<BookChapter>,
         private val db: AppDatabase, read: ReadSettingsGateway, private val port: Int,
@@ -685,6 +749,8 @@ class ReadAloudBuildCoordinatorRoomTest {
             override suspend fun narrator() = byTag("narrator")
             override suspend fun defaultDialog(gender: String, seed: Int) = byTag("dialogue")
         }), builds, direction, catalog, pipeline(builds), config)
+        val stage1Calls = CopyOnWriteArrayList<List<Int>>()
+        @Volatile var recordStage1 = false
         var preload = 0
         private val settings = object : ReadAloudSettingsGateway {
             override val currentSettings get() = ReadAloudSettings(audioPreDownloadNum = preload)
@@ -692,22 +758,33 @@ class ReadAloudBuildCoordinatorRoomTest {
             override suspend fun update(transform: (ReadAloudSettings) -> ReadAloudSettings) = Unit
         }
 
-        suspend fun configure(budget: Int, stage1: Boolean = false, maxBatch: Int = 1) {
+        suspend fun configure(budget: Int, stage1: Boolean = false, maxBatch: Int = 1, qualify: Boolean = true) {
             bookKey = requireNotNull(identity.keyOf(book.bookUrl, sourceKey, builds.generation()))
-            val provider = AiProvider("local", "fixture", "http://127.0.0.1:$port", "fixture-key")
+            val provider = AiProvider("local", "fixture", "http://127.0.0.1:$port", if (qualify) "fixture-key" else "unverified-fixture")
             val entries = listOf("stage1", "stage2").map { AiModelEntry(it, provider.id, it, it, requestAttempts = 1) }
+            recordStage1 = stage1
+            if (qualify) AnswerCardHttpFixture.approve(models, provider, *entries.toTypedArray())
             assertTrue(models.save(AiModelsConfig(listOf(provider), entries, AiStageAssignments(
-                stage1 = if (stage1) listOf("stage1") else emptyList(), stage2 = listOf("stage2"),
+                stage1 = listOf("stage1"), stage2 = listOf("stage2"),
             ))))
             assertTrue(config.save(AnalysisConfigStore.Config(bgSessionBudget = budget, bgBatchMaxChapters = maxBatch,
                 prevLimit = 0, nextLimit = 0)))
         }
 
-        suspend fun analyze(index: Int, force: Boolean = false, source: String = sourceKey): RaAnalysis {
-            val text = requireNotNull(texts.load(book, index, false))
-            return requireNotNull(pipeline(builds).run(book.bookUrl, book.name, bookKey, source, index,
-                text.paragraphs, "", "", force = force)).analysis
+        suspend fun approveCards() {
+            val current = models.load()
+            val provider = current.providers.single { it.id == "local" }
+            AnswerCardHttpFixture.approve(models, provider, *current.models.toTypedArray())
         }
+
+        suspend fun tryAnalyze(index: Int, force: Boolean = false, source: String = sourceKey): RaAnalysis? {
+            val text = requireNotNull(texts.load(book, index, false))
+            return pipeline(builds).run(book.bookUrl, book.name, bookKey, source, index,
+                text.paragraphs, "", "", force = force)?.analysis
+        }
+
+        suspend fun analyze(index: Int, force: Boolean = false, source: String = sourceKey): RaAnalysis =
+            requireNotNull(tryAnalyze(index, force, source))
 
         suspend fun play(index: Int) = prepare(book.bookUrl, bookKey, sourceKey, index,
             requireNotNull(texts.load(book, index, false)).paragraphs, bookName = book.name).single { it.segment.seq == 1 }
@@ -763,25 +840,19 @@ class ReadAloudBuildCoordinatorRoomTest {
                     try {
                         val request = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
                         val model = request.getString("model")
-                        val prompt = request.getJSONArray("messages").getJSONObject(1).getString("content")
-                        val body = prompt.substringAfterLast("=== 待分析文本 ===").substringBefore("【已知人物参考】")
-                        val chapter = Regex("(?:=== ch=|【本章正文】ch=)(\\d+)").find(body)?.groupValues?.get(1)?.toInt() ?: 1
-                        calls.add(model to chapter)
-                        if (model == "stage2" && onStage2 != null) {
-                            onStage2(exchange, body)
-                            return@createContext
+                        val prompt = AnswerCardHttpFixture.prompt(request)
+                        val body = prompt.substringAfterLast("=== 待分析文本 ===").substringBefore("【已知人物参考·只读】")
+                        val chapters = AnswerCardHttpFixture.chapters(request)
+                        val chapter = chapters.first()
+                        if (model == "stage1") fixture.stage1Calls.add(chapters)
+                        if (model != "stage1" || fixture.recordStage1) calls.add(model to chapter)
+                        AnswerCardHttpFixture.withRequest(request) {
+                            when {
+                                model == "stage1" -> exchange.reply(AnswerCardHttpFixture.selection(request))
+                                onStage2 != null -> onStage2(exchange, body)
+                                else -> exchange.reply(batchResponse(*chapters.map { batchRow(it, "张三") }.toTypedArray()))
+                            }
                         }
-                        val payload = if (model == "stage1") {
-                            val units = ObservationAssembly.buildParaUnits(listOf(CanonicalSpeechParagraph(0,
-                                fixture.file(chapter - 1).readText(), 0))).single().units
-                            val selection = JSONObject().put("段号", 1).put("判定", JSONArray(units.map {
-                                if (it.text.contains('“')) "T" else "F"
-                            }))
-                            val paragraphs = JSONArray().put(selection)
-                            if (chapter == 1) JSONObject().put("段落", paragraphs).toString()
-                            else JSONObject().put("章节", JSONArray().put(JSONObject().put("ch", chapter).put("段落", paragraphs))).toString()
-                        } else batchResponse(batchRow(chapter, "张三"))
-                        exchange.reply(payload)
                     } finally { exchange.close() }
                 }
                 try {
@@ -806,12 +877,7 @@ class ReadAloudBuildCoordinatorRoomTest {
         *rows.map(JSONObject::toString).toTypedArray(), """{"type":"end"}""",
     ).joinToString("\n", postfix = "\n")
 
-    private fun HttpExchange.reply(payload: String) {
-        val body = JSONObject().put("choices", JSONArray().put(JSONObject().put("message",
-            JSONObject().put("content", payload)))).toString().toByteArray()
-        sendResponseHeaders(200, body.size.toLong())
-        responseBody.use { it.write(body) }
-    }
+    private fun HttpExchange.reply(payload: String) = AnswerCardHttpFixture.reply(this, payload)
 
     private fun ChapterTextProvider.Text.asBatch() = BatchAnalysisRunner.ChapterText(
         chapterIndex, title, paragraphs, prevText, nextText, contentHash, loadedAt,

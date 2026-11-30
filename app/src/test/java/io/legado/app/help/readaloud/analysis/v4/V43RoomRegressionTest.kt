@@ -64,7 +64,7 @@ class V43RoomRegressionTest {
                     exchange.responseHeaders.set("Content-Type", "text/event-stream")
                     exchange.sendResponseHeaders(200, 0)
                     exchange.responseBody.use { output ->
-                        val prefix = firstTwo.lineSequence().take(3).joinToString("\n", postfix = "\n")
+                        val prefix = AnswerCardHttpFixture.prefix(firstTwo)
                         val delta = JSONObject().put("delta", JSONObject().put("content", prefix))
                         output.write("data: ${JSONObject().put("choices", JSONArray().put(delta))}\n\n".toByteArray())
                         output.flush()
@@ -182,7 +182,7 @@ class V43RoomRegressionTest {
                 } else assertEquals(listOf(0, 1), result.getOrThrow().ready)
                 val builds = (0..1).map { requireNotNull(f.builds.getBuild(book, "src", it)) }
                 assertTrue(builds.all { it.state == RaChapterState.IDENTITY_READY })
-                val evidence = f.builds.evidence(builds[1].analysisId!!).single()
+                val evidence = f.builds.evidence(builds[1].analysisId!!).single { it.type == RaEvidenceType.CONTRADICTION }
                 assertTrue(evidence.verified && evidence.scope == RaEvidenceScope.MAIN_TEXT)
                 assertEquals(RaEvidenceType.CONTRADICTION, evidence.type)
                 assertEquals("白衣客", evidence.objectText)
@@ -511,7 +511,7 @@ class V43RoomRegressionTest {
 
     @Test fun `deleting narration proof revokes only its dependent aliases`() = runBlocking {
         val first = chapter(0, "张三说：“到了。”")
-        val reveal = chapter(1, "张三就是青衣客。李四说：“你好。”")
+        val reveal = chapter(1, "张三就是青衣客。未报姓名的访客站在门口。李四说：“你好。”")
         val alias = chapter(2, "青衣客说：“又见面了。”")
         fun speaker(name: String) = """{"seqmap":{"1":"L1"},"speakers":[{"key":"L1","name":"$name"}]}"""
         val narration = JSONObject(speaker("李四")).apply {
@@ -846,8 +846,10 @@ class V43RoomRegressionTest {
             fun model(id: String) = AiModelEntry(id, provider.id, id, id, requestAttempts = 1, validateRetries = 1, timeoutMs = 90_000)
             val primary = model("extract")
             val extra = stage?.let { listOf(model(it)) }.orEmpty()
-            assertTrue(models.save(AiModelsConfig(listOf(provider), listOf(primary) + extra, AiStageAssignments(
-                stage2 = listOf(primary.id), resolve = listOfNotNull(stage?.takeIf { it == "resolve" }),
+            val select = model("card-select")
+            AnswerCardHttpFixture.approve(models, provider, select, primary)
+            assertTrue(models.save(AiModelsConfig(listOf(provider), listOf(select, primary) + extra, AiStageAssignments(
+                stage1 = listOf(select.id), stage2 = listOf(primary.id), resolve = listOfNotNull(stage?.takeIf { it == "resolve" }),
                 audioDirector = listOfNotNull(stage?.takeIf { it == "audioDirector" }),
                 emotion = listOfNotNull(stage?.takeIf { it == "emotion" }),
             ))))
@@ -872,8 +874,13 @@ class V43RoomRegressionTest {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             executor = pool
             createContext("/chat/completions") { exchange ->
-                try { handler(JSONObject(exchange.requestBody.bufferedReader().use { it.readText() }), exchange) }
-                finally { exchange.close() }
+                try {
+                    val request = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
+                    AnswerCardHttpFixture.withRequest(request) {
+                        if (AnswerCardHttpFixture.isSelection(request)) exchange.reply(AnswerCardHttpFixture.selection(request))
+                        else handler(request, exchange)
+                    }
+                } finally { exchange.close() }
             }
         }
         try {
@@ -884,12 +891,7 @@ class V43RoomRegressionTest {
         } finally { server.stop(0); pool.shutdownNow(); db.close() }
     }
 
-    private fun HttpExchange.reply(payload: String) {
-        val body = JSONObject().put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", payload))))
-            .toString().toByteArray()
-        sendResponseHeaders(200, body.size.toLong())
-        responseBody.use { it.write(body) }
-    }
+    private fun HttpExchange.reply(payload: String) = AnswerCardHttpFixture.reply(this, payload)
 
     private fun chapter(index: Int, text: String): BatchAnalysisRunner.ChapterText {
         val paragraphs = listOf(CanonicalSpeechParagraph(0, text, 0))

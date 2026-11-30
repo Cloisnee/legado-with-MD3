@@ -22,15 +22,15 @@ import io.legado.app.domain.model.readaloud.v4.RaAnalysisStatus
 import io.legado.app.domain.model.readaloud.v4.RaChapterBuild
 import io.legado.app.domain.model.readaloud.v4.RaChapterState
 import io.legado.app.domain.model.readaloud.v4.RaCharacterAlias
+import io.legado.app.domain.model.readaloud.v4.RaCharacterStatus
 import io.legado.app.domain.model.readaloud.v4.RaPipelineResult
 import io.legado.app.domain.model.readaloud.v4.RaResolution
 import io.legado.app.domain.model.readaloud.v4.RaSegment
+import io.legado.app.help.readaloud.analysis.v4.AnswerCardAnalysis
+import io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner
 import io.legado.app.help.readaloud.analysis.v4.SpeakerBinder
 import io.legado.app.help.readaloud.analysis.v4.ObservationAssembly
-import io.legado.app.help.readaloud.analysis.v4.Stage2Evidence
 import io.legado.app.help.readaloud.analysis.v4.Stage2Payload
-import io.legado.app.help.readaloud.analysis.v4.Stage2Speaker
-import io.legado.app.help.readaloud.analysis.v4.Stage2Validator
 import io.legado.app.help.readaloud.analysis.v4.V4Prompts
 import io.legado.app.help.readaloud.analysis.v4.mergeSpeakers
 import io.legado.app.help.readaloud.audio.AudioLaneScan
@@ -61,19 +61,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/**
- * 朗读分析管线 V4（单章前台模式；批量在 [io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner]）：
- *
- *  阶段1 话语选号：所有章节统一走 AI（B31 逐项 T/F）；未配模型/失败才回退本地引号规则。
- *  阶段2 观察包：AI 输出 seqmap + speakers + mentions + evidence（V4-2 契约）。
- *    本地校验 seq 覆盖、键引用、人称代词、裸属词/特殊词校准、同名归一；
- *    quote 做原文子串校验，失败只剔除该证据，不整章判失败。
- *  收敛：IdentityResolver 候选召回 + AI 三态裁决（SAME/DIFFERENT/UNKNOWN）；
- *    UNKNOWN 建 PROVISIONAL，DIFFERENT 建新人并写 CANNOT，SAME 链接。
- *  落库：一个事务写 analysis + segment + localSpeaker + localMention + evidence + build；
- *    属性/关系观察按来源写 ra_attribute_obs / ra_relation_obs。
- *  情绪与音频导演在 V4-2 仍沿用旧链路（V4-4 换成总导演）。
- */
+/** 前台单章使用与后台相同的严格收卷，只发布完整的身份结果。情绪及声景仍走现有接口。 */
 class SpeechAnalysisPipelineV4(
     private val bookIdentity: io.legado.app.domain.gateway.RaBookIdentityGateway,
     private val raBuild: io.legado.app.domain.gateway.RaBuildGateway,
@@ -88,13 +76,17 @@ class SpeechAnalysisPipelineV4(
     private val configStore: AnalysisConfigStore,
 ) {
 
+    private val cards = AnswerCardAnalysis(ai, aiModels)
+
+    internal suspend fun hasCardModels(): Boolean = cards.queues().available
+
     companion object {
-        const val RESOLVER_VERSION = "v4.2"
+        const val RESOLVER_VERSION = AnswerCardModels.VERSION
 
         /** 内置默认提示词（「AI 分析设置」页载入编辑器用）；key: stage1/stage2/resolve/emotion。
          *  情绪含 %VOCAB% 占位（旧 10 词，V4-4 替换）；resolve 使用 V4Prompts 的三态裁决提示词。 */
         fun defaultPrompt(key: String): String = when (key) {
-            "stage1" -> DEFAULT_STAGE1_PROMPT
+            "stage1" -> V4Prompts.DEFAULT_STAGE1_PROMPT
             "stage2" -> V4Prompts.DEFAULT_STAGE2_PROMPT
             "resolve" -> V4Prompts.DEFAULT_RESOLVE_PROMPT
             "audioDirector" -> DEFAULT_AUDIO_DIRECTOR_PROMPT
@@ -102,85 +94,6 @@ class SpeechAnalysisPipelineV4(
         }
 
         private val EMOTIONS = listOf("平静", "愉快", "悲伤", "愤怒", "恐惧", "惊讶", "厌恶", "严肃", "温柔", "鄙夷")
-
-        private val DEFAULT_STAGE1_PROMPT = """
-你是一名专业的小说文本话语标注员。输入文本已按片段编号：每段以〖第N段〗开始，段内片段为 [1][2]…（引号随原文保留）。你的任务：对每一个片段判定 T 或 F：
-- T = 是话语（角色说出口或心里说出的具体内容，含语言性拟声如“啊——！”）；
-- F = 不是话语（旁白叙述、心理概括、引导语、非语言性拟声、纯标点等）。
-
-一、核心判断标准（先记住这一条）
-话语 = 有意识主体用语言形式直接表达的具体内容，必须包含有语义的文字。
-判断一个片段是否属于话语，唯一需要回答的问题是：这个片段里，有没有角色（或拟人化主体）正在“说话”或“心里说话”？如果答案是“有”，就标 T；如果只是叙述者在描述、解释、概括，或者只是声音、标点，就标 F。
-
-二、话语包括哪些类型
-1. 有声话语：角色说出口的话，包含对白、独白、喊叫、语言性拟声词（如“啊——！”“唉”）。但注意，动物叫声、物体声音不算。
-2. 无声话语：
-- 内心独白：角色在心里想但未说出口的具体话语，短促、口语化，符合角色性格，如“完了”“这地方不对劲”。这是网文难点，见第三条专门规则。
-- 书面文字：书信、纸条、日记、微信、弹幕、邮件等以角色口吻写出的内容。
-
-三、内心独白判定规则
-内心独白是角色在心里“说”的话，不是叙述者对角色心理的概括。
-判定方法：可发声测试
-把疑似片段加上双引号，想象角色直接说出这句话：如果通顺、像人话、符合角色口吻，就是内心独白（T）；如果像是叙述者在解释状态、形容情绪、做总结，就不是（F）。
-典型正例（是内心独白）：①完了，这地方不对劲。②该不会真有脏东西吧？③死渣男，还敢装无辜。④不对，这脚印是新的。
-典型反例（不是内心独白，是心理描写或旁白）：①他感到害怕。②他心中一惊。③他陷入了绝望。④这让他很沮丧。⑤他的后背全是冷汗。
-注意：内心独白可以没有“心想”“暗想”等引导词，直接融入叙述。不要因为一个短句没有引号就忽略它；也不要因为有“心想”就把后面所有内容都当话语，后面可能跟着叙述者的概括。
-
-四、明确排除（必须标 F）
-1. 叙述者的旁白、解释、评论、心理概括。例：他感到很害怕 → F。
-2. 非语言性拟声词：动物叫声（汪汪、喵）、自然声（哗啦、轰隆）、物体声（砰、咔嚓）、机械声等。例：大狗咆哮：“汪汪汪！” → “汪汪汪！”标 F。
-3. 纯标点片段，即使被引号包裹。例：张三：“……” → “……”标 F。
-4. 引导语片段，如“他说：”“心想：”“上面写着：”等，本身不是话语，即使紧邻话语也标 F。
-
-五、判定规则
-1. 逐片段判定：每个片段必须给出一个值（T 或 F），一个都不能漏。
-2. 各片段的值按编号顺序排列成数组；T/F 必须大写。
-3. 全部段落都要输出，包括没有话语的段落（该段全 F）。
-4. 不确定时：宁 F 勿 T——只有能通过“可发声测试”的片段才标 T。
-
-六、输出格式
-只输出纯 JSON，格式如下：{"段落":[{"段号":1,"判定":["F","F","F","F"]},{"段号":2,"判定":["T"]}]}
-“判定”数组的长度必须等于该段的片段总数（按编号顺序一一对应）。
-不要输出任何解释、注释或多余文字。
-
-七、示例（务必对照学习）
-示例1：对白+引导语排除
-片段：[1]他愣了一下， [2]说道： [3]“你今天必须给我回去吃饭” [4]雨还在下。
-输出：{"段落":[{"段号":1,"判定":["F","F","T","F"]}]}
-示例2：内心独白无引导词，连续片段
-片段：[1]他脚步一顿。 [2]不对， [3]这脚印是新的。 [4]他抬头看向前方。
-输出：{"段落":[{"段号":1,"判定":["F","T","T","F"]}]}
-示例3：心理描写，不是话语
-片段：[1]他心里很害怕， [2]后背全是冷汗， [3]腿也软了。
-输出：{"段落":[{"段号":1,"判定":["F","F","F"]}]}
-示例4：内心独白+心理描写混合
-片段：[1]完了， [2]这次死定了。 [3]他感到一阵绝望。
-输出：{"段落":[{"段号":1,"判定":["T","T","F"]}]}
-（[3]是心理描写，标 F）
-示例5：非语言拟声排除
-片段：[1]大狗咆哮： [2]“汪汪汪！”
-输出：{"段落":[{"段号":1,"判定":["F","F"]}]}
-示例6：纯标点排除
-片段：[1]张三： [2]“……”
-输出：{"段落":[{"段号":1,"判定":["F","F"]}]}
-示例7：书面文字
-片段：[1]他打开信， [2]上面写着： [3]“今晚八点，老地方见。”
-输出：{"段落":[{"段号":1,"判定":["F","F","T"]}]}
-示例8：语言性拟声词
-片段：[1]她突然 [2]“啊——” [3]地叫了一声。
-输出：{"段落":[{"段号":1,"判定":["F","T","F"]}]}
-示例9：带“心想”但后面是概括
-片段：[1]他心里想： [2]这次可能真的要失败。 [3]这让他很沮丧。
-输出：{"段落":[{"段号":1,"判定":["F","T","F"]}]}
-（[3]是叙述者评价，标 F）
-
-八、最后一道检查（防幻觉）
-在输出前，对每个片段做一次快速自检：
-- 这个片段里的文字，是角色说出来的话或心里说出来的话吗？
-- 如果把它用双引号括起来，像角色在说话吗？
-- 它包含具体的字词句，而不是只有声音或标点吗？
-三个问题都回答“是”，才标 T；否则标 F。
-""".trimIndent()
 
         private val DEFAULT_EMOTION_PROMPT = """
 你是一个小说对话情绪分析专家。下面的文本中，[1][2] 等为话语编号，紧随其后的〔〕内是该话语的内容（外层引号已去除）；[N] 开头的行为旁白叙述。
@@ -309,7 +222,48 @@ BGM 建议缺段从值集补全。
             }
         }
 
+        val queues = cards.queues()
+        if (!queues.available) {
+            AppLog.putAnalysis("【答题卡·$chapterLabel】${CardFailure.NO_MODEL.label}")
+            return@withContext null
+        }
         val cfg = configStore.load()
+        val protectedInput = queues.bind(input.copy(matchesContent = {
+            raBuild.canUseGeneration(bookKey, chapterIndex, input.generation) && input.matchesContent()
+        }))
+        val text = BatchAnalysisRunner.ChapterText(chapterIndex, chapterLabel, paragraphs, prevChapterText,
+            nextChapterText, contentHash, taskStartedAt, protectedInput)
+        val context = aiContext ?: AiSchedulerContext(AiTaskKind.STAGE1, AiPriority.P0_CURRENT, bookKey,
+            listOf(chapterIndex), preemptible = false, sourceKey = sourceKey)
+        val initial = raBuild.getBuild(bookKey, sourceKey, chapterIndex)
+        suspend fun fail(reason: CardFailure) {
+            AppLog.putAnalysis("【答题卡·$chapterLabel】${reason.label}（${reason.name}）")
+            if (reason in setOf(CardFailure.NO_MODEL, CardFailure.STALE) ||
+                initial?.state in setOf(RaChapterState.IDENTITY_READY, RaChapterState.EXTRACTED)) return
+            raBuild.transitionBuild(initial, RaChapterBuild(bookKey, sourceKey, chapterIndex, contentHash,
+                RaChapterState.FAILED, failReason = reason.label,
+                attempts = (initial?.takeIf { it.contentHash == contentHash }?.attempts ?: 0) +
+                    if (reason == CardFailure.CAPACITY) 0 else 1,
+                createdAt = initial?.createdAt ?: taskStartedAt, updatedAt = taskStartedAt), protectedInput)
+        }
+        val selected = cards.select(listOf(text), queues, cfg, context.copy(kind = AiTaskKind.STAGE1))
+        selected.failures[chapterIndex]?.let { fail(it); return@withContext null }
+        var segments = selected.segments.getValue(chapterIndex)
+        val dialogueSegs = segments.filter { it.roleType != SpeechRoleType.Narrator }
+        var stage2: Stage2Payload? = null
+        var modelId = ""
+        val numbered = ObservationAssembly.renderNumbered(segments)
+        if (dialogueSegs.isNotEmpty()) {
+            val failures = cards.attribute(listOf(text), selected.segments, queues, cfg,
+                context.copy(kind = AiTaskKind.STAGE2), wordLibrary.bareWords(), wordLibrary.specialWords(),
+                cardNameHints(bookKey, listOf(text))) { _, payload, receipt ->
+                stage2 = payload
+                modelId = receipt.modelId
+                AnswerCardAnalysis.Publication.ACCEPTED
+            }
+            failures[chapterIndex]?.let { fail(it); return@withContext null }
+            segments = ObservationAssembly.applyStage2(segments, requireNotNull(stage2).seqMap)
+        }
         // 旧情绪/音频导演仍是异步子任务：挂到本次 run 的 Job 下，章节取消时一并取消。
         val legacyScope = CoroutineScope(
             SupervisorJob(currentCoroutineContext()[Job]) + Dispatchers.IO +
@@ -318,8 +272,6 @@ BGM 建议缺段从值集补全。
                 },
         )
         try {
-            val bareWordsCache = runCatching { wordLibrary.bareWords() }.getOrDefault(emptySet())
-            val specialWordsCache = runCatching { wordLibrary.specialWords() }.getOrDefault(emptySet())
             val analysisId = SpeechIdentity.analysisId(
                 bookKey = bookKey,
                 sourceKey = sourceKey,
@@ -328,23 +280,8 @@ BGM 建议缺段从值集补全。
                 resolverVersion = RESOLVER_VERSION,
             ) + if (force) ":user_${java.util.UUID.randomUUID()}" else ""
 
-            AppLog.putAnalysis("【V4·$chapterLabel·阶段1】开始：段数=${paragraphs.size}")
-
-            // ===== 阶段1：话语选号（D4：所有章节统一走 AI；失败回退本地引号规则） =====
-            val t0 = System.currentTimeMillis()
-            val ranges = stageA(paragraphs, cfg, chapterIndex = chapterIndex, aiContext = aiContext, chapterLabel = chapterLabel)
-            val directorRefs = if (skipLegacyAudio) emptyList() else runCatching { aiModels.queueRefs("audioDirector") }.getOrDefault(emptyList())
-            val directorSkipReason = when {
-                directorRefs.isEmpty() -> "未设置Ai"
-                else -> ""
-            }
-            if (ranges.isEmpty()) {
-                AppLog.putAnalysis("【V4·$chapterLabel·阶段1】未检出话语（${System.currentTimeMillis() - t0}ms）→ 全旁白")
-            }
-            var segments = ObservationAssembly.assemble(paragraphs, ranges)
-            AppLog.putAnalysis(
-                "【V4·$chapterLabel·阶段1】完成 ${System.currentTimeMillis() - t0}ms：话语 ${segments.count { it.roleType != SpeechRoleType.Narrator }}",
-            )
+            val directorRefs = if (skipLegacyAudio) emptyList() else aiModels.queueRefs("audioDirector")
+            val directorSkipReason = if (directorRefs.isEmpty()) "未设置Ai" else ""
 
             // 音频导演（暂时保持现状；结果双写 Room 计划表，播放仍读旧存储到 V4-4）
             val unitsByPara = ObservationAssembly.buildParaUnits(paragraphs)
@@ -356,9 +293,6 @@ BGM 建议缺段从值集补全。
                 logLaneFallbackSuggestions(directorSkipReason, unitSuggestions, chapterLabel)
             }
 
-            // ===== 阶段2：对白归属（AI） =====
-            val dialogueSegs = segments.filter { it.roleType != SpeechRoleType.Narrator }
-            val numbered = ObservationAssembly.renderNumbered(segments)
             val unitCounts: Map<Int, Int> = unitsByPara.associate { it.paraIndex + 1 to it.units.size }
             val directorJob = if (!skipLegacyAudio && directorSkipReason.isEmpty() && unitsByPara.isNotEmpty()) {
                 val directorText = renderDirectorUnits(unitsByPara, unitSuggestions)
@@ -366,45 +300,10 @@ BGM 建议缺段从值集补全。
                     callAudioDirector(directorText, unitCounts, cfg, directorRefs, chapterLabel, aiContext)
                 }
             } else null
-            val knownCharacters = buildKnownCharacters(bookKey, paragraphs, chapterIndex)
-            val s2Refs = runCatching { aiModels.queueRefs("stage2") }.getOrDefault(emptyList())
             val emoRefs = runCatching { aiModels.queueRefs("emotion") }.getOrDefault(emptyList())
             val emoJob = if (!skipLegacyAudio && emoRefs.isNotEmpty() && dialogueSegs.isNotEmpty()) {
                 legacyScope.async { callEmotion(numbered, dialogueSegs.size, cfg, emoRefs, chapterIndex, chapterLabel, aiContext) }
             } else null
-            var usedAi2 = false
-            var stage2: Stage2Payload? = null
-            if (s2Refs.isNotEmpty() && dialogueSegs.isNotEmpty()) {
-                val s2 = callStage2(
-                    numbered = numbered,
-                    paragraphs = paragraphs,
-                    prevText = prevChapterText,
-                    nextText = nextChapterText,
-                    cfg = cfg,
-                    expectedCount = dialogueSegs.size,
-                    refs = s2Refs,
-                    chapterIndex = chapterIndex,
-                    knownCharacters = knownCharacters,
-                    aiContext = aiContext,
-                    chapterLabel = chapterLabel,
-                    bareWords = bareWordsCache,
-                    specialWords = specialWordsCache,
-                )
-                if (s2 != null) {
-                    usedAi2 = true
-                    stage2 = s2
-                    segments = ObservationAssembly.applyStage2(segments, s2.seqMap)
-                    AppLog.putAnalysis(
-                        "【V4·$chapterLabel·阶段2】完成：人物 ${s2.speakers.size} 个、" +
-                            "提及 ${s2.mentions.size}、证据 ${s2.evidence.size}（seq ${s2.seqMap.size}/${dialogueSegs.size}）",
-                    )
-                } else {
-                    AppLog.putAnalysis("【V4·$chapterLabel·阶段2】失败：话语改用默认对话(duihuaA/duihuaB)发声")
-                }
-            } else if (dialogueSegs.isNotEmpty()) {
-                AppLog.putAnalysis("【V4·$chapterLabel·阶段2】跳过：未配模型队列 → 话语改用默认对话发声")
-            }
-
             // ===== 身份收敛（V4-2 完整版：候选召回 + AI 三态） =====
             // Keep the original speaking keys until the Room publication can read the latest constraints.
             val prepared = stage2?.mergeSpeakers(resolver.chapterMergeGuard(bookKey))
@@ -461,7 +360,6 @@ BGM 建议缺段从值集补全。
             }
 
             // ===== 落库（人物、发声方案和有效章节一起提交） =====
-            val stage2Failed = dialogueSegs.isNotEmpty() && !usedAi2
             val now = System.currentTimeMillis()
             val analysis = RaAnalysis(
                 id = analysisId,
@@ -470,13 +368,13 @@ BGM 建议缺段从值集补全。
                 chapterIndex = chapterIndex,
                 contentHash = contentHash,
                 resolverVersion = RESOLVER_VERSION,
-                status = if (stage2Failed) RaAnalysisStatus.FAILED else RaAnalysisStatus.RESOLVED,
+                status = RaAnalysisStatus.RESOLVED,
                 origin = when {
                     force -> RaAnalysisOrigin.USER_REANALYZE
                     skipLegacyAudio -> RaAnalysisOrigin.BACKGROUND_BATCH
                     else -> RaAnalysisOrigin.FOREGROUND
                 },
-                modelId = "",
+                modelId = modelId,
                 createdAt = now,
                 updatedAt = now,
             )
@@ -496,31 +394,30 @@ BGM 建议缺段从值集补全。
                 sourceKey = sourceKey,
                 chapterIndex = chapterIndex,
                 contentHash = contentHash,
-                state = if (stage2Failed) RaChapterState.FAILED else RaChapterState.IDENTITY_READY,
+                state = RaChapterState.IDENTITY_READY,
                 analysisId = analysisId,
-                failReason = if (stage2Failed) "阶段2未完成：未配置模型或调用失败" else "",
-                attempts = if (stage2Failed) (olderBuild?.takeIf { it.contentHash == contentHash }?.attempts ?: 0) + 1 else 0,
                 createdAt = olderBuild?.createdAt ?: now,
                 updatedAt = taskStartedAt,
             )
             currentCoroutineContext().ensureActive()
             val published = withContext(NonCancellable) {
-                raBuild.commitIdentity(listOf(RaIdentityCommit(analysis, build, input = input))) { eligible ->
-                    val payload = if (eligible.isEmpty()) stage2 else stage2?.mergeSpeakers(
+                raBuild.commitIdentity(listOf(RaIdentityCommit(analysis, build, input = protectedInput))) { eligible ->
+                    if (eligible.isEmpty()) {
+                        val rawSpeakers = ObservationAssembly.buildLocalSpeakers(analysisId, stage2?.speakers.orEmpty())
+                        val rawSegments = SpeakerBinder.bind(bound, rawSpeakers, emptyMap(), stage2?.seqMap.orEmpty())
+                        check(raBuild.saveAnalysisBundle(analysis.copy(status = RaAnalysisStatus.EXTRACTED), rawSegments,
+                            rawSpeakers, ObservationAssembly.buildLocalMentions(analysisId, stage2?.mentions.orEmpty()),
+                            ObservationAssembly.buildEvidence(analysisId, bookKey, stage2?.evidence.orEmpty()), build,
+                            input = protectedInput) != RaBuildPublication.PUBLISHED)
+                        return@commitIdentity false
+                    }
+                    val payload = stage2?.mergeSpeakers(
                         resolver.chapterMergeGuard(bookKey),
                     ) { message -> AppLog.putAnalysis("【V4·$chapterLabel·阶段2】$message") }
                     val localSpeakers = ObservationAssembly.buildLocalSpeakers(analysisId, payload?.speakers.orEmpty())
                     val localMentions = ObservationAssembly.buildLocalMentions(analysisId, payload?.mentions.orEmpty())
                     val evidence = ObservationAssembly.buildEvidence(analysisId, bookKey, payload?.evidence.orEmpty())
                     val seqMap = payload?.seqMap.orEmpty()
-                    if (eligible.isEmpty()) {
-                        // 旧结果可留作历史观察包，不能为全书新增身份或改写既有身份。
-                        val historical = if (stage2Failed) analysis else analysis.copy(status = RaAnalysisStatus.EXTRACTED)
-                        val raw = SpeakerBinder.bind(bound, localSpeakers, emptyMap(), seqMap)
-                        check(raBuild.saveAnalysisBundle(historical, raw, localSpeakers, localMentions, evidence, build,
-                            input = input) != RaBuildPublication.PUBLISHED)
-                        return@commitIdentity false
-                    }
                     val result = resolver.applyChapter(
                         bookKey, chapterIndex, localSpeakers, localMentions, evidence,
                         ObservationAssembly.buildContextBySpeaker(paragraphs, bound, seqMap, localSpeakers), answers,
@@ -550,7 +447,7 @@ BGM 建议缺段从值集补全。
                         build = build,
                         attributes = attributeObs,
                         relations = relationObs,
-                        input = input,
+                        input = protectedInput,
                     )
                     check(publication == RaBuildPublication.PUBLISHED)
                     characters.forEach { raCharacters.recomputeAppearance(it.id) }
@@ -567,13 +464,12 @@ BGM 建议缺段从值集补全。
             val publishedSegments = raBuild.segments(analysisId)
             val speakerCount = publishedSegments.mapNotNull { it.localSpeakerId }.distinct().size
             AppLog.putAnalysis(
-                "【V4·$chapterLabel·落库】完成：段 ${bound.size}、人物 $speakerCount、AI=$usedAi2" +
-                    (if (stage2Failed) "（阶段2失败，标记 FAILED 待重试）" else ""),
+                "【V4·$chapterLabel·落库】完成：段 ${bound.size}、人物 $speakerCount",
             )
 
             // ===== 导演行（情绪）与音频条目双写 Room =====
             if (!skipLegacyAudio && !publishDirection(
-                    bookName, bookUrl, analysis, publishedSegments, emotionBySeq, audioPlan, input,
+                    bookName, bookUrl, analysis, publishedSegments, emotionBySeq, audioPlan, protectedInput,
                 )) {
                 return@withContext null
             }
@@ -788,182 +684,21 @@ BGM 建议缺段从值集补全。
         }
     }
 
-    private suspend fun stageA(
-        paragraphs: List<CanonicalSpeechParagraph>,
-        cfg: AnalysisConfigStore.Config,
-        chapterIndex: Int,
-        aiContext: AiSchedulerContext? = null,
-        chapterLabel: String,
-    ): List<ObservationAssembly.SpRange> {
-        // 本地路径：引号包裹规则 v2
-        val local = ArrayList<ObservationAssembly.SpRange>()
-        paragraphs.forEach { p ->
-            QuoteSpeechRules.quoteSpans(p.text).forEach { s ->
-                local.add(ObservationAssembly.SpRange(p.index, s.first, s.last + 1))
-            }
-        }
-        // B28：纯符号"话语"（无汉字/数字/字母）转旁白（静默，不触发重试）
-        val localPruned = ObservationAssembly.pruneSymbolOnly(paragraphs, local)
-        if (localPruned > 0) {
-            AppLog.putAnalysis("【V4·${chapterLabel}·阶段1】纯符号话语过滤（转旁白）：${localPruned} 段")
-        }
-        // AI 路径：逐项判定 T/F（B31；失败回退本地）
-        val refs = runCatching { aiModels.queueRefs("stage1") }.getOrDefault(emptyList())
-        if (refs.isEmpty()) {
-            AppLog.putAnalysis("【V4·${chapterLabel}·阶段1】未配模型队列 → 本地规则：${local.size} 段话语")
-            return local
-        }
-        val cands = ObservationAssembly.buildParaUnits(paragraphs)
-        if (cands.isEmpty()) return local
-        val unitCounts = cands.associate { it.paraIndex to it.units.size }.toMutableMap()
-        paragraphs.forEach { p -> if (p.index !in unitCounts) unitCounts[p.index] = 0 }
-        val unitsText = ObservationAssembly.buildUnitsText(cands)
-        val base = cfg.stage1Prompt.ifBlank { DEFAULT_STAGE1_PROMPT }
-        val promptFactory = { failHint: String ->
-            buildString {
-                append(base)
-                if (failHint.isNotBlank()) {
-                    append("\n【重要】你上一次的输出存在以下问题：").append(failHint)
-                        .append("。请修正后重新输出完整JSON。\n\n")
-                } else {
-                    append("\n\n")
-                }
-                append("=== 待分析文本 ===\n").append(unitsText)
-            }
-        }
-        val sel = ai.completeValidated(
-            refs,
-            "只输出 JSON。",
-            promptFactory,
-            cfg.maxOutputTokens,
-            logTag = "${chapterLabel}·阶段1",
-            context = aiContext?.copy(kind = AiTaskKind.STAGE1),
-        ) { raw ->
-            ObservationAssembly.validateSelection(ai::extractJson, raw, unitCounts)
-        }
-        if (sel != null) {
-            val paras = cands.map { c ->
-                SpeechSelectionAssembly.ParaUnits(
-                    c.paraIndex,
-                    c.units.map { u -> SpeechSelectionAssembly.Unit(u.start, u.end, u.text) },
-                )
-            }
-            val asm = SpeechSelectionAssembly.assemble(paras, sel)
-            val fromAi = asm.spans.map { ObservationAssembly.SpRange(it.para, it.start, it.end) }
-            AppLog.putAnalysis(
-                "【V4·${chapterLabel}·阶段1】AI判定：话语 ${fromAi.size} 条" +
-                    "（旁白 ${asm.narratorUnits} 片；保险丝修正 ${asm.fusedColon + asm.fusedSymbol} 条）"
-            )
-            return fromAi
-        }
-        AppLog.putAnalysis("【V4·${chapterLabel}·阶段1】AI判定失败 → 回退本地规则：${local.size} 段话语")
-        return local
-    }
-
-    // ---------------- 装配 ----------------
-
-    // ---------------- B 归属+人物 ----------------
-
-    /** 本章出现非泛称别名的人物 + 上一章出场人物，最多 12 人。 */
-    suspend fun buildKnownCharacters(
+    /** Send only names present in the chapter; global identities are resolved after extraction. */
+    internal suspend fun cardNameHints(
         bookKey: String,
-        paragraphs: List<CanonicalSpeechParagraph>,
-        chapterIndex: Int,
-        limit: Int = 12,
-    ): String {
-        val all = runCatching { raCharacters.charactersRaw(bookKey) }.getOrDefault(emptyList())
-        if (all.isEmpty()) return ""
-        val aliases = runCatching { raCharacters.aliasesOfBook(bookKey) }.getOrDefault(emptyList())
-        val byId = aliases.filterNot { it.source == RaCharacterAlias.BATCH_LINK_SOURCE }.groupBy { it.characterId }
-        val chapterText = paragraphs.joinToString("\n") { it.text }
-        val hit = all.filter { character ->
-            byId[character.id].orEmpty().any { alias ->
-                !alias.isGeneric && alias.surface.isNotBlank() && chapterText.contains(alias.surface)
-            }
-        }
-        val previous = all.filter {
-            it.firstChapter <= chapterIndex - 1 && it.lastChapter >= chapterIndex - 1
-        }
-        val chosen = (hit + previous + all.sortedByDescending { it.appearanceCount })
-            .distinctBy { it.id }
-            .take(limit)
-        return chosen.joinToString("\n") { character ->
-            val names = byId[character.id].orEmpty()
-                .filterNot { it.isGeneric }
-                .map { it.surface }
-                .distinct()
-                .take(6)
-            buildString {
-                append(character.id).append("：").append(character.displayName)
-                if (names.isNotEmpty()) append("（别名：").append(names.joinToString("、")).append("）")
-            }
-        }
-    }
-
-    private suspend fun callStage2(
-        numbered: String,
-        paragraphs: List<CanonicalSpeechParagraph>,
-        prevText: String,
-        nextText: String,
-        cfg: AnalysisConfigStore.Config,
-        expectedCount: Int,
-        refs: List<AiSpeechClient.ModelRef>,
-        chapterIndex: Int,
-        knownCharacters: String,
-        aiContext: AiSchedulerContext? = null,
-        chapterLabel: String,
-        bareWords: Set<String>,
-        specialWords: Set<String>,
-    ): Stage2Payload? {
-        val prev = ObservationAssembly.takeContextByParagraphs(prevText, cfg.prevLimit, fromTail = true)
-        val next = ObservationAssembly.takeContextByParagraphs(nextText, cfg.nextLimit, fromTail = false)
-        val head = cfg.stage2Prompt.ifBlank { V4Prompts.DEFAULT_STAGE2_PROMPT }
-        val prevLabeled = prev.lines().filter { it.isNotBlank() }
-            .mapIndexed { index, line -> "[来源 ch=${chapterIndex} p=${index + 1}] $line" }
-            .joinToString("\n")
-        val nextLabeled = next.lines().filter { it.isNotBlank() }
-            .mapIndexed { index, line -> "[来源 ch=${chapterIndex + 2} p=${index + 1}] $line" }
-            .joinToString("\n")
-        val user = buildString {
-            if (prevLabeled.isNotBlank()) append("【前情提要】\n").append(prevLabeled).append("\n\n")
-            append("【本章正文】ch=${chapterIndex + 1}\n").append(numbered)
-            if (nextLabeled.isNotBlank()) append("\n\n【后续剧情】\n").append(nextLabeled)
-            if (knownCharacters.isNotBlank()) {
-                append("\n\n【已知人物参考】\n").append(knownCharacters)
-            }
-        }
-        val promptFactory = { failHint: String ->
-            buildString {
-                append(head)
-                if (failHint.isNotBlank()) {
-                    append("\n【重要】你上一次的输出存在以下问题：").append(failHint)
-                        .append("。请修正后重新输出完整JSON。\n\n")
-                } else {
-                    append("\n\n")
-                }
-                append("=== 待分析文本 ===\n").append(user)
-            }
-        }
-        val validator = Stage2Validator(
-            paragraphs = paragraphs,
-            chapterIndex = chapterIndex,
-            prevText = prev,
-            nextText = next,
-            prevChapter = if (prev.isNotBlank()) chapterIndex else null,
-            nextChapter = if (next.isNotBlank()) chapterIndex + 2 else null,
-            isBareClassWord = { word -> word.trim().let { it.isNotEmpty() && (it.length <= 1 || it in bareWords) } },
-            isSpecialClassWord = { word -> word.trim() in specialWords },
-            log = { message -> AppLog.putAnalysis("【V4·$chapterLabel·阶段2】$message") },
-        )
-        return ai.completeValidated(
-            refs,
-            "只输出 JSON。",
-            promptFactory,
-            cfg.maxOutputTokens,
-            logTag = "${chapterLabel}·阶段2",
-            context = aiContext?.copy(kind = AiTaskKind.STAGE2),
-        ) { raw ->
-            validator.parse(raw, expectedCount)
+        chapters: List<BatchAnalysisRunner.ChapterText>,
+    ): Map<Int, List<String>> {
+        val active = raCharacters.charactersRaw(bookKey).filter { it.status == RaCharacterStatus.ACTIVE }
+        if (active.isEmpty()) return emptyMap()
+        val ids = active.mapTo(HashSet()) { it.id }
+        val aliases = raCharacters.aliasesOfBook(bookKey).asSequence()
+            .filter { it.characterId in ids && !it.isGeneric && it.source != RaCharacterAlias.BATCH_LINK_SOURCE }
+            .map { it.surface }
+        val names = (active.asSequence().map { it.displayName } + aliases).filter(String::isNotBlank).distinct().toList()
+        return chapters.associate { chapter ->
+            val localNames = names.asSequence().filter { name -> chapter.paragraphs.any { name in it.text } }
+            chapter.chapterIndex to localNames.take(12).toList()
         }
     }
 

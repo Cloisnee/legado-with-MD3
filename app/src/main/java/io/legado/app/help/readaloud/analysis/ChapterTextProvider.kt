@@ -47,6 +47,7 @@ class ChapterTextProvider(
         withContext(Dispatchers.IO) {
             var loadedAt = System.currentTimeMillis()
             val chapter = bookChapterDao.getChapter(book.bookUrl, chapterIndex) ?: return@withContext null
+            if (chapter.isVolume) return@withContext null
             var content = BookHelp.getContent(book, chapter)
             if (content.isNullOrBlank() && allowDownload && !book.isLocal) {
                 content = runCatching {

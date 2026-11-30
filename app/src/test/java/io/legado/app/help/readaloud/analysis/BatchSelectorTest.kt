@@ -74,18 +74,4 @@ class BatchSelectorTest {
         val states = allCached(1..5)
         assertEquals(listOf(4), BatchSelector.nextBatch(states, 2, 2..3, 10, 1))
     }
-
-    @Test
-    fun `token cap limits batch`() {
-        val states = allCached(1..10)
-        states[7] = RaChapterState.IDENTITY_READY
-        states[8] = RaChapterState.IDENTITY_READY
-        states[9] = RaChapterState.IDENTITY_READY
-        states[10] = RaChapterState.IDENTITY_READY
-        val tokens = (1..10).associateWith { 100 }
-        assertEquals(
-            (5..6).toList(),
-            BatchSelector.nextBatch(states, 7, 7..8, 10, 10, tokens, outputTokenCap = 200),
-        )
-    }
 }

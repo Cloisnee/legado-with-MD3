@@ -3,7 +3,6 @@ package io.legado.app.help.readaloud.analysis.v4
 import io.legado.app.constant.AppLog
 import io.legado.app.data.repository.AiModelRepository
 import io.legado.app.data.repository.WordLibraryRepository
-import io.legado.app.help.readaloud.analysis.queueRefs
 import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.domain.gateway.RaBuildInput
 import io.legado.app.domain.gateway.RaBuildPublication
@@ -29,43 +28,33 @@ import io.legado.app.help.readaloud.analysis.AiSchedulerContext
 import io.legado.app.help.readaloud.analysis.AiSpeechClient
 import io.legado.app.help.readaloud.analysis.AiTaskKind
 import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
+import io.legado.app.help.readaloud.analysis.CardFailure
 import io.legado.app.help.readaloud.analysis.ChapterTextProvider
-import io.legado.app.help.readaloud.analysis.QuoteSpeechRules
 import io.legado.app.help.readaloud.analysis.SpeechAnalysisPipelineV4
-import io.legado.app.help.readaloud.analysis.ValidateOutcome
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.math.min
 
-/**
- * 后台批量分析（03 §3）：
- *  阶段1 多章一次请求 → 逐章校验、失败章单独重试；
- *  阶段2 NDJSON 流式 → 每章一行，校验通过即逐章事务提交（EXTRACTED）；
- *  批内收敛：同一 `bkey` 跨章聚合，走 IdentityResolver.resolveBatch，回填 IDENTITY_READY。
- *
- * 只处理调用方传入的已缓存正文；不下载、不写导演计划（V4-4）。
- */
+/** Only cached chapters reach this runner. Complete speaker cards publish observations before identity convergence. */
 class BatchAnalysisRunner(
     private val raBuild: RaBuildGateway,
     private val raCharacters: RaCharacterGateway,
     private val resolver: IdentityResolver,
     private val casting: VoiceCastingService,
-    private val aiModels: AiModelRepository,
-    private val ai: AiSpeechClient,
+    aiModels: AiModelRepository,
+    ai: AiSpeechClient,
     private val configStore: AnalysisConfigStore,
     private val wordLibrary: WordLibraryRepository,
     private val pipeline: SpeechAnalysisPipelineV4,
 ) {
+
+    private val cards = AnswerCardAnalysis(ai, aiModels)
 
     data class ChapterText(
         val chapterIndex: Int,
@@ -83,17 +72,15 @@ class BatchAnalysisRunner(
         val ready: List<Int> = emptyList(),
         val failed: List<Int> = emptyList(),
         val extracted: List<Int> = emptyList(),
+        val failureReasons: Map<Int, String> = emptyMap(),
+        val overCapacity: Set<Int> = emptySet(),
+        val deferred: Set<Int> = emptySet(),
+        val waitingForModels: Boolean = false,
     )
 
     private data class Convergence(
         val ready: List<Int> = emptyList(),
         val extracted: List<Int> = emptyList(),
-    )
-
-    private data class ChapterWork(
-        val text: ChapterText,
-        val units: List<ObservationAssembly.ParaUnits>,
-        val unitCounts: Map<Int, Int>,
     )
 
     private data class Extracted(
@@ -107,16 +94,6 @@ class BatchAnalysisRunner(
         val build: RaChapterBuild,
     )
 
-    private data class ChapterSubmission(
-        val chapter: Int, val json: JSONObject, val entities: Map<String, JSONObject>,
-        val responseId: String, val modelId: String,
-    )
-
-    private data class Stage1Result(
-        val ok: Map<Int, Map<Int, BooleanArray>>,
-        val failed: Map<Int, String>,
-    )
-
     suspend fun run(
         bookKey: String,
         sourceKey: String,
@@ -126,113 +103,64 @@ class BatchAnalysisRunner(
         onChapterReady: (suspend (chapterIndex: Int, identityReady: Boolean) -> Unit)? = null,
         control: AiRequestControl? = null,
     ): Outcome {
-        val currentChapters = eligibleChapters(bookKey, chapters)
-        if (currentChapters.isEmpty()) return Outcome()
-        val cfg = runCatching { configStore.load() }.getOrDefault(AnalysisConfigStore.Config())
-        val bareWords = runCatching { wordLibrary.bareWords() }.getOrDefault(emptySet())
-        val specialWords = runCatching { wordLibrary.specialWords() }.getOrDefault(emptySet())
-        val works = currentChapters.map { text ->
-            val units = ObservationAssembly.buildParaUnits(text.paragraphs)
-            val counts = units.associate { it.paraIndex to it.units.size }.toMutableMap()
-            text.paragraphs.forEach { counts.putIfAbsent(it.index, 0) }
-            ChapterWork(
-                text = text,
-                units = units,
-                unitCounts = counts,
-            )
-        }.associateBy { it.text.chapterIndex }
-
-        val stage1Refs = runCatching { aiModels.queueRefs("stage1") }.getOrDefault(emptyList())
-        val stage2Refs = runCatching { aiModels.queueRefs("stage2") }.getOrDefault(emptyList())
-        val s1Context = AiSchedulerContext(
-            kind = AiTaskKind.STAGE1,
-            priority = priority,
-            bookKey = bookKey,
-            chapters = currentChapters.map { it.chapterIndex },
-            preemptible = !priority.foreground,
-            control = control,
-            sourceKey = sourceKey,
-        )
-        val s2Context = s1Context.copy(kind = AiTaskKind.STAGE2)
-
-        val failed = LinkedHashMap<Int, String>()
-        val stage1Ok = if (stage1Refs.isEmpty()) {
-            AppLog.putAnalysis("【V4·后台】未配置 stage1 模型 → 本地引号规则")
-            works.values.associate { it.text.chapterIndex to localRanges(it.text.paragraphs) }
-        } else {
-            runStage1(
-                cfg = cfg,
-                works = works,
-                refs = stage1Refs,
-                context = s1Context,
-                failed = failed,
-            )
-        }
-
-        val segmentsByChapter = HashMap<Int, List<RaSegment>>()
-        works.values.forEach { work ->
-            val ranges = stage1Ok[work.text.chapterIndex] ?: return@forEach
-            segmentsByChapter[work.text.chapterIndex] =
-                ObservationAssembly.assemble(work.text.paragraphs, ranges)
-        }
-
-        val extracted = ConcurrentHashMap<Int, Extracted>()
-        val stage2Chapters = works.values.filter { work ->
-            work.text.chapterIndex !in failed && work.text.chapterIndex in segmentsByChapter
-        }
+        val current = eligibleChapters(bookKey, chapters).sortedBy { it.chapterIndex }
+        if (current.isEmpty()) return Outcome()
+        val queues = cards.queues()
+        if (!queues.available) return Outcome(waitingForModels = true)
+        val cfg = configStore.load()
+        val bareWords = wordLibrary.bareWords()
+        val specialWords = wordLibrary.specialWords()
+        val active = current.map { it.copy(input = queues.bind(requireNotNull(it.input))) }
+        val context = AiSchedulerContext(AiTaskKind.STAGE1, priority, bookKey, active.map { it.chapterIndex },
+            preemptible = !priority.foreground, control = control, sourceKey = sourceKey)
+        val selection = cards.select(active, queues, cfg, context)
+        val failed = selection.failures.toMutableMap()
         val directReady = ArrayList<Int>()
-        val superseded = HashSet<Int>()
-        val stage2WithDialogue = stage2Chapters.filter { work ->
-            segmentsByChapter[work.text.chapterIndex].orEmpty()
-                .any { it.roleType != SpeechRoleType.Narrator }
+        val dialogues = active.filter { text ->
+            selection.segments[text.chapterIndex]?.any { it.roleType != SpeechRoleType.Narrator } == true
         }
-        val noDialogue = stage2Chapters.filterNot { it in stage2WithDialogue }
-        noDialogue.forEach { work ->
-            val chapter = work.text.chapterIndex
+        for (text in active) {
+            val segments = selection.segments[text.chapterIndex] ?: continue
+            if (text in dialogues) continue
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
-                try {
-                    if (commitNoDialogue(bookKey, sourceKey, work, segmentsByChapter[chapter].orEmpty(), batchId) ==
-                        RaBuildPublication.PUBLISHED
-                    ) {
-                        directReady.add(chapter)
-                        onChapterReady?.invoke(chapter, true)
-                    } else superseded.add(chapter)
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    failed[chapter] = "落库失败"
+                if (commitNoDialogue(bookKey, sourceKey, text, segments, batchId) == RaBuildPublication.PUBLISHED) {
+                    directReady.add(text.chapterIndex)
+                    onChapterReady?.invoke(text.chapterIndex, true)
                 }
             }
         }
-        if (stage2WithDialogue.isNotEmpty()) {
-            if (stage2Refs.isEmpty()) {
-                stage2WithDialogue.forEach { failed[it.text.chapterIndex] = "未配置 stage2 模型" }
-            } else {
-                runStage2(
-                    bookKey = bookKey,
-                    sourceKey = sourceKey,
-                    cfg = cfg,
-                    works = stage2WithDialogue,
-                    segmentsByChapter = segmentsByChapter,
-                    refs = stage2Refs,
-                    context = s2Context,
-                    bareWords = bareWords,
-                    specialWords = specialWords,
-                    batchId = batchId,
-                    failed = failed,
-                    extracted = extracted,
-                    superseded = superseded,
-                    onChapterReady = onChapterReady,
-                )
-            }
+        val extracted = ArrayList<Extracted>()
+        if (dialogues.isNotEmpty()) {
+            val known = pipeline.cardNameHints(bookKey, dialogues)
+            failed.putAll(cards.attribute(dialogues, selection.segments, queues, cfg, context.copy(kind = AiTaskKind.STAGE2),
+                bareWords, specialWords, known) { text, payload, receipt ->
+                val saved = try {
+                    withContext(NonCancellable) {
+                        commitChapter(bookKey, sourceKey, text, selection.segments.getValue(text.chapterIndex),
+                            payload, receipt.scope, receipt.modelId)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@attribute AnswerCardAnalysis.Publication.FAILED
+                }
+                if (saved == null) AnswerCardAnalysis.Publication.SUPERSEDED else {
+                    extracted.add(saved)
+                    onChapterReady?.invoke(text.chapterIndex, false)
+                    AnswerCardAnalysis.Publication.ACCEPTED
+                }
+            })
         }
-
-        // 批内收敛
-        val convergeResult = converge(bookKey, extracted.values.toList(), priority, onChapterReady, control)
+        val converged = converge(bookKey, extracted, priority, onChapterReady, control)
+        val terminal = failed.filterValues { it !in setOf(CardFailure.NO_MODEL, CardFailure.CAPACITY, CardFailure.STALE) }
         return Outcome(
-            ready = (directReady + convergeResult.ready).distinct().sorted(),
-            failed = failed.keys.filterNot { it in superseded || extracted.containsKey(it) || it in directReady }.sorted(),
-            extracted = convergeResult.extracted,
+            ready = (directReady + converged.ready).distinct().sorted(),
+            failed = terminal.keys.sorted(),
+            extracted = converged.extracted,
+            failureReasons = terminal.mapValues { it.value.label },
+            overCapacity = failed.filterValues { it == CardFailure.CAPACITY }.keys,
+            waitingForModels = failed.containsValue(CardFailure.NO_MODEL),
         )
     }
 
@@ -240,11 +168,10 @@ class BatchAnalysisRunner(
     private suspend fun commitNoDialogue(
         bookKey: String,
         sourceKey: String,
-        work: ChapterWork,
+        text: ChapterText,
         segments: List<RaSegment>,
         batchId: String,
     ): RaBuildPublication {
-        val text = work.text
         val analysisId = SpeechIdentity.analysisId(
             bookKey = bookKey,
             sourceKey = sourceKey,
@@ -388,413 +315,24 @@ class BatchAnalysisRunner(
         return chapters.mapNotNull { text ->
             val input = text.input ?: fallback
             if (raBuild.canUseGeneration(bookKey, text.chapterIndex, input.generation) && input.matchesContent()) {
-                text.copy(input = input)
+                text.copy(input = input.copy(matchesContent = {
+                    raBuild.canUseGeneration(bookKey, text.chapterIndex, input.generation) && input.matchesContent()
+                }))
             } else null
         }
-    }
-
-    // ---------------- 阶段1 ----------------
-
-    private suspend fun runStage1(
-        cfg: AnalysisConfigStore.Config,
-        works: Map<Int, ChapterWork>,
-        refs: List<AiSpeechClient.ModelRef>,
-        context: AiSchedulerContext,
-        failed: MutableMap<Int, String>,
-    ): Map<Int, List<ObservationAssembly.SpRange>> {
-        val out = HashMap<Int, List<ObservationAssembly.SpRange>>()
-        var pending = works.values.filter { it.units.isNotEmpty() }
-        // 无片段（纯旁白章）直接全旁白
-        works.values.filter { it.units.isEmpty() }.forEach { out[it.text.chapterIndex] = emptyList() }
-
-        repeat(2) { round ->
-            if (pending.isEmpty()) return@repeat
-            val byChapter = pending.associateBy { it.text.chapterIndex }
-            val text = buildString {
-                pending.sortedBy { it.text.chapterIndex }.forEach { work ->
-                    append("=== ch=").append(work.text.chapterIndex + 1).append(" ===\n")
-                    append(ObservationAssembly.buildUnitsText(work.units)).append('\n')
-                }
-            }
-            val base = cfg.stage1Prompt.ifBlank { SpeechAnalysisPipelineV4.defaultPrompt("stage1") }
-            val head = V4Prompts.stage1BatchPrompt(base)
-            val promptFactory = { failHint: String ->
-                buildString {
-                    append(head)
-                    if (failHint.isNotBlank()) {
-                        append("\n【重要】你上一次的输出存在以下问题：").append(failHint)
-                            .append("。请修正后重新输出完整JSON。\n\n")
-                    }
-                    append("\n=== 待分析文本 ===\n").append(text)
-                }
-            }
-            val totalTimeout = min(cfg.timeoutSec * 1000L * pending.size, 1_800_000L)
-            val result = ai.completeValidated(
-                refs = refs,
-                system = "只输出 JSON。",
-                promptFactory = promptFactory,
-                maxTokens = cfg.maxOutputTokens,
-                logTag = "后台·阶段1（${pending.size}章）",
-                context = context,
-                totalTimeoutMs = totalTimeout,
-            ) { raw ->
-                validateBatchStage1(
-                    extractJson = ai::extractJson,
-                    raw = raw,
-                    chapterUnitCounts = byChapter.mapValues { it.value.unitCounts },
-                )
-            }
-            if (result == null) {
-                AppLog.putAnalysis("【V4·后台·阶段1】第${round + 1}轮整批失败（${pending.size}章）")
-                return@repeat
-            }
-            result.ok.forEach { (chapter, selection) ->
-                val work = byChapter[chapter] ?: return@forEach
-                val paras = work.units.map { c ->
-                    io.legado.app.help.readaloud.analysis.SpeechSelectionAssembly.ParaUnits(
-                        c.paraIndex,
-                        c.units.map { u ->
-                            io.legado.app.help.readaloud.analysis.SpeechSelectionAssembly.Unit(
-                                u.start,
-                                u.end,
-                                u.text,
-                            )
-                        },
-                    )
-                }
-                val asm = io.legado.app.help.readaloud.analysis.SpeechSelectionAssembly.assemble(
-                    paras,
-                    selection,
-                )
-                out[chapter] = asm.spans.map { ObservationAssembly.SpRange(it.para, it.start, it.end) }
-            }
-            result.failed.forEach { (chapter, reason) ->
-                AppLog.putAnalysis("【V4·后台·阶段1】第${chapter + 1}章校验失败：${reason.take(120)}")
-            }
-            pending = pending.filter { it.text.chapterIndex !in result.ok }
-        }
-        pending.forEach { work ->
-            if (work.text.chapterIndex !in out) {
-                failed[work.text.chapterIndex] = "阶段1失败"
-            }
-        }
-        return out
-    }
-
-    private fun validateBatchStage1(
-        extractJson: (String) -> JSONObject?,
-        raw: String,
-        chapterUnitCounts: Map<Int, Map<Int, Int>>,
-    ): ValidateOutcome<Stage1Result> {
-        val root = extractJson(raw) ?: return ValidateOutcome(null, "返回不是JSON对象")
-        val arr = root.optJSONArray("章节") ?: root.optJSONArray("chapters")
-            ?: return ValidateOutcome(null, "缺少章节列表")
-        val ok = LinkedHashMap<Int, Map<Int, BooleanArray>>()
-        val errors = LinkedHashMap<Int, String>()
-        val requested = chapterUnitCounts.keys
-        for (i in 0 until arr.length()) {
-            val chapterObj = arr.optJSONObject(i) ?: continue
-            val displayCh = chapterObj.optInt("ch", -1)
-            val chapter = displayCh - 1
-            if (chapter !in requested) {
-                continue
-            }
-            if (ok.containsKey(chapter)) {
-                errors[chapter] = "章节重复"
-                continue
-            }
-            val counts = chapterUnitCounts[chapter].orEmpty()
-            if (counts.isEmpty()) {
-                ok[chapter] = emptyMap()
-                continue
-            }
-            val paraJson = JSONObject().apply {
-                put("段落", chapterObj.optJSONArray("段落") ?: JSONArray())
-            }
-            val result = ObservationAssembly.validateSelection(extractJson, paraJson.toString(), counts)
-            if (result.data != null) ok[chapter] = result.data else errors[chapter] = result.failReason
-        }
-        requested.forEach { chapter ->
-            if (chapter !in ok && chapter !in errors) errors[chapter] = "输出缺少该章"
-        }
-        return ValidateOutcome(Stage1Result(ok, errors))
-    }
-
-    private fun localRanges(paragraphs: List<CanonicalSpeechParagraph>): List<ObservationAssembly.SpRange> {
-        val ranges = ArrayList<ObservationAssembly.SpRange>()
-        paragraphs.forEach { p ->
-            QuoteSpeechRules.quoteSpans(p.text).forEach { span ->
-                ranges.add(ObservationAssembly.SpRange(p.index, span.first, span.last + 1))
-            }
-        }
-        ObservationAssembly.pruneSymbolOnly(paragraphs, ranges)
-        return ranges
-    }
-
-    // ---------------- 阶段2 ----------------
-
-    private suspend fun runStage2(
-        bookKey: String,
-        sourceKey: String,
-        cfg: AnalysisConfigStore.Config,
-        works: List<ChapterWork>,
-        segmentsByChapter: Map<Int, List<RaSegment>>,
-        refs: List<AiSpeechClient.ModelRef>,
-        context: AiSchedulerContext,
-        bareWords: Set<String>,
-        specialWords: Set<String>,
-        batchId: String,
-        failed: MutableMap<Int, String>,
-        extracted: MutableMap<Int, Extracted>,
-        superseded: MutableSet<Int>,
-        onChapterReady: (suspend (chapterIndex: Int, identityReady: Boolean) -> Unit)? = null,
-    ) {
-        val estimatedOutput = works.sumOf { work ->
-            val count = segmentsByChapter[work.text.chapterIndex].orEmpty().count {
-                it.roleType != SpeechRoleType.Narrator
-            }
-            count * 60 + minOf(count, 12) * 80 + 400
-        }
-        if (works.size > 1 && estimatedOutput > cfg.maxOutputTokens * 0.8) {
-            works.chunked((works.size + 1) / 2).forEach { part ->
-                runStage2(bookKey, sourceKey, cfg, part, segmentsByChapter, refs,
-                    context.copy(chapters = part.map { it.text.chapterIndex }), bareWords, specialWords,
-                    batchId, failed, extracted, superseded, onChapterReady)
-            }
-            return
-        }
-        val ordered = works.sortedBy { it.text.chapterIndex }
-        val first = ordered.first().text
-        val last = ordered.last().text
-        val prev = ObservationAssembly.takeContextByParagraphs(first.prevText, cfg.prevLimit, fromTail = true)
-        val next = ObservationAssembly.takeContextByParagraphs(last.nextText, cfg.nextLimit, fromTail = false)
-        val allParagraphs = ordered.flatMap { it.text.paragraphs }
-        val known = runCatching {
-            pipeline.buildKnownCharacters(bookKey, allParagraphs, last.chapterIndex, limit = 20)
-        }.getOrDefault("")
-
-        fun buildUser(active: List<ChapterWork>): String = buildString {
-            if (prev.isNotBlank()) {
-                append("【批次前情】\n")
-                prev.lines().filter { it.isNotBlank() }.forEachIndexed { index, line ->
-                    append("[来源 ch=${first.chapterIndex} p=${index + 1}] ").append(line).append('\n')
-                }
-                append('\n')
-            }
-            append("【批次正文】\n")
-            active.forEach { work ->
-                append("=== ch=").append(work.text.chapterIndex + 1).append(" ===\n")
-                append(
-                    ObservationAssembly.renderNumbered(
-                        segmentsByChapter[work.text.chapterIndex].orEmpty(),
-                    ),
-                ).append('\n')
-            }
-            if (next.isNotBlank()) {
-                append("\n【批次后续】\n")
-                next.lines().filter { it.isNotBlank() }.forEachIndexed { index, line ->
-                    append("[来源 ch=${last.chapterIndex + 2} p=${index + 1}] ").append(line).append('\n')
-                }
-            }
-            if (known.isNotBlank()) append("\n【已知人物参考】\n").append(known).append('\n')
-        }
-        val base = cfg.stage2Prompt.ifBlank { V4Prompts.DEFAULT_STAGE2_PROMPT }
-        val head = V4Prompts.stage2BatchPrompt(base)
-        val totalTimeout = min(cfg.timeoutSec * 1000L * ordered.size, 1_800_000L)
-        val byChapter = ordered.associateBy { it.text.chapterIndex }
-        var pending = ordered.map { it.text.chapterIndex }.toSet()
-
-        repeat(2) { round ->
-            val invalid = ordered.filter { it.text.chapterIndex in pending &&
-                it.text.input?.let { input ->
-                    !raBuild.canUseGeneration(bookKey, it.text.chapterIndex, input.generation) || !input.matchesContent()
-                } == true
-            }.map { it.text.chapterIndex }
-            superseded.addAll(invalid)
-            pending = pending - superseded
-            if (pending.isEmpty()) return@repeat
-            val active = ordered.filter { it.text.chapterIndex in pending }
-            val promptFactory = { failHint: String ->
-                buildString {
-                    append(head)
-                    if (failHint.isNotBlank()) {
-                        append("\n【重要】你上一次的输出存在以下问题：").append(failHint)
-                            .append("。请修正后重新输出。\n\n")
-                    }
-                    append("\n=== 待分析文本 ===\n").append(buildUser(active.filterNot { it.text.chapterIndex in extracted }))
-                }
-            }
-            val commitChannel =
-                Channel<ChapterSubmission>(Channel.UNLIMITED)
-            val entities = LinkedHashMap<String, JSONObject>()
-            var responseId = ""
-            var modelId = ""
-            lateinit var parser: NdjsonChapterStream
-            parser = NdjsonChapterStream(
-                // 解析器使用 1 基显示章号；宿主索引只在回调入口转换一次。
-                requestedChapters = pending.map { it + 1 }.toSet(),
-                autoAcknowledge = false,
-                onEntities = { obj ->
-                    val arr = obj.optJSONArray("entities") ?: JSONArray()
-                    for (i in 0 until arr.length()) {
-                        val e = arr.optJSONObject(i) ?: continue
-                        val key = e.optString("bkey").trim()
-                        if (key.isNotEmpty()) entities[key] = e
-                    }
-                },
-                onChapter = { displayCh, obj ->
-                    val ch = displayCh - 1
-                    if (ch in pending) {
-                        // 快照实体表：后续模型重试改写 entities 不影响本章提交。
-                        commitChannel.trySend(ChapterSubmission(ch, obj, entities.toMap(), responseId, modelId))
-                    }
-                },
-            )
-            coroutineScope {
-                val commitJob = launch {
-                    for (submission in commitChannel) {
-                        val ch = submission.chapter
-                        if (ch in extracted || ch in superseded) continue
-                        val work = byChapter[ch] ?: continue
-                        val result = try { commitChapter(
-                            bookKey = bookKey,
-                            sourceKey = sourceKey,
-                            work = work,
-                            segments = segmentsByChapter[ch].orEmpty(),
-                            obj = submission.json,
-                            entities = submission.entities,
-                            cfg = cfg,
-                            bareWords = bareWords,
-                            specialWords = specialWords,
-                            batchId = submission.responseId,
-                            modelId = submission.modelId,
-                            contextPrev = prev,
-                            contextNext = next,
-                            contextPrevChapter = first.chapterIndex,
-                            contextNextChapter = last.chapterIndex + 2,
-                        ) } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            null
-                        }
-                        when (result) {
-                            is ChapterCommit.Published -> {
-                                extracted[ch] = result.extraction
-                                failed.remove(ch)
-                                parser.acknowledge(ch + 1)
-                                onChapterReady?.invoke(ch, false)
-                            }
-                            ChapterCommit.Superseded -> {
-                                superseded.add(ch)
-                                failed.remove(ch)
-                            }
-                            null -> failed[ch] = "阶段2校验或提交失败"
-                        }
-                    }
-                }
-                try {
-                    ai.completeValidated(
-                        refs = refs,
-                        system = "只输出 JSON。",
-                        promptFactory = promptFactory,
-                        maxTokens = cfg.maxOutputTokens,
-                        logTag = "后台·阶段2（${pending.size}章）",
-                        context = context,
-                        onChunk = parser::feed,
-                        onAttemptStart = {
-                            parser.resetAttempt()
-                            entities.clear()
-                            responseId = "$batchId:${java.util.UUID.randomUUID()}"
-                        },
-                        onAttemptModel = { modelId = it.model.id },
-                        totalTimeoutMs = totalTimeout,
-                    ) { raw -> ValidateOutcome(raw) }
-                    val streamResult = parser.finish()
-                    if (streamResult.needsFallback || streamResult.received.isEmpty()) {
-                        val fallback = runCatching { parser.consumeWholeJson(streamResult.raw) }
-                            .getOrDefault(false)
-                        if (!fallback) {
-                            AppLog.putAnalysis("【V4·后台·阶段2】第${round + 1}轮未按协议输出，转入拆批")
-                        }
-                    }
-                } finally {
-                    commitChannel.close()
-                    commitJob.join()
-                }
-            }
-            pending = pending.filter { it !in extracted && it !in superseded }.toSet()
-            if (pending.isNotEmpty()) {
-                AppLog.putAnalysis(
-                    "【V4·后台·阶段2】第${round + 1}轮缺 ${pending.size} 章（${pending.sorted().joinToString(",")}）",
-                )
-            }
-        }
-        pending.forEach { if (it !in extracted) failed[it] = "阶段2失败" }
-    }
-
-    private sealed interface ChapterCommit {
-        data class Published(val extraction: Extracted) : ChapterCommit
-        data object Superseded : ChapterCommit
     }
 
     private suspend fun commitChapter(
         bookKey: String,
         sourceKey: String,
-        work: ChapterWork,
+        text: ChapterText,
         segments: List<RaSegment>,
-        obj: JSONObject,
-        entities: Map<String, JSONObject>,
-        cfg: AnalysisConfigStore.Config,
-        bareWords: Set<String>,
-        specialWords: Set<String>,
+        payload: Stage2Payload,
         batchId: String,
         modelId: String,
-        contextPrev: String,
-        contextNext: String,
-        contextPrevChapter: Int,
-        contextNextChapter: Int,
-    ): ChapterCommit? {
-        val text = work.text
-        val analysisId = SpeechIdentity.analysisId(
-            bookKey = bookKey,
-            sourceKey = sourceKey,
-            chapterIndex = text.chapterIndex,
-            contentHash = text.contentHash,
-            resolverVersion = SpeechAnalysisPipelineV4.RESOLVER_VERSION,
-        )
-        val json = batchChapterJson(obj, entities)
-        if (!batchKeysDeclared(obj, entities)) {
-            AppLog.putAnalysis("【V4·${text.chapterLabel}·阶段2】引用了实体表未定义的 bkey，丢弃该章")
-            return null
-        }
-        val expected = segments.count { it.roleType != SpeechRoleType.Narrator }
-        val validator = Stage2Validator(
-            paragraphs = text.paragraphs,
-            chapterIndex = text.chapterIndex,
-            prevText = contextPrev,
-            nextText = contextNext,
-            prevChapter = contextPrevChapter.takeIf { contextPrev.isNotBlank() },
-            nextChapter = contextNextChapter.takeIf { contextNext.isNotBlank() },
-            isBareClassWord = { word ->
-                val w = word.trim()
-                w.isNotEmpty() && (w.length <= 1 || w in bareWords)
-            },
-            isSpecialClassWord = { word -> word.trim() in specialWords },
-            log = { message -> AppLog.putAnalysis("【V4·${text.chapterLabel}·阶段2】$message") },
-        )
-        val outcome = validator.parse(json, expected)
-        val payload = outcome.data ?: run {
-            AppLog.putAnalysis("【V4·${text.chapterLabel}·阶段2】校验失败：${outcome.failReason.take(160)}")
-            return null
-        }
-        val body = text.paragraphs.joinToString("\n") { it.text }
-        if ((payload.speakers + payload.mentions).any { entry ->
-                (entry.roleType != "路人" && !body.contains(entry.name)) ||
-                    entry.aliases.any { !body.contains(it) }
-            }) {
-            AppLog.putAnalysis("【V4·${text.chapterLabel}·阶段2】校验失败：主名或别名缺少本章来源")
-            return null
-        }
+    ): Extracted? {
+        val analysisId = SpeechIdentity.analysisId(bookKey, sourceKey, text.chapterIndex, text.contentHash,
+            SpeechAnalysisPipelineV4.RESOLVER_VERSION)
         val speakers = ObservationAssembly.buildLocalSpeakers(
             analysisId, payload.speakers, true, batchId,
         )
@@ -873,20 +411,8 @@ class BatchAnalysisRunner(
             build = extractionBuild,
             input = text.input,
         )
-        if (publication != RaBuildPublication.PUBLISHED) return ChapterCommit.Superseded
-        AppLog.putAnalysis(
-            "【V4·${text.chapterLabel}·阶段2】完成：话语 $expected、人物 ${speakers.size}、证据 ${evidence.size}",
-        )
-        return ChapterCommit.Published(Extracted(
-            text = text,
-            analysisId = analysisId,
-            payload = payload,
-            mentions = mentions,
-            evidence = evidence,
-            contextBySpeaker = contexts,
-            batchId = batchId,
-            build = extractionBuild,
-        ))
+        if (publication != RaBuildPublication.PUBLISHED) return null
+        return Extracted(text, analysisId, payload, mentions, evidence, contexts, batchId, extractionBuild)
     }
 
     private fun packEntries(entries: List<Stage2Speaker>) = JSONArray().apply {
@@ -907,7 +433,11 @@ class BatchAnalysisRunner(
     private fun restoredEvidence(snapshot: JSONObject, evidence: List<RaEvidence>): List<Stage2Evidence> {
         val keys = snapshot.optJSONObject("evidenceObjectKeys")
         return evidence.map { row ->
-            val parts = if (row.type == RaEvidenceType.RELATION) row.objectText.split('|', limit = 3) else emptyList()
+            val parts = when (row.type) {
+                RaEvidenceType.RELATION -> row.objectText.split('|', limit = 3)
+                RaEvidenceType.VOICE_STATE -> listOf(row.objectText.substringBeforeLast('|'), row.objectText.substringAfterLast('|'))
+                else -> emptyList()
+            }
             Stage2Evidence(
                 type = row.type,
                 subjectKey = row.subjectLocalId.removePrefix("${row.analysisId}#"),
@@ -919,69 +449,11 @@ class BatchAnalysisRunner(
                 start = row.start,
                 end = row.end,
                 quote = row.excerpt,
-                relation = parts.getOrNull(1).orEmpty(),
+                detail = parts.getOrNull(1).orEmpty(),
                 scope = row.scope,
                 verified = row.verified,
             )
         }
-    }
-
-    /** 本章 seqmap 引用的每个说话人键都必须在本次响应的实体表中定义。 */
-    private fun batchKeysDeclared(obj: JSONObject, entities: Map<String, JSONObject>): Boolean {
-        val sm = obj.optJSONObject("seqmap") ?: return false
-        val keys = sm.keys()
-        var declared = true
-        while (keys.hasNext()) {
-            val key = sm.optString(keys.next()).trim()
-            if (key.isEmpty() || key == "N") continue
-            if (!entities.containsKey(key) ||
-                obj.optJSONObject("localSpeakers")?.optJSONObject(key)?.optString("name").isNullOrBlank()
-            ) {
-                declared = false
-                break
-            }
-        }
-        return declared
-    }
-
-    /** 把批量 chapter 行转换成单章阶段2可校验的 JSON（bkey 原样保留）。 */
-    private fun batchChapterJson(obj: JSONObject, entities: Map<String, JSONObject>): String {
-        val root = JSONObject()
-        root.put("seqmap", obj.optJSONObject("seqmap") ?: JSONObject())
-        val local = obj.optJSONObject("localSpeakers") ?: JSONObject()
-        val usedKeys = LinkedHashSet<String>()
-        val sm = obj.optJSONObject("seqmap")
-        if (sm != null) {
-            val keys = sm.keys()
-            while (keys.hasNext()) {
-                val v = sm.optString(keys.next()).trim()
-                if (v.isNotEmpty() && v != "N") usedKeys.add(v)
-            }
-        }
-        val speakers = JSONArray()
-        usedKeys.forEach { key ->
-            val entity = entities[key]
-            val localEntry = local.optJSONObject(key)
-            val name = localEntry?.optString("name").orEmpty()
-                .ifBlank { entity?.optString("name").orEmpty() }
-                .ifBlank { key }
-            speakers.put(
-                JSONObject().apply {
-                    put("key", key)
-                    put("name", name)
-                    put("aliases", localEntry?.optJSONArray("aliases") ?: entity?.optJSONArray("aliases") ?: JSONArray())
-                    put("roletype", entity?.optString("roletype").orEmpty())
-                    put("gender", entity?.optString("gender").orEmpty())
-                    put("age", entity?.optString("age").orEmpty())
-                    put("genderSource", entity?.optString("genderSource").orEmpty())
-                    put("ageSource", entity?.optString("ageSource").orEmpty())
-                },
-            )
-        }
-        root.put("speakers", speakers)
-        root.put("mentions", obj.optJSONArray("mentions") ?: JSONArray())
-        root.put("evidence", obj.optJSONArray("evidence") ?: JSONArray())
-        return root.toString()
     }
 
     // ---------------- 批内收敛 ----------------
@@ -1017,8 +489,25 @@ class BatchAnalysisRunner(
                 if (current.state == RaChapterState.IDENTITY_READY) ready.add(item.text.chapterIndex)
                 current == item.build && current.state == RaChapterState.EXTRACTED
             }
-            val result = convergeLocked(bookKey, pending, priority, onChapterReady, control)
-            return result.copy(ready = (ready + result.ready).distinct().sorted())
+            // Resolve successive response runs in reading order. Each run can use verified aliases
+            // committed by the previous one, while B keys still belong only to their own response.
+            val runs = ArrayList<MutableList<Extracted>>()
+            for (item in pending.sortedBy { it.text.chapterIndex }) {
+                val last = runs.lastOrNull()
+                if (last != null && item.batchId != null && item.batchId == last.last().batchId) {
+                    last.add(item)
+                } else {
+                    runs.add(arrayListOf(item))
+                }
+            }
+            val uncommitted = ArrayList<Int>()
+            for (run in runs) {
+                currentCoroutineContext().ensureActive()
+                val result = convergeLocked(bookKey, run, priority, onChapterReady, control)
+                ready.addAll(result.ready)
+                uncommitted.addAll(result.extracted)
+            }
+            return Convergence(ready.distinct().sorted(), uncommitted)
         } finally {
             withContext(NonCancellable) { locked.asReversed().forEach { it.unlock() } }
         }

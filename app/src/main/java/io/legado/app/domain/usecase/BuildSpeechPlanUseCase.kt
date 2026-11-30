@@ -91,7 +91,7 @@ class BuildSpeechPlanUseCase(
                 characterDisplayName = if (role == SpeechRoleType.Narrator) {
                     ""
                 } else {
-                    character?.displayName ?: segment.surfaceName
+                    character?.displayName?.ifBlank { segment.surfaceName } ?: segment.surfaceName
                 },
             )
         }

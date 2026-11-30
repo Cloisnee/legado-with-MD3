@@ -4,6 +4,9 @@ import android.app.Application
 import com.github.jing332.compat.fs.TtsDirProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import java.io.File
 
@@ -21,6 +24,10 @@ import java.io.File
  *  - bgBatchMaxChapters：后台单批最大章数（1..30，默认 10）。
  */
 class AnalysisConfigStore(private val app: Application) {
+    companion object {
+        private val _changes = MutableStateFlow(0L)
+        internal val changes = _changes.asStateFlow()
+    }
 
     data class Config(
         val stage1Prompt: String = "",
@@ -71,6 +78,7 @@ class AnalysisConfigStore(private val app: Application) {
 
     suspend fun save(cfg: Config): Boolean = withContext(Dispatchers.IO) {
         runCatching {
+            val before = load()
             val f = file()
             f.parentFile?.mkdirs()
             f.writeText(
@@ -92,6 +100,7 @@ class AnalysisConfigStore(private val app: Application) {
                     put("bgBatchMaxChapters", cfg.bgBatchMaxChapters)
                 }.toString(),
             )
+            if (cfg != before) _changes.update { it + 1 }
             true
         }.getOrDefault(false)
     }

@@ -68,6 +68,8 @@ import io.legado.app.data.repository.AiModelsConfig
 import io.legado.app.data.repository.AiProvider
 import io.legado.app.data.repository.AiThinkingMode
 import io.legado.app.data.repository.AudioSynthPlatforms
+import io.legado.app.help.readaloud.analysis.AiSpeechClient
+import org.koin.compose.koinInject
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.widget.components.ActionItem
@@ -160,7 +162,8 @@ private fun isSynthStage(key: String?): Boolean =
 @Composable
 fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
     val context = LocalContext.current
-    val repo = remember(app) { AiModelRepository(app) }
+    val repo = koinInject<AiModelRepository>()
+    val speechClient = koinInject<AiSpeechClient>()
     val scope = rememberCoroutineScope()
 
     var cfg by remember { mutableStateOf<AiModelsConfig?>(null) }
@@ -461,13 +464,15 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                 Triple(pr.ok, pr.latencyMs, pr.message)
             } else {
                 val tr = repo.testModel(m, p)
-                Triple(tr.ok, tr.latencyMs, tr.message)
+                val detail = if (tr.ok) speechClient.verifyAnswerCards(AiSpeechClient.ModelRef(m, p)) else tr.message
+                Triple(tr.ok, tr.latencyMs, detail)
             }
             testInflight.remove(m.id)
             repo.updateModelTest(m.id, r.first, r.second, r.third)
             context.toastOnUi(
-                if (r.first) "✅ ${m.name} 通过 · ${r.second}ms"
-                else "❌ ${m.name} 异常：${r.third}"
+                if (r.first && p.kind == "audio") "${m.name} 通过 · ${r.second}ms ${r.third}"
+                else if (r.first) "${m.name} 连通 · ${r.second}ms；${r.third}"
+                else "${m.name} 异常：${r.third}"
             )
             reload()
         }

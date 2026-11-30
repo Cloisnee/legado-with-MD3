@@ -2,8 +2,6 @@ package io.legado.app.help.readaloud.analysis
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -97,26 +95,6 @@ class SpeechSelectionAssemblyTest {
         )
         assertEquals(1, r.fusedSymbol)
         assertEquals(0, r.spans.size)
-    }
-
-    @Test
-    fun flagsParseVariants() {
-        assertTrue(
-            SpeechSelectionAssembly.parseFlags(listOf("T", "F"), 2)
-                ?.contentEquals(booleanArrayOf(true, false)) == true
-        )
-        assertTrue(
-            SpeechSelectionAssembly.parseFlags("TFFT", 4)
-                ?.contentEquals(booleanArrayOf(true, false, false, true)) == true
-        )
-        assertTrue(
-            SpeechSelectionAssembly.parseFlags(listOf(true, false), 2)
-                ?.contentEquals(booleanArrayOf(true, false)) == true
-        )
-        assertNull(SpeechSelectionAssembly.parseFlags("TF", 3))
-        assertNull(SpeechSelectionAssembly.parseFlags(listOf("X"), 1))
-        assertNotNull(SpeechSelectionAssembly.parseFlags(null, 0))
-        assertNull(SpeechSelectionAssembly.parseFlags(null, 2))
     }
 
     @Test

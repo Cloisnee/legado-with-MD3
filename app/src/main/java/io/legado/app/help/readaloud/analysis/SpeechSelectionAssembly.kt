@@ -1,10 +1,7 @@
 package io.legado.app.help.readaloud.analysis
 
 /**
- * B31：第1阶段「逐项 T/F 判定」的解析与组装（纯逻辑，可单测）。
- *
- * 协议：AI 对每个片段判定 T（是话语）/F（旁白）；输入、输出均按段编号顺序一一对应：
- *   {"段落":[{"段号":1,"判定":["F","F","F","T"]},…]}
+ * 把严格答题卡已收齐的 T/F 结果组装为原文区间。
  *
  * 组装规则（甲方定稿 2026-09-26）：
  *  - F 串 → 旁白（不产生话语）；
@@ -37,11 +34,11 @@ internal object SpeechSelectionAssembly {
         var fusedSymbol = 0
         paragraphs.forEach { p ->
             val units = p.units
-            val flags = flagsByPara[p.index] ?: BooleanArray(units.size)
+            val flags = flagsByPara.getValue(p.index)
             var i = 0
             while (i < units.size) {
                 val unit = units[i]
-                if (i >= flags.size || !flags[i]) {
+                if (!flags[i]) {
                     narrator++
                     i++
                     continue
@@ -72,7 +69,7 @@ internal object SpeechSelectionAssembly {
                     if (endsWith(cur.text.lastOrNull(), SENTENCE_ENDERS)) break
                     if (j == units.size - 1) break
                     val nxt = j + 1
-                    val nxtOk = nxt < flags.size && flags[nxt] &&
+                    val nxtOk = flags[nxt] &&
                         !endsWith(units[nxt].text.lastOrNull(), COLON_ENDERS) &&
                         units[nxt].text.any { it.isLetterOrDigit() } &&
                         !QuoteSpeechRules.isWrappedBlock(units[nxt].text)
@@ -86,34 +83,4 @@ internal object SpeechSelectionAssembly {
         return Result(spans, narrator, fusedColon, fusedSymbol)
     }
 
-    /** 解析 AI 判定（宽容）：["T","F",…] / "TFFT" / [true,false,…]；长度不符/非法值 → null */
-    fun parseFlags(raw: Any?, expect: Int): BooleanArray? {
-        when (raw) {
-            null -> return if (expect == 0) BooleanArray(0) else null
-            is String -> {
-                val s = raw.filter { it == 'T' || it == 'F' || it == 't' || it == 'f' }
-                if (s.length != expect) return null
-                return BooleanArray(expect) { s[it] == 'T' || s[it] == 't' }
-            }
-            is List<*> -> {
-                if (raw.size != expect) return null
-                val out = BooleanArray(expect)
-                raw.forEachIndexed { idx, v ->
-                    val b = when (v) {
-                        is Boolean -> v
-                        is Number -> v.toInt() != 0
-                        is String -> when (v.trim().uppercase()) {
-                            "T", "TRUE", "是", "1" -> true
-                            "F", "FALSE", "否", "0" -> false
-                            else -> return null
-                        }
-                        else -> return null
-                    }
-                    out[idx] = b
-                }
-                return out
-            }
-            else -> return null
-        }
-    }
 }

@@ -25,6 +25,8 @@ class AiAnalysisStatusViewModel(coordinator: ReadAloudBuildCoordinator) : ViewMo
             label = when (status.state) {
                 ReadAloudBuildCoordinator.BackgroundState.RUNNING -> "建库中"
                 ReadAloudBuildCoordinator.BackgroundState.WAITING_CACHE -> "等待缓存"
+                ReadAloudBuildCoordinator.BackgroundState.WAITING_MODELS -> "等待答题卡模型验证"
+                ReadAloudBuildCoordinator.BackgroundState.WAITING_CAPACITY -> "等待正文或模型配置更新"
                 ReadAloudBuildCoordinator.BackgroundState.BUDGET_REACHED -> "额度用尽"
                 ReadAloudBuildCoordinator.BackgroundState.PAUSED -> "已暂停"
                 ReadAloudBuildCoordinator.BackgroundState.STOPPED -> "未朗读"
