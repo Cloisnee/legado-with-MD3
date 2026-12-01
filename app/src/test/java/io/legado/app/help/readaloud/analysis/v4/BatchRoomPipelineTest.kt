@@ -647,6 +647,43 @@ class BatchRoomPipelineTest {
         }
     }
 
+    @Test fun `same batch alias from an earlier chapter links another chapters independent B key`() = runBlocking {
+        val second = chapter(1, "张三说：“是我。”", "原来张三就是青衣客。")
+        val third = chapter(2, "李四说：“谁？”", "青衣客说：“别慌。”")
+        fun person(key: String, name: String, aliases: List<String> = emptyList()) = JSONObject()
+            .put("key", key).put("name", name).put("aliases", JSONArray(aliases)).put("roleType", "核心")
+            .put("gender", "未知").put("age", "未知").put("genderSource", "default").put("ageSource", "default")
+        fun answer(ref: String, name: String, at: String, quote: String) = JSONObject()
+            .put("ref", ref).put("name", name).put("basis", "direct").put("at", at).put("quote", quote)
+        fun card(ch: Int, people: List<JSONObject>, answers: List<JSONObject>, evidence: List<JSONObject>) =
+            JSONObject().put("c$ch", JSONObject().put("people", JSONArray(people)).put("mentions", JSONArray())
+                .put("evidence", JSONArray(evidence))
+                .put("answers", JSONObject(answers.mapIndexed { i, row -> "s${i + 1}" to row }.toMap())))
+        val reply = card(
+            2, listOf(person("B1", "张三", listOf("青衣客"))),
+            listOf(answer("B1", "张三", "p1", "张三说")),
+            listOf(JSONObject().put("type", "ALIAS_EQUAL").put("subject", "B1").put("object", "青衣客")
+                .put("detail", "就是").put("at", "p2").put("quote", "原来张三就是青衣客")),
+        ).put("c3", JSONObject().put("people", JSONArray(listOf(person("B1", "李四"), person("B2", "青衣客"))))
+            .put("mentions", JSONArray()).put("evidence", JSONArray())
+            .put("answers", JSONObject().put("s1", answer("B1", "李四", "p1", "李四说"))
+                .put("s2", answer("B2", "青衣客", "p2", "青衣客说")))).toString()
+
+        fixture(listOf(reply)) { f ->
+            val zhang = f.characters.ensureCharacter("batch-alias", "张三", "核心", "男", "男青年", 0,
+                emptyList(), "ACTIVE", "user", "default")
+            f.characters.setDefaultVoice(zhang.id, "zhang", "user")
+            f.characters.ensureCharacter("batch-alias", "李四", "核心", "男", "男青年", 0,
+                emptyList(), "ACTIVE", "user", "default").also { f.characters.setDefaultVoice(it.id, "li", "user") }
+            val outcome = f.runner().run("batch-alias", "src", listOf(second, third), "batch-r4-alias")
+            assertEquals(listOf(1, 2), outcome.ready)
+            val segments = f.builds.segmentsOfChapter("batch-alias", "src", 2).filter { it.seq > 0 }
+            assertEquals("c3 青衣客 must keep 张三 characterId", zhang.id, segments[1].characterId)
+            val plan = BuildSpeechPlanUseCase(f.characters, voices)("batch-alias", segments)
+            assertEquals("zhang", plan[1].voice?.id)
+        }
+    }
+
     private fun proof(ch: Int, alias: String, quote: String) = JSONObject().put("type", "ALIAS_EQUAL")
         .put("subject", "B1").put("object", alias).put("ch", ch).put("p", 1).put("quote", quote)
 
