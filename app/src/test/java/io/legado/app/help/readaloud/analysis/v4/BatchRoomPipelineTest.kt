@@ -684,6 +684,100 @@ class BatchRoomPipelineTest {
         }
     }
 
+    @Test fun `same batch multi hop alias chain keeps the seed character`() = runBlocking {
+        val second = chapter(1, "张三说：“是我。”", "原来张三就是青衣客。")
+        val third = chapter(2, "蒙面客说：“跟我来。”", "蒙面客就是青衣客。")
+        val reply = aliasCard(
+            2,
+            listOf(cardPerson("B1", "张三", listOf("青衣客"))),
+            listOf(cardAnswer("B1", "张三", 1, "张三说")),
+            listOf(aliasProof("B1", "青衣客", 2, "原来张三就是青衣客")),
+        ).put("c3", JSONObject()
+            .put("people", JSONArray(listOf(cardPerson("B1", "蒙面客", listOf("青衣客")))))
+            .put("mentions", JSONArray())
+            .put("evidence", JSONArray(listOf(aliasProof("B1", "青衣客", 2, "蒙面客就是青衣客"))))
+            .put("answers", JSONObject().put("s1", cardAnswer("B1", "蒙面客", 1, "蒙面客说")))).toString()
+
+        fixture(listOf(reply)) { f ->
+            val zhang = f.characters.ensureCharacter("batch-multi-hop", "张三", "核心", "男", "男青年", 0,
+                emptyList(), "ACTIVE", "user", "default")
+            f.characters.setDefaultVoice(zhang.id, "zhang", "user")
+            val outcome = f.runner().run("batch-multi-hop", "src", listOf(second, third), "batch-r5-multihop")
+            assertEquals(listOf(1, 2), outcome.ready)
+            val segments = f.builds.segmentsOfChapter("batch-multi-hop", "src", 2).filter { it.seq > 0 }
+            assertEquals("c3 蒙面客 must chain to 张三 via c2 青衣客 proof", zhang.id, segments.single().characterId)
+            val plan = BuildSpeechPlanUseCase(f.characters, voices)("batch-multi-hop", segments)
+            assertEquals("zhang", plan.single().voice?.id)
+        }
+    }
+
+    @Test fun `deleting the only same batch alias proof revokes the hinted alias`() = runBlocking {
+        val second = chapter(1, "张三说：“是我。”", "原来张三就是青衣客。")
+        val third = chapter(2, "李四说：“谁？”", "青衣客说：“别慌。”")
+        val fourth = chapter(3, "青衣客说：“另起一行。”")
+        val reply = aliasCard(
+            2,
+            listOf(cardPerson("B1", "张三", listOf("青衣客"))),
+            listOf(cardAnswer("B1", "张三", 1, "张三说")),
+            listOf(aliasProof("B1", "青衣客", 2, "原来张三就是青衣客")),
+        ).put("c3", JSONObject()
+            .put("people", JSONArray(listOf(cardPerson("B1", "李四"), cardPerson("B2", "青衣客"))))
+            .put("mentions", JSONArray()).put("evidence", JSONArray())
+            .put("answers", JSONObject()
+                .put("s1", cardAnswer("B1", "李四", 1, "李四说"))
+                .put("s2", cardAnswer("B2", "青衣客", 2, "青衣客说")))).toString()
+        val later = aliasCard(
+            4,
+            listOf(cardPerson("B1", "青衣客")),
+            listOf(cardAnswer("B1", "青衣客", 1, "青衣客说")),
+        ).toString()
+
+        fixture(listOf(reply, later)) { f ->
+            val zhang = f.characters.ensureCharacter("batch-revoke", "张三", "核心", "男", "男青年", 0,
+                emptyList(), "ACTIVE", "user", "default")
+            f.characters.setDefaultVoice(zhang.id, "zhang", "user")
+            f.characters.ensureCharacter("batch-revoke", "李四", "核心", "男", "男青年", 0,
+                emptyList(), "ACTIVE", "user", "default")
+            val outcome = f.runner().run("batch-revoke", "src", listOf(second, third), "batch-r5-proof")
+            assertEquals(listOf(1, 2), outcome.ready)
+            assertTrue("同批证明链必须把青衣客提升为证明别名",
+                f.characters.aliasesOf(zhang.id).any {
+                    it.surface == "青衣客" && it.source == RaCharacterAlias.BATCH_PROOF_SOURCE
+                })
+
+            f.builds.deleteChapters("batch-revoke", "src", listOf(1), null, "")
+            assertFalse("删唯一证明章后青衣客不得仍是强别名",
+                f.characters.aliasesOf(zhang.id).any {
+                    it.surface == "青衣客" && it.source != RaCharacterAlias.BATCH_LINK_SOURCE
+                })
+
+            val after = f.runner().run("batch-revoke", "src", listOf(fourth), "batch-r5-after")
+            assertEquals(listOf(3), after.ready)
+            val segment = f.builds.segmentsOfChapter("batch-revoke", "src", 3).single { it.seq == 1 }
+            assertNotEquals("无证据章节不得再继承张三声线", zhang.id, segment.characterId)
+        }
+    }
+
+    private fun cardPerson(key: String, name: String, aliases: List<String> = emptyList()) = JSONObject()
+        .put("key", key).put("name", name).put("aliases", JSONArray(aliases)).put("roleType", "核心")
+        .put("gender", "未知").put("age", "未知").put("genderSource", "default").put("ageSource", "default")
+
+    private fun cardAnswer(ref: String, name: String, at: Int, quote: String) = JSONObject()
+        .put("ref", ref).put("name", name).put("basis", "direct").put("at", "p$at").put("quote", quote)
+
+    private fun aliasProof(subject: String, alias: String, at: Int, quote: String) = JSONObject()
+        .put("type", "ALIAS_EQUAL").put("subject", subject).put("object", alias)
+        .put("detail", "就是").put("at", "p$at").put("quote", quote)
+
+    private fun aliasCard(
+        chapter: Int,
+        people: List<JSONObject>,
+        answers: List<JSONObject>,
+        evidence: List<JSONObject> = emptyList(),
+    ) = JSONObject().put("c$chapter", JSONObject()
+        .put("people", JSONArray(people)).put("mentions", JSONArray()).put("evidence", JSONArray(evidence))
+        .put("answers", JSONObject(answers.mapIndexed { index, row -> "s${index + 1}" to row }.toMap())))
+
     private fun proof(ch: Int, alias: String, quote: String) = JSONObject().put("type", "ALIAS_EQUAL")
         .put("subject", "B1").put("object", alias).put("ch", ch).put("p", 1).put("quote", quote)
 
