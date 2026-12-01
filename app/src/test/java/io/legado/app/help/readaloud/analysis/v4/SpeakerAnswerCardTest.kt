@@ -268,6 +268,70 @@ class SpeakerAnswerCardTest {
         assertThrows(CardRejected::class.java) { decode(card, row) }
     }
 
+    @Test fun `unresolved two-name cues keep the chosen candidate instead of deadlocking`() {
+        val people = listOf(person("B1", "张三"), person("B2", "李四"))
+        for (cue in listOf("张三拍了拍李四的肩膀说", "张三问李四", "张三打断李四说")) {
+            val (task, spans) = task("$cue：“别担心。”", "李四说：“好。”")
+            val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+            val bases = if (cue.endsWith("说")) listOf("direct", "context") else listOf("direct")
+            for (basis in bases) {
+                val row = chapterCard(people,
+                    answer("张三", "B1", basis, "p1", cue), answer("李四", "B2", "direct", "p2", "李四说"))
+                assertEquals("$cue/$basis", mapOf(1 to "B1", 2 to "B2"), decode(card, row).seqMap)
+            }
+        }
+    }
+
+    @Test fun `unrelated liangren sentence does not kill a single actor chapter`() {
+        val (task, spans) = task(
+            "张三和李四两人走进客栈。",
+            "穿灰衣的沈七说：“茶凉了。”",
+            "刚进门的沈七又说：“再换一壶。”")
+        val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+        val row = chapterCard(listOf(person("B1", "沈七")),
+            answer("沈七", "B1", "direct", "p2", "穿灰衣的沈七说"),
+            answer("沈七", "B1", "direct", "p3", "刚进门的沈七又说"))
+        assertEquals(mapOf(1 to "B1", 2 to "B1"), decode(card, row).seqMap)
+        assertEquals(listOf("穿灰衣的沈七", "刚进门的沈七"), decode(card, row).speakers.single().aliases)
+    }
+
+    @Test fun `same-name distinction cannot be bypassed by a modified primary name`() {
+        val (task, spans) = task(
+            "穿灰衣的沈七说：“我要走了。”",
+            "教书的沈七说：“我留下。”",
+            "沈七是两人的共同姓名。")
+        val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+        val row = chapterCard(listOf(person("B1", "穿灰衣的沈七").put("aliases", JSONArray().put("沈七"))),
+            answer("穿灰衣的沈七", "B1", "direct", "p1", "穿灰衣的沈七说"),
+            answer("沈七", "B1", "direct", "p2", "教书的沈七说"))
+        assertEquals("same-name-conflict", assertThrows(CardRejected::class.java) { decode(card, row) }.issue)
+    }
+
+    @Test fun `modified primary name does not absorb another modifier cue as a permanent alias`() {
+        val (task, spans) = task(
+            "穿灰衣的沈七说：“我要走了。”",
+            "教书的沈七说：“我留下。”")
+        val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+        val row = chapterCard(listOf(person("B1", "穿灰衣的沈七").put("aliases", JSONArray().put("沈七"))),
+            answer("穿灰衣的沈七", "B1", "direct", "p1", "穿灰衣的沈七说"),
+            answer("沈七", "B1", "direct", "p2", "教书的沈七说"))
+        assertEquals(listOf("沈七"), decode(card, row).speakers.single().aliases)
+    }
+
+    @Test fun `written predicate allows narration but a trailing speech verb does not`() {
+        val (signTask, signSpans) = task("门口木牌上写道：“此路不通。”")
+        val sign = SpeakerAnswerCard(signTask, signSpans, emptySet(), emptySet())
+        assertEquals(mapOf(1 to "N"), decode(sign, chapterCard(emptyList(),
+            answer("旁白", "N", "narrator", "p1", "门口木牌上写道"))).seqMap)
+
+        val (plaqueTask, plaqueSpans) = task("李四指着匾额上刻着的字说：“你看清楚。”")
+        val plaque = SpeakerAnswerCard(plaqueTask, plaqueSpans, emptySet(), emptySet())
+        assertThrows(CardRejected::class.java) {
+            decode(plaque, chapterCard(emptyList(),
+                answer("旁白", "N", "narrator", "p1", "李四指着匾额上刻着的字说")))
+        }
+    }
+
     private fun task(vararg bodies: String): Pair<BatchAnalysisRunner.ChapterText, List<io.legado.app.domain.model.readaloud.v4.RaSegment>> {
         val paragraphs = bodies.mapIndexed { i, text -> CanonicalSpeechParagraph(i, text, 100 * i) }
         val task = BatchAnalysisRunner.ChapterText(0, "第1章", paragraphs, "", "", SpeechIdentity.chapterContentHash(paragraphs))

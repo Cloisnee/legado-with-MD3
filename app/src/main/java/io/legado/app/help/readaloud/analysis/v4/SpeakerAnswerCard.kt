@@ -170,6 +170,7 @@ internal class SpeakerAnswerCard(
         val pending = ArrayList<Stage2Speaker>()
         val attribution = ArrayList<Stage2Evidence>()
         val cueAliases = HashMap<String, LinkedHashSet<String>>()
+        val cueModifiers = HashMap<String, LinkedHashSet<String>>()
         val answers = card.getJSONObject("answers")
         val namesInChapter = reliableNames.values.flatten().distinct()
         for ((index, segment) in lines.withIndex()) {
@@ -227,17 +228,24 @@ internal class SpeakerAnswerCard(
             } else quotedActors
             requireCard(!direct || local && !inSpeech && actorNames.isNotEmpty(), CardFailure.EVIDENCE, "s$seq:direct")
             if ((direct || sameParagraph) && actorNames.isNotEmpty()) {
-                requireCard(actorNames.all { it in known }, CardFailure.EVIDENCE, "s$seq:actor-conflict")
+                // 多候选只说明“所指在候选集内”，不能把全部候选当成唯一主体；
+                // 只有规则确定唯一发话人时，与所选人物不符才算冲突。
+                requireCard(actorNames.any { it in known }, CardFailure.EVIDENCE, "s$seq:actor-conflict")
             }
             if (direct && local && !inSpeech) {
                 // “穿灰衣的沈七说”这类干净引导语把修饰称呼直接锚在原文上，登记为本人物别名，
                 // 使下一章的同一长称呼能精确召回到本章人物，而不是新建人物换声。
                 val cue = modifierNameInCue(quote, known)
-                if (cue != null && cue !in known && cue !in reservedNames &&
-                    known.any { shortForm(cue, it) } &&
-                    namesInChapter.none { it !in known && it in cue } && cue.none { it in "和与" }
-                ) {
-                    cueAliases.getOrPut(ref) { LinkedHashSet() }.add(cue)
+                if (cue != null && cue !in reservedNames && cue.none { it in "和与" }) {
+                    // 即使不发布为永久别名，引导语里的修饰称呼也要参与同名歧义统计。
+                    cueModifiers.getOrPut(ref) { LinkedHashSet() }.add(cue)
+                    val primaryIsModified = modifierBase(cards.getValue(ref).name) != null
+                    if (cue !in known && known.any { shortForm(cue, it) } &&
+                        namesInChapter.none { it !in known && it in cue } &&
+                        !(primaryIsModified && cue != cards.getValue(ref).name)
+                    ) {
+                        cueAliases.getOrPut(ref) { LinkedHashSet() }.add(cue)
+                    }
                 }
             }
             seqMap[seq] = ref
@@ -251,12 +259,20 @@ internal class SpeakerAnswerCard(
             val names = reliableNames.getValue(key) + cueAliases[key].orEmpty()
             // An explicit same-name distinction in the source cannot be erased by putting both
             // modified names into one card (including aliases inferred from separate cues).
-            val modifiers = names.filter { it != person.name && shortForm(person.name, it) }.distinct()
-            if (modifiers.size > 1 && sameNameDistinction.containsMatchIn(whole)) {
-                requireCard(modifiers.all { alias -> evidence.any { proof ->
-                    proof.verified && proof.type == RaEvidenceType.ALIAS_EQUAL &&
-                        proof.subjectKey == key && provesName(person.name, alias, proof.quote)
-                } }, CardFailure.EVIDENCE, "same-name-conflict")
+            // Group every modifier of the shared base name, including person.name itself and
+            // modifiers seen only in cues (which are observed, not persisted as aliases).
+            val byBase = LinkedHashMap<String, LinkedHashSet<String>>()
+            for (name in names + cueModifiers[key].orEmpty()) {
+                val base = modifierBase(name) ?: continue
+                byBase.getOrPut(base) { LinkedHashSet() }.add(name)
+            }
+            for ((base, aliases) in byBase) {
+                if (aliases.size > 1 && sameNameAmbiguity(base, key, evidence)) {
+                    requireCard(aliases.all { alias -> evidence.any { proof ->
+                        proof.verified && proof.type == RaEvidenceType.ALIAS_EQUAL &&
+                            proof.subjectKey == key && provesName(base, alias, proof.quote)
+                    } }, CardFailure.EVIDENCE, "same-name-conflict")
+                }
             }
             calibrate(person.copy(aliases = names.filter { it != person.name }.distinct()), evidence)
         }
@@ -269,6 +285,31 @@ internal class SpeakerAnswerCard(
         val short = if (a.length < b.length) a else b
         val long = if (a.length < b.length) b else a
         return short.length >= 2 && short !in bareWords && long.endsWith("的$short")
+    }
+
+    /** “穿灰衣的沈七”和“教书的沈七”按共同基名“沈七”聚合；普通姓名没有修饰基名。 */
+    private fun modifierBase(name: String): String? {
+        val at = name.lastIndexOf('的')
+        if (at <= 0 || at == name.lastIndex) return null
+        val base = name.substring(at + 1)
+        return base.takeIf { it.length >= 2 && it !in bareWords }
+    }
+
+    /**
+     * 只有原文明确把共同基名点成“同名不同人”时才允许判同名冲突。
+     * 禁止拿孤立的“两人/两位/二人”扫全章，避免普通章节被误杀。
+     */
+    private fun sameNameAmbiguity(base: String, key: String, proofs: List<Stage2Evidence>): Boolean {
+        if (base.length < 2) return false
+        if (proofs.any { it.verified && it.type == RaEvidenceType.CONTRADICTION &&
+                (it.subjectKey == key || it.objectKey == key) }
+        ) return true
+        val escaped = Regex.escape(base)
+        val explicit = Regex("同名不同人|同名同姓|共同姓名|彼此并不相识")
+        val tied = Regex("(?:都叫|都称|两个|两位)\\s*$escaped")
+        return whole.split(Regex("[。！？!?；;\\n]")).any { sentence ->
+            (explicit.containsMatchIn(sentence) && base in sentence) || tied.containsMatchIn(sentence)
+        }
     }
 
     /** 摘句所属的原文完整句：截短摘句不能丢掉句首“听说/传闻”或句尾“并无证据”。 */
@@ -353,8 +394,8 @@ internal class SpeakerAnswerCard(
         val speechVerb = Regex("(?:说|回话|回答|答|喊|问|叫|应|回|道|心想|暗想|想到|想|写|叮嘱|解释|提醒|吩咐|招呼|嘀咕|感叹|反驳|开口)(?:道|说|了|了一声|了一句)?\\s*[：:]?$")
         val subordinatePrefix = Regex("^(?:等|待|当|在).+?(?:之后|以后|走后|离开后|后)(?=.+)")
         val objectAction = Regex("拉住|拦住|抓住|扶住|按住|抱住|推开|拉着|拽住|指着|看着|望着|盯着|追上")
-        val sameNameDistinction = Regex("两人|两位|二人|同名不同人|共同姓名|彼此并不相识")
-        val staticCarrier = Regex("(?:匾额|牌匾|石碑|碑文|书上|书中|书里|纸上|信上|信中|屏幕上|告示上|墙上).*(?:刻着|写着|写道|印着|记着|记载|显示)|^叙述者写道$")
+        // 书面/静态引文只看引导语末尾谓词，不依赖载体名词表。
+        val staticCue = Regex("(?:刻着|刻有|镌刻|写着|写有|写道|书写|印着|印有|记着|记载|记录|题着|题有|题写|标着|标明|显示|载明)\\s*$")
         val spokenCue = Regex("(?:说|问|答|喊|叫|应|道|回话|回答|心想|暗想|想到|叮嘱|解释|提醒|吩咐|招呼|嘀咕|感叹|反驳|开口|补充|插嘴|怒喝|冷笑一声|叹了口气)(?:道|说|了|了一声|了一句)?$")
         val addressVerb = Regex("(?:对|朝|冲|向|给|跟)(?!前|后|左|右|上|下|远|近)")
         val clauseBreak = Regex("[。！？!?；;，,\\n]")
@@ -444,11 +485,14 @@ internal class SpeakerAnswerCard(
         /** Inspect only the current utterance's adjacent cue, never an earlier quoted passage. */
         fun characterSpeechCue(cue: String): Boolean {
             val head = cue.trim().trimEnd('：', ':', ' ')
-            if (head.isEmpty() || staticCarrier.containsMatchIn(head)) return false
-            val clause = clauseBreak.split(head).lastOrNull().orEmpty()
+            if (head.isEmpty()) return false
+            val clauses = clauseBreak.split(head)
+            val clause = clauses.lastOrNull().orEmpty().trim()
+            // 末尾子句收在书写/镌刻类谓词上才是书面引文；“匾额上刻着”不能短路末尾的“说”。
+            if (staticCue.containsMatchIn(clause)) return false
             if (spokenCue.containsMatchIn(clause)) return true
             // A preceding comma may separate the subject/action from a final “说/问”.
-            return speechVerb.containsMatchIn(clause) && clauseBreak.split(head).size > 1
+            return speechVerb.containsMatchIn(clause) && clauses.size > 1
         }
     }
 }
