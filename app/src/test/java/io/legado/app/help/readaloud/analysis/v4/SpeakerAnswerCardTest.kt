@@ -217,6 +217,57 @@ class SpeakerAnswerCardTest {
         }
     }
 
+    @Test fun `action objects and subordinate names cannot take the subjects voice`() {
+        for (cue in listOf("张三拉住李四说", "张三拦住李四说", "等李四走后张三才说", "　　等李四走后张三才说", "张三对李四说")) {
+            val (task, spans) = task("$cue：“别走。”", "李四说：“我不走。”")
+            val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+            val row = chapterCard(listOf(person("B1", "张三"), person("B2", "李四")),
+                answer("张三", "B1", "direct", "p1", cue), answer("李四", "B2", "direct", "p2", "李四说"))
+            assertEquals(mapOf(1 to "B1", 2 to "B2"), decode(card, row).seqMap)
+            row.getJSONObject("answers").put("s1", answer("李四", "B2", "direct", "p1", cue))
+            assertThrows(CardRejected::class.java) { decode(card, row) }
+        }
+    }
+
+    @Test fun `explicitly different same named actors cannot hide in one card or inferred aliases`() {
+        val grey = "穿灰衣的沈七"
+        val teacher = "教书的沈七"
+        val (task, spans) = task("${grey}说：“我要走了。”", "${teacher}说：“我留下。”", "沈七是两人的共同姓名。")
+        val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+        for (aliases in listOf(emptyList(), listOf(grey, teacher))) {
+            val row = chapterCard(listOf(person("B1", "沈七").put("aliases", JSONArray(aliases))),
+                answer("沈七", "B1", "direct", "p1", "${grey}说"),
+                answer("沈七", "B1", "direct", "p2", "${teacher}说"))
+            assertEquals("same-name-conflict", assertThrows(CardRejected::class.java) { decode(card, row) }.issue)
+        }
+        val split = chapterCard(listOf(person("B1", grey), person("B2", teacher)),
+            answer(grey, "B1", "direct", "p1", "${grey}说"), answer(teacher, "B2", "direct", "p2", "${teacher}说"))
+        assertEquals(mapOf(1 to "B1", 2 to "B2"), decode(card, split).seqMap)
+    }
+
+    @Test fun `narrator validation separates people from carriers and each adjacent quote`() {
+        for (cue in listOf("张三补充", "书生说")) {
+            val name = if (cue.startsWith("张三")) "张三" else "书生"
+            val (task, spans) = task("$cue：“请坐。”")
+            val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+            assertThrows(CardRejected::class.java) {
+                decode(card, chapterCard(emptyList(), answer("旁白", "N", "narrator", "p1", cue)))
+            }
+            assertEquals(mapOf(1 to "B1"), decode(card, chapterCard(listOf(person("B1", name)),
+                answer(name, "B1", "direct", "p1", cue))).seqMap)
+        }
+        val (task, spans) = task("李四说：“请坐。”匾额上刻着：“宾至如归。”李四问：“看见了吗？”书上写着：“平安。”")
+        val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+        val row = chapterCard(listOf(person("B1", "李四")),
+            answer("李四", "B1", "direct", "p1", "李四说"),
+            answer("旁白", "N", "narrator", "p1", "匾额上刻着"),
+            answer("李四", "B1", "direct", "p1", "李四问"),
+            answer("旁白", "N", "narrator", "p1", "书上写着"))
+        assertEquals(mapOf(1 to "B1", 2 to "N", 3 to "B1", 4 to "N"), decode(card, row).seqMap)
+        row.getJSONObject("answers").put("s3", answer("旁白", "N", "narrator", "p1", "看见了吗？"))
+        assertThrows(CardRejected::class.java) { decode(card, row) }
+    }
+
     private fun task(vararg bodies: String): Pair<BatchAnalysisRunner.ChapterText, List<io.legado.app.domain.model.readaloud.v4.RaSegment>> {
         val paragraphs = bodies.mapIndexed { i, text -> CanonicalSpeechParagraph(i, text, 100 * i) }
         val task = BatchAnalysisRunner.ChapterText(0, "第1章", paragraphs, "", "", SpeechIdentity.chapterContentHash(paragraphs))

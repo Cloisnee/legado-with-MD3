@@ -195,8 +195,11 @@ internal class SpeakerAnswerCard(
                 requireCard(local && place.paragraph == segment.paragraphIndex,
                     CardFailure.EVIDENCE, "s$seq:narration")
                 // 静态引文（匾额上刻着/书上写着）可以纠错为旁白；明确的发话引导语不行。
-                requireCard(!characterSpeechCue(quote) &&
-                    !characterSpeechCue(anchors.getValue(paraKey(segment.paragraphIndex)).text.substring(0, segment.start)), CardFailure.EVIDENCE, "s$seq:narration")
+                val body = anchors.getValue(paraKey(segment.paragraphIndex)).text
+                val previousEnd = lines.filter { it.paragraphIndex == segment.paragraphIndex && it.end <= segment.start }
+                    .maxOfOrNull { it.end } ?: 0
+                val cue = body.substring(previousEnd, segment.start)
+                requireCard(!characterSpeechCue(cue), CardFailure.EVIDENCE, "s$seq:narration")
                 seqMap[seq] = ref
                 continue
             }
@@ -246,6 +249,15 @@ internal class SpeakerAnswerCard(
         requireCard(people.all { it.key in seqMap.values }, CardFailure.EVIDENCE, "unused-person")
         val promoted = cards.mapValues { (key, person) ->
             val names = reliableNames.getValue(key) + cueAliases[key].orEmpty()
+            // An explicit same-name distinction in the source cannot be erased by putting both
+            // modified names into one card (including aliases inferred from separate cues).
+            val modifiers = names.filter { it != person.name && shortForm(person.name, it) }.distinct()
+            if (modifiers.size > 1 && sameNameDistinction.containsMatchIn(whole)) {
+                requireCard(modifiers.all { alias -> evidence.any { proof ->
+                    proof.verified && proof.type == RaEvidenceType.ALIAS_EQUAL &&
+                        proof.subjectKey == key && provesName(person.name, alias, proof.quote)
+                } }, CardFailure.EVIDENCE, "same-name-conflict")
+            }
             calibrate(person.copy(aliases = names.filter { it != person.name }.distinct()), evidence)
         }
         return Stage2Payload(seqMap, people.map { promoted.getValue(it.key) } + pending,
@@ -339,6 +351,11 @@ internal class SpeakerAnswerCard(
         val hearsayQualifier = Regex("传闻|据说|听说|以为|可能|难道|是否|[？?]|并无证据|没有证据|并无实据|没有实据|未经证实|不足为证|无法证实")
         val negatedIdentity = Regex("并非|不是|冒充|假扮")
         val speechVerb = Regex("(?:说|回话|回答|答|喊|问|叫|应|回|道|心想|暗想|想到|想|写|叮嘱|解释|提醒|吩咐|招呼|嘀咕|感叹|反驳|开口)(?:道|说|了|了一声|了一句)?\\s*[：:]?$")
+        val subordinatePrefix = Regex("^(?:等|待|当|在).+?(?:之后|以后|走后|离开后|后)(?=.+)")
+        val objectAction = Regex("拉住|拦住|抓住|扶住|按住|抱住|推开|拉着|拽住|指着|看着|望着|盯着|追上")
+        val sameNameDistinction = Regex("两人|两位|二人|同名不同人|共同姓名|彼此并不相识")
+        val staticCarrier = Regex("(?:匾额|牌匾|石碑|碑文|书上|书中|书里|纸上|信上|信中|屏幕上|告示上|墙上).*(?:刻着|写着|写道|印着|记着|记载|显示)|^叙述者写道$")
+        val spokenCue = Regex("(?:说|问|答|喊|叫|应|道|回话|回答|心想|暗想|想到|叮嘱|解释|提醒|吩咐|招呼|嘀咕|感叹|反驳|开口|补充|插嘴|怒喝|冷笑一声|叹了口气)(?:道|说|了|了一声|了一句)?$")
         val addressVerb = Regex("(?:对|朝|冲|向|给|跟)(?!前|后|左|右|上|下|远|近)")
         val clauseBreak = Regex("[。！？!?；;，,\\n]")
         const val sentenceEnd = "。！？!?；;\n"
@@ -386,7 +403,8 @@ internal class SpeakerAnswerCard(
          * Only recognize explicit subjects. Addressed names after 对/向/朝 are never subjects.
          * requireCue=true 要求末子句带发话动词（强证据）；false 用于 direct 归属本身，
          * 以覆盖“冷笑一声/叹了口气/补充/插嘴/怒喝”等真实小说常见但无法穷举的引导语。
-         * 同一子句里取最靠后的人名：发话人紧邻发话位置，从句里的早先人名不是发话人。
+         * Explicit subordinate clauses and addressed/action objects are different structures.
+         * Unresolved multiple names are not promoted to a single verified actor.
          */
         fun explicitActors(quote: String, names: List<String>, requireCue: Boolean = true): Set<String> {
             val firstLine = quote.substringBefore('“').substringBefore('「').substringBefore('"')
@@ -395,13 +413,19 @@ internal class SpeakerAnswerCard(
             if (requireCue && !speechVerb.containsMatchIn(clause)) return emptySet()
             for (part in clauses.takeLast(2).asReversed()) {
                 val subject = part.split(addressVerb, limit = 2).first()
-                val candidates = names.filter { it in subject }
-                val actor = candidates.filter { name ->
-                    candidates.none { other -> other.length > name.length && name in other }
-                }.maxWithOrNull(
-                    compareBy<String> { subject.lastIndexOf(it) }.thenBy { it.length },
-                )
-                if (actor != null) return setOf(actor)
+                val main = subject.trimStart().replaceFirst(subordinatePrefix, "")
+                val candidates = names.filter { it in main }.filter { name ->
+                    names.none { other -> other.length > name.length && other in main && name in other }
+                }.sortedBy { main.indexOf(it) }
+                if (candidates.size == 1) return candidates.toSet()
+                if (candidates.size > 1) {
+                    val first = candidates.first()
+                    val next = candidates[1]
+                    val between = main.substring(main.indexOf(first) + first.length, main.indexOf(next))
+                    if (objectAction.containsMatchIn(between)) return setOf(first)
+                    // Neither earliest nor latest mention alone proves a grammatical subject.
+                    return candidates.toSet()
+                }
             }
             return emptySet()
         }
@@ -417,18 +441,14 @@ internal class SpeakerAnswerCard(
             }
         }
 
-        /** 引文台词前是否出现“人物 + 发话动词”的引导语；静态载体（书/匾/碑/刻/写…）不算。 */
-        fun characterSpeechCue(quote: String): Boolean {
-            val head = quote.substringBefore('“').substringBefore('「').substringBefore('"')
-            for (clause in clauseBreak.split(head.trimEnd('：', ':', ' '))) {
-                val match = speechVerb.findAll(clause).lastOrNull() ?: continue
-                if (match.range.last != clause.lastIndex) continue
-                val subject = clause.substring(0, match.range.first)
-                if (subject.isNotEmpty() && subject != "叙述者" &&
-                    subject.none { it in "书匾碑刻写字信纸屏榜贴" }
-                ) return true
-            }
-            return false
+        /** Inspect only the current utterance's adjacent cue, never an earlier quoted passage. */
+        fun characterSpeechCue(cue: String): Boolean {
+            val head = cue.trim().trimEnd('：', ':', ' ')
+            if (head.isEmpty() || staticCarrier.containsMatchIn(head)) return false
+            val clause = clauseBreak.split(head).lastOrNull().orEmpty()
+            if (spokenCue.containsMatchIn(clause)) return true
+            // A preceding comma may separate the subject/action from a final “说/问”.
+            return speechVerb.containsMatchIn(clause) && clauseBreak.split(head).size > 1
         }
     }
 }
