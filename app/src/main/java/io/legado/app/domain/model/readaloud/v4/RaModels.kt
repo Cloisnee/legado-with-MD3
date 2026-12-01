@@ -184,6 +184,11 @@ data class RaChapterBuild(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
+/** Persisted chapter attempts, not the per-request card retake count. */
+const val RA_CHAPTER_FAILURE_LIMIT = 3
+val RaChapterBuild.isTerminalFailure: Boolean
+    get() = state == RaChapterState.FAILED && attempts >= RA_CHAPTER_FAILURE_LIMIT
+
 data class RaAnalysis(
     val id: String,
     val bookKey: String,

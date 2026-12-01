@@ -10,6 +10,7 @@ import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.v4.RaAnalysis
 import io.legado.app.domain.model.readaloud.v4.RaAnalysisStatus
+import io.legado.app.domain.model.readaloud.v4.isTerminalFailure
 import io.legado.app.domain.model.readaloud.v4.RaChapterState
 import io.legado.app.domain.gateway.RaDirectionLine
 import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
@@ -69,7 +70,9 @@ class PrepareChapterSpeechPlanUseCase(
                 AnalysisConfigStore.Config()
             }
             val chaptersFailed = raBuild.getBuild(bookKey, sourceKey, chapterIndex)?.let {
-                it.contentHash == contentHash && it.state == RaChapterState.FAILED
+                // 只有终局失败（达到重试上限）才直接回快速链；非终局 FAILED 可能正被前台重析，
+                // 应继续等待本次重析，而不是一开播就退回本地引号规则。
+                it.contentHash == contentHash && it.isTerminalFailure
             } == true
             if (chaptersFailed) AppLog.putAudio("【V4·$chLabel·开播】答题卡未完成，使用快速链")
             if (!cfg.fallbackDefaultVoice && !chaptersFailed) {
@@ -139,7 +142,8 @@ class PrepareChapterSpeechPlanUseCase(
             }.getOrNull()
             if (analysis != null && analysis.status == RaAnalysisStatus.RESOLVED) return analysis
             val build = raBuild.getBuild(bookKey, sourceKey, chapterIndex)
-            if (build?.contentHash == contentHash && build.state == RaChapterState.FAILED) return null
+            if (build?.contentHash == contentHash && build.isTerminalFailure
+            ) return null
             if (build?.state != RaChapterState.EXTRACTED && !pipeline.hasCardModels()) {
                 AppLog.putAudio("【答题卡·开播】等待模型验证，使用快速链")
                 return null
@@ -160,5 +164,6 @@ class PrepareChapterSpeechPlanUseCase(
 
     companion object {
         const val MODULE = "PLAYBACK_BASE"
+
     }
 }

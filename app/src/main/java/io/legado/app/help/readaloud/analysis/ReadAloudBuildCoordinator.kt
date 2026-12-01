@@ -15,6 +15,7 @@ import io.legado.app.domain.model.readaloud.v4.RaAnalysisOrigin
 import io.legado.app.domain.model.readaloud.v4.RaAnalysisStatus
 import io.legado.app.domain.model.readaloud.v4.RaChapterBuild
 import io.legado.app.domain.model.readaloud.v4.RaChapterState
+import io.legado.app.domain.model.readaloud.v4.isTerminalFailure
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner
@@ -914,7 +915,7 @@ class ReadAloudBuildCoordinator(
     )
 
     private val RaChapterBuild.retryLimitReached: Boolean
-        get() = state == RaChapterState.FAILED && attempts >= 3
+        get() = isTerminalFailure
 
     /** 复用本源纠正，或核验正文是否仍对应已就绪或已达重试上限的记录。 */
     private suspend fun verifyCachedBuild(s: Session, text: ChapterTextProvider.Text, modifiedAt: Long): Boolean {

@@ -28,10 +28,11 @@ internal object AnswerCardModels {
 
     data class Route(val base: String, val key: String, val maxTokens: Int)
 
-    fun route(ref: AiSpeechClient.ModelRef): Route? {
+    fun route(ref: AiSpeechClient.ModelRef, forProbe: Boolean = false): Route? {
         val p = ref.provider
         val m = ref.model
-        if (!p.enabled || !m.enabled || p.kind != "chat" || !p.protocol.equals("openai", ignoreCase = true) ||
+        // 显式测试入口可以验证尚未启用的模型；路由键不含 enabled，验证结果与启用后共享。
+        if ((!forProbe && (!p.enabled || !m.enabled)) || p.kind != "chat" || !p.protocol.equals("openai", ignoreCase = true) ||
             p.apiKey.isBlank() || m.modelId.isBlank()
         ) return null
         val url = p.baseUrl.trim().toHttpUrlOrNull() ?: return null

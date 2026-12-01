@@ -82,14 +82,15 @@ class SpeakerAnswerCardTest {
     }
 
     @Test fun `narrator and unknown do not replace a missing answer or add an identity claim`() {
-        val (task, segments) = task("“有谁在？”", "“来不及了。”", "匾额上刻着：“一路顺风。”")
+        val (task, segments) = task("“有谁在？”", "“来不及了。”", "匾额上刻着：“一路顺风。”", "叙述者写道：“这是旁白。”")
         val card = SpeakerAnswerCard(task, segments, emptySet(), emptySet())
         val reply = chapterCard(emptyList(),
             answer("待辨", "U", "unknown", "none", "无明确依据"),
             answer("待辨", "U", "unknown", "none", "无明确依据"),
-            answer("旁白", "N", "narrator", "p3u1", "匾额上刻着"))
+            answer("旁白", "N", "narrator", "p3u1", "匾额上刻着"),
+            answer("旁白", "N", "narrator", "p4u1", "叙述者写道"))
         val result = decode(card, reply)
-        assertEquals(listOf("U1", "U2", "N"), result.seqMap.values.toList())
+        assertEquals(listOf("U1", "U2", "N", "N"), result.seqMap.values.toList())
         assertTrue(result.evidence.isEmpty() && result.speakers.all { it.allNames.isEmpty() })
         val local = ObservationAssembly.buildLocalSpeakers("fixture", result.speakers, true, "random-response")
         assertTrue(local.all { it.batchEntityId == null })
@@ -142,6 +143,78 @@ class SpeakerAnswerCardTest {
         assertEquals(SpeechIdentity.chapterContentHash(task.paragraphs), task.contentHash)
         reply.getJSONObject("answers").getJSONObject("s2").put("at", "p1")
         assertThrows(CardRejected::class.java) { decode(card, reply) }
+    }
+
+    @Test fun `common speech actions and subordinate names keep the actual actor`() {
+        for (cue in listOf("张三冷笑一声", "张三叹了口气", "张三补充", "张三插嘴", "张三怒喝",
+            "等李四走后张三才说")) {
+            val (task, spans) = task("$cue：“请坐。”", "李四说：“谢谢。”")
+            val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+            val row = chapterCard(listOf(person("B1", "张三"), person("B2", "李四")),
+                answer("张三", "B1", "direct", "p1", cue), answer("李四", "B2", "direct", "p2", "李四说"))
+            assertEquals(cue, mapOf(1 to "B1", 2 to "B2"), decode(card, row).seqMap)
+        }
+    }
+
+    @Test fun `modifier aliases survive but competing people cannot borrow the same short name`() {
+        val grey = "穿灰衣的沈七"
+        val teacher = "教书的沈七"
+        val (task, spans) = task("$grey：“别误会。”", "沈七说：“我来帮忙。”")
+        val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+        for ((main, alias) in listOf(grey to "沈七", "沈七" to grey)) {
+            val row = chapterCard(listOf(person("B1", main).put("aliases", JSONArray().put(alias))),
+                answer(main, "B1", "direct", "p1", grey), answer(main, "B1", "direct", "p2", "沈七说"))
+            assertTrue(decode(card, row).speakers.single().allNames.containsAll(listOf(grey, "沈七")))
+        }
+        val (ambiguousTask, ambiguousSpans) = task("${grey}说：“甲。”", "${teacher}说：“乙。”")
+        val ambiguous = SpeakerAnswerCard(ambiguousTask, ambiguousSpans, emptySet(), emptySet())
+        val row = chapterCard(listOf(person("B1", grey).put("aliases", JSONArray().put("沈七")),
+            person("B2", teacher).put("aliases", JSONArray().put("沈七"))),
+            answer(grey, "B1", "direct", "p1", "${grey}说"), answer(teacher, "B2", "direct", "p2", "${teacher}说"))
+        assertTrue(decode(ambiguous, row).speakers.all { "沈七" !in it.aliases })
+        // A surname suffix is not proof: 王张三 and 张三 can be different people.
+        val (suffixTask, suffixSpans) = task("王张三说：“甲。”", "张三说：“乙。”")
+        val suffix = SpeakerAnswerCard(suffixTask, suffixSpans, emptySet(), emptySet())
+        val suffixRow = chapterCard(listOf(person("B1", "王张三").put("aliases", JSONArray().put("张三"))),
+            answer("王张三", "B1", "direct", "p1", "王张三说"), answer("张三", "B1", "direct", "p2", "张三说"))
+        assertThrows(CardRejected::class.java) { decode(suffix, suffixRow) }
+    }
+
+    @Test fun `a modifier before an action is retained even when the model omitted aliases`() {
+        val cue = "穿灰衣的沈七把车停在桥边，说"
+        val (task, spans) = task("$cue：“车轮进泥了。”", "沈七说：“帮我。”")
+        val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+        val row = chapterCard(listOf(person("B1", "沈七")),
+            answer("沈七", "B1", "direct", "p1", cue), answer("沈七", "B1", "direct", "p2", "沈七说"))
+        assertEquals(listOf("穿灰衣的沈七"), decode(card, row).speakers.single().aliases)
+    }
+
+    @Test fun `cropped identity proof keeps full source qualifiers even with a unit anchor`() {
+        for (qualification in listOf("听说", "传闻", "据说", "以为", "并非", "不是", "难道")) {
+            val claim = "张三就是青衣客"
+            val ending = if (qualification == "难道") "？" else "，但并无证据。"
+            val (task, spans) = task("${qualification}$claim$ending", "张三说：“甲。”", "青衣客说：“乙。”")
+            val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+            for (at in listOf("p1", "p1u1")) {
+                val fact = JSONObject().put("type", "ALIAS_EQUAL").put("subject", "B1").put("object", "B2")
+                    .put("detail", "就是").put("at", at).put("quote", claim)
+                val row = chapterCard(listOf(person("B1", "张三"), person("B2", "青衣客")),
+                    answer("张三", "B1", "direct", "p2", "张三说"), answer("青衣客", "B2", "direct", "p3", "青衣客说"))
+                    .put("evidence", JSONArray().put(fact))
+                assertThrows("$qualification $at", CardRejected::class.java) { decode(card, row) }
+            }
+        }
+    }
+
+    @Test fun `narration cannot hide a character cue by cropping the supplied excerpt`() {
+        for (cue in listOf("李四说", "李四问", "李四喊", "李四回答")) {
+            val (task, spans) = task("$cue：“请坐。”")
+            val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
+            for (quote in listOf(cue, "请坐。")) {
+                val row = chapterCard(emptyList(), answer("旁白", "N", "narrator", "p1", quote))
+                assertThrows(CardRejected::class.java) { decode(card, row) }
+            }
+        }
     }
 
     private fun task(vararg bodies: String): Pair<BatchAnalysisRunner.ChapterText, List<io.legado.app.domain.model.readaloud.v4.RaSegment>> {

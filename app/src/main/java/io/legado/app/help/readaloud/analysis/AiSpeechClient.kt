@@ -325,7 +325,7 @@ class AiSpeechClient(
 
     /** Invoked only by the explicit model test. The random answers never appear in the prompt. */
     suspend fun verifyAnswerCards(ref: ModelRef): String = withContext(Dispatchers.IO) {
-        val route = AnswerCardModels.route(ref) ?: return@withContext "严格答题卡不可用"
+        val route = AnswerCardModels.route(ref, forProbe = true) ?: return@withContext "严格答题卡不可用"
         val model = CardModel(ref, route)
         val shapes = (1..2).associate { i ->
             val token = java.util.UUID.randomUUID().toString().substringBefore('-')

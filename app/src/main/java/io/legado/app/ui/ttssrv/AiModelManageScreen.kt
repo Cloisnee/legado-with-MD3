@@ -1318,7 +1318,18 @@ private fun ModelLibraryPage(
                                         is TestUi.Pass -> " · ${s.latencyMs}ms"
                                         else -> ""
                                     },
-                                    subtitle = m.modelId,
+                                    supportingContent = {
+                                        Column {
+                                            AppText(m.modelId, style = LegadoTheme.typography.bodySmall,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            val verdict = m.testMessage?.takeIf { it.isNotBlank() }
+                                                ?: if (p.kind == "chat") "严格答题卡未验证" else null
+                                            verdict?.let {
+                                                AppText(it, style = LegadoTheme.typography.bodySmall,
+                                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    },
                                     isEnabled = m.enabled,
                                     inSelectionMode = mSelActive,
                                     isSelected = mSelected,

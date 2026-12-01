@@ -802,6 +802,30 @@ class V43RoomRegressionTest {
         } }
     }
 
+    @Test fun `a retryable chapter failure waits for the foreground retry instead of the quick chain`() = runBlocking {
+        val text = chapter(0, "张三说：“请坐。”")
+        fixture(handler = { _, exchange -> exchange.reply(batch(row(1, "张三"))) }) { f -> coroutineScope {
+            val book = "retryable-open"
+            val actor = f.person(book, "张三", emptyList())
+            f.people.setDefaultVoice(actor.id, "zhang", "test")
+            // Seed the persisted result of one failed background attempt. A single malformed HTTP
+            // reply would not establish this state: the production card runner retakes whole cards.
+            val failed = io.legado.app.domain.model.readaloud.v4.RaChapterBuild(
+                book, "src", 0, text.contentHash, RaChapterState.FAILED, attempts = 1)
+            assertTrue(f.builds.transitionBuild(null, failed))
+            assertEquals(failed, f.builds.getBuild(book, "src", 0))
+            // 非终局 FAILED：开播必须等待在途的前台重析，而不是立刻退回本地快速链。
+            val pending = async(Dispatchers.IO) { f.prepare("fixture", book, "src", 0, text.paragraphs) }
+            delay(300)
+            val retry = async(Dispatchers.IO) { f.pipeline().run("fixture", book, book, "src", 0, text.paragraphs, "", "") }
+            val plan = withTimeout(30_000) { pending.await() }
+            assertEquals("zhang", plan.single { it.segment.seq == 1 }.voice?.id)
+            assertEquals(actor.id, plan.single { it.segment.seq == 1 }.segment.characterId)
+            retry.await()
+            println("AC-R6 retryable failure: attempts=1 -> foreground retry consumed, voice=zhang")
+        } }
+    }
+
     private class BeforeIdentityCommit(private val builds: RaBuildGateway) : RaBuildGateway by builds {
         val reached = CompletableDeferred<List<RaIdentityCommit>>()
         val release = CompletableDeferred<Unit>()

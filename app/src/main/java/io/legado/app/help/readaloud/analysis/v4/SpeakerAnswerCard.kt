@@ -122,7 +122,8 @@ internal class SpeakerAnswerCard(
             val start = locate(anchor, quote)
             val supported = start != null && (!local || when (type) {
                 RaEvidenceType.ALIAS_EQUAL -> links(actor.allNames, target?.allNames ?: listOf(objectText), quote, aliasVerb) &&
-                    !uncertainIdentity.containsMatchIn(quote)
+                    !hearsayQualifier.containsMatchIn(sourceSentence(anchor, requireNotNull(start), quote.length)) &&
+                    !negatedIdentity.containsMatchIn(sourceClause(anchor, start, quote.length))
                 RaEvidenceType.CONTRADICTION -> links(actor.allNames, target?.allNames ?: listOf(objectText), quote, denialVerb)
                 RaEvidenceType.RELATION -> objectText in quote && actor.allNames.any { it in quote } && detail in quote
                 RaEvidenceType.ATTRIBUTE, RaEvidenceType.APPEARANCE -> objectText in quote && actor.allNames.any { it in quote }
@@ -143,6 +144,14 @@ internal class SpeakerAnswerCard(
             val proofs = evidence.filter { it.verified && it.subjectKey == person.key }
             val names = linkedSetOf(person.name)
             val excluded = proofs.filter { it.type == RaEvidenceType.CONTRADICTION }.mapTo(HashSet()) { it.objectText }
+            // 章内简称/修饰变体由锁定原文自证：两个称呼都在原文出现，且长称呼以短称呼结尾
+            // （穿灰衣的沈七 ↔ 沈七）。这类变体无需 ALIAS_EQUAL，也不能被静默剥离，
+            // 否则同章后续简称会被误拒、下一章长称呼会因召回不到候选而新建人物换声。
+            for (alias in person.aliases) {
+                if (alias !in excluded && shortForm(person.name, alias) &&
+                    cards.values.none { it.key != person.key && (alias in it.allNames || person.name in it.allNames) }
+                ) names.add(alias)
+            }
             // Accept aliases only if an anchored equality connects them to this card's name.
             var changed: Boolean
             do {
@@ -160,6 +169,7 @@ internal class SpeakerAnswerCard(
         val seqMap = linkedMapOf<Int, String>()
         val pending = ArrayList<Stage2Speaker>()
         val attribution = ArrayList<Stage2Evidence>()
+        val cueAliases = HashMap<String, LinkedHashSet<String>>()
         val answers = card.getJSONObject("answers")
         val namesInChapter = reliableNames.values.flatten().distinct()
         for ((index, segment) in lines.withIndex()) {
@@ -184,6 +194,9 @@ internal class SpeakerAnswerCard(
             if (ref == "N") {
                 requireCard(local && place.paragraph == segment.paragraphIndex,
                     CardFailure.EVIDENCE, "s$seq:narration")
+                // 静态引文（匾额上刻着/书上写着）可以纠错为旁白；明确的发话引导语不行。
+                requireCard(!characterSpeechCue(quote) &&
+                    !characterSpeechCue(anchors.getValue(paraKey(segment.paragraphIndex)).text.substring(0, segment.start)), CardFailure.EVIDENCE, "s$seq:narration")
                 seqMap[seq] = ref
                 continue
             }
@@ -202,13 +215,27 @@ internal class SpeakerAnswerCard(
                     quote.startsWith("“我是$it") || quote.startsWith("“我叫$it") }
                 requireCard(selfIntroduction, CardFailure.EVIDENCE, "s$seq:unattributed")
             }
-            val quotedActors = if (inSpeech) emptySet() else explicitActors(quote, namesInChapter)
-            val actorNames = if (basis == "direct" && sameParagraph && !inSpeech) {
+            val direct = basis == "direct"
+            // direct 只要求“有发话线索且与所选人物一致”，不承诺靠动词白名单识别所有发话人；
+            // 同段冲突检查仍只用带发话动词的强证据，避免把普通描写里的其他人名当成反证。
+            val quotedActors = if (inSpeech) emptySet() else explicitActors(quote, namesInChapter, requireCue = !direct)
+            val actorNames = if (direct && sameParagraph && !inSpeech) {
                 directActors(body, segment, start, start + quote.length, namesInChapter).ifEmpty { quotedActors }
             } else quotedActors
-            requireCard(basis != "direct" || local && !inSpeech && actorNames.isNotEmpty(), CardFailure.EVIDENCE, "s$seq:direct")
-            if ((basis == "direct" || sameParagraph) && actorNames.isNotEmpty()) {
+            requireCard(!direct || local && !inSpeech && actorNames.isNotEmpty(), CardFailure.EVIDENCE, "s$seq:direct")
+            if ((direct || sameParagraph) && actorNames.isNotEmpty()) {
                 requireCard(actorNames.all { it in known }, CardFailure.EVIDENCE, "s$seq:actor-conflict")
+            }
+            if (direct && local && !inSpeech) {
+                // “穿灰衣的沈七说”这类干净引导语把修饰称呼直接锚在原文上，登记为本人物别名，
+                // 使下一章的同一长称呼能精确召回到本章人物，而不是新建人物换声。
+                val cue = modifierNameInCue(quote, known)
+                if (cue != null && cue !in known && cue !in reservedNames &&
+                    known.any { shortForm(cue, it) } &&
+                    namesInChapter.none { it !in known && it in cue } && cue.none { it in "和与" }
+                ) {
+                    cueAliases.getOrPut(ref) { LinkedHashSet() }.add(cue)
+                }
             }
             seqMap[seq] = ref
             attribution.add(Stage2Evidence(RaEvidenceType.SPEAKER_ATTRIBUTION, ref, null, "s$seq", place.chapter,
@@ -218,10 +245,35 @@ internal class SpeakerAnswerCard(
         }
         requireCard(people.all { it.key in seqMap.values }, CardFailure.EVIDENCE, "unused-person")
         val promoted = cards.mapValues { (key, person) ->
-            calibrate(person.copy(aliases = reliableNames.getValue(key).filter { it != person.name }), evidence)
+            val names = reliableNames.getValue(key) + cueAliases[key].orEmpty()
+            calibrate(person.copy(aliases = names.filter { it != person.name }.distinct()), evidence)
         }
         return Stage2Payload(seqMap, people.map { promoted.getValue(it.key) } + pending,
             mentions.map { promoted.getValue(it.key) }, evidence + attribution)
+    }
+
+    private fun shortForm(a: String, b: String): Boolean {
+        if (a == b) return false
+        val short = if (a.length < b.length) a else b
+        val long = if (a.length < b.length) b else a
+        return short.length >= 2 && short !in bareWords && long.endsWith("的$short")
+    }
+
+    /** 摘句所属的原文完整句：截短摘句不能丢掉句首“听说/传闻”或句尾“并无证据”。 */
+    private fun sourceSentence(anchor: CardAnchor, start: Int, length: Int): String =
+        sourceRange(anchor, start, length, sentenceEnd)
+
+    /** 摘句所在的逗号级子句：身份否定只作用于本子句，不误伤同句对第三人的否定。 */
+    private fun sourceClause(anchor: CardAnchor, start: Int, length: Int): String =
+        sourceRange(anchor, start, length, clauseChars)
+
+    private fun sourceRange(anchor: CardAnchor, start: Int, length: Int, bounds: String): String {
+        val text = anchors.getValue(paraKey(anchor.paragraph)).text
+        var from = start
+        while (from > 0 && text[from - 1] !in bounds) from--
+        var to = start + length
+        while (to < text.length && text[to] !in bounds) to++
+        return text.substring(from, to)
     }
 
     private fun person(row: JSONObject): Stage2Speaker {
@@ -283,9 +335,14 @@ internal class SpeakerAnswerCard(
         val publicNameVerb = Regex("都叫|都称")
         val denialVerb = Regex("并非|不是|冒充|假扮|不同人|不是同一|并不相识|各是")
         val uncertainIdentity = Regex("并非|不是|冒充|假扮|传闻|据说|听说|以为|可能|难道|是否|[？?]")
+        // 传闻/推测/疑问与“并无证据”类限定作用于整句；身份否定只作用于摘句所在子句。
+        val hearsayQualifier = Regex("传闻|据说|听说|以为|可能|难道|是否|[？?]|并无证据|没有证据|并无实据|没有实据|未经证实|不足为证|无法证实")
+        val negatedIdentity = Regex("并非|不是|冒充|假扮")
         val speechVerb = Regex("(?:说|回话|回答|答|喊|问|叫|应|回|道|心想|暗想|想到|想|写|叮嘱|解释|提醒|吩咐|招呼|嘀咕|感叹|反驳|开口)(?:道|说|了|了一声|了一句)?\\s*[：:]?$")
         val addressVerb = Regex("(?:对|朝|冲|向|给|跟)(?!前|后|左|右|上|下|远|近)")
         val clauseBreak = Regex("[。！？!?；;，,\\n]")
+        const val sentenceEnd = "。！？!?；;\n"
+        const val clauseChars = "。！？!?；;，,\n"
 
         fun locate(anchor: CardAnchor, quote: String): Int? {
             val start = anchor.text.indexOf(quote)
@@ -322,23 +379,56 @@ internal class SpeakerAnswerCard(
                 if (body[i] in "。！？!?；;”」』") { clauseStart = i + 1; break }
             }
             if (start < clauseStart) return emptySet()
-            return explicitActors(body.substring(clauseStart, speech.start), names)
+            return explicitActors(body.substring(clauseStart, speech.start), names, requireCue = false)
         }
 
-        /** Only recognize a small class of explicit subjects. Addressed names after 对/向/朝 are never subjects. */
-        fun explicitActors(quote: String, names: List<String>): Set<String> {
+        /**
+         * Only recognize explicit subjects. Addressed names after 对/向/朝 are never subjects.
+         * requireCue=true 要求末子句带发话动词（强证据）；false 用于 direct 归属本身，
+         * 以覆盖“冷笑一声/叹了口气/补充/插嘴/怒喝”等真实小说常见但无法穷举的引导语。
+         * 同一子句里取最靠后的人名：发话人紧邻发话位置，从句里的早先人名不是发话人。
+         */
+        fun explicitActors(quote: String, names: List<String>, requireCue: Boolean = true): Set<String> {
             val firstLine = quote.substringBefore('“').substringBefore('「').substringBefore('"')
             val clauses = clauseBreak.split(firstLine.trimEnd('：', ':', ' '))
             val clause = clauses.lastOrNull().orEmpty()
-            if (!speechVerb.containsMatchIn(clause)) return emptySet()
+            if (requireCue && !speechVerb.containsMatchIn(clause)) return emptySet()
             for (part in clauses.takeLast(2).asReversed()) {
                 val subject = part.split(addressVerb, limit = 2).first()
-                val actor = names.filter { it in subject }.minWithOrNull(
-                    compareBy<String> { subject.indexOf(it) }.thenByDescending { it.length },
+                val candidates = names.filter { it in subject }
+                val actor = candidates.filter { name ->
+                    candidates.none { other -> other.length > name.length && name in other }
+                }.maxWithOrNull(
+                    compareBy<String> { subject.lastIndexOf(it) }.thenBy { it.length },
                 )
                 if (actor != null) return setOf(actor)
             }
             return emptySet()
+        }
+
+        /** Extract only a leading modifier of this already validated actor, not its following action. */
+        fun modifierNameInCue(quote: String, names: Set<String>): String? {
+            val head = quote.trimStart().substringBefore('“').substringBefore('「').substringBefore('"')
+            return names.asSequence().filter { it.length >= 2 }.mapNotNull { short ->
+                Regex("^([^，,。！？!?；;：:\\n]{1,12}的${Regex.escape(short)})").find(head)?.groupValues?.get(1)
+            }.firstOrNull { name ->
+                !name.startsWith("等") && !name.startsWith("如果") && !name.startsWith("当") &&
+                    !addressVerb.containsMatchIn(name) && name.none { it in "和与" }
+            }
+        }
+
+        /** 引文台词前是否出现“人物 + 发话动词”的引导语；静态载体（书/匾/碑/刻/写…）不算。 */
+        fun characterSpeechCue(quote: String): Boolean {
+            val head = quote.substringBefore('“').substringBefore('「').substringBefore('"')
+            for (clause in clauseBreak.split(head.trimEnd('：', ':', ' '))) {
+                val match = speechVerb.findAll(clause).lastOrNull() ?: continue
+                if (match.range.last != clause.lastIndex) continue
+                val subject = clause.substring(0, match.range.first)
+                if (subject.isNotEmpty() && subject != "叙述者" &&
+                    subject.none { it in "书匾碑刻写字信纸屏榜贴" }
+                ) return true
+            }
+            return false
         }
     }
 }

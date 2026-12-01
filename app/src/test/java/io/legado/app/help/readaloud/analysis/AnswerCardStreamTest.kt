@@ -148,6 +148,18 @@ class AnswerCardStreamTest {
         assertFalse(cache.accepts(approved))
     }
 
+    @Test fun `explicit probe accepts a disabled model and shares the enabled route key`() {
+        val provider = AiProvider("x", "x", "https://api.agnes-ai.cn/v1", "fixture-key")
+        val model = AiModelEntry("x", "x", "x", "agnes-3.0-flash",
+            thinkingMode = AiThinkingMode.NONE, enabled = false)
+        val ref = AiSpeechClient.ModelRef(model, provider)
+        // 业务路由仍然排除未启用模型；显式“测试”入口必须能验证并写入同一份能力缓存。
+        assertNull(AnswerCardModels.route(ref))
+        val probe = requireNotNull(AnswerCardModels.route(ref, forProbe = true))
+        val enabled = requireNotNull(AnswerCardModels.route(AiSpeechClient.ModelRef(model.copy(enabled = true), provider)))
+        assertEquals(enabled.key, probe.key)
+    }
+
     @Test fun `qualification uses a fixed shape and requires actual schema rejection without content`() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val models = AiModelRepository(app)
