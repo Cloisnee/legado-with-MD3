@@ -212,11 +212,17 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
                 continue
             }
             var request = plan(listOf(first), system, cfg, knownCharacters)
-            val retake = first.retake
             val eligibleModels = refs.filter { first.attempts < MAX_CONTENT_ATTEMPTS && ai.accepts(it) }
             val forced = sizeRetryModel
-            val nextModel = if (forced != null) eligibleModels.firstOrNull { it.route.key == forced }
-            else eligibleModels.firstOrNull { it.route.key !in first.tried }
+            val forcedModel = forced?.let { key -> eligibleModels.firstOrNull { it.route.key == key } }
+            if (forced != null && forcedModel == null) {
+                // 指定重试模型已失格/不可用：清掉只属于它的拆批上限，正常回退队列后续合格模型。
+                sizeRetryModel = null
+                batchLimit = 0
+            }
+            val nextModel = forcedModel ?: eligibleModels.firstOrNull { it.route.key !in first.tried }
+            // retake 只属于“同一模型重答”：换到新模型时不得携带上一模型的指令或 split 状态。
+            val retake = first.retake.takeIf { nextModel == null }
             val model = nextModel ?: retake?.let { hint ->
                 eligibleModels.firstOrNull { it.route.key == hint.modelKey }
             }

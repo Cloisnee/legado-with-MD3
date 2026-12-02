@@ -166,7 +166,9 @@ class TtsCacheViewModel : ViewModel() {
                 val chapterUi = _uiState.value.books.firstOrNull { it.book == intent.book }
                     ?.chapters?.firstOrNull { it.chapterIndex == intent.chapterIndex }
                 _effects.tryEmit(
-                    TtsCacheEffect.ShowToast("已删除${chapterUi?.shortLabel?.ifBlank { ChapterLabels.of(null, intent.chapterIndex) }}音频缓存")
+                    TtsCacheEffect.ShowToast(
+                        "已删除${ChapterLabels.shortLabelOf(chapterUi?.shortLabel, intent.chapterIndex)}音频缓存",
+                    )
                 )
                 loadAudioCache()
             }
@@ -466,7 +468,7 @@ class TtsCacheViewModel : ViewModel() {
             cur != null -> {
                 val chapterUi = books.firstOrNull { it.book == cur.book }
                     ?.chapters?.firstOrNull { it.chapterIndex == cur.chapterIndex }
-                "音频缓存 ${chapterUi?.shortLabel?.ifBlank { ChapterLabels.of(null, cur.chapterIndex) }} " +
+                "音频缓存 ${ChapterLabels.shortLabelOf(chapterUi?.shortLabel, cur.chapterIndex)} " +
                     chapterUi?.progressLabel.orEmpty()
             }
 

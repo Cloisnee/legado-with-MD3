@@ -107,6 +107,8 @@ class ReadAloudBuildCoordinator(
         var paused: Boolean,
     ) {
         var stopping = false
+        /** 后台 worker 正在等模型/解析配置；恢复播放时保持 WAITING_MODELS，不改写成 RUNNING。 */
+        @Volatile var awaitingModels = false
         val foregroundWake = Channel<Unit>(Channel.CONFLATED)
         val pendingForeground = LinkedHashMap<Int, ForegroundTask>()
         val wake = Channel<Unit>(Channel.CONFLATED)
@@ -180,8 +182,10 @@ class ReadAloudBuildCoordinator(
             ) {
                 existing.paused = paused
                 moveWindow(existing, chapterIndex)
+                // 同章非暂停重入（胶囊点播重试失败章）也要重新入队：就绪章毫秒级命中缓存，失败章立即重析。
+                if (!paused) enqueueWindow(existing, retryActive = true)
                 existing.wake.trySend(Unit)
-                setStatus(BackgroundState.RUNNING, existing)
+                setStatus(activeState(existing), existing)
                 return
             }
             val intent = StartIntent(request, owner, snapshot, sourceKey, chapterIndex, chapterIndex, paused, buildGeneration)
@@ -268,10 +272,14 @@ class ReadAloudBuildCoordinator(
         session?.takeIf { it.owner === owner && !it.stopping }?.let { s ->
             s.paused = paused
             s.wake.trySend(Unit)
-            setStatus(BackgroundState.RUNNING, s)
+            setStatus(activeState(s), s)
         }
         Unit
     }
+
+    // 等模型期间保持 WAITING_MODELS：恢复播放不能把状态误写成 RUNNING。
+    private fun activeState(s: Session): BackgroundState =
+        if (s.awaitingModels) BackgroundState.WAITING_MODELS else BackgroundState.RUNNING
 
     /** 停止领取新任务；返回仍需收尾的任务。 */
     fun stopSession(owner: Any? = null): List<Job> = synchronized(lock) {
@@ -342,10 +350,14 @@ class ReadAloudBuildCoordinator(
         }
     }
 
-    private fun enqueueWindow(s: Session) {
+    private fun enqueueWindow(s: Session, retryActive: Boolean = false) {
         s.window.chapters.forEach { chapter ->
             // LAZY 任务领到后还可能没 start；取消中的任务则不能再为新窗口交付。
-            if (chapter == s.activeChapter && s.activeJob?.let { !it.isCancelled && !it.isCompleted } == true) {
+            // retryActive：用户重新点播同一章时，即使它正在跑也要在当前任务收尾后补排一次，
+            // 失败的章因此能立即重析，已就绪的章毫秒级命中缓存。
+            if (!retryActive && chapter == s.activeChapter &&
+                s.activeJob?.let { !it.isCancelled && !it.isCompleted } == true
+            ) {
                 return@forEach
             }
             enqueueForeground(s, chapter, cacheRefresh = false)
@@ -396,8 +408,8 @@ class ReadAloudBuildCoordinator(
         synchronized(lock) {
             val s = session ?: return@synchronized
             val priority = refreshPriority(task) ?: return@synchronized
-            val pending = s.pendingForeground[task.chapterIndex]
-            if (pending?.force != true) {
+            // 已有排队任务时不再覆盖：它会在领取时读取最新正文，比旧的 cacheRefresh 副本更准。
+            if (s.pendingForeground[task.chapterIndex] == null) {
                 s.pendingForeground[task.chapterIndex] = task.copy(priority = priority, cacheRefresh = true)
             }
             s.foregroundWake.trySend(Unit)
@@ -653,8 +665,10 @@ class ReadAloudBuildCoordinator(
                 }
                 if (!pipeline.hasCardModels()) {
                     // 没有已验证的严格答题卡模型：不选批、不拉正文，也不打「批次完成」空日志。
+                    s.awaitingModels = true
                     setStatus(BackgroundState.WAITING_MODELS, s, states)
                     awaitModelRevision(s, modelRevision, analysisRevision)
+                    s.awaitingModels = false
                     continue
                 }
                 val occupied = jobs.occupiedChapters(s.bookKey, s.sourceKey)
@@ -712,6 +726,7 @@ class ReadAloudBuildCoordinator(
                 val started = System.currentTimeMillis()
                 val outcome = runBatchOnce(s, window, texts)
                 if (outcome.waitingForModels) {
+                    s.awaitingModels = true
                     setStatus(BackgroundState.WAITING_MODELS, s, computeStates(s))
                     AppLog.putAnalysis(
                         "【V4·后台·${texts.first().chapterLabel}~${texts.last().chapterLabel}】" +
@@ -719,6 +734,7 @@ class ReadAloudBuildCoordinator(
                             "待收敛 ${outcome.extracted.size}），等待配置更新",
                     )
                     awaitModelRevision(s, modelRevision, analysisRevision)
+                    s.awaitingModels = false
                     continue
                 }
                 setStatus(BackgroundState.RUNNING, s, computeStates(s))

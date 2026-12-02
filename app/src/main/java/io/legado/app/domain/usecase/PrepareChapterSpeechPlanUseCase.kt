@@ -66,8 +66,19 @@ class PrepareChapterSpeechPlanUseCase(
             if (it is CancellationException) throw it
             AnalysisConfigStore.Config()
         }
+        // 没有书籍分析键就永远等不到分析结果：多角色模式直接阻断，不白等满超时。
+        if (bookKey.isEmpty() && !cfg.fallbackDefaultVoice) {
+            return PlanOutcome.Blocked(
+                BlockReason.ANALYSIS_FAILED,
+                analysisFailedMessage(chLabel, "缺少书籍分析记录（bookKey 为空）"),
+            )
+        }
         val build = raBuild.getBuild(bookKey, sourceKey, chapterIndex)
         val terminal = build?.contentHash == contentHash && build.isTerminalFailure
+        // 本次开播开始前的同正文快照：之后出现更新的 FAILED 即说明前台重试已失败落库。
+        val waitingBuild = build?.takeIf { it.contentHash == contentHash }
+        val initialAttempts = waitingBuild?.attempts ?: 0
+        val initialUpdatedAt = waitingBuild?.updatedAt ?: 0L
 
         var analysis = runCatching {
             raBuild.getAnalysis(
@@ -95,7 +106,7 @@ class PrepareChapterSpeechPlanUseCase(
             if (terminal) {
                 return PlanOutcome.Blocked(
                     BlockReason.ANALYSIS_FAILED,
-                    "$chLabel 分析失败，已暂停朗读（可在书籍管理重试，或开启「先用默认声线出声」）",
+                    analysisFailedMessage(chLabel, build?.failReason.orEmpty()),
                 )
             }
         }
@@ -105,14 +116,15 @@ class PrepareChapterSpeechPlanUseCase(
         }
         if (!cfg.fallbackDefaultVoice) {
             AppLog.putAudio("【V4·$chLabel·开播】等待身份分析（最长 ${cfg.waitAnalysisSec}s）")
-            when (val waited = awaitAnalysisReady(bookKey, sourceKey, chapterIndex, contentHash, cfg.waitAnalysisSec * 1000L)) {
+            when (val waited = awaitAnalysisReady(bookKey, sourceKey, chapterIndex, contentHash,
+                cfg.waitAnalysisSec * 1000L, initialAttempts, initialUpdatedAt)) {
                 is WaitResult.Resolved -> {
                     analysis = waited.analysis
                     readyItems(bookUrl, bookName, waited.analysis, paragraphs, useMultiSpeaker)?.let { return it }
                 }
-                WaitResult.Failed -> return PlanOutcome.Blocked(
+                is WaitResult.Failed -> return PlanOutcome.Blocked(
                     BlockReason.ANALYSIS_FAILED,
-                    "$chLabel 分析失败，已暂停朗读（可在书籍管理重试，或开启「先用默认声线出声」）",
+                    analysisFailedMessage(chLabel, waited.reason),
                 )
                 is WaitResult.MissingModel -> return PlanOutcome.Blocked(
                     BlockReason.NO_VERIFIED_MODEL,
@@ -168,7 +180,7 @@ class PrepareChapterSpeechPlanUseCase(
 
     private sealed interface WaitResult {
         data class Resolved(val analysis: RaAnalysis) : WaitResult
-        data object Failed : WaitResult
+        data class Failed(val reason: String) : WaitResult
         data class MissingModel(val reason: String) : WaitResult
         data object TimedOut : WaitResult
     }
@@ -179,6 +191,8 @@ class PrepareChapterSpeechPlanUseCase(
         chapterIndex: Int,
         contentHash: String,
         timeoutMs: Long,
+        initialAttempts: Int,
+        initialUpdatedAt: Long,
     ): WaitResult {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
@@ -193,7 +207,13 @@ class PrepareChapterSpeechPlanUseCase(
             }.getOrNull()
             if (analysis != null && analysis.status == RaAnalysisStatus.RESOLVED) return WaitResult.Resolved(analysis)
             val build = raBuild.getBuild(bookKey, sourceKey, chapterIndex)
-            if (build?.contentHash == contentHash && build.isTerminalFailure) return WaitResult.Failed
+            if (build?.contentHash == contentHash) {
+                // 终局失败，或本次开播期间前台尝试已失败落库：立即阻断，不傻等满超时。
+                if (build.isTerminalFailure) return WaitResult.Failed(build.failReason)
+                if (build.state == RaChapterState.FAILED &&
+                    (build.attempts > initialAttempts || build.updatedAt > initialUpdatedAt)
+                ) return WaitResult.Failed(build.failReason)
+            }
             if (build?.state != RaChapterState.EXTRACTED) {
                 runCatching { pipeline.missingCardModelReason() }.getOrNull()
                     ?.let { return WaitResult.MissingModel(it) }
@@ -203,6 +223,10 @@ class PrepareChapterSpeechPlanUseCase(
             delay(1_000)
         }
     }
+
+    private fun analysisFailedMessage(chLabel: String, reason: String): String =
+        "$chLabel 分析失败" + reason.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty() +
+            "，已暂停朗读（可在书籍管理重试，或开启「先用默认声线出声」）"
 
     private fun List<RaDirectionLine>.emotionMap(): Map<String, String> =
         mapNotNull { line -> line.emotionTag.takeIf { it.isNotBlank() }?.let { line.segmentId to it } }

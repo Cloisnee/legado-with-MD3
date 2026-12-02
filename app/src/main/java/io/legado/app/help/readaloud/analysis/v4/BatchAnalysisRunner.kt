@@ -32,6 +32,7 @@ import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
 import io.legado.app.help.readaloud.analysis.CardFailure
 import io.legado.app.help.readaloud.analysis.ChapterTextProvider
 import io.legado.app.help.readaloud.analysis.SpeechAnalysisPipelineV4
+import io.legado.app.utils.ChapterLabels
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -501,9 +502,15 @@ class BatchAnalysisRunner(
                 }
             }
             val uncommitted = ArrayList<Int>()
+            // 章节短标只在事务外查一次：Room 挂起事务内不允许切线程调阻塞 DAO。
+            val chapterLabels = if (extracted.any { it.batchId != null }) {
+                catalog.chapterShortLabelsByBookKey(bookKey)
+            } else {
+                emptyMap()
+            }
             for (run in runs) {
                 currentCoroutineContext().ensureActive()
-                val result = convergeLocked(bookKey, run, priority, onChapterReady, control)
+                val result = convergeLocked(bookKey, run, priority, chapterLabels, onChapterReady, control)
                 ready.addAll(result.ready)
                 uncommitted.addAll(result.extracted)
             }
@@ -517,6 +524,7 @@ class BatchAnalysisRunner(
         bookKey: String,
         extracted: List<Extracted>,
         priority: AiPriority,
+        chapterLabels: Map<Int, String>,
         onChapterReady: (suspend (Int, Boolean) -> Unit)?,
         control: AiRequestControl?,
     ): Convergence {
@@ -543,7 +551,9 @@ class BatchAnalysisRunner(
         )
         val ready = try {
             val prepared = mergeExtractedSpeakers(bookKey, extracted)
-            val answers = resolver.prepareBatch(bookKey, convergenceInputs(bookKey, sourceKey, prepared), context)
+            val answers = resolver.prepareBatch(
+                bookKey, convergenceInputs(bookKey, sourceKey, prepared, chapterLabels), context,
+            )
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
                 val committed = raBuild.commitIdentity(targets) { eligible ->
@@ -551,7 +561,7 @@ class BatchAnalysisRunner(
                     val active = mergeExtractedSpeakers(bookKey, eligible.map { itemsById.getValue(it.analysis.id) })
                     val activeById = active.associateBy { it.analysisId }
                     // 按事务内仍有效的观察包和锚点收敛，部分失效的章不会贡献别名或证据。
-                    val inputs = convergenceInputs(bookKey, sourceKey, active)
+                    val inputs = convergenceInputs(bookKey, sourceKey, active, chapterLabels)
                     val resolutions = resolver.applyBatch(bookKey, inputs, answers)
                     val speakersByChapter = inputs.filter { it.publish }.associate { input ->
                         input.chapterIndex to input.speakers.map { speaker ->
@@ -654,6 +664,7 @@ class BatchAnalysisRunner(
         bookKey: String,
         sourceKey: String,
         extracted: List<Extracted>,
+        chapterLabels: Map<Int, String>,
     ): List<IdentityResolver.BatchChapterInput> {
         val scopes = extracted.mapNotNull { it.batchId }.toSet()
         val pendingChapters = extracted.mapTo(HashSet()) { it.text.chapterIndex }
@@ -676,7 +687,8 @@ class BatchAnalysisRunner(
             )
         } + context.map { analysis ->
             IdentityResolver.BatchChapterInput(
-                analysis.chapterIndex, catalog.chapterShortLabelByBookKey(bookKey, analysis.chapterIndex),
+                analysis.chapterIndex,
+                chapterLabels[analysis.chapterIndex] ?: ChapterLabels.of(null, analysis.chapterIndex),
                 raBuild.localSpeakers(analysis.id),
                 raBuild.evidence(analysis.id), batchId = analysis.batchId, publish = false,
             )

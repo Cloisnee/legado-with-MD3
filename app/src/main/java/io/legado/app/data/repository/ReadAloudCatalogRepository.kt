@@ -81,10 +81,15 @@ class ReadAloudCatalogRepository(
     suspend fun chapterFullTitle(bookUrl: String, chapterIndex: Int): String =
         resolvedChapters(bookUrl)[chapterIndex]?.fullTitle ?: ChapterLabels.of(null, chapterIndex)
 
-    /** 只有 bookKey 的人物/解析场景：查所属书籍后按整书目录取短号。 */
-    suspend fun chapterShortLabelByBookKey(bookKey: String, chapterIndex: Int): String =
-        bookByKey(bookKey)?.let { chapterShortLabel(it.bookUrl, chapterIndex) }
-            ?: "第${chapterIndex + 1}章"
+    /** 只有 bookKey 的人物/解析场景：一次查库返回整书章节显示名（事务外调用）。 */
+    suspend fun resolvedChaptersByBookKey(bookKey: String): Map<Int, ChapterLabels.Resolved> {
+        val book = bookByKey(bookKey) ?: return emptyMap()
+        return resolvedChapters(book.bookUrl)
+    }
+
+    /** 收敛用的整书章号短标；必须在 Room 挂起事务之外取好，再以纯内存 Map 传入。 */
+    suspend fun chapterShortLabelsByBookKey(bookKey: String): Map<Int, String> =
+        resolvedChaptersByBookKey(bookKey).mapValues { it.value.shortLabel }
 
     suspend fun lineCounts(bookKey: String, sourceKey: String): Map<Int, Int> =
         buildGateway.lineCounts(bookKey, sourceKey)

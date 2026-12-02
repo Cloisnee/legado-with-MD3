@@ -23,13 +23,24 @@ object ChapterLabels {
         val shortLabel: String,
     )
 
-    private val chineseNumbered = Regex("^第\\s*([0-9]+|[零〇一二三四五六七八九十百千万两]+)\\s*([章回节篇集幕])")
-    private val decimalNumbered = Regex("^0*([1-9][0-9]*)\\s*([.、:：\\-—\\s]+)(.*)$")
-    private val nonChapter = Regex("^(序章|序言|序幕|前言|引子|楔子|简介|内容简介|作品相关|作者的话|感言|终章|尾声|后记|番外|外传|特别篇)\\s*([0-9零〇一二三四五六七八九十百千万两]+)?")
-    private val volumeNumber = Regex("^第\\s*([0-9零〇一二三四五六七八九十百千万两]+)\\s*[卷部]")
+    /** 非正章关键词：短号与路人后缀共用同一份，避免两处漏配导致后缀无法剥离。 */
+    private const val SPECIAL_PAGES =
+        "内容简介|作品相关|作者的话|感言|简介|序章|序言|序幕|前言|引子|楔子|终章|尾声|后记|番外|外传|特别篇"
+
+    private const val BLANK = "[\\s\\u3000]"
+    private const val NUMERAL = "[0-9零〇一二三四五六七八九十百千万两]"
+    /** 序号后的分隔符：只有这些字符（或空白/行尾）才把序号并入短号。 */
+    private const val NUMBER_END = "、，。,.：:;；-—"
+
+    private val blanks = Regex("$BLANK+")
+    private val chineseNumbered = Regex("^第$BLANK*([0-9]+|$NUMERAL+)$BLANK*([章回节篇集幕])")
+    private val decimalNumbered = Regex("^0*([1-9][0-9]*)$BLANK*([.、:：\\-—]+)$BLANK*(.*)$")
+    private val nonChapterHead = Regex("^($SPECIAL_PAGES)")
+    private val leadingNumber = Regex("^$BLANK*($NUMERAL+)")
+    private val volumeNumber = Regex("^第$BLANK*($NUMERAL+)$BLANK*[卷部]")
     private val notAnIssue = Regex("^(年|月|日|时|分|秒|岁)")
     private val passerbySuffix = Regex(
-        "【(第[^】]+[章回节篇集幕]|(序章|序言|序幕|前言|引子|楔子|终章|尾声|后记|番外|外传|特别篇)[^】]*)】$",
+        "【(第[^】]+[章回节篇集幕卷]|($SPECIAL_PAGES)[^】]*)】$",
     )
 
     fun resolveBook(chapters: List<ChapterInput>): Map<Int, Resolved> {
@@ -39,16 +50,17 @@ object ChapterLabels {
             val title = chapter.title?.trim().orEmpty()
             if (chapter.isVolume) {
                 val full = title.ifEmpty { "第${chapter.index + 1}卷" }
-                result[chapter.index] = Resolved(chapter.index, full, volumeNumber.find(title)?.value?.replace(" ", "") ?: full)
+                val label = volumeNumber.find(title)?.value?.replace(blanks, "") ?: full
+                result[chapter.index] = Resolved(chapter.index, full, label)
                 continue
             }
-            nonChapter.find(title)?.let { match ->
-                val label = match.groupValues[1] + match.groupValues[2]
+            nonChapterHead.find(title)?.let { head ->
+                val label = head.value + numberedSuffix(title.substring(head.range.last + 1)).orEmpty()
                 result[chapter.index] = Resolved(chapter.index, title, label)
                 continue
             }
             chineseNumbered.find(title)?.let { match ->
-                val label = "第${match.groupValues[1]}${match.groupValues[2]}".replace(" ", "")
+                val label = "第${match.groupValues[1]}${match.groupValues[2]}".replace(blanks, "")
                 result[chapter.index] = Resolved(chapter.index, title, label)
                 parseNumber(match.groupValues[1])?.let { nextChapterNo = it + 1 }
                 continue
@@ -82,11 +94,17 @@ object ChapterLabels {
         val text = title?.trim().orEmpty()
         if (text.isEmpty()) return "第${chapterIndex + 1}章"
         chineseNumbered.find(text)?.let { match ->
-            return "第${match.groupValues[1]}${match.groupValues[2]}".replace(" ", "")
+            return "第${match.groupValues[1]}${match.groupValues[2]}".replace(blanks, "")
         }
-        nonChapter.find(text)?.let { match -> return match.groupValues[1] + match.groupValues[2] }
+        nonChapterHead.find(text)?.let { head ->
+            return head.value + numberedSuffix(text.substring(head.range.last + 1)).orEmpty()
+        }
         return "第${chapterIndex + 1}章"
     }
+
+    /** 章节 UI 尚未加载时的短号兜底，避免字符串插值出 "null"。 */
+    fun shortLabelOf(shortLabel: String?, chapterIndex: Int): String =
+        shortLabel.orEmpty().ifBlank { of(null, chapterIndex) }
 
     fun passerbyName(baseName: String, shortLabel: String): String =
         if (hasPasserbySuffix(baseName)) baseName else "$baseName【$shortLabel】"
@@ -94,6 +112,16 @@ object ChapterLabels {
     fun stripPasserbySuffix(name: String): String = name.replace(passerbySuffix, "")
 
     fun hasPasserbySuffix(name: String): Boolean = passerbySuffix.containsMatchIn(name)
+
+    /**
+     * 序号后接行尾或空白/标点分隔符时才并入短号：
+     * 「番外1 后日谈」「番外一」保留序号；「序章 一切开始的地方」「番外 三日游」不吞副标题。
+     */
+    private fun numberedSuffix(rest: String): String? {
+        val match = leadingNumber.find(rest) ?: return null
+        val after = rest.getOrNull(match.range.last + 1) ?: return match.groupValues[1]
+        return match.groupValues[1].takeIf { after.isWhitespace() || after in NUMBER_END }
+    }
 
     /** 只解析中文数字章号；无法解析时返回 null，不消耗自动补号。 */
     private fun parseNumber(raw: String): Int? {

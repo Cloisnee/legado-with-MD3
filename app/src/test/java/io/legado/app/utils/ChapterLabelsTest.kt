@@ -61,4 +61,36 @@ class ChapterLabelsTest {
         assertEquals("门卫", ChapterLabels.stripPasserbySuffix("门卫【番外1】"))
         assertEquals("门卫", ChapterLabels.stripPasserbySuffix("门卫"))
     }
+
+    @Test fun `non chapter numerals need a right boundary and full width blanks are removed`() {
+        val resolved = ChapterLabels.resolveBook(listOf(
+            ChapterLabels.ChapterInput(0, "序章 一切开始的地方"),
+            ChapterLabels.ChapterInput(1, "番外 三日游"),
+            ChapterLabels.ChapterInput(2, "后记 十年之后"),
+            ChapterLabels.ChapterInput(3, "简介"),
+            ChapterLabels.ChapterInput(4, "第　1　章 盛夏"),
+            ChapterLabels.ChapterInput(5, "番外 1 后日谈"),
+        ))
+        assertEquals("序章", resolved.getValue(0).shortLabel)
+        assertEquals("番外", resolved.getValue(1).shortLabel)
+        assertEquals("后记", resolved.getValue(2).shortLabel)
+        assertEquals("简介", resolved.getValue(3).shortLabel)
+        assertEquals("第1章", resolved.getValue(4).shortLabel)
+        assertEquals("第　1　章 盛夏", resolved.getValue(4).fullTitle)
+        assertEquals("番外1", resolved.getValue(5).shortLabel)
+        assertEquals("番外", ChapterLabels.of("番外 三日游", 9))
+        assertEquals("第1章", ChapterLabels.of("第　1　章 盛夏", 0))
+        // 任意短号都能被路人后缀完整剥离。
+        for (item in resolved.values) {
+            val name = ChapterLabels.passerbyName("门卫", item.shortLabel)
+            assertTrue("$name 必须被识别为路人后缀", ChapterLabels.hasPasserbySuffix(name))
+            assertEquals("门卫", ChapterLabels.stripPasserbySuffix(name))
+        }
+    }
+
+    @Test fun `blank chapter label falls back to the index instead of null`() {
+        assertEquals("第1章", ChapterLabels.shortLabelOf(null, 0))
+        assertEquals("第3章", ChapterLabels.shortLabelOf("", 2))
+        assertEquals("番外", ChapterLabels.shortLabelOf("番外", 9))
+    }
 }
