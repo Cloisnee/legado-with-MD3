@@ -57,6 +57,7 @@ class PrepareChapterSpeechPlanUseCase(
         paragraphs: List<CanonicalSpeechParagraph>,
         useMultiSpeaker: Boolean = true,
         bookName: String = "",
+        attemptStartedAt: Long = 0L,
     ): PlanOutcome {
         if (paragraphs.isEmpty()) return PlanOutcome.Ready(emptyList())
         val chLabel = runCatching { catalog.chapterShortLabel(bookUrl, chapterIndex) }
@@ -74,9 +75,9 @@ class PrepareChapterSpeechPlanUseCase(
             )
         }
         val build = raBuild.getBuild(bookKey, sourceKey, chapterIndex)
-        val terminal = build?.contentHash == contentHash && build.isTerminalFailure
         // 本次开播开始前的同正文快照：之后出现更新的 FAILED 即说明前台重试已失败落库。
         val waitingBuild = build?.takeIf { it.contentHash == contentHash }
+        val terminalBuild = waitingBuild?.takeIf { it.isTerminalFailure }
         val initialAttempts = waitingBuild?.attempts ?: 0
         val initialUpdatedAt = waitingBuild?.updatedAt ?: 0L
 
@@ -103,10 +104,20 @@ class PrepareChapterSpeechPlanUseCase(
             if (build?.state != RaChapterState.EXTRACTED && missing != null) {
                 return PlanOutcome.Blocked(BlockReason.NO_VERIFIED_MODEL, "$missing，已暂停朗读")
             }
-            if (terminal) {
+            if (terminalBuild != null) {
                 return PlanOutcome.Blocked(
                     BlockReason.ANALYSIS_FAILED,
-                    analysisFailedMessage(chLabel, build?.failReason.orEmpty()),
+                    analysisFailedMessage(chLabel, terminalBuild.failReason),
+                )
+            }
+            // 前台本次尝试在 prepare 前已失败落库：立即阻断，不等满超时（轮询内的同条件仍保留）。
+            val failedThisAttempt = waitingBuild?.takeIf {
+                attemptStartedAt > 0L && it.state == RaChapterState.FAILED && it.updatedAt >= attemptStartedAt
+            }
+            if (failedThisAttempt != null) {
+                return PlanOutcome.Blocked(
+                    BlockReason.ANALYSIS_FAILED,
+                    analysisFailedMessage(chLabel, failedThisAttempt.failReason),
                 )
             }
         }

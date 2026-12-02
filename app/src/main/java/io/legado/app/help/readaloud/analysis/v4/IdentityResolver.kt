@@ -198,7 +198,8 @@ class IdentityResolver(
     ): Map<ArbitrationKey, IdentityAnswer> {
         if (arbiter == null || speakers.isEmpty()) return emptyMap()
         val pending = ArrayList<Pending>()
-        applyChapter(bookKey, chapterIndex, speakers, emptyList(), evidence, contextBySpeaker, emptyMap(), collect = pending)
+        applyChapter(bookKey, chapterIndex, speakers, emptyList(), evidence, contextBySpeaker, emptyMap(),
+            collect = pending, chapterLabels = mapOf(chapterIndex to chapterLabel))
         return decideAll(bookKey, chapterLabel.ifBlank { "第${chapterIndex + 1}章" }, pending, context)
     }
 
@@ -210,7 +211,7 @@ class IdentityResolver(
         evidence: List<RaEvidence>,
         contextBySpeaker: Map<String, String>,
         answers: Map<ArbitrationKey, IdentityAnswer>,
-        chapterLabel: String = "",
+        chapterLabel: String,
     ): ChapterResult = applyChapter(bookKey, chapterIndex, speakers, mentions, evidence, contextBySpeaker,
         answers, collect = null, chapterLabels = mapOf(chapterIndex to chapterLabel))
 

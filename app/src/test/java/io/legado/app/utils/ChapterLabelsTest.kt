@@ -50,6 +50,21 @@ class ChapterLabelsTest {
         assertEquals("第4章 新的开始", resolved.getValue(2).fullTitle)
     }
 
+    @Test fun `space delimited decimal headings keep their subtitles`() {
+        val resolved = ChapterLabels.resolveBook(listOf(
+            ChapterLabels.ChapterInput(0, "1 盛夏"),
+            ChapterLabels.ChapterInput(1, "002 归途"),
+            ChapterLabels.ChapterInput(2, "2077 年的夏天"),
+            ChapterLabels.ChapterInput(3, "1999年的冬天"),
+        ))
+        assertEquals("第1章 盛夏", resolved.getValue(0).fullTitle)
+        assertEquals("第1章", resolved.getValue(0).shortLabel)
+        assertEquals("第2章 归途", resolved.getValue(1).fullTitle)
+        assertEquals("第2章", resolved.getValue(1).shortLabel)
+        assertEquals("第3章 2077 年的夏天", resolved.getValue(2).fullTitle)
+        assertEquals("第4章 1999年的冬天", resolved.getValue(3).fullTitle)
+    }
+
     @Test fun `fallback and passerby suffix use the resolved short label`() {
         assertEquals("第5章", ChapterLabels.of("盛夏", 4))
         assertEquals("第12章", ChapterLabels.of("第12章 雨夜", 11))

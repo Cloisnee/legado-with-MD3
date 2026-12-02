@@ -34,7 +34,7 @@ object ChapterLabels {
 
     private val blanks = Regex("$BLANK+")
     private val chineseNumbered = Regex("^第$BLANK*([0-9]+|$NUMERAL+)$BLANK*([章回节篇集幕])")
-    private val decimalNumbered = Regex("^0*([1-9][0-9]*)$BLANK*([.、:：\\-—]+)$BLANK*(.*)$")
+    private val decimalNumbered = Regex("^0*([1-9][0-9]*)(?:$BLANK*[.、:：\\-—]+$BLANK*|$BLANK+)(.*)$")
     private val nonChapterHead = Regex("^($SPECIAL_PAGES)")
     private val leadingNumber = Regex("^$BLANK*($NUMERAL+)")
     private val volumeNumber = Regex("^第$BLANK*($NUMERAL+)$BLANK*[卷部]")
@@ -67,7 +67,7 @@ object ChapterLabels {
             }
             decimalNumbered.matchEntire(title)?.let { match ->
                 val number = match.groupValues[1].toIntOrNull()
-                val rest = match.groupValues[3].trim()
+                val rest = match.groupValues[2].trim()
                 if (number != null && !notAnIssue.containsMatchIn(rest)) {
                     val label = "第${number}章"
                     result[chapter.index] = Resolved(

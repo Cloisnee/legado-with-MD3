@@ -260,7 +260,7 @@ class ReadAloudBuildCoordinator(
         s.pendingForeground.clear()
         enqueueWindow(s)
         s.wake.trySend(Unit)
-        setStatus(BackgroundState.RUNNING, s)
+        setStatus(activeState(s), s)
     }
 
     fun pauseBackground(owner: Any? = null) = setPaused(true, owner)

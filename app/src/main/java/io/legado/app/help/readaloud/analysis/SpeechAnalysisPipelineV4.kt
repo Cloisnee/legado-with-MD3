@@ -434,6 +434,7 @@ BGM 建议缺段从值集补全。
                     val result = resolver.applyChapter(
                         bookKey, chapterIndex, localSpeakers, localMentions, evidence,
                         ObservationAssembly.buildContextBySpeaker(paragraphs, bound, seqMap, localSpeakers), answers,
+                        chapterLabel,
                     )
                     val keyToCharacter = result.resolutions.mapValues { it.value.characterId }
                     val updatedSpeakers = localSpeakers.map { speaker ->

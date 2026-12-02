@@ -633,6 +633,8 @@ abstract class BaseReadAloudService : BaseService(),
             var preparedContentChapterPositions: List<Int?> =
                 preparedParagraphs.map { it.chapterPosition }
             // 先安装本章分析会话，随后等待同一份书籍快照的播放计划。
+            // 本次开播起点必须早于 startSession：前台秒败时 prepare 才能认出这是本轮失败而非旧快照。
+            val attemptStartedAt = System.currentTimeMillis()
             val installed = withContext(Main.immediate) {
                 if (!currentPreparation()) return@withContext false
                 if (book.bookUrl.isNotEmpty()) {
@@ -659,7 +661,7 @@ abstract class BaseReadAloudService : BaseService(),
                 }
             }.getOrNull()
             val planOutcome = buildSpeechPlan(book, input.chapter.index,
-                preparedChapter.canonicalSpeechParagraphs(), bookKey)
+                preparedChapter.canonicalSpeechParagraphs(), bookKey, attemptStartedAt)
             if (!currentPreparation()) return@execute
             if (planOutcome is PlanOutcome.Blocked) {
                 val tag = preparedChapterShortLabel.ifBlank { "第${input.chapter.index + 1}章" }
@@ -785,6 +787,7 @@ abstract class BaseReadAloudService : BaseService(),
         chapterIndex: Int,
         paragraphs: List<CanonicalSpeechParagraph>,
         bookKey: String?,
+        attemptStartedAt: Long = 0L,
     ): PlanOutcome {
         val bookUrl = book.bookUrl
         if (bookUrl.isEmpty()) return PlanOutcome.QuickFallback(emptyList())
@@ -803,6 +806,7 @@ abstract class BaseReadAloudService : BaseService(),
                 paragraphs = paragraphs,
                 useMultiSpeaker = true,
                 bookName = book.name,
+                attemptStartedAt = attemptStartedAt,
             )
         } catch (e: CancellationException) {
             // B10.4.3：重新触发朗读/停止会取消等待中的计划构建——取消不是失败，不记错、交回协程机制
