@@ -208,9 +208,9 @@ fun CharacterManageScreen(
             "特殊" -> "特殊"
             else -> edRole
         }
-        if (joinKind == "裸属" && !newName.contains("【第")) {
+        if (joinKind == "裸属" && !vm.hasPasserbySuffix(newName)) {
             val first = target.appearanceChapters.minOrNull()
-            if (first != null) finalName = newName + "【第${first + 1}章】"
+            if (first != null) finalName = vm.passerbyName(newName, first)
         }
         vm.saveEdit(
             CharacterEditInput(
@@ -241,18 +241,15 @@ fun CharacterManageScreen(
         val oldType = target.roletype.ifBlank { "核心" }
         var name = newName
         if (oldType != "路人" && finalRole == "路人") {
-            if (!name.contains("【第")) {
+            if (!vm.hasPasserbySuffix(name)) {
                 var lc = target.lastAppearanceChapter
                 if (lc < 0 && target.appearanceChapters.isNotEmpty()) {
                     lc = target.appearanceChapters.last()
                 }
-                name = name + "【第" + (if (lc >= 0) lc + 1 else 1) + "章】"
+                name = vm.passerbyName(name, if (lc >= 0) lc else 0)
             }
         } else if (oldType == "路人" && finalRole != "路人") {
-            if (name.length > 3 && name.endsWith("】") && name.contains("【第")) {
-                val mark = name.lastIndexOf("【第")
-                if (mark > 0) name = name.substring(0, mark)
-            }
+            name = vm.stripPasserbySuffix(name)
         }
         edName = name
         val finalAge = draftFinalAge(finalRole)

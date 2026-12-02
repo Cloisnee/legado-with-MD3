@@ -16,7 +16,6 @@ import java.nio.ByteBuffer
 
 internal enum class CardFailure(val label: String, val violation: Boolean = false) {
     NO_MODEL("等待严格答题卡模型验证"),
-    CAPACITY("单章超限"),
     STALE("输入或配置已变更"),
     SHAPE("答题卡结构不符", true),
     EVIDENCE("归属或证据不符"),
@@ -44,6 +43,9 @@ internal fun requireCard(condition: Boolean, reason: CardFailure = CardFailure.S
 internal sealed class CardShape {
     abstract fun schema(defs: MutableMap<String, JSONObject>): JSONObject
     abstract fun read(reader: JsonReader, budget: CardValueBudget): Any
+
+    /** 分支覆写既可以是内联 Text，也可以是 $ref 复用的 Shared(Text)。 */
+    open fun acceptsText(value: String): Boolean = false
 
     class Fields(val fields: Map<String, CardShape>, val countAnswers: Boolean = false) : CardShape() {
         override fun schema(defs: MutableMap<String, JSONObject>): JSONObject = objectSchema(
@@ -104,13 +106,15 @@ internal sealed class CardShape {
 
         fun accepts(value: String): Boolean = value.isNotBlank() && value.length <= maxLength &&
             value.none(Char::isISOControl) && (choices.isEmpty() || value in choices)
+
+        override fun acceptsText(value: String): Boolean = accepts(value)
     }
 
     /** A strict object with additional value constraints selected by one required string field. */
     class TextCases(
         private val fields: Fields,
         private val selector: String,
-        cases: Map<Set<String>, Map<String, Text>>,
+        cases: Map<Set<String>, Map<String, CardShape>>,
     ) : CardShape() {
         private val overrides = cases.flatMap { (values, constraints) -> values.map { it to constraints } }.toMap()
         private val branches = cases.map { (values, constraints) ->
@@ -123,7 +127,7 @@ internal sealed class CardShape {
         override fun read(reader: JsonReader, budget: CardValueBudget): JSONObject {
             val row = fields.read(reader, budget)
             val constraints = overrides[row.getString(selector)] ?: throw CardRejected(CardFailure.SHAPE)
-            requireCard(constraints.all { (key, shape) -> shape.accepts(row.getString(key)) },
+            requireCard(constraints.all { (key, shape) -> shape.acceptsText(row.getString(key)) },
                 CardFailure.EVIDENCE, "answer-case")
             return row
         }
@@ -136,6 +140,7 @@ internal sealed class CardShape {
         }
 
         override fun read(reader: JsonReader, budget: CardValueBudget) = field.read(reader, budget)
+        override fun acceptsText(value: String): Boolean = field.acceptsText(value)
     }
 
     companion object {
@@ -164,7 +169,6 @@ internal class CardValueBudget(private var remaining: Int, val fieldRead: () -> 
 /** JsonReader reads forward across SSE events and resolves JSON syntax and escapes once. */
 internal class AnswerCardStream(
     private val chapters: Map<String, CardShape.Fields>,
-    private val chapterBytes: (String) -> Int,
 ) {
     var fieldsRead = 0
         private set
@@ -182,7 +186,7 @@ internal class AnswerCardStream(
                     val key = json.nextName()
                     val shape = chapters[key] ?: throw CardRejected(CardFailure.SHAPE)
                     requireCard(seen.add(key))
-                    val chapter = shape.read(json, CardValueBudget(chapterBytes(key)) { fieldsRead++ })
+                    val chapter = shape.read(json, CardValueBudget(CHAPTER_DECODE_BYTES) { fieldsRead++ })
                     chaptersRead++
                     if (chapters.size == 1) single = key to chapter else onChapter(key, chapter)
                 }
@@ -199,6 +203,11 @@ internal class AnswerCardStream(
         // The SSE Reader returns EOF only after a successful stop and [DONE].
         single?.let { (key, chapter) -> onChapter(key, chapter) }
     }
+
+    private companion object {
+        /** 单章解码缓冲上限：只防恶意死流 OOM，正常大章远低于此值。 */
+        const val CHAPTER_DECODE_BYTES = 16 * 1024 * 1024
+    }
 }
 
 private fun strictJsonReader(source: Reader) = JsonReader(source).apply {
@@ -207,10 +216,10 @@ private fun strictJsonReader(source: Reader) = JsonReader(source).apply {
 }
 
 /** One OpenAI-compatible SSE event at a time. Only choices[0].delta.content is a body source. */
-internal class CardSseBody(response: Response, maxTokens: Int) : Reader() {
+internal class CardSseBody(response: Response) : Reader() {
     private val source: BufferedSource = response.body.source()
-    private var wireBytes = 128_000L + maxTokens * 4096L
-    private var bodyBytes = 4096 + maxTokens * 12
+    private var wireBytes = RESPONSE_BODY_BYTES
+    private var bodyBytes = RESPONSE_BODY_BYTES
     private var delta = ""
     private var position = 0
     private var done = false
@@ -376,7 +385,9 @@ internal class CardSseBody(response: Response, maxTokens: Int) : Reader() {
     override fun close() = Unit // Response.use owns the connection.
 
     private companion object {
-        const val MAX_FRAME_BYTES = 256 * 1024L
+        /** 单行 SSE 帧上限与整次响应正文上限：仅防恶意死流 OOM。 */
+        const val MAX_FRAME_BYTES = 1024L * 1024L
+        const val RESPONSE_BODY_BYTES = 64L * 1024L * 1024L
 
         fun rateLimitOr(fallback: CardFailure, data: String): CardFailure {
             val text = data.lowercase()

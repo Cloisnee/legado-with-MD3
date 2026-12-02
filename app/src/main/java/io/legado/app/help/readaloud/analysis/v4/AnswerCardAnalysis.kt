@@ -7,7 +7,6 @@ import io.legado.app.domain.model.readaloud.v4.RaSegment
 import io.legado.app.help.readaloud.analysis.AiSchedulerContext
 import io.legado.app.help.readaloud.analysis.AiSpeechClient
 import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
-import io.legado.app.help.readaloud.analysis.AnswerCardModels
 import io.legado.app.help.readaloud.analysis.CardFailure
 import io.legado.app.help.readaloud.analysis.CardRejected
 import io.legado.app.help.readaloud.analysis.CardShape
@@ -21,7 +20,6 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
-import kotlin.math.ceil
 
 /** Shared foreground and background extraction. A ChapterText owns the frozen body and publication check. */
 internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val models: AiModelRepository) {
@@ -60,32 +58,8 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
                 failures[chapter.chapterIndex] = CardFailure.NO_MODEL
                 continue
             }
-            val parts = ArrayList<Sheet<Map<Int, BooleanArray>>>()
-            var start = 0
-            while (start < units.size) {
-                var best: Sheet<Map<Int, BooleanArray>>? = null
-                var end = units.size
-                var low = start + 1
-                var high = units.size
-                var boundary = start
-                while (low <= high) {
-                    val candidate = selectionSheet(chapter, units.subList(start, end), partition = start > 0 || end < units.size)
-                    val request = plan(listOf(candidate), system)
-                    if (queues.select.any { request.fits(it, cfg) }) {
-                        best = candidate
-                        boundary = end
-                        low = end + 1
-                    } else high = end - 1
-                    end = (low + high) ushr 1
-                }
-                if (best == null) {
-                    failures[chapter.chapterIndex] = CardFailure.CAPACITY
-                    break
-                }
-                parts.add(best)
-                start = boundary
-            }
-            if (chapter.chapterIndex !in failures) sheets.addAll(parts)
+            // 每章阶段 1 完整进入单张章卡，不再按格数预分块。
+            sheets.add(selectionSheet(chapter, units))
         }
         failures.putAll(send(sheets, queues.select, queues.current, cfg, system, context,
             skip = { it.chapterIndex in failures }, onFailure = { chapter, reason ->
@@ -108,26 +82,24 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
     }
 
     private fun selectionSheet(
-        chapter: BatchAnalysisRunner.ChapterText, units: List<ObservationAssembly.ParaUnits>, partition: Boolean,
+        chapter: BatchAnalysisRunner.ChapterText, units: List<ObservationAssembly.ParaUnits>,
     ): Sheet<Map<Int, BooleanArray>> {
         val fields = units.flatMap { para -> para.units.indices.map { unitKey(para.paraIndex, it) } }
         val flag = CardShape.Shared("flag", CardShape.Text(listOf("T", "F")))
         val shape = CardShape.Fields(fields.associateWith { flag }, countAnswers = true)
         val prompt = buildString {
             appendLine("=== ch=${chapter.chapterIndex + 1} === [c${chapter.chapterIndex + 1}]")
-            if (partition) chapter.paragraphs.firstOrNull { it.index == units.first().paraIndex - 1 }?.let {
-                appendLine("[只读前段] ${JSONObject.quote(it.text)}")
-            }
             for (para in units) {
-                appendLine("〖第${para.paraIndex + 1}段〗")
-                para.units.forEachIndexed { i, unit -> appendLine("[${unitKey(para.paraIndex, i)} □]${JSONObject.quote(unit.text)}") }
-            }
-            if (partition) chapter.paragraphs.firstOrNull { it.index == units.last().paraIndex + 1 }?.let {
-                appendLine("[只读后段] ${JSONObject.quote(it.text)}")
+                append("[${paraKey(para.paraIndex)}] ")
+                para.units.forEachIndexed { i, unit ->
+                    append("[${unitKey(para.paraIndex, i)} □]")
+                    append(unit.text.replace('\n', ' '))
+                }
+                appendLine()
             }
         }
-        // Longer paragraph keys and gateway-added whitespace cost more than the compact example.
-        return Sheet(chapter, prompt, fields.size, fields.sumOf { 9 + it.length } + 16, 0, { _, _ -> shape }) { row, _ ->
+        // 一段一行、行内嵌入片号：与阶段 2 视觉一致，正文只出现一遍。
+        return Sheet(chapter, prompt, fields.size, 0, { _, _ -> shape }) { row, _ ->
             units.associate { para ->
                 para.paraIndex to BooleanArray(para.units.size) { row.getString(unitKey(para.paraIndex, it)) == "T" }
             }
@@ -143,8 +115,7 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
         val sheets = chapters.map { chapter ->
             val card = SpeakerAnswerCard(chapter, segments.getValue(chapter.chapterIndex), bareWords, specialWords)
             // Size the fixed answers and reserve room for the variable cast and evidence arrays.
-            Sheet(chapter, card.prompt, card.count, 72 * card.count + 72 * minOf(3, card.count) + 48,
-                card.count, card::shape, card::decode)
+            Sheet(chapter, card.prompt, card.count, card.count, card::shape, card::decode)
         }
         return send(sheets, queues.speakers, queues.current, cfg, V4Prompts.stage2(cfg.stage2Prompt), context,
             knownCharacters = knownCharacters, onChapter = onChapter)
@@ -153,7 +124,7 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
     private data class Retake(val modelKey: String, val instruction: String, val split: Boolean)
 
     private class Sheet<T>(
-        val text: BatchAnalysisRunner.ChapterText, val prompt: String, val fields: Int, val outputTokens: Int,
+        val text: BatchAnalysisRunner.ChapterText, val prompt: String, val fields: Int,
         val dialogueCount: Int, val shape: (Int, Set<String>) -> CardShape.Fields,
         val decode: (JSONObject, Map<String, CardAnchor>) -> T,
     ) {
@@ -169,17 +140,7 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
     private class Request<T>(
         val sheets: List<Sheet<T>>, system: String, val user: String, val anchors: Map<String, CardAnchor>,
         val shapes: Map<String, CardShape.Fields>, val schema: JSONObject,
-    ) {
-        val fieldCount = sheets.sumOf { it.fields }
-        private val output = 24 + sheets.sumOf { it.outputTokens }
-        // Unsegmented CJK text, escaped punctuation and dynamic Schema all count against this conservative estimate.
-        private val input = ceil((user.length + system.length + schema.toString().length) * 0.8).toInt()
-        fun cap(model: AiSpeechClient.CardModel, config: AnalysisConfigStore.Config) = minOf(config.maxOutputTokens, model.route.maxTokens)
-        fun fits(model: AiSpeechClient.CardModel, config: AnalysisConfigStore.Config): Boolean {
-            val cap = cap(model, config)
-            return output <= cap * 0.88 && input + cap <= AnswerCardModels.INPUT_CAP && fieldCount <= 2500
-        }
-    }
+    )
 
     private fun <T> plan(
         sheets: List<Sheet<T>>, system: String, cfg: AnalysisConfigStore.Config? = null,
@@ -202,7 +163,7 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
                     val p = i + from
                     val anchor = "${side}p${p + 1}"
                     anchors[anchor] = CardAnchor(chapter, p, 0, line)
-                    appendLine("[$anchor 来源章=$chapter 段=${p + 1}] ${JSONObject.quote(line)}")
+                    appendLine("[$anchor 来源章=$chapter 段=${p + 1}] $line")
                 }
             }
         }
@@ -236,6 +197,9 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
         onFailure: (BatchAnalysisRunner.ChapterText, CardFailure) -> Unit = { _, _ -> },
         onChapter: suspend (BatchAnalysisRunner.ChapterText, T, Receipt) -> Publication,
     ): Map<Int, CardFailure> {
+        // 服务端超限只拆批、不设本地静态门槛：0=不限制，>0=本次请求最多合并的章数。
+        var batchLimit = 0
+        var sizeRetryModel: String? = null
         while (true) {
             currentCoroutineContext().ensureActive()
             val pending = sheets.filterNot { it.settled || skip(it.text) }
@@ -248,12 +212,16 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
                 continue
             }
             var request = plan(listOf(first), system, cfg, knownCharacters)
-            val eligibleModels = refs.filter { first.attempts < MAX_CONTENT_ATTEMPTS && ai.accepts(it) && request.fits(it, cfg) }
-            val nextModel = eligibleModels.firstOrNull { it.route.key !in first.tried }
-            val retake = first.retake.takeIf { nextModel == null }
-            val model = nextModel ?: eligibleModels.firstOrNull { it.route.key == retake?.modelKey }
+            val retake = first.retake
+            val eligibleModels = refs.filter { first.attempts < MAX_CONTENT_ATTEMPTS && ai.accepts(it) }
+            val forced = sizeRetryModel
+            val nextModel = if (forced != null) eligibleModels.firstOrNull { it.route.key == forced }
+            else eligibleModels.firstOrNull { it.route.key !in first.tried }
+            val model = nextModel ?: retake?.let { hint ->
+                eligibleModels.firstOrNull { it.route.key == hint.modelKey }
+            }
             if (model == null) {
-                val failure = first.failure ?: if (refs.any(ai::accepts)) CardFailure.CAPACITY else CardFailure.NO_MODEL
+                val failure = first.failure ?: CardFailure.NO_MODEL
                 first.failure = failure
                 first.settled = true
                 onFailure(first.text, failure)
@@ -262,27 +230,22 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
             val requestSystem = retake?.let {
                 "$system\n重新独立填写本章整张卡。${it.instruction}"
             } ?: system
-            if (requestSystem != system) {
-                request = plan(listOf(first), requestSystem, cfg, knownCharacters)
-                if (!request.fits(model, cfg)) {
-                    first.settled = true
-                    onFailure(first.text, requireNotNull(first.failure))
-                    continue
+            if (requestSystem != system) request = plan(listOf(first), requestSystem, cfg, knownCharacters)
+            if (retake == null) {
+                var count = 1
+                for (next in pending.drop(1)) {
+                    if (next.index != request.sheets.last().index + 1 ||
+                        !eligible(next) || model.route.key in next.tried || next.attempts >= MAX_CONTENT_ATTEMPTS
+                    ) break
+                    if (batchLimit > 0 && count >= batchLimit) break
+                    request = plan(request.sheets + next, system, cfg, knownCharacters)
+                    count++
                 }
-            }
-            for (next in if (retake != null) emptyList() else pending.drop(1)) {
-                if (next.index != request.sheets.last().index + 1 ||
-                    !eligible(next) || model.route.key in next.tried || next.attempts >= MAX_CONTENT_ATTEMPTS
-                ) break
-                val proposed = plan(request.sheets + next, system, cfg, knownCharacters)
-                if (!proposed.fits(model, cfg)) break
-                request = proposed
             }
             val byKey = request.sheets.associateBy { it.key }
             val active = request.sheets
             val scope = UUID.randomUUID().toString()
             val receipt = Receipt(scope, model.ref.model.id)
-            val maxTokens = request.cap(model, cfg)
             val callContext = context.copy(chapters = active.map { it.index })
             val attempt = coroutineScope {
                 val completed = Channel<Pair<Sheet<T>, T>>(active.size)
@@ -305,8 +268,7 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
                 val result = try {
                     var response: AiSpeechClient.CardCall
                     do {
-                        response = ai.sendCard(model, requestSystem, request.user, request.schema, maxTokens, request.shapes,
-                            { key -> minOf(maxTokens * 12 + 4096, byKey.getValue(key).outputTokens * 20 + 4096) },
+                        response = ai.sendCard(model, requestSystem, request.user, request.schema, request.shapes,
                             callContext, rateLimits + 1, { valid() && active.any(::eligible) }) { key, row ->
                             val sheet = byKey.getValue(key)
                             try {
@@ -329,15 +291,23 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
                     "${sheet.key}:${rejected.issue.ifBlank { rejected.reason.name }}"
                 }).joinToString(",")
                 ai.recordCardProtocol(model, failure)
-                AppLog.putAnalysis("【答题卡·${context.kind}】${model.ref.provider.name}/${model.ref.model.name} " +
-                    "章=${active.joinToString(",") { (it.index + 1).toString() }} 格=${result.fields}/${request.fieldCount} " +
+                val source = if (context.priority.foreground) "前台" else "后台"
+                AppLog.putAnalysis("【答题卡·$source·${context.kind}】${model.ref.provider.name}/${model.ref.model.name} " +
+                    "章=${active.joinToString(",") { it.text.chapterLabel }} 格=${result.fields}/${active.sumOf { it.fields }} " +
                     "完成=${result.finish.ifBlank { "—" }} 通过=${active.count { it.settled && it.failure == null }} " +
                     "HTTP=$httpCount 限流=$rateLimits token=${result.inputTokens ?: "—"}/${result.outputTokens ?: "—"} " +
                     "原因=${failure?.name ?: "OK"}${if (issues.isBlank()) "" else "[$issues]"} 耗时=${(System.nanoTime() - started) / 1_000_000}ms")
                 result to rejectedChapters
             }
-            active.forEach { sheet ->
-                if (!sheet.settled) {
+            val remaining = active.filter { !it.settled }
+            if (remaining.size > 1 && isBatchSizeFailure(attempt.first)) {
+                // 已提交章节保留；剩余章对半拆批重试同一模型，不消耗每章内容重试次数。
+                batchLimit = (remaining.size + 1) / 2
+                sizeRetryModel = model.route.key
+            } else {
+                // 拆批上限在本轮剩余章节处理完之前保持生效，避免成功一批后又弹回大请求。
+                sizeRetryModel = null
+                remaining.forEach { sheet ->
                     sheet.attempts++
                     sheet.tried.add(model.route.key)
                     val issue = attempt.second[sheet]
@@ -360,11 +330,18 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
         return sheets.mapNotNull { sheet -> sheet.failure?.let { sheet.index to it } }.toMap()
     }
 
+    /** 只把网关/服务端的容量类失败视为拆批信号；鉴权、限流、结构错误不拆批。 */
+    private fun isBatchSizeFailure(call: AiSpeechClient.CardCall): Boolean = when (call.failure) {
+        CardFailure.LENGTH, CardFailure.INCOMPLETE, CardFailure.TIMEOUT -> true
+        CardFailure.HTTP -> call.httpCode in setOf(400, 413, 414, 422)
+        else -> false
+    }
+
     private companion object {
         const val MAX_CONTENT_ATTEMPTS = 3
         private const val COMPACT_REVIEW = "用紧凑 JSON，不缩进，不加多余空白。填写所有格，短引文保留发话线索与必要证据。"
         private const val PERSON_REVIEW = "每个姓名逐字来自本章原文；同名不同人使用各自的完整称呼。核对人物卡键和每句引用，旁白和待辨不入人物表。"
-        private const val QUOTE_REVIEW = "先定位每个台词格所在的原文段，常规 at 只写 p 段号，不写 u 片号。逐字摘取含发话人和动作的连续叙述，不跨段。孤立台词确实没有发话依据才选 U。"
+        private const val QUOTE_REVIEW = "正文每段以 [pN] 开头、待判话语前有 [sK □]；at 只写该段 pN（或前后情 prevpN/nextpN），不要把 [sK □] 抄进 quote。逐字摘取含发话人和动作的连续叙述，不跨段。孤立台词确实没有发话依据才选 U。"
         val evidenceReviews = mapOf(
             "alias-proof" to "逐条核对等同证据。只保留原文明说同一人的事实；职业前缀、受话人及发话动作不是等同证据。没有明示等同就不填 ALIAS_EQUAL。有等同则 subject 填卡键，quote 从 at 逐字摘出两个不同称呼和等同词。",
             "excerpt" to QUOTE_REVIEW, "direct" to QUOTE_REVIEW, "actor-conflict" to QUOTE_REVIEW,

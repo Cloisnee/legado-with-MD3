@@ -5,28 +5,16 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.security.MessageDigest
 
-/** Exact endpoint/model/thinking profiles from the interface trials. No provider is provisioned here. */
+/** Exact endpoint/model protocol requirements from the interface trials. No provider is provisioned here. */
 internal object AnswerCardModels {
     const val VERSION = "v4.3-card1"
-    private const val SCHEMA_REVISION = "conditional-answers-fixed-probe-2"
-    const val INPUT_CAP = 24_576
-    private data class Profile(val mode: String, val tokens: Int)
-    private val profiles = mapOf(
-        ("https://api.agnes-ai.cn/v1" to "agnes-2.5-flash") to Profile(AiThinkingMode.NONE, 2304),
-        ("https://api.agnes-ai.cn/v1" to "agnes-3.0-flash") to Profile(AiThinkingMode.NONE, 4096),
-        ("https://apihub.agnes-ai.com/v1" to "agnes-3.0-flash") to Profile(AiThinkingMode.NONE, 2304),
-        ("https://apihub.agnes-ai.com/v1" to "agnes-2.5-flash") to Profile(AiThinkingMode.CHAT_TEMPLATE_KWARGS, 4096),
-        ("https://discovery-api.intern-ai.org.cn/v1" to "qwen3.8-27b") to Profile(AiThinkingMode.CHAT_TEMPLATE_KWARGS, 4096),
-        ("https://discovery-api.intern-ai.org.cn/v1" to "deepseek-v4.1-flash-1017") to Profile(AiThinkingMode.THINKING_DISABLED, 4096),
-        ("https://api-inference.modelscope.cn/v1" to "Qwen/Qwen3.8-Flash-Next") to Profile(AiThinkingMode.ENABLE_THINKING_FALSE, 4096),
-        ("https://api-inference.modelscope.cn/v1" to "deepseek-ai/DeepSeek-V4.1-Flash-1017") to Profile(AiThinkingMode.THINKING_DISABLED, 4096),
-    )
+    private const val SCHEMA_REVISION = "inline-para-anchor-1"
     private val negative = setOf(
         "https://api-inference.modelscope.cn/v1" to "Qwen/Qwen3.8-27B",
         "https://maas-api.unisound.com/v1" to "u2-flash",
     )
 
-    data class Route(val base: String, val key: String, val maxTokens: Int)
+    data class Route(val base: String, val key: String)
 
     fun route(ref: AiSpeechClient.ModelRef, forProbe: Boolean = false): Route? {
         val p = ref.provider
@@ -43,12 +31,11 @@ internal object AnswerCardModels {
         val combination = base to m.modelId
         if (combination in negative) return null
         val mode = m.effectiveThinkingMode.let { if (it == AiThinkingMode.AUTO) AiThinkingMode.ENABLE_THINKING_FALSE else it }
-        val maxTokens = profiles[combination]?.takeIf { it.mode == mode }?.tokens ?: 4096
-        val config = listOf(VERSION, SCHEMA_REVISION, base, "openai", m.modelId, mode, maxTokens.toString(), p.apiKey)
+        val config = listOf(VERSION, SCHEMA_REVISION, base, "openai", m.modelId, mode, p.apiKey)
         val key = MessageDigest.getInstance("SHA-256").digest(
             config.joinToString("") { "${it.length}:$it" }.toByteArray(),
         ).joinToString("") { "%02x".format(it.toInt() and 255) }
-        return Route(base, key, maxTokens)
+        return Route(base, key)
     }
 }
 

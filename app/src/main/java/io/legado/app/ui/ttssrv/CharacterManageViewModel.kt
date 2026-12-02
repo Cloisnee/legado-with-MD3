@@ -13,6 +13,7 @@ import io.legado.app.domain.gateway.RaCharacterGateway
 import io.legado.app.domain.model.readaloud.v4.RaBookSummary
 import io.legado.app.domain.model.readaloud.v4.RaCharacterView
 import io.legado.app.utils.AliasTokens
+import io.legado.app.utils.ChapterLabels
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -25,6 +26,7 @@ data class CharacterManageUiState(
     val books: List<RaBookSummary> = emptyList(),
     val currentBookKey: String = "",
     val records: List<RaCharacterView> = emptyList(),
+    val resolvedChapters: Map<Int, ChapterLabels.Resolved> = emptyMap(),
     val roleFilter: String = "全部",
     val loading: Boolean = false,
 ) {
@@ -67,6 +69,19 @@ class CharacterManageViewModel : ViewModel() {
 
     fun voiceAgePrefix(voiceTag: String): String = voicePool.voiceAgePrefix(voiceTag)
 
+    fun chapterShortLabel(chapter: Int): String =
+        _uiState.value.resolvedChapters[chapter]?.shortLabel
+            ?: ChapterLabels.of(null, chapter)
+
+    fun passerbyName(baseName: String, chapter: Int): String =
+        ChapterLabels.passerbyName(baseName, chapterShortLabel(chapter))
+
+    fun stripPasserbySuffix(name: String): String =
+        ChapterLabels.stripPasserbySuffix(name)
+
+    fun hasPasserbySuffix(name: String): Boolean =
+        ChapterLabels.hasPasserbySuffix(name)
+
     fun load() {
         viewModelScope.launch {
             _uiState.update { it.copy(loading = true) }
@@ -79,11 +94,14 @@ class CharacterManageViewModel : ViewModel() {
                 catalog.setCurrentBookKey(key)
             }
             val records = if (key.isBlank()) emptyList() else characters.characters(key)
+            val bookUrl = list.firstOrNull { it.bookKey == key }?.bookUrl.orEmpty()
+            val resolved = if (bookUrl.isBlank()) emptyMap() else catalog.resolvedChapters(bookUrl)
             _uiState.update {
                 it.copy(
                     books = list,
                     currentBookKey = key,
                     records = records,
+                    resolvedChapters = resolved,
                     roleFilter = catalog.characterFilter(),
                     loading = false,
                 )

@@ -116,7 +116,7 @@ class V43RoomRegressionTest {
                         runner.convergeExisting(book, "src", listOf(first), AiPriority.P0_CURRENT)
                     }.ready)
                 }
-                val plan = withTimeout(20_000) { f.prepare("fixture", book, "src", 0, first.paragraphs) }
+                val plan = withTimeout(20_000) { f.plan("fixture", book, "src", 0, first.paragraphs) }
                 assertNotNull(plan.single { it.segment.seq == 1 }.segment.characterId)
                 assertEquals(1, foregroundCalls.get())
                 assertEquals(1L, tail.count)
@@ -197,7 +197,7 @@ class V43RoomRegressionTest {
                 assertEquals(listOf(RaVoiceProfileKind.DEFAULT, RaVoiceProfileKind.DEFAULT), defaults.map { it.kind })
                 ids.forEachIndexed { i, id -> f.people.setDefaultVoice(id, "voice-$i", "manual") }
                 val voices = listOf(first, second).map { input ->
-                    f.prepare("url", book, "src", input.chapterIndex, input.paragraphs).single { it.segment.seq == 1 }.voice?.displayName
+                    f.plan("url", book, "src", input.chapterIndex, input.paragraphs).single { it.segment.seq == 1 }.voice?.displayName
                 }
                 assertEquals(listOf("voice-0", "voice-1"), voices)
                 println("R4-1 $path: 张三/蒙面客, ids=2, defaults=2, voices=$voices")
@@ -244,7 +244,7 @@ class V43RoomRegressionTest {
                 val profiles = f.people.voiceProfiles(book)
                 assertEquals(2, profiles.size)
                 profiles.forEachIndexed { i, profile -> f.people.setDefaultVoice(profile.characterId, "voice-$i", "manual") }
-                val lines = texts.map { f.prepare("url", book, "src", it.chapterIndex, it.paragraphs).single { cue -> cue.segment.seq == 1 } }
+                val lines = texts.map { f.plan("url", book, "src", it.chapterIndex, it.paragraphs).single { cue -> cue.segment.seq == 1 } }
                 assertEquals(lines[1].segment.characterId, lines[2].segment.characterId)
                 assertNotEquals(lines[0].segment.characterId, lines[1].segment.characterId)
                 val voiceIds = lines.map { requireNotNull(it.voice).id }
@@ -277,7 +277,7 @@ class V43RoomRegressionTest {
             val input = RaBuildInput(f.builds.generation())
             assertEquals(listOf(0), f.runner().run(book, "src", listOf(text), "donor").ready)
             val donor = requireNotNull(f.builds.getBuild(book, "src", 0))
-            if (played) f.prepare(url, book, "src", 0, text.paragraphs, bookName = name)
+            if (played) f.plan(url, book, "src", 0, text.paragraphs, bookName = name)
             assertEquals(if (played) 1 else 0, effects.get())
             assertEquals("src", f.builds.reuseAnalysis(donor.copy(sourceKey = "copy", analysisId = null),
                 SpeechAnalysisPipelineV4.RESOLVER_VERSION, input))
@@ -285,7 +285,7 @@ class V43RoomRegressionTest {
             assertNull(f.direction.plan(id, PrepareChapterSpeechPlanUseCase.MODULE))
             val actor = f.builds.segments(donor.analysisId!!).single { it.seq == 1 }.characterId
             repeat(2) {
-                assertEquals(actor, f.prepare(copyUrl, book, "copy", 0, text.paragraphs, bookName = name)
+                assertEquals(actor, f.plan(copyUrl, book, "copy", 0, text.paragraphs, bookName = name)
                     .single { it.segment.seq == 1 }.segment.characterId)
                 val plan = requireNotNull(f.direction.plan(id, PrepareChapterSpeechPlanUseCase.MODULE))
                 assertEquals(listOf("开门"), f.direction.audio(plan.id).map { it.tag })
@@ -320,14 +320,14 @@ class V43RoomRegressionTest {
             assertEquals("src", f.builds.reuseAnalysis(donor.copy(sourceKey = "copy", analysisId = null),
                 SpeechAnalysisPipelineV4.RESOLVER_VERSION, RaBuildInput(f.builds.generation())))
             // Both reader addresses refer to the same copy for this source.
-            f.prepare(oldUrl, book, "copy", 0, text.paragraphs, bookName = name)
+            f.plan(oldUrl, book, "copy", 0, text.paragraphs, bookName = name)
             val expected = requireNotNull(AudioPlanStore.load(name, oldUrl, 0))
             assertEquals("客栈大堂", expected.ambience.single().tag)
             assertEquals("开门", expected.sfx.single().tag)
             assertEquals(360L, expected.sfx.single().delayMs)
             assertEquals(19, expected.bgm.single().hold)
             repeat(2) {
-                f.prepare(newUrl, book, "copy", 0, text.paragraphs, bookName = name)
+                f.plan(newUrl, book, "copy", 0, text.paragraphs, bookName = name)
                 assertEquals(expected, AudioPlanStore.load(name, newUrl, 0))
             }
             assertEquals(1, references.get())
@@ -354,11 +354,11 @@ class V43RoomRegressionTest {
             f.direction.savePlan(plan, f.direction.lines(plan.id), listOf(bgm.copy(hold = 1)))
             assertTrue(AudioPlanStore.save(book, url, 0, currentFile.copy(analysisId = "", directorRevision = 0)))
             repeat(2) {
-                f.prepare(url, book, "src", 0, text.paragraphs, bookName = book)
+                f.plan(url, book, "src", 0, text.paragraphs, bookName = book)
                 assertEquals(19, AudioPlanStore.load(book, url, 0)?.bgm?.single()?.hold)
             }
             val alternate = "$url/alternate"
-            f.prepare(alternate, book, "src", 0, text.paragraphs, bookName = book)
+            f.plan(alternate, book, "src", 0, text.paragraphs, bookName = book)
             assertEquals(19, AudioPlanStore.load(book, alternate, 0)?.bgm?.single()?.hold)
             assertEquals(19, f.direction.audio(plan.id).single().hold)
             assertEquals(2, requests.get())
@@ -378,7 +378,7 @@ class V43RoomRegressionTest {
             f.people.setDefaultVoice(a.id, "zhang", "fixture")
             f.people.setDefaultVoice(b.id, "li", "fixture")
             val edition = requireNotNull(f.pipeline().run("fixture", book, book, "src", 0, text.paragraphs, "", ""))
-            val dialogue = f.prepare("fixture", book, "src", 0, text.paragraphs, bookName = book).filter { it.segment.seq > 0 }
+            val dialogue = f.plan("fixture", book, "src", 0, text.paragraphs, bookName = book).filter { it.segment.seq > 0 }
             assertEquals(listOf(a.id, b.id), dialogue.map { it.segment.characterId })
             assertEquals(listOf("zhang", "li"), dialogue.map { it.voice?.id })
             assertEquals(2, f.builds.localSpeakers(edition.analysis.id).size)
@@ -417,7 +417,7 @@ class V43RoomRegressionTest {
                 if (excluded) f.people.saveCannotLink(key, first.id, second.id, "user")
                 assertEquals(listOf(0), f.runner().convergeExisting(key, "src", listOf(text)).ready)
                 val current = requireNotNull(f.builds.getBuild(key, "src", 0)?.analysisId)
-                val read = f.prepare("fixture", key, "src", 0, text.paragraphs, bookName = key)
+                val read = f.plan("fixture", key, "src", 0, text.paragraphs, bookName = key)
                     .filter { it.segment.seq > 0 }
                 if (excluded) {
                     assertEquals(listOf(first.id, second.id), read.map { it.segment.characterId })
@@ -489,7 +489,7 @@ class V43RoomRegressionTest {
                 assertEquals(RaEvidenceScope.MAIN_TEXT, fact.scope)
                 assertEquals(mention.id, fact.subjectLocalId)
             }
-            val play = f.prepare(url, book, "src", 2, following.paragraphs, bookName = book).single { it.segment.seq == 1 }
+            val play = f.plan(url, book, "src", 2, following.paragraphs, bookName = book).single { it.segment.seq == 1 }
             val aliases = f.people.aliasesOf(actor.id).filter { it.surface == "青衣客" }
             if (proof && !contradiction && !cannot) {
                 assertEquals(actor.id, play.segment.characterId)
@@ -542,7 +542,7 @@ class V43RoomRegressionTest {
             f.builds.deleteChapters(book, "src", listOf(1))
             assertEquals(RaCharacterAlias.BATCH_LINK_SOURCE,
                 f.people.aliasesOf(fixed.id).single { it.surface == "青衣客" }.source)
-            assertEquals("original", f.prepare(url, book, "src", 2, alias.paragraphs, bookName = book)
+            assertEquals("original", f.plan(url, book, "src", 2, alias.paragraphs, bookName = book)
                 .single { it.segment.seq == 1 }.voice?.id)
             val new = requireNotNull(f.pipeline().run(url, book, book, "src", 3, alias.paragraphs, "", ""))
             assertNotEquals(fixed.id, new.segments.single { it.seq == 1 }.characterId)
@@ -750,7 +750,7 @@ class V43RoomRegressionTest {
                     assertTrue(f.people.aliasesOfBook(book).isEmpty())
                     assertTrue(f.people.voiceProfiles(book).isEmpty())
                     assertEquals(RaAnalysisStatus.EXTRACTED, f.builds.analysisById(originalTarget.analysis.id)?.status)
-                    assertNull(f.prepare("url", book, "src", 0, fresh.paragraphs).single().segment.characterId)
+                    assertNull(f.plan("url", book, "src", 0, fresh.paragraphs).single().segment.characterId)
                     println("R3-3 single=$single: obsolete callbacks=0, characters/aliases/defaults=0, old snapshot retained")
                 } finally { gate.release.complete(Unit); late.cancelAndJoin() }
             }
@@ -793,7 +793,7 @@ class V43RoomRegressionTest {
                 assertEquals(locked, f.people.voiceProfiles(book).single())
                 assertEquals(2, f.people.character(person.id)?.appearanceCount)
                 for (text in listOf(current, seed)) {
-                    val line = f.prepare("url", book, "src", text.chapterIndex, text.paragraphs).single { it.segment.seq == 1 }
+                    val line = f.plan("url", book, "src", text.chapterIndex, text.paragraphs).single { it.segment.seq == 1 }
                     assertEquals(person.id, line.segment.characterId)
                     assertEquals("manual-voice", line.voice?.displayName)
                 }
@@ -815,7 +815,7 @@ class V43RoomRegressionTest {
             assertTrue(f.builds.transitionBuild(null, failed))
             assertEquals(failed, f.builds.getBuild(book, "src", 0))
             // 非终局 FAILED：开播必须等待在途的前台重析，而不是立刻退回本地快速链。
-            val pending = async(Dispatchers.IO) { f.prepare("fixture", book, "src", 0, text.paragraphs) }
+            val pending = async(Dispatchers.IO) { f.plan("fixture", book, "src", 0, text.paragraphs) }
             delay(300)
             val retry = async(Dispatchers.IO) { f.pipeline().run("fixture", book, book, "src", 0, text.paragraphs, "", "") }
             val plan = withTimeout(30_000) { pending.await() }
@@ -858,12 +858,26 @@ class V43RoomRegressionTest {
         fun pipeline(gateway: RaBuildGateway = builds) = SpeechAnalysisPipelineV4(identity, gateway, people,
             direction, catalog, resolver, casting, words, models, ai, config)
         fun runner(gateway: RaBuildGateway = builds) = BatchAnalysisRunner(gateway, people, resolver,
-            casting, models, ai, config, words, pipeline(gateway))
+            casting, models, ai, config, words, pipeline(gateway), catalog)
         val prepare = PrepareChapterSpeechPlanUseCase(BuildSpeechPlanUseCase(people, object : SpeechVoiceSource {
             override suspend fun byTag(tag: String) = ReadAloudVoice(tag, "tts_server", "e", tag, tag)
             override suspend fun narrator() = ReadAloudVoice("n", "tts_server", "e", "n", "旁白")
             override suspend fun defaultDialog(gender: String, seed: Int) = ReadAloudVoice("d", "tts_server", "e", "d", "默认")
         }), builds, direction, catalog, pipeline(), config)
+
+        suspend fun plan(
+            bookUrl: String,
+            book: String,
+            source: String,
+            index: Int,
+            paragraphs: List<CanonicalSpeechParagraph>,
+            bookName: String = "",
+        ): List<io.legado.app.domain.model.readaloud.SpeechPlanItem> =
+            when (val outcome = prepare(bookUrl, book, source, index, paragraphs, bookName = bookName)) {
+                is io.legado.app.domain.usecase.PlanOutcome.Ready -> outcome.items
+                is io.legado.app.domain.usecase.PlanOutcome.QuickFallback -> outcome.items
+                is io.legado.app.domain.usecase.PlanOutcome.Blocked -> throw AssertionError(outcome.message)
+            }
 
         suspend fun configure(port: Int, stage: String?) {
             val provider = AiProvider("fixture", "fixture", "http://127.0.0.1:$port", "fixture-key", maxConcurrency = 1)

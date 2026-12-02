@@ -2,6 +2,7 @@ package io.legado.app.help.readaloud.analysis.v4
 
 import io.legado.app.constant.AppLog
 import io.legado.app.data.repository.AiModelRepository
+import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.data.repository.WordLibraryRepository
 import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.domain.gateway.RaBuildInput
@@ -52,6 +53,7 @@ class BatchAnalysisRunner(
     private val configStore: AnalysisConfigStore,
     private val wordLibrary: WordLibraryRepository,
     private val pipeline: SpeechAnalysisPipelineV4,
+    private val catalog: ReadAloudCatalogRepository,
 ) {
 
     private val cards = AnswerCardAnalysis(ai, aiModels)
@@ -73,7 +75,6 @@ class BatchAnalysisRunner(
         val failed: List<Int> = emptyList(),
         val extracted: List<Int> = emptyList(),
         val failureReasons: Map<Int, String> = emptyMap(),
-        val overCapacity: Set<Int> = emptySet(),
         val deferred: Set<Int> = emptySet(),
         val waitingForModels: Boolean = false,
     )
@@ -153,13 +154,12 @@ class BatchAnalysisRunner(
             })
         }
         val converged = converge(bookKey, extracted, priority, onChapterReady, control)
-        val terminal = failed.filterValues { it !in setOf(CardFailure.NO_MODEL, CardFailure.CAPACITY, CardFailure.STALE) }
+        val terminal = failed.filterValues { it !in setOf(CardFailure.NO_MODEL, CardFailure.STALE) }
         return Outcome(
             ready = (directReady + converged.ready).distinct().sorted(),
             failed = terminal.keys.sorted(),
             extracted = converged.extracted,
             failureReasons = terminal.mapValues { it.value.label },
-            overCapacity = failed.filterValues { it == CardFailure.CAPACITY }.keys,
             waitingForModels = failed.containsValue(CardFailure.NO_MODEL),
         )
     }
@@ -676,7 +676,8 @@ class BatchAnalysisRunner(
             )
         } + context.map { analysis ->
             IdentityResolver.BatchChapterInput(
-                analysis.chapterIndex, "第${analysis.chapterIndex + 1}章", raBuild.localSpeakers(analysis.id),
+                analysis.chapterIndex, catalog.chapterShortLabelByBookKey(bookKey, analysis.chapterIndex),
+                raBuild.localSpeakers(analysis.id),
                 raBuild.evidence(analysis.id), batchId = analysis.batchId, publish = false,
             )
         }

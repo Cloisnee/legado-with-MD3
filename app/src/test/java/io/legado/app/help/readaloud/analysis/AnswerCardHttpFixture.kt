@@ -10,11 +10,11 @@ import org.json.JSONObject
 /** Translates only historical fixed replies. The real client still sends and validates the new protocol. */
 object AnswerCardHttpFixture {
     private val request = ThreadLocal<JSONObject>()
-    private val speech = Regex("""^\[(p\d+u\d+)]\[s(\d+) □](".*")$""")
-    private val unit = Regex("""^\[(p\d+u\d+) □](".*")$""")
-    private val chapter = Regex("""^=== ch=(\d+) ===.*$""")
-    private val anchor = Regex("""^\[((?:prev|next)p\d+) 来源章=(\d+) 段=(\d+)] (".*")$""")
-    private val paragraph = Regex("""^\[p(\d+)] (".*")$""")
+    private val chapter = Regex("""^=== ch=(\d+) ===(?: \[c\d+])?$""")
+    private val anchor = Regex("""^\[((?:prev|next)p\d+) 来源章=(\d+) 段=(\d+)] (.*)$""")
+    private val paragraph = Regex("""^\[p(\d+)] (.*)$""")
+    private val unitInline = Regex("""\[(p\d+u\d+) □]""")
+    private val speechInline = Regex("""\[s(\d+) □]""")
 
     fun approve(models: AiModelRepository, provider: AiProvider, vararg entries: AiModelEntry) {
         entries.forEach { model ->
@@ -44,10 +44,14 @@ object AnswerCardHttpFixture {
         var row: JSONObject? = null
         for (line in prompt(value).lineSequence()) {
             chapter.matchEntire(line)?.let { tag -> row = JSONObject().also { result.put("c${tag.groupValues[1]}", it) } }
-            val match = unit.matchEntire(line) ?: continue
-            val text = unquote(match.groupValues[2])
-            val span = QuoteSpeechRules.quoteSpans(text)
-            row?.put(match.groupValues[1], if (span.isNotEmpty()) "T" else "F")
+            val body = paragraph.matchEntire(line)?.groupValues?.get(2) ?: continue
+            val markers = unitInline.findAll(body).toList()
+            for ((i, marker) in markers.withIndex()) {
+                val start = marker.range.last + 1
+                val end = markers.getOrNull(i + 1)?.range?.first ?: body.length
+                val span = QuoteSpeechRules.quoteSpans(body.substring(start, end))
+                row?.put(marker.groupValues[1], if (span.isNotEmpty()) "T" else "F")
+            }
         }
         return result.toString()
     }
@@ -102,14 +106,17 @@ object AnswerCardHttpFixture {
         for (line in prompt(value).lineSequence()) {
             chapter.matchEntire(line)?.let { ch = it.groupValues[1].toInt() }
             anchor.matchEntire(line)?.let { context.add(TextAt(it.groupValues[1], it.groupValues[2].toInt(),
-                it.groupValues[3].toInt(), unquote(it.groupValues[4]))) }
-            paragraph.matchEntire(line)?.let { m ->
-                paragraphText[ch to m.groupValues[1].toInt()] = unquote(m.groupValues[2])
-            }
-            speech.matchEntire(line)?.let { m ->
-                val p = m.groupValues[1].substringBefore('u').removePrefix("p").toInt()
-                textByChapter.getOrPut(ch) { HashMap() }[m.groupValues[2].toInt()] =
-                    TextAt(m.groupValues[1], ch, p, unquote(m.groupValues[3]))
+                it.groupValues[3].toInt(), it.groupValues[4])) }
+            val m = paragraph.matchEntire(line) ?: continue
+            val p = m.groupValues[1].toInt()
+            val body = m.groupValues[2]
+            paragraphText[ch to p] = body
+            val markers = speechInline.findAll(body).toList()
+            for ((i, marker) in markers.withIndex()) {
+                val start = marker.range.last + 1
+                val end = markers.getOrNull(i + 1)?.range?.first ?: body.length
+                textByChapter.getOrPut(ch) { HashMap() }[marker.groupValues[1].toInt()] =
+                    TextAt("p$p", ch, p, body.substring(start, end).trim())
             }
         }
         val result = JSONObject()

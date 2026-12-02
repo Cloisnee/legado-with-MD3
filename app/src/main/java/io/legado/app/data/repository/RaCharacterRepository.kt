@@ -33,6 +33,7 @@ import io.legado.app.domain.model.readaloud.v4.RaVoiceProfile
 import io.legado.app.domain.model.readaloud.v4.RaVoiceProfileKind
 import io.legado.app.domain.model.readaloud.v4.RaTextAliasEdge
 import io.legado.app.domain.model.readaloud.v4.supportsTextAlias
+import io.legado.app.utils.ChapterLabels
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -133,10 +134,14 @@ class RaCharacterRepository(
         status: String,
         aliasSource: String,
         attributeSource: String,
+        chapterLabel: String,
     ): RaCharacter = withContext(Dispatchers.IO) {
         val baseName = displayName.trim()
-        val effectiveName = if (roleType == "路人" && !baseName.contains("【第")) {
-            baseName + "【第${chapterIndex + 1}章】"
+        val effectiveName = if (roleType == "路人") {
+            ChapterLabels.passerbyName(
+                baseName,
+                chapterLabel.ifBlank { "第${chapterIndex + 1}章" },
+            )
         } else {
             baseName
         }

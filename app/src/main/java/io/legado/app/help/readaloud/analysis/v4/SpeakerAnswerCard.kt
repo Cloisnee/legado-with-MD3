@@ -24,35 +24,35 @@ internal class SpeakerAnswerCard(
     private val paragraphs = chapter.paragraphs
     private val lines = segments.filter { it.roleType != SpeechRoleType.Narrator }
     private val whole = paragraphs.joinToString("\n") { it.text }
-    private val units = ObservationAssembly.buildParaUnits(paragraphs).associateBy { it.paraIndex }
     private val key = "c${chapter.chapterIndex + 1}"
+    /** 只剩段落级锚点：p1..pN（+ 批首/尾的 prevp… / nextp…）。 */
     private val anchors = buildMap {
         for (para in paragraphs) {
-            val index = para.index
-            put(paraKey(index), CardAnchor(chapter.chapterIndex + 1, index, 0, para.text))
-            units[index]?.units?.forEachIndexed { i, unit ->
-                put(unitKey(index, i), CardAnchor(chapter.chapterIndex + 1, index, unit.start, unit.text))
-            }
+            put(paraKey(para.index), CardAnchor(chapter.chapterIndex + 1, para.index, 0, para.text))
         }
     }
 
     val count: Int get() = lines.size
     val prompt = buildString {
         appendLine("=== ch=${chapter.chapterIndex + 1} === [$key]")
-        val speechStarts = lines.withIndex().associate { (i, line) -> (line.paragraphIndex to line.start) to i + 1 }
-        val isolated = lines.filter { isIsolated(it, anchors.getValue(paraKey(it.paragraphIndex)).text) }
-            .mapTo(HashSet()) { it.paragraphIndex }
+        val speechByParagraph = lines.withIndex().groupBy { it.value.paragraphIndex }
+            .mapValues { (_, rows) -> rows.sortedBy { it.value.start } }
         for (para in paragraphs) {
-            val parts = units[para.index]?.units.orEmpty()
-            appendLine("[${paraKey(para.index)}] ${JSONObject.quote(para.text)}")
-            parts.forEachIndexed { i, part ->
-                val s = speechStarts[para.index to part.start]
-                append("[${unitKey(para.index, i)}]")
-                if (s != null) append("[s$s □]")
-                appendLine(JSONObject.quote(part.text))
-                if (s != null && para.index in isolated) {
-                    appendLine("此格是独立话语；相邻原文没有具体发话依据则选 U。")
-                }
+            val text = para.text
+            val speeches = speechByParagraph[para.index].orEmpty()
+            append("[${paraKey(para.index)}] ")
+            var cursor = 0
+            for ((index, segment) in speeches) {
+                val start = segment.start.coerceIn(cursor, text.length)
+                append(text.substring(cursor, start).replace('\n', ' '))
+                append("[s${index + 1} □]")
+                cursor = start
+            }
+            appendLine(text.substring(cursor).replace('\n', ' '))
+            val isolated = speeches.filter { (_, segment) -> isIsolated(segment, text) }
+                .joinToString("") { "[s${it.index + 1}]" }
+            if (isolated.isNotEmpty()) {
+                appendLine("（$isolated 为独立话语；相邻原文无具体发话依据则选 U。）")
             }
         }
     }
@@ -64,29 +64,31 @@ internal class SpeakerAnswerCard(
         val gender = CardShape.Text(listOf("男", "女", "未知"))
         val age = CardShape.Text(ages + "未知")
         val source = CardShape.Text(listOf("explicit", "inferred", "default"))
-        val positions = anchors.keys + context
-        val evidencePosition = CardShape.Shared("anchors_$key", CardShape.Text(positions))
+        val local = CardShape.Shared("local_$key", CardShape.Text(anchors.keys))
+        val positions: CardShape = if (context.isEmpty()) local else
+            CardShape.Shared("anchors_$key", CardShape.Text(anchors.keys + context))
         val quote = CardShape.Text(maxLength = 160)
         val personFields = linkedMapOf("name" to name, "roleType" to role, "aliases" to CardShape.Items(name),
             "gender" to gender, "age" to age, "genderSource" to source, "ageSource" to source)
         val people = CardShape.Shared("person", CardShape.Fields(linkedMapOf("key" to CardShape.Text(keys)) + personFields))
         val mentions = CardShape.Shared("mention", CardShape.Fields(linkedMapOf("key" to CardShape.Text(maxLength = 12)) + personFields))
-        val answerFields = CardShape.Fields(linkedMapOf(
+        val answerFields = CardShape.Fields(linkedMapOf<String, CardShape>(
             "ref" to CardShape.Text(keys + listOf("N", "U")), "name" to name,
             "basis" to CardShape.Text(listOf("direct", "context", "narrator", "unknown")),
-            "at" to CardShape.Text(positions + "none"), "quote" to quote,
+            "at" to CardShape.Text(anchors.keys + context + "none"), "quote" to quote,
         ))
         val answer = CardShape.Shared("answer_$key", CardShape.TextCases(answerFields, "ref", linkedMapOf(
-            keys.toSet() to mapOf("basis" to CardShape.Text(listOf("direct", "context")), "at" to CardShape.Text(positions)),
-            setOf("N") to mapOf("name" to CardShape.Text(listOf("旁白")),
-                "basis" to CardShape.Text(listOf("narrator")), "at" to CardShape.Text(anchors.keys)),
-            setOf("U") to mapOf("name" to CardShape.Text(listOf("待辨")),
+            keys.toSet() to mapOf<String, CardShape>(
+                "basis" to CardShape.Text(listOf("direct", "context")), "at" to positions),
+            setOf("N") to mapOf<String, CardShape>("name" to CardShape.Text(listOf("旁白")),
+                "basis" to CardShape.Text(listOf("narrator")), "at" to local),
+            setOf("U") to mapOf<String, CardShape>("name" to CardShape.Text(listOf("待辨")),
                 "basis" to CardShape.Text(listOf("unknown")), "at" to CardShape.Text(listOf("none")),
                 "quote" to CardShape.Text(listOf("无明确依据"))),
         )))
-        val fact = CardShape.Shared("evidence_$key", CardShape.Fields(linkedMapOf(
+        val fact = CardShape.Shared("evidence_$key", CardShape.Fields(linkedMapOf<String, CardShape>(
             "type" to CardShape.Text(factTypes.keys), "subject" to CardShape.Text(maxLength = 12),
-            "object" to name, "detail" to name, "at" to evidencePosition, "quote" to quote,
+            "object" to name, "detail" to name, "at" to positions, "quote" to quote,
         )))
         return CardShape.Fields(linkedMapOf(
             "people" to CardShape.Items(people),
@@ -119,7 +121,7 @@ internal class SpeakerAnswerCard(
             val anchor = allAnchors.getValue(fact.getString("at"))
             val quote = fact.getString("quote")
             val local = anchor.chapter == chapter.chapterIndex + 1
-            val start = locate(anchor, quote)
+            val start = locateEvidence(type, anchor, quote, local)
             val supported = start != null && (!local || when (type) {
                 RaEvidenceType.ALIAS_EQUAL -> links(actor.allNames, target?.allNames ?: listOf(objectText), quote, aliasVerb) &&
                     !hearsayQualifier.containsMatchIn(sourceSentence(anchor, requireNotNull(start), quote.length)) &&
@@ -190,8 +192,9 @@ internal class SpeakerAnswerCard(
             val anchor = allAnchors[at]
             requireCard(anchor != null)
             val place = requireNotNull(anchor)
-            val start = locate(place, quote) ?: throw CardRejected(CardFailure.EVIDENCE, "s$seq:excerpt")
             val local = place.chapter == chapter.chapterIndex + 1
+            val start = locateForSegment(place, quote, segment, local)
+                ?: throw CardRejected(CardFailure.EVIDENCE, "s$seq:excerpt")
             if (ref == "N") {
                 requireCard(local && place.paragraph == segment.paragraphIndex,
                     CardFailure.EVIDENCE, "s$seq:narration")
@@ -312,6 +315,19 @@ internal class SpeakerAnswerCard(
         }
     }
 
+    /** 独立证据摘句：ALIAS_EQUAL 同段重复时必须所有位置都无传闻/否定，不能挑一处绕过。 */
+    private fun locateEvidence(type: RaEvidenceType, anchor: CardAnchor, quote: String, local: Boolean): Int? {
+        val found = hits(anchor, quote)
+        if (found.isEmpty()) return null
+        if (found.size == 1) return found.first()
+        if (type != RaEvidenceType.ALIAS_EQUAL || !local) return found.first()
+        val allClean = found.all { offset ->
+            !hearsayQualifier.containsMatchIn(sourceSentence(anchor, offset, quote.length)) &&
+                !negatedIdentity.containsMatchIn(sourceClause(anchor, offset, quote.length))
+        }
+        return if (allClean) found.first() else null
+    }
+
     /** 摘句所属的原文完整句：截短摘句不能丢掉句首“听说/传闻”或句尾“并无证据”。 */
     private fun sourceSentence(anchor: CardAnchor, start: Int, length: Int): String =
         sourceRange(anchor, start, length, sentenceEnd)
@@ -383,7 +399,7 @@ internal class SpeakerAnswerCard(
         val batchKey = Regex("B[1-9][0-9]*")
         val mentionKey = Regex("M[1-9][0-9]*")
         val reservedNames = setOf("你", "我", "他", "她", "它", "祂", "旁白", "待辨")
-        val narratorSuffix = Regex("旁白【第[0-9]+章】")
+        val narratorSuffix = Regex("旁白【[^】]*】")
         val aliasVerb = Regex("就是|正是|即是?|名叫|本名|原名|也叫|又叫|又称|也称|人称|外号|绰号|化名|乃是")
         val publicNameVerb = Regex("都叫|都称")
         val denialVerb = Regex("并非|不是|冒充|假扮|不同人|不是同一|并不相识|各是")
@@ -402,10 +418,32 @@ internal class SpeakerAnswerCard(
         const val sentenceEnd = "。！？!?；;\n"
         const val clauseChars = "。！？!?；;，,\n"
 
-        fun locate(anchor: CardAnchor, quote: String): Int? {
-            val start = anchor.text.indexOf(quote)
-            return if (start >= 0 && anchor.text.lastIndexOf(quote) == start) anchor.start + start else null
+        fun hits(anchor: CardAnchor, quote: String): List<Int> {
+            if (quote.isEmpty()) return emptyList()
+            val found = ArrayList<Int>()
+            var from = 0
+            while (true) {
+                val at = anchor.text.indexOf(quote, from)
+                if (at < 0) break
+                found.add(at)
+                from = at + 1
+            }
+            return found
         }
+
+        /** 台词摘句：同段重复时按“当前台词之前最近 → 台词内部唯一 → 台词之后最近”消歧。 */
+        fun locateForSegment(anchor: CardAnchor, quote: String, segment: RaSegment, local: Boolean): Int? {
+            val found = hits(anchor, quote)
+            if (found.isEmpty()) return null
+            if (found.size == 1) return found.first()
+            if (!local || anchor.paragraph != segment.paragraphIndex) return found.first()
+            found.filter { it + quote.length <= segment.start }.maxOrNull()?.let { return it }
+            val inside = found.filter { it >= segment.start && it + quote.length <= segment.end }
+            if (inside.size == 1) return inside.first()
+            if (inside.isNotEmpty()) return null
+            return found.filter { it >= segment.end }.minOrNull()
+        }
+
 
         fun provesName(subject: String, alias: String, quote: String): Boolean =
             !uncertainIdentity.containsMatchIn(quote) && links(listOf(subject), listOf(alias), quote, aliasVerb)

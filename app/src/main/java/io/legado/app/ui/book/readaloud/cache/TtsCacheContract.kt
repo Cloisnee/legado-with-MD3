@@ -17,6 +17,7 @@ enum class AudioChapterState { Idle, Waiting, Downloading, Paused, Error }
 data class AudioChapterUi(
     val chapterIndex: Int,
     val title: String,
+    val shortLabel: String = "",
     val cached: Int,
     val total: Int,
     val sizeBytes: Long,

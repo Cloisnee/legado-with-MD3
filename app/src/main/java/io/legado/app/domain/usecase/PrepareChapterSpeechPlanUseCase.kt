@@ -5,7 +5,6 @@ import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.domain.gateway.RaDirectionGateway
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
-import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.v4.RaAnalysis
@@ -21,9 +20,23 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 
 /**
+ * 开播计划结果：
+ *  - [Ready] 本章身份分析就绪；
+ *  - [QuickFallback] 允许的本地快速链（开着「先用默认声线出声」）；
+ *  - [Blocked] 多角色必须等分析就绪但当前不可恢复：暂停并保留胶囊，绝不回退单声线。
+ */
+sealed interface PlanOutcome {
+    data class Ready(val items: List<SpeechPlanItem>) : PlanOutcome
+    data class QuickFallback(val items: List<SpeechPlanItem>, val notice: String? = null) : PlanOutcome
+    data class Blocked(val reason: BlockReason, val message: String) : PlanOutcome
+}
+
+enum class BlockReason { NO_VERIFIED_MODEL, ANALYSIS_FAILED, TIMEOUT }
+
+/**
  * 构建朗读会话的播放计划：
  *  1) 本章已有 V4 分析（RESOLVED）→ 读台词 + 导演行 → 按 characterId/发声方案出声；
- *  2) 未就绪 → 按设置等待（“开播准备”前身），超时后用本地引号规则快速链出声。
+ *  2) 未就绪 → 开着「先用默认声线出声」时走本地快速链；关闭时等待，不可恢复则阻断暂停。
  *
  * 文件真源已拔除：不再读取剧本文件、不再回填、不再按名字覆盖声线。
  */
@@ -44,11 +57,17 @@ class PrepareChapterSpeechPlanUseCase(
         paragraphs: List<CanonicalSpeechParagraph>,
         useMultiSpeaker: Boolean = true,
         bookName: String = "",
-    ): List<SpeechPlanItem> {
-        if (paragraphs.isEmpty()) return emptyList()
-        val chLabel = runCatching { catalog.chapterLabel(bookUrl, chapterIndex) }
+    ): PlanOutcome {
+        if (paragraphs.isEmpty()) return PlanOutcome.Ready(emptyList())
+        val chLabel = runCatching { catalog.chapterShortLabel(bookUrl, chapterIndex) }
             .getOrDefault("第${chapterIndex + 1}章")
         val contentHash = SpeechIdentity.chapterContentHash(paragraphs)
+        val cfg = runCatching { analysisConfig.load() }.getOrElse {
+            if (it is CancellationException) throw it
+            AnalysisConfigStore.Config()
+        }
+        val build = raBuild.getBuild(bookKey, sourceKey, chapterIndex)
+        val terminal = build?.contentHash == contentHash && build.isTerminalFailure
 
         var analysis = runCatching {
             raBuild.getAnalysis(
@@ -60,66 +79,98 @@ class PrepareChapterSpeechPlanUseCase(
             )
         }.onFailure {
             if (it is CancellationException) throw it
-            AppLog.put("读取 V4 分析失败，走本地快速链: ${it.localizedMessage}", it)
+            AppLog.put("读取 V4 分析失败: ${it.localizedMessage}", it)
         }.getOrNull()
-        if (analysis?.status == RaAnalysisStatus.FAILED) {
-            AppLog.putAudio("【V4·$chLabel·开播】本章分析失败 → 本地快速链（下次进入会重试）")
-        } else if (bookKey.isNotEmpty() && analysis?.status != RaAnalysisStatus.RESOLVED) {
-            val cfg = runCatching { analysisConfig.load() }.getOrElse {
-                if (it is CancellationException) throw it
-                AnalysisConfigStore.Config()
-            }
-            val chaptersFailed = raBuild.getBuild(bookKey, sourceKey, chapterIndex)?.let {
-                // 只有终局失败（达到重试上限）才直接回快速链；非终局 FAILED 可能正被前台重析，
-                // 应继续等待本次重析，而不是一开播就退回本地引号规则。
-                it.contentHash == contentHash && it.isTerminalFailure
-            } == true
-            if (chaptersFailed) AppLog.putAudio("【V4·$chLabel·开播】答题卡未完成，使用快速链")
-            if (!cfg.fallbackDefaultVoice && !chaptersFailed) {
-                AppLog.putAudio("【V4·$chLabel·开播】等待身份分析（最长 ${cfg.waitAnalysisSec}s）")
-                analysis = awaitAnalysisReady(
-                    bookKey = bookKey,
-                    sourceKey = sourceKey,
-                    chapterIndex = chapterIndex,
-                    contentHash = contentHash,
-                    timeoutMs = cfg.waitAnalysisSec * 1000L,
-                )
-            }
-        }
+
         if (analysis != null && analysis.status == RaAnalysisStatus.RESOLVED) {
-            runCatching { pipeline.ensureLegacyForReady(bookUrl, bookName, analysis, paragraphs) }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    AppLog.putAnalysis("【V4·$chLabel·前台补做】${error.localizedMessage}", error)
-                }
-            val segments = runCatching { raBuild.segments(analysis.id) }.getOrDefault(emptyList())
-            if (segments.isNotEmpty()) {
-                val plan = runCatching { raDirection.plan(analysis.id, MODULE) }.getOrNull()
-                val lines = if (plan != null) {
-                    runCatching { raDirection.lines(plan.id) }.getOrDefault(emptyList())
-                } else {
-                    emptyList()
-                }
-                AppLog.putAnalysis("【V4·$chLabel·开播】身份就绪：消费 ${segments.size} 段")
-                return buildSpeechPlan(
-                    bookKey = bookKey,
-                    segments = segments,
-                    useMultiSpeaker = useMultiSpeaker,
-                    emotionBySegment = lines.emotionMap(),
-                    instructionBySegment = lines.instructionMap(),
+            readyItems(bookUrl, bookName, analysis, paragraphs, useMultiSpeaker)?.let { return it }
+        }
+
+        if (!cfg.fallbackDefaultVoice) {
+            // 多角色必须等分析就绪：无模型 / 终局失败都在这里直接阻断，不白等 600s。
+            val missing = runCatching { pipeline.missingCardModelReason() }.getOrNull()
+            if (build?.state != RaChapterState.EXTRACTED && missing != null) {
+                return PlanOutcome.Blocked(BlockReason.NO_VERIFIED_MODEL, "$missing，已暂停朗读")
+            }
+            if (terminal) {
+                return PlanOutcome.Blocked(
+                    BlockReason.ANALYSIS_FAILED,
+                    "$chLabel 分析失败，已暂停朗读（可在书籍管理重试，或开启「先用默认声线出声」）",
                 )
             }
         }
 
+        if (analysis?.status == RaAnalysisStatus.FAILED) {
+            AppLog.putAudio("【V4·$chLabel·开播】本章分析失败${if (cfg.fallbackDefaultVoice) " → 本地快速链" else ""}")
+        }
+        if (!cfg.fallbackDefaultVoice) {
+            AppLog.putAudio("【V4·$chLabel·开播】等待身份分析（最长 ${cfg.waitAnalysisSec}s）")
+            when (val waited = awaitAnalysisReady(bookKey, sourceKey, chapterIndex, contentHash, cfg.waitAnalysisSec * 1000L)) {
+                is WaitResult.Resolved -> {
+                    analysis = waited.analysis
+                    readyItems(bookUrl, bookName, waited.analysis, paragraphs, useMultiSpeaker)?.let { return it }
+                }
+                WaitResult.Failed -> return PlanOutcome.Blocked(
+                    BlockReason.ANALYSIS_FAILED,
+                    "$chLabel 分析失败，已暂停朗读（可在书籍管理重试，或开启「先用默认声线出声」）",
+                )
+                is WaitResult.MissingModel -> return PlanOutcome.Blocked(
+                    BlockReason.NO_VERIFIED_MODEL,
+                    "${waited.reason}，已暂停朗读",
+                )
+                WaitResult.TimedOut -> return PlanOutcome.Blocked(
+                    BlockReason.TIMEOUT,
+                    "$chLabel 等待分析超时（${cfg.waitAnalysisSec}s），已暂停朗读",
+                )
+            }
+        }
+
+        if (!cfg.fallbackDefaultVoice) {
+            return PlanOutcome.Blocked(BlockReason.ANALYSIS_FAILED, "$chLabel 分析结果为空，已暂停朗读")
+        }
         AppLog.putAudio(
             "【V4·$chLabel·开播】分析未就绪 → 本地快速链（引号规则 + 默认对话声线；分析完成后重进本章切换）",
         )
         val local = pipeline.quickLocalSegments(paragraphs)
-        return buildSpeechPlan(
-            bookKey = bookKey,
-            segments = local,
-            useMultiSpeaker = useMultiSpeaker,
+        return PlanOutcome.QuickFallback(
+            buildSpeechPlan(bookKey, local, useMultiSpeaker),
+            runCatching { pipeline.missingCardModelReason() }.getOrNull(),
         )
+    }
+
+    private suspend fun readyItems(
+        bookUrl: String,
+        bookName: String,
+        analysis: RaAnalysis,
+        paragraphs: List<CanonicalSpeechParagraph>,
+        useMultiSpeaker: Boolean,
+    ): PlanOutcome.Ready? {
+        val chLabel = runCatching { catalog.chapterShortLabel(bookUrl, analysis.chapterIndex) }
+            .getOrDefault("第${analysis.chapterIndex + 1}章")
+        runCatching { pipeline.ensureLegacyForReady(bookUrl, bookName, analysis, paragraphs) }
+            .onFailure { error ->
+                if (error is CancellationException) throw error
+                AppLog.putAnalysis("【V4·$chLabel·前台补做】${error.localizedMessage}", error)
+            }
+        val segments = runCatching { raBuild.segments(analysis.id) }.getOrDefault(emptyList())
+        if (segments.isEmpty()) return null
+        val plan = runCatching { raDirection.plan(analysis.id, MODULE) }.getOrNull()
+        val lines = if (plan != null) {
+            runCatching { raDirection.lines(plan.id) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        AppLog.putAnalysis("【V4·$chLabel·开播】身份就绪：消费 ${segments.size} 段")
+        return PlanOutcome.Ready(buildSpeechPlan(bookKey = analysis.bookKey, segments = segments,
+            useMultiSpeaker = useMultiSpeaker, emotionBySegment = lines.emotionMap(),
+            instructionBySegment = lines.instructionMap()))
+    }
+
+    private sealed interface WaitResult {
+        data class Resolved(val analysis: RaAnalysis) : WaitResult
+        data object Failed : WaitResult
+        data class MissingModel(val reason: String) : WaitResult
+        data object TimedOut : WaitResult
     }
 
     private suspend fun awaitAnalysisReady(
@@ -128,7 +179,7 @@ class PrepareChapterSpeechPlanUseCase(
         chapterIndex: Int,
         contentHash: String,
         timeoutMs: Long,
-    ): RaAnalysis? {
+    ): WaitResult {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
             val analysis = runCatching {
@@ -140,15 +191,14 @@ class PrepareChapterSpeechPlanUseCase(
                     resolverVersion = SpeechAnalysisPipelineV4.RESOLVER_VERSION,
                 )
             }.getOrNull()
-            if (analysis != null && analysis.status == RaAnalysisStatus.RESOLVED) return analysis
+            if (analysis != null && analysis.status == RaAnalysisStatus.RESOLVED) return WaitResult.Resolved(analysis)
             val build = raBuild.getBuild(bookKey, sourceKey, chapterIndex)
-            if (build?.contentHash == contentHash && build.isTerminalFailure
-            ) return null
-            if (build?.state != RaChapterState.EXTRACTED && !pipeline.hasCardModels()) {
-                AppLog.putAudio("【答题卡·开播】等待模型验证，使用快速链")
-                return null
+            if (build?.contentHash == contentHash && build.isTerminalFailure) return WaitResult.Failed
+            if (build?.state != RaChapterState.EXTRACTED) {
+                runCatching { pipeline.missingCardModelReason() }.getOrNull()
+                    ?.let { return WaitResult.MissingModel(it) }
             }
-            if (System.currentTimeMillis() >= deadline) return null
+            if (System.currentTimeMillis() >= deadline) return WaitResult.TimedOut
             currentCoroutineContext().ensureActive()
             delay(1_000)
         }
@@ -164,6 +214,5 @@ class PrepareChapterSpeechPlanUseCase(
 
     companion object {
         const val MODULE = "PLAYBACK_BASE"
-
     }
 }

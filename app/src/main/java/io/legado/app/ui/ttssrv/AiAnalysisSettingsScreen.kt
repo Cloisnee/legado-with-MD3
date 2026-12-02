@@ -58,7 +58,7 @@ import org.koin.core.context.GlobalContext
  * 「AI 分析设置」独立页（B10.4·A1-A5）——我的 → 朗读 →「AI 分析设置」：
  *  - 请求：统一超时（覆盖模型级 timeoutMs）· 等分析就绪最长等待；
  *  - 提示词：stage1 话语选号 / stage2 角色归并 / resolve 同人裁决 / 情绪 / 音频导演（留空 = 内置默认）；
- *  - 取文与输出：前情提要 / 后续剧情字数 · 情绪等待 · 单次输出上限。
+ *  - 取文：前情提要 / 后续剧情字数 · 情绪等待。
  * 全部落盘 `_store/analysis_config.json`，保存即生效（下次分析）。
  */
 @Composable
@@ -110,7 +110,6 @@ fun AiAnalysisSettingsScreen(
     var showPrev by remember { mutableStateOf(false) }
     var showNext by remember { mutableStateOf(false) }
     var showEmotionJoin by remember { mutableStateOf(false) }
-    var showMaxTokens by remember { mutableStateOf(false) }
     var showBgBudget by remember { mutableStateOf(false) }
     var showBgBatch by remember { mutableStateOf(false) }
     var promptTarget by remember { mutableStateOf<PromptTarget?>(null) }
@@ -239,7 +238,7 @@ fun AiAnalysisSettingsScreen(
                 }
             }
             item {
-                SplicedColumnGroup(title = "取文与输出") {
+                SplicedColumnGroup(title = "取文") {
                     TinyClickableSettingItem(
                         title = "前情提要字数",
                         description = "stage2 取上一章结尾作前情 · ${cfg.prevLimit} 字（0=不取）",
@@ -254,11 +253,6 @@ fun AiAnalysisSettingsScreen(
                         title = "情绪等待时间",
                         description = "第4阶段完成后最多再等情绪结果 · ${cfg.emotionJoinTimeoutMs / 1000} 秒",
                         onClick = { showEmotionJoin = true },
-                    )
-                    TinyClickableSettingItem(
-                        title = "单次输出上限",
-                        description = "单次 AI 输出上限 · ${cfg.maxOutputTokens} tokens",
-                        onClick = { showMaxTokens = true },
                     )
                 }
             }
@@ -406,16 +400,6 @@ fun AiAnalysisSettingsScreen(
         valueRange = 5f..1800f,
         onValueChange = { v -> update { it.copy(emotionJoinTimeoutMs = v.coerceIn(5, 1800) * 1000L) } },
         onDismissRequest = { showEmotionJoin = false },
-    )
-    ReadAloudNumberConfigSheet(
-        show = showMaxTokens,
-        title = "单次输出上限",
-        description = "单次 AI 输出上限（tokens）",
-        value = cfg.maxOutputTokens,
-        defaultValue = 32768,
-        valueRange = 256f..32768f,
-        onValueChange = { v -> update { it.copy(maxOutputTokens = v.coerceIn(256, 32768)) } },
-        onDismissRequest = { showMaxTokens = false },
     )
     ReadAloudNumberConfigSheet(
         show = showBgBudget,

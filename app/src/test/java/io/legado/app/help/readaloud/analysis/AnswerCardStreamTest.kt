@@ -49,11 +49,11 @@ class AnswerCardStreamTest {
         for (value in bad) {
             var delivered = false
             assertThrows(CardRejected::class.java) {
-                AnswerCardStream(shape) { 4096 }.read(StringReader(value)) { _, _ -> delivered = true }
+                AnswerCardStream(shape).read(StringReader(value)) { _, _ -> delivered = true }
             }
             assertFalse(delivered)
         }
-        val reader = AnswerCardStream(shape) { 4096 }
+        val reader = AnswerCardStream(shape)
         reader.read(StringReader(document(good))) { key, content ->
             assertEquals("c12", key)
             assertEquals(46, content.length())
@@ -74,7 +74,7 @@ class AnswerCardStreamTest {
                 "data: {\"choices\":[{\"delta\":{}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":7}}\n\ndata: [DONE]")
         val events = ArrayList<Pair<String, String>>()
         val responseReader = sse(stream.replace("\n", "\r\n"), readSize = 1)
-        AnswerCardStream(quoteShapes(1, 2)) { 1024 }.read(responseReader) { key, obj -> events.add(key to obj.getString("quote")) }
+        AnswerCardStream(quoteShapes(1, 2)).read(responseReader) { key, obj -> events.add(key to obj.getString("quote")) }
         assertEquals(listOf("c2" to quoted, "c1" to "后读取前章"), events)
         assertEquals(7, responseReader.outputTokens)
     }
@@ -92,7 +92,7 @@ class AnswerCardStreamTest {
         for ((tail, failure) in tails) {
             val chapters = ArrayList<String>()
             val problem = assertThrows(CardRejected::class.java) {
-                AnswerCardStream(quoteShapes(1, 2)) { 1024 }.read(sse(AnswerCardHttpFixture.event(prefix) + tail)) { key, _ ->
+                AnswerCardStream(quoteShapes(1, 2)).read(sse(AnswerCardHttpFixture.event(prefix) + tail)) { key, _ ->
                     chapters.add(key)
                 }
             }
@@ -115,7 +115,7 @@ class AnswerCardStreamTest {
         )
         for (wire in wrong) {
             assertThrows(CardRejected::class.java) {
-                AnswerCardStream(quoteShapes(1)) { 1024 }.read(sse(wire)) { _, _ -> fail("published a bad single card") }
+                AnswerCardStream(quoteShapes(1)).read(sse(wire)) { _, _ -> fail("published a bad single card") }
             }
         }
     }
@@ -128,7 +128,6 @@ class AnswerCardStreamTest {
         val model = AiModelEntry("x", "x", "x", "agnes-3.0-flash", thinkingMode = AiThinkingMode.NONE)
         fun route(m: AiModelEntry = model, p: AiProvider = provider) = AnswerCardModels.route(AiSpeechClient.ModelRef(m, p))
         val approved = requireNotNull(route())
-        assertEquals(4096, approved.maxTokens)
         assertFalse(cache.accepts(approved))
         cache.verify(approved, true)
         assertTrue(AnswerCardQualifications(file) { }.accepts(approved))
@@ -221,6 +220,6 @@ class AnswerCardStreamTest {
         }.buffer()
         val body = stream.asResponseBody("text/event-stream".toMediaType())
         return CardSseBody(Response.Builder().request(Request.Builder().url("https://fixture.invalid").build())
-            .protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body).build(), maxTokens = 4096)
+            .protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body).build())
     }
 }

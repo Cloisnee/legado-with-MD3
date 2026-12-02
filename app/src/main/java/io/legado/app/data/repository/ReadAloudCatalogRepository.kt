@@ -63,20 +63,28 @@ class ReadAloudCatalogRepository(
         identityDao.getIdentity(bookUrl)?.sourceKey
     }
 
-    suspend fun chapterTitles(bookUrl: String): Map<Int, String> = withContext(Dispatchers.IO) {
-        runCatching {
-            bookChapterDao.getChapterList(bookUrl)
-                .associate { it.index to it.title }
-        }.getOrDefault(emptyMap())
-    }
-
-    suspend fun chapterLabel(bookUrl: String, chapterIndex: Int): String =
+    /** 整书目录一次解析：卷名页/序章/番外不占正章号，无编号正文顺次补全。 */
+    suspend fun resolvedChapters(bookUrl: String): Map<Int, ChapterLabels.Resolved> =
         withContext(Dispatchers.IO) {
-            val title = runCatching {
-                bookChapterDao.getChapter(bookUrl, chapterIndex)?.title
-            }.getOrNull()
-            ChapterLabels.of(title, chapterIndex)
+            runCatching {
+                ChapterLabels.resolveBook(
+                    bookChapterDao.getChapterList(bookUrl).map { chapter ->
+                        ChapterLabels.ChapterInput(chapter.index, chapter.title, chapter.isVolume)
+                    },
+                )
+            }.getOrDefault(emptyMap())
         }
+
+    suspend fun chapterShortLabel(bookUrl: String, chapterIndex: Int): String =
+        resolvedChapters(bookUrl)[chapterIndex]?.shortLabel ?: ChapterLabels.of(null, chapterIndex)
+
+    suspend fun chapterFullTitle(bookUrl: String, chapterIndex: Int): String =
+        resolvedChapters(bookUrl)[chapterIndex]?.fullTitle ?: ChapterLabels.of(null, chapterIndex)
+
+    /** 只有 bookKey 的人物/解析场景：查所属书籍后按整书目录取短号。 */
+    suspend fun chapterShortLabelByBookKey(bookKey: String, chapterIndex: Int): String =
+        bookByKey(bookKey)?.let { chapterShortLabel(it.bookUrl, chapterIndex) }
+            ?: "第${chapterIndex + 1}章"
 
     suspend fun lineCounts(bookKey: String, sourceKey: String): Map<Int, Int> =
         buildGateway.lineCounts(bookKey, sourceKey)

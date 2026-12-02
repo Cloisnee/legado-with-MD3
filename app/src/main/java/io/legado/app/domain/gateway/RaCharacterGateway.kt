@@ -48,6 +48,7 @@ interface RaCharacterGateway {
         status: String,
         aliasSource: String,
         attributeSource: String,
+        chapterLabel: String = "",
     ): RaCharacter
 
     suspend fun replaceAliases(

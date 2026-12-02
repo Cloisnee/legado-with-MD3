@@ -151,6 +151,7 @@ fun BookManageScreen(
 
     /** B19：章号显示统一 = 章节显示名（标题截到章；前言类原样；无标题回退 第N章；内部仍用 index 匹配） */
     fun chLabel(ch: Int): String = vm.chLabel(ch)
+    fun chFullTitle(ch: Int): String = vm.chFullTitle(ch)
 
     fun applySpeakerTo(targets: List<Int>, speaker: String, characterId: String? = null) {
         targets.forEach {
@@ -225,7 +226,7 @@ fun BookManageScreen(
                 },
                 useCharMode = selLines.isNotEmpty(),
                 subtitle = if (embedded) {
-                    "当前书：${state.currentBookName} · ${state.selectedChapter?.let { chLabel(it) } ?: "-"}"
+                    "当前书：${state.currentBookName} · ${state.selectedChapter?.let { chFullTitle(it) } ?: "-"}"
                 } else {
                     "当前书：${state.currentBookName} · ${state.chapters.size} 章剧本"
                 },
@@ -406,7 +407,7 @@ fun BookManageScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             AppText(
-                                                text = state.selectedChapter?.let { chLabel(it) } ?: "未选择",
+                                                text = state.selectedChapter?.let { chFullTitle(it) } ?: "未选择",
                                                 style = LegadoTheme.typography.titleSmall,
                                                 maxLines = 1,
                                             )
@@ -425,7 +426,7 @@ fun BookManageScreen(
                                 ) { dismiss ->
                                     state.chapters.sorted().forEach { ch ->
                                         RoundDropdownMenuItem(
-                                            text = chLabel(ch),
+                                            text = chFullTitle(ch),
                                             onClick = {
                                                 dismiss()
                                                 vm.selectChapter(ch)
@@ -685,7 +686,7 @@ fun BookManageScreen(
             }
             state.chapters.sorted().forEach { ch ->
                 TinyClickableSettingItem(
-                    title = chLabel(ch),
+                    title = chFullTitle(ch),
                     description = if (ch == state.selectedChapter) "当前显示中" else null,
                     trailingContent = {
                         SmallPlainButton(
@@ -988,9 +989,8 @@ fun BookManageScreen(
                         context.toastOnUi("主名不能为空")
                         return@TinyClickableSettingItem
                     }
-                    val finalName = if (ncRole == "路人" && !nm.contains("【第")) {
-                        // B18：与管线数据戳对齐（index+1 口径）
-                        "$nm【第${ch + 1}章】"
+                    val finalName = if (ncRole == "路人") {
+                        io.legado.app.utils.ChapterLabels.passerbyName(nm, chLabel(ch))
                     } else {
                         nm
                     }

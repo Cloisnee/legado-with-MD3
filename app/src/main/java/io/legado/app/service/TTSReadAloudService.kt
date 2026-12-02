@@ -525,7 +525,7 @@ class TTSReadAloudService : BaseReadAloudService(), KoinComponent {
      * 恢复朗读
      */
     override fun resumeReadAloud() {
-        if (tryStartFromStandby()) return
+        if (tryStartPendingPreparation()) return
         super.resumeReadAloud()
         play()
     }

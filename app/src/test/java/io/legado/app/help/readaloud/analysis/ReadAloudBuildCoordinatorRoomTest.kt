@@ -26,7 +26,9 @@ import io.legado.app.domain.model.readaloud.v4.RaChapterState
 import io.legado.app.domain.model.settings.OtherSettings
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.model.settings.ReadSettings
+import io.legado.app.domain.usecase.BlockReason
 import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
+import io.legado.app.domain.usecase.PlanOutcome
 import io.legado.app.domain.usecase.PrepareChapterSpeechPlanUseCase
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.ReadBookConfig
@@ -132,6 +134,95 @@ class ReadAloudBuildCoordinatorRoomTest {
 
     @Test fun `an extraction committed during reuse selection is converged without another request`() =
         resumeLocalExtraction(lateCommit = true)
+
+    @Test fun `option B blocks instead of quick fallback when no verified model`() = runBlocking {
+        fixture("plan-blocked-model", chapterCount = 1) { f ->
+            f.configure(budget = 0, qualify = false)
+            val text = requireNotNull(f.texts.load(f.book, 0, false))
+            val outcome = f.prepare(f.book.bookUrl, f.bookKey, f.sourceKey, 0, text.paragraphs)
+            assertTrue(outcome is PlanOutcome.Blocked)
+            assertEquals(BlockReason.NO_VERIFIED_MODEL, (outcome as PlanOutcome.Blocked).reason)
+            assertEquals(0, f.calls.size)
+        }
+    }
+
+    @Test fun `option B blocks a terminal failure without producing a quick plan`() = runBlocking {
+        fixture("plan-terminal", chapterCount = 1) { f ->
+            f.configure(budget = 0)
+            val text = requireNotNull(f.texts.load(f.book, 0, false))
+            assertTrue(f.builds.transitionBuild(null, RaChapterBuild(
+                bookKey = f.bookKey, sourceKey = f.sourceKey, chapterIndex = 0,
+                contentHash = text.contentHash, state = RaChapterState.FAILED,
+                failReason = "bad", attempts = 3,
+            ), input = RaBuildInput(f.builds.generation(), text.matchesContent)))
+            val outcome = f.prepare(f.book.bookUrl, f.bookKey, f.sourceKey, 0, text.paragraphs)
+            assertTrue(outcome is PlanOutcome.Blocked)
+            assertEquals(BlockReason.ANALYSIS_FAILED, (outcome as PlanOutcome.Blocked).reason)
+        }
+    }
+
+    @Test fun `option B waits and blocks on timeout`() = runBlocking {
+        fixture("plan-timeout", chapterCount = 1) { f ->
+            f.configure(budget = 0)
+            assertTrue(f.config.save(AnalysisConfigStore.Config(
+                prevLimit = 0, nextLimit = 0, fallbackDefaultVoice = false, waitAnalysisSec = 30,
+            )))
+            val text = requireNotNull(f.texts.load(f.book, 0, false))
+            val started = System.currentTimeMillis()
+            val outcome = f.prepare(f.book.bookUrl, f.bookKey, f.sourceKey, 0, text.paragraphs)
+            assertTrue(outcome is PlanOutcome.Blocked)
+            assertEquals(BlockReason.TIMEOUT, (outcome as PlanOutcome.Blocked).reason)
+            assertTrue(System.currentTimeMillis() - started >= 29_000)
+        }
+    }
+
+    @Test fun `fallback default voice still returns a quick plan with a notice`() = runBlocking {
+        fixture("plan-fallback", chapterCount = 1) { f ->
+            f.configure(budget = 0, qualify = false)
+            assertTrue(f.config.save(AnalysisConfigStore.Config(
+                prevLimit = 0, nextLimit = 0, fallbackDefaultVoice = true,
+            )))
+            val text = requireNotNull(f.texts.load(f.book, 0, false))
+            val outcome = f.prepare(f.book.bookUrl, f.bookKey, f.sourceKey, 0, text.paragraphs)
+            assertTrue(outcome is PlanOutcome.QuickFallback)
+            val quick = outcome as PlanOutcome.QuickFallback
+            assertTrue(quick.items.isNotEmpty())
+            assertTrue(quick.notice?.contains("严格答题卡模型") == true)
+        }
+    }
+
+    @Test fun `background waits for model revisions without running an empty batch`() = runBlocking {
+        fixture("waiting-models", chapterCount = 1) { f ->
+            f.configure(budget = 1, qualify = false)
+            val coordinator = f.coordinator()
+            try {
+                coordinator.startSession(f.book, 0, paused = false)
+                withTimeout(10_000) {
+                    coordinator.status.first {
+                        it.state == ReadAloudBuildCoordinator.BackgroundState.WAITING_MODELS
+                    }
+                }
+                delay(1_500)
+                assertEquals(ReadAloudBuildCoordinator.BackgroundState.WAITING_MODELS,
+                    coordinator.status.value.state)
+                assertEquals(0, f.calls.size)
+            } finally {
+                withContext(NonCancellable) { coordinator.stopSession().joinAll() }
+            }
+        }
+    }
+
+    @Test fun `passerby names use the supplied real chapter label`() = runBlocking {
+        fixture("passerby-label", chapterCount = 1) { f ->
+            f.configure(budget = 0)
+            val special = f.people.ensureCharacter(f.bookKey, "门卫", "路人", "男", "男青年", 0,
+                emptyList(), "ACTIVE", "ai", "default", chapterLabel = "序章")
+            assertEquals("门卫【序章】", special.displayName)
+            val fallback = f.people.ensureCharacter(f.bookKey, "更夫", "路人", "男", "男青年", 2,
+                emptyList(), "ACTIVE", "ai", "default")
+            assertEquals("更夫【第3章】", fallback.displayName)
+        }
+    }
 
     private fun resumeLocalExtraction(lateCommit: Boolean) = runBlocking {
         val donorReply = AtomicBoolean(true)
@@ -736,15 +827,15 @@ class ReadAloudBuildCoordinatorRoomTest {
         private val resolver = IdentityResolver(people, words)
         private val casting = VoiceCastingService(ReadAloudVoicePoolRepository(app), people)
         private val models = AiModelRepository(app)
-        private val config = AnalysisConfigStore(app)
+        val config = AnalysisConfigStore(app)
         private val ai = AiSpeechClient(models, config, AiRequestScheduler())
         private val direction = RaDirectionRepository(db.raDirectionDao)
         private val catalog = ReadAloudCatalogRepository(db.bookDao, db.bookChapterDao, db.raBuildDao, builds)
         private fun pipeline(gateway: RaBuildGateway) = SpeechAnalysisPipelineV4(identity, gateway, people,
             direction, catalog, resolver, casting, words, models, ai, config)
-        val runner = BatchAnalysisRunner(builds, people, resolver, casting, models, ai, config, words, pipeline(builds))
+        val runner = BatchAnalysisRunner(builds, people, resolver, casting, models, ai, config, words, pipeline(builds), catalog)
         val texts = ChapterTextProvider(db.bookChapterDao, read)
-        private val prepare = PrepareChapterSpeechPlanUseCase(BuildSpeechPlanUseCase(people, object : SpeechVoiceSource {
+        val prepare = PrepareChapterSpeechPlanUseCase(BuildSpeechPlanUseCase(people, object : SpeechVoiceSource {
             override suspend fun byTag(tag: String) = ReadAloudVoice(tag, "tts_server", "fixture", tag, tag)
             override suspend fun narrator() = byTag("narrator")
             override suspend fun defaultDialog(gender: String, seed: Int) = byTag("dialogue")
@@ -786,8 +877,12 @@ class ReadAloudBuildCoordinatorRoomTest {
         suspend fun analyze(index: Int, force: Boolean = false, source: String = sourceKey): RaAnalysis =
             requireNotNull(tryAnalyze(index, force, source))
 
-        suspend fun play(index: Int) = prepare(book.bookUrl, bookKey, sourceKey, index,
-            requireNotNull(texts.load(book, index, false)).paragraphs, bookName = book.name).single { it.segment.seq == 1 }
+        suspend fun play(index: Int) = when (val outcome = prepare(book.bookUrl, bookKey, sourceKey, index,
+            requireNotNull(texts.load(book, index, false)).paragraphs, bookName = book.name)) {
+            is io.legado.app.domain.usecase.PlanOutcome.Ready -> outcome.items
+            is io.legado.app.domain.usecase.PlanOutcome.QuickFallback -> outcome.items
+            is io.legado.app.domain.usecase.PlanOutcome.Blocked -> throw AssertionError(outcome.message)
+        }.single { it.segment.seq == 1 }
 
         fun save(index: Int, text: String) = BookHelp.saveText(book, chapters[index], text)
         fun file(index: Int) = BookHelp.getChapterContentFile(book, chapters[index])
@@ -798,7 +893,7 @@ class ReadAloudBuildCoordinatorRoomTest {
             coordinatorBuilds: RaBuildGateway = builds,
         ) = ReadAloudBuildCoordinator(
             pipeline(pipelineBuilds), runner, texts, coordinatorBuilds, identities, db.bookDao, db.bookChapterDao,
-            settings, config, ChapterJobRegistry(),
+            settings, config, ChapterJobRegistry(), catalog,
         )
     }
 

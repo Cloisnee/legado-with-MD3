@@ -105,13 +105,11 @@ class AiIdentityArbiter(
                 append("\n=== 待裁决内容 ===\n").append(user)
             }
         }
-        val maxTokens = cfg.maxOutputTokens.coerceIn(1024, 8192)
         var usedModel = ""
         val result = ai.completeValidated(
             refs = refs,
             system = "只输出 JSON。",
             promptFactory = promptFactory,
-            maxTokens = maxTokens,
             logTag = "裁决",
             context = context,
             onModelUsed = { usedModel = it },

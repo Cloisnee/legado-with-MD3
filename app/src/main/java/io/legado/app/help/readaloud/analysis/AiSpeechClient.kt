@@ -44,6 +44,11 @@ class AiSpeechClient(
 
     private class RateLimitedException(message: String) : Exception(message)
 
+    private companion object {
+        /** Anthropic Messages API 规范强制必填 max_tokens（缺失直接 400），仅 Claude 分支保留。 */
+        const val CLAUDE_REQUIRED_MAX_TOKENS = 8192
+    }
+
     /** 统一分析超时（毫秒）：AI 分析设置 timeoutSec（30..600，默认 120） */
     private suspend fun unifiedTimeoutMs(): Long =
         runCatching { analysisConfig.load().timeoutSec }
@@ -68,7 +73,6 @@ class AiSpeechClient(
         refs: List<ModelRef>,
         system: String,
         promptFactory: (failHint: String) -> String,
-        maxTokens: Int = 4096,
         logTag: String,
         context: AiSchedulerContext? = null,
         onModelUsed: ((String) -> Unit)? = null,
@@ -95,7 +99,6 @@ class AiSpeechClient(
                     ref = ref,
                     system = system,
                     user = promptFactory(failHint),
-                    maxTokens = maxTokens,
                     timeoutMs = timeoutMs,
                     totalTimeoutMs = timeoutMs,
                     context = context,
@@ -148,7 +151,6 @@ class AiSpeechClient(
         ref: ModelRef,
         system: String,
         user: String,
-        maxTokens: Int,
         timeoutMs: Long,
         totalTimeoutMs: Long,
         context: AiSchedulerContext?,
@@ -177,7 +179,6 @@ class AiSpeechClient(
                                 "generationConfig",
                                 JSONObject().apply {
                                     put("temperature", 0)
-                                    put("maxOutputTokens", maxTokens)
                                     if (ref.model.effectiveThinkingMode != AiThinkingMode.NONE) {
                                         put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                                     }
@@ -194,7 +195,7 @@ class AiSpeechClient(
                     .post(
                         JSONObject().apply {
                             put("model", ref.model.modelId)
-                            put("max_tokens", maxTokens)
+                            put("max_tokens", CLAUDE_REQUIRED_MAX_TOKENS)
                             put("temperature", 0)
                             put("system", system)
                             put("stream", true)
@@ -211,7 +212,7 @@ class AiSpeechClient(
                     )
                     .build()
 
-                else -> openAiRequest(ref, base, system, user, maxTokens)
+                else -> openAiRequest(ref, base, system, user)
             }
             val text = executeCall(ref, request, timeoutMs, totalTimeoutMs, context, rateLimitAttempt) { response ->
                 readStreamBody(protocol, response, totalTimeoutMs)?.takeIf(String::isNotBlank) ?: error("空响应")
@@ -230,14 +231,14 @@ class AiSpeechClient(
     }
 
     private fun openAiRequest(
-        ref: ModelRef, base: String, system: String, user: String, maxTokens: Int, schema: JSONObject? = null,
+        ref: ModelRef, base: String, system: String, user: String, schema: JSONObject? = null,
     ): Request {
         val body = JSONObject()
             .put("model", ref.model.modelId)
             .put("messages", JSONArray()
                 .put(JSONObject().put("role", "system").put("content", system))
                 .put(JSONObject().put("role", "user").put("content", user)))
-            .put("stream", true).put("temperature", 0).put("max_tokens", maxTokens)
+            .put("stream", true).put("temperature", 0)
         applyOpenAiThinking(body, ref.model)
         if (schema != null) {
             body.put("response_format", JSONObject().put("type", "json_schema").put("json_schema",
@@ -273,19 +274,19 @@ class AiSpeechClient(
     )
 
     internal suspend fun sendCard(
-        model: CardModel, system: String, prompt: String, schema: JSONObject, maxTokens: Int,
-        shapes: Map<String, CardShape.Fields>, chapterBytes: (String) -> Int,
+        model: CardModel, system: String, prompt: String, schema: JSONObject,
+        shapes: Map<String, CardShape.Fields>,
         context: AiSchedulerContext, rateLimitAttempt: Int = 1, validConfig: () -> Boolean = { true },
         onChapter: (String, JSONObject) -> Unit,
     ): CardCall {
         val timeout = minOf(model.ref.model.timeoutMs.coerceIn(5000L, 600_000L), unifiedTimeoutMs())
-        val reader = AnswerCardStream(shapes, chapterBytes)
+        val reader = AnswerCardStream(shapes)
         var stream: CardSseBody? = null
         var httpCode: Int? = null
         var sent = false
         var issue = ""
         val failure = try {
-            val request = openAiRequest(model.ref, model.route.base, system, prompt, maxTokens, schema)
+            val request = openAiRequest(model.ref, model.route.base, system, prompt, schema)
             val total = (timeout * shapes.size.coerceAtLeast(1)).coerceAtMost(1_800_000L)
             executeCall(model.ref, request, timeout, total, context, rateLimitAttempt,
                 strict = true, onStart = {
@@ -297,7 +298,7 @@ class AiSpeechClient(
                 if (!response.isSuccessful) throw CardRejected(
                     if (response.code == 401 || response.code == 403) CardFailure.AUTH else CardFailure.HTTP,
                 )
-                val body = CardSseBody(response, maxTokens)
+                val body = CardSseBody(response)
                 stream = body
                 try {
                     reader.read(body, onChapter)
@@ -343,7 +344,7 @@ class AiSpeechClient(
         val context = AiSchedulerContext(AiTaskKind.STAGE1, AiPriority.P4_ENRICH, "", emptyList(), false)
         val prompt = "这是一条接口测试消息。请返回固定示例 {\"sample\":\"ok\"}。"
         val positive = sendCard(model, "按本次 JSON Schema 输出。", prompt, schema,
-            route.maxTokens, shapes, { 256 }, context) { _, _ -> }
+            shapes, context) { _, _ -> }
         if (positive.failure != null) {
             if (positive.failure.violation || positive.failure == CardFailure.EVIDENCE ||
                 positive.httpCode.isSchemaRejection() || positive.streamErrorCode.isSchemaRejection()
@@ -351,7 +352,7 @@ class AiSpeechClient(
             return@withContext "严格答题卡：${positive.failure.label}"
         }
         val negativeSchema = JSONObject(schema.toString()).put("type", "invalid_json_schema_test_type")
-        val negative = sendCard(model, "只输出 JSON。", prompt, negativeSchema, route.maxTokens, shapes, { 256 }, context) { _, _ -> }
+        val negative = sendCard(model, "只输出 JSON。", prompt, negativeSchema, shapes, context) { _, _ -> }
         val rejected = !negative.contentSeen &&
             (negative.httpCode.isSchemaRejection() || negative.streamErrorCode.isSchemaRejection())
         val transient = negative.failure in setOf(CardFailure.AUTH, CardFailure.RATE_LIMIT, CardFailure.TIMEOUT, CardFailure.NETWORK) ||

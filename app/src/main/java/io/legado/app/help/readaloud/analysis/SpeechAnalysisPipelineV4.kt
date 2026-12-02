@@ -80,6 +80,19 @@ class SpeechAnalysisPipelineV4(
 
     internal suspend fun hasCardModels(): Boolean = cards.queues().available
 
+    /** 开播阻断诊断：null 表示阶段 1、2 都有已验证的严格答题卡模型。 */
+    suspend fun missingCardModelReason(): String? {
+        val queues = cards.queues()
+        val stage1 = queues.select.isNotEmpty()
+        val stage2 = queues.speakers.isNotEmpty()
+        return when {
+            !stage1 && !stage2 -> "阶段1、阶段2 均无已验证的严格答题卡模型，请先在「AI 模型管理」测试模型"
+            !stage1 -> "阶段1 暂无已验证的严格答题卡模型，请先在「AI 模型管理」测试模型"
+            !stage2 -> "阶段2 暂无已验证的严格答题卡模型，请先在「AI 模型管理」测试模型"
+            else -> null
+        }
+    }
+
     companion object {
         const val RESOLVER_VERSION = AnswerCardModels.VERSION
 
@@ -210,7 +223,7 @@ BGM 建议缺段从值集补全。
             !input.matchesContent()
         ) return@withContext null
         val contentHash = SpeechIdentity.chapterContentHash(paragraphs)
-        val chapterLabel = runCatching { catalog.chapterLabel(bookUrl, chapterIndex) }
+        val chapterLabel = runCatching { catalog.chapterShortLabel(bookUrl, chapterIndex) }
             .getOrDefault("第${chapterIndex + 1}章")
         val existing = runCatching {
             raBuild.getAnalysis(bookKey, sourceKey, chapterIndex, contentHash, RESOLVER_VERSION)
@@ -243,7 +256,7 @@ BGM 建议缺段从值集补全。
             raBuild.transitionBuild(initial, RaChapterBuild(bookKey, sourceKey, chapterIndex, contentHash,
                 RaChapterState.FAILED, failReason = reason.label,
                 attempts = (initial?.takeIf { it.contentHash == contentHash }?.attempts ?: 0) +
-                    if (reason == CardFailure.CAPACITY) 0 else 1,
+                    1,
                 createdAt = initial?.createdAt ?: taskStartedAt, updatedAt = taskStartedAt), protectedInput)
         }
         val selected = cards.select(listOf(text), queues, cfg, context.copy(kind = AiTaskKind.STAGE1))
@@ -511,7 +524,7 @@ BGM 建议缺段从值集补全。
             val segments = raBuild.segments(analysis.id)
             if (segments.isEmpty()) return@withLock
             val cfg = configStore.load()
-            val label = catalog.chapterLabel(bookUrl, analysis.chapterIndex)
+            val label = catalog.chapterShortLabel(bookUrl, analysis.chapterIndex)
             val context = aiContext ?: AiSchedulerContext(
                 AiTaskKind.DIRECTOR, AiPriority.P0_CURRENT, analysis.bookKey, listOf(analysis.chapterIndex), false,
                 sourceKey = analysis.sourceKey,
@@ -729,7 +742,6 @@ BGM 建议缺段从值集补全。
             refs,
             "只输出 JSON。",
             promptFactory,
-            cfg.maxOutputTokens,
             logTag = "$label·情绪",
             context = aiContext?.copy(kind = AiTaskKind.EMOTION),
         ) { raw ->
@@ -923,7 +935,6 @@ BGM 建议缺段从值集补全。
             refs,
             "只输出 JSON。",
             promptFactory,
-            cfg.maxOutputTokens,
             logTag = "$label·音频导演",
             context = aiContext?.copy(kind = AiTaskKind.DIRECTOR),
         ) { raw ->

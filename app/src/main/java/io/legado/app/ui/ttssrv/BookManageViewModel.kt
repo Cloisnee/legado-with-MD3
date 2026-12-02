@@ -38,7 +38,7 @@ data class BookManageUiState(
     val chapters: List<Int> = emptyList(),
     val selectedChapter: Int? = null,
     val lines: List<RaScriptLineRow> = emptyList(),
-    val chapterTitles: Map<Int, String> = emptyMap(),
+    val resolvedChapters: Map<Int, ChapterLabels.Resolved> = emptyMap(),
     val loading: Boolean = false,
 ) {
     val currentBookName: String
@@ -94,7 +94,7 @@ class BookManageViewModel : ViewModel() {
             val records = if (bookKey.isBlank()) emptyList() else characters.characters(bookKey)
             val lineCounts = if (bookKey.isBlank()) emptyMap() else raBuild.lineCounts(bookKey, sourceKey)
             val chapters = lineCounts.keys.sorted()
-            val chapterTitles = catalog.chapterTitles(bookUrl)
+            val resolvedChapters = if (bookUrl.isBlank()) emptyMap() else catalog.resolvedChapters(bookUrl)
             val previous = _uiState.value.selectedChapter
             val selected = when {
                 embedded && initialChapter != null -> initialChapter
@@ -109,7 +109,7 @@ class BookManageViewModel : ViewModel() {
                     currentSourceKey = sourceKey,
                     records = records,
                     chapters = chapters,
-                    chapterTitles = chapterTitles,
+                    resolvedChapters = resolvedChapters,
                     selectedChapter = selected,
                     loading = false,
                 )
@@ -132,7 +132,11 @@ class BookManageViewModel : ViewModel() {
         viewModelScope.launch { reloadLines() }
     }
 
-    fun chLabel(chapter: Int): String = ChapterLabels.of(_uiState.value.chapterTitles[chapter], chapter)
+    fun chLabel(chapter: Int): String =
+        _uiState.value.resolvedChapters[chapter]?.shortLabel ?: ChapterLabels.of(null, chapter)
+
+    fun chFullTitle(chapter: Int): String =
+        _uiState.value.resolvedChapters[chapter]?.fullTitle ?: chLabel(chapter)
 
     fun tailMin(): Int {
         val sorted = _uiState.value.chapters.sorted()
@@ -301,11 +305,7 @@ class BookManageViewModel : ViewModel() {
         chapter: Int,
     ): Pair<String, String>? {
         val state = _uiState.value
-        val finalName = if (roleType == "路人" && !name.contains("【第")) {
-            "$name【第${chapter + 1}章】"
-        } else {
-            name
-        }
+        val finalName = if (roleType == "路人") ChapterLabels.passerbyName(name, chLabel(chapter)) else name
         val created = characters.ensureCharacter(
             bookKey = state.currentBookKey,
             displayName = finalName,

@@ -19,7 +19,6 @@ import java.io.File
  *  - prevLimit/nextLimit：前情提要/后续剧情取文上限（0..3000 字；按完整段落取，不截断段落）；
  *  - emotionJoinTimeoutMs：第4阶段完成后最多再等情绪结果多久（默认 120000，超时先落库）；
  *  - audioDirectorJoinTimeoutMs：第4阶段完成后最多再等音频导演计划多久（默认 120000；超时/失败走本地兜底）；
- *  - maxOutputTokens：单次 AI 输出上限（默认 32768）；
  *  - bgSessionBudget：后台建库每次朗读会话的额度（0..200，默认 20；0=关闭）；
  *  - bgBatchMaxChapters：后台单批最大章数（1..30，默认 10）。
  */
@@ -39,7 +38,6 @@ class AnalysisConfigStore(private val app: Application) {
         val nextLimit: Int = 400,
         val emotionJoinTimeoutMs: Long = 120_000L,
         val audioDirectorJoinTimeoutMs: Long = 120_000L,
-        val maxOutputTokens: Int = 32768,
         val timeoutSec: Int = 120,
         val waitAnalysisSec: Int = 600,
         val fallbackDefaultVoice: Boolean = false,
@@ -66,7 +64,6 @@ class AnalysisConfigStore(private val app: Application) {
                 nextLimit = o.optInt("nextLimit", 400).coerceIn(0, 3000),
                 emotionJoinTimeoutMs = o.optLong("emotionJoinTimeoutMs", 120_000L).coerceIn(5_000L, 1_800_000L),
                 audioDirectorJoinTimeoutMs = o.optLong("audioDirectorJoinTimeoutMs", 120_000L).coerceIn(5_000L, 1_800_000L),
-                maxOutputTokens = o.optInt("maxOutputTokens", 32768).coerceIn(256, 32768),
                 timeoutSec = o.optInt("timeoutSec", 120).coerceIn(30, 600),
                 waitAnalysisSec = o.optInt("waitAnalysisSec", 600).coerceIn(30, 600),
                 fallbackDefaultVoice = o.optBoolean("fallbackDefaultVoice", false),
@@ -92,7 +89,6 @@ class AnalysisConfigStore(private val app: Application) {
                     put("nextLimit", cfg.nextLimit)
                     put("emotionJoinTimeoutMs", cfg.emotionJoinTimeoutMs)
                     put("audioDirectorJoinTimeoutMs", cfg.audioDirectorJoinTimeoutMs)
-                    put("maxOutputTokens", cfg.maxOutputTokens)
                     put("timeoutSec", cfg.timeoutSec)
                     put("waitAnalysisSec", cfg.waitAnalysisSec)
                     put("fallbackDefaultVoice", cfg.fallbackDefaultVoice)

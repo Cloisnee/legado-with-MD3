@@ -24,8 +24,8 @@ class SpeakerAnswerCardTest {
         val (task, segments) = task("掌柜李四对客人张三说：“张三，留步。”", "客人张三转身回答：“好，我等你。”")
         val card = SpeakerAnswerCard(task, segments, emptySet(), emptySet())
         val response = chapterCard(listOf(person("B1", "李四"), person("B2", "张三")),
-            answer("李四", "B1", "direct", "p1u1", "掌柜李四对客人张三说"),
-            answer("张三", "B2", "direct", "p2u1", "客人张三转身回答"))
+            answer("李四", "B1", "direct", "p1", "掌柜李四对客人张三说"),
+            answer("张三", "B2", "direct", "p2", "客人张三转身回答"))
         val fullExcerpt = "掌柜李四对客人张三说：“张三，留步。”"
         val fullQuote = JSONObject(response.toString()).apply {
             getJSONObject("answers").put("s1", answer("李四", "B1", "direct", "p1", fullExcerpt))
@@ -39,14 +39,13 @@ class SpeakerAnswerCardTest {
         assertEquals(listOf(0, 1), decoded.evidence.map { it.paragraphIndex })
         assertTrue(decoded.evidence.all { it.verified && it.type == RaEvidenceType.SPEAKER_ATTRIBUTION })
         val wrong = listOf<(JSONObject) -> Unit>(
-            { it.getJSONObject("answers").put("s2", answer("李四", "B1", "direct", "p2u1", "客人张三转身回答")) },
-            { it.getJSONObject("answers").getJSONObject("s1").put("at", "p2u1") },
+            { it.getJSONObject("answers").put("s2", answer("李四", "B1", "direct", "p2", "客人张三转身回答")) },
+            { it.getJSONObject("answers").getJSONObject("s1").put("at", "p2") },
             { it.getJSONObject("answers").getJSONObject("s1").put("name", "张三") },
             { it.getJSONObject("answers").getJSONObject("s1").put("text", "改写") },
             { it.put("people", JSONArray().put(person("B1", "李四"))) },
             { it.getJSONArray("people").put(person("B1", "张三")) },
             { it.getJSONObject("answers").getJSONObject("s1").put("quote", "不存在的引文") },
-            { it.getJSONObject("answers").put("s1", answer("李四", "B1", "direct", "p1u2", "张三，留步。")) },
         )
         wrong.forEach { mutate ->
             assertThrows(CardRejected::class.java) { decode(card, JSONObject(response.toString()).apply(mutate)) }
@@ -60,8 +59,9 @@ class SpeakerAnswerCardTest {
         val full = "$clause：$utterance"
         val (task, segments) = task(identity, full)
         val card = SpeakerAnswerCard(task, segments, emptySet(), emptySet())
-        assertTrue("[p2] ${JSONObject.quote(full)}" in card.prompt.lines())
-        assertTrue(card.prompt.lineSequence().any { "[s1 □]${JSONObject.quote(utterance)}" in it })
+        assertTrue(card.prompt.lineSequence().any { it.startsWith("[p2] ") && "[s1 □]" in it &&
+            clause in it && utterance in it })
+        assertFalse(card.prompt.contains("p2u"))
         val person = person("B1", "顾一").put("aliases", JSONArray().put("云客"))
         val fact = JSONObject().put("type", "ALIAS_EQUAL").put("subject", "B1").put("object", "云客")
             .put("detail", "就是").put("at", "p1").put("quote", identity)
@@ -87,8 +87,8 @@ class SpeakerAnswerCardTest {
         val reply = chapterCard(emptyList(),
             answer("待辨", "U", "unknown", "none", "无明确依据"),
             answer("待辨", "U", "unknown", "none", "无明确依据"),
-            answer("旁白", "N", "narrator", "p3u1", "匾额上刻着"),
-            answer("旁白", "N", "narrator", "p4u1", "叙述者写道"))
+            answer("旁白", "N", "narrator", "p3", "匾额上刻着"),
+            answer("旁白", "N", "narrator", "p4", "叙述者写道"))
         val result = decode(card, reply)
         assertEquals(listOf("U1", "U2", "N", "N"), result.seqMap.values.toList())
         assertTrue(result.evidence.isEmpty() && result.speakers.all { it.allNames.isEmpty() })
@@ -104,7 +104,7 @@ class SpeakerAnswerCardTest {
     @Test fun `an isolated quote cannot supply its own attribution evidence`() {
         val (task, segments) = task("李四说：“时候到了。”", "风声停了。", "“快走。”")
         val card = SpeakerAnswerCard(task, segments, emptySet(), emptySet())
-        val first = answer("李四", "B1", "direct", "p1u1", "李四说")
+        val first = answer("李四", "B1", "direct", "p1", "李四说")
         val people = listOf(person("B1", "李四"))
         val unsupported = chapterCard(people, first,
             answer("李四", "B1", "context", "p3", "“快走。”"))
@@ -121,17 +121,17 @@ class SpeakerAnswerCardTest {
         val (task, segments) = task("李四说：“[s2] }🐳。”李四说：“[s2] }🐳。”")
         val card = SpeakerAnswerCard(task, segments, emptySet(), emptySet())
         val reply = chapterCard(listOf(person("B1", "李四")),
-            answer("李四", "B1", "direct", "p1u1", "李四说"),
-            answer("李四", "B1", "direct", "p1u3", "李四说"))
+            answer("李四", "B1", "direct", "p1", "李四说"),
+            answer("李四", "B1", "direct", "p1", "李四说"))
         reply.put("evidence", JSONArray().put(JSONObject().put("type", "ATTRIBUTE").put("subject", "B1")
-            .put("object", "船主").put("detail", "身份").put("at", "p1u3").put("quote", "李四是船主")))
+            .put("object", "船主").put("detail", "身份").put("at", "p1").put("quote", "李四是船主")))
         val result = decode(card, reply)
         assertEquals(2, result.evidence.size)
         assertEquals(result.evidence[0].quote, result.evidence[1].quote)
         assertNotEquals(result.evidence[0].start, result.evidence[1].start)
         val facts = reply.getJSONArray("evidence")
         facts.put(JSONObject().put("type", "ATTRIBUTE").put("subject", "M99").put("object", "李四")
-            .put("detail", "身份").put("at", "p1u1").put("quote", "李四"))
+            .put("detail", "身份").put("at", "p1").put("quote", "李四"))
         assertEquals(result, decode(card, reply))
         facts.getJSONObject(1).put("type", "ALIAS_EQUAL")
         assertEquals("alias-proof", assertThrows(CardRejected::class.java) { decode(card, reply) }.issue)
@@ -141,7 +141,7 @@ class SpeakerAnswerCardTest {
         val roles = ObservationAssembly.applyStage2(segments, result.seqMap)
         assertEquals(task.paragraphs.single().text, roles.joinToString("") { it.text })
         assertEquals(SpeechIdentity.chapterContentHash(task.paragraphs), task.contentHash)
-        reply.getJSONObject("answers").getJSONObject("s2").put("at", "p1")
+        reply.getJSONObject("answers").getJSONObject("s2").put("at", "p2")
         assertThrows(CardRejected::class.java) { decode(card, reply) }
     }
 
@@ -195,7 +195,7 @@ class SpeakerAnswerCardTest {
             val ending = if (qualification == "难道") "？" else "，但并无证据。"
             val (task, spans) = task("${qualification}$claim$ending", "张三说：“甲。”", "青衣客说：“乙。”")
             val card = SpeakerAnswerCard(task, spans, emptySet(), emptySet())
-            for (at in listOf("p1", "p1u1")) {
+            for (at in listOf("p1")) {
                 val fact = JSONObject().put("type", "ALIAS_EQUAL").put("subject", "B1").put("object", "B2")
                     .put("detail", "就是").put("at", at).put("quote", claim)
                 val row = chapterCard(listOf(person("B1", "张三"), person("B2", "青衣客")),
@@ -332,6 +332,49 @@ class SpeakerAnswerCardTest {
         }
     }
 
+    @Test fun `stage two schema keeps paragraph anchors only and shares them by ref`() {
+        val (task, segments) = task("张三说：“来。”")
+        val card = SpeakerAnswerCard(task, segments, emptySet(), emptySet())
+        val defs = linkedMapOf<String, org.json.JSONObject>()
+        card.shape(card.count, setOf("prevp1")).schema(defs)
+        assertFalse(defs.keys.any { it.contains("u1") })
+        assertTrue(defs.containsKey("local_c1"))
+        assertTrue(defs.containsKey("anchors_c1"))
+        assertTrue(defs.getValue("local_c1").toString().contains("p1"))
+        assertTrue(defs.getValue("anchors_c1").toString().contains("prevp1"))
+        val answer = defs.getValue("answer_c1").toString()
+        assertTrue(answer.contains("local_c1"))
+        assertTrue(answer.contains("anchors_c1"))
+        assertTrue(answer.contains("\$ref"))
+        assertFalse(answer.contains("p1u"))
+    }
+
+    @Test fun `duplicate cue quotes bind each answer to its own nearest preceding cue`() {
+        val (task, segments) = task("张三说：“来。”张三说：“走。”")
+        val card = SpeakerAnswerCard(task, segments, emptySet(), emptySet())
+        val row = chapterCard(listOf(person("B1", "张三")),
+            answer("张三", "B1", "direct", "p1", "张三说"),
+            answer("张三", "B1", "direct", "p1", "张三说"))
+        val decoded = decode(card, row)
+        assertEquals(mapOf(1 to "B1", 2 to "B1"), decoded.seqMap)
+        val cues = decoded.evidence.filter { it.type == RaEvidenceType.SPEAKER_ATTRIBUTION }.sortedBy { it.start }
+        assertEquals(2, cues.size)
+        assertTrue(cues[0].start < cues[1].start)
+    }
+
+    @Test fun `alias equality with any hearsay duplicate is rejected as a whole`() {
+        val claim = "张三就是青衣客"
+        val (task, segments) = task("$claim。听说$claim。", "张三说：“甲。”", "青衣客说：“乙。”")
+        val card = SpeakerAnswerCard(task, segments, emptySet(), emptySet())
+        val fact = JSONObject().put("type", "ALIAS_EQUAL").put("subject", "B1").put("object", "B2")
+            .put("detail", "就是").put("at", "p1").put("quote", claim)
+        val row = chapterCard(listOf(person("B1", "张三"), person("B2", "青衣客")),
+            answer("张三", "B1", "direct", "p2", "张三说"),
+            answer("青衣客", "B2", "direct", "p3", "青衣客说"))
+            .put("evidence", JSONArray().put(fact))
+        assertEquals("alias-proof", assertThrows(CardRejected::class.java) { decode(card, row) }.issue)
+    }
+
     private fun task(vararg bodies: String): Pair<BatchAnalysisRunner.ChapterText, List<io.legado.app.domain.model.readaloud.v4.RaSegment>> {
         val paragraphs = bodies.mapIndexed { i, text -> CanonicalSpeechParagraph(i, text, 100 * i) }
         val task = BatchAnalysisRunner.ChapterText(0, "第1章", paragraphs, "", "", SpeechIdentity.chapterContentHash(paragraphs))
@@ -354,7 +397,7 @@ class SpeakerAnswerCardTest {
 
     private fun decode(card: SpeakerAnswerCard, row: JSONObject): Stage2Payload {
         lateinit var result: Stage2Payload
-        AnswerCardStream(mapOf("c1" to card.shape(card.count))) { 8192 }
+        AnswerCardStream(mapOf("c1" to card.shape(card.count)))
             .read(StringReader(JSONObject().put("c1", row).toString())) { _, obj -> result = card.decode(obj, emptyMap()) }
         return result
     }

@@ -17,6 +17,7 @@ import io.legado.app.domain.model.readaloud.v4.RaResolution
 import io.legado.app.domain.model.readaloud.v4.RaVoiceProfileKind
 import io.legado.app.domain.model.readaloud.v4.RaChapterState
 import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
+import io.legado.app.domain.usecase.PlanOutcome
 import io.legado.app.domain.usecase.PrepareChapterSpeechPlanUseCase
 import io.legado.app.help.readaloud.analysis.*
 import io.legado.app.help.readaloud.playback.SpeechVoiceSource
@@ -102,13 +103,13 @@ class BatchRoomPipelineTest {
             val config = AnalysisConfigStore(app)
             assertTrue(config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0)))
             val ai = AiSpeechClient(models, config, AiRequestScheduler())
+            val catalog = ReadAloudCatalogRepository(db.bookDao, db.bookChapterDao, db.raBuildDao, builds)
             val pipeline = SpeechAnalysisPipelineV4(
                 RaBookIdentityRepository(db, db.raBuildDao, db.bookDao, builds), builds, characters,
-                RaDirectionRepository(db.raDirectionDao),
-                ReadAloudCatalogRepository(db.bookDao, db.bookChapterDao, db.raBuildDao, builds),
+                RaDirectionRepository(db.raDirectionDao), catalog,
                 resolver, casting, words, models, ai, config,
             )
-            val runner = BatchAnalysisRunner(builds, characters, resolver, casting, models, ai, config, words, pipeline)
+            val runner = BatchAnalysisRunner(builds, characters, resolver, casting, models, ai, config, words, pipeline, catalog)
             val inputs = paragraphs.mapIndexed { chapter, lines ->
                 BatchAnalysisRunner.ChapterText(chapter, "第${chapter + 1}章", lines, "", "",
                     SpeechIdentity.chapterContentHash(lines))
@@ -879,7 +880,7 @@ class BatchRoomPipelineTest {
             val prepare = PrepareChapterSpeechPlanUseCase(BuildSpeechPlanUseCase(f.characters, voices), f.builds,
                 f.direction, f.catalog, f.pipeline, f.config)
             repeat(2) {
-                val plan = prepare("fixture", "bk", "src", 0, text.paragraphs)
+                val plan = (prepare("fixture", "bk", "src", 0, text.paragraphs) as PlanOutcome.Ready).items
                 assertEquals("温柔", plan.single { it.segment.seq == 2 }.emotionTag)
                 assertEquals("", plan.single { it.segment.text == narrator.text }.emotionTag)
             }
@@ -934,6 +935,55 @@ class BatchRoomPipelineTest {
         }
     }
 
+    @Test fun `server side length and http 400 split batches while keeping committed chapters`() = runBlocking {
+        for (mode in listOf("length", "http400")) {
+            val stage2Calls = AtomicInteger()
+            val batchSizes = CopyOnWriteArrayList<Int>()
+            splitFixture(handler = { request, exchange ->
+                if (AnswerCardHttpFixture.isSelection(request)) {
+                    AnswerCardHttpFixture.reply(exchange, AnswerCardHttpFixture.selection(request))
+                } else {
+                    stage2Calls.incrementAndGet()
+                    val chapters = AnswerCardHttpFixture.chapters(request)
+                    batchSizes.add(chapters.size)
+                    if (chapters.size > 2) {
+                        if (mode == "length") {
+                            val full = AnswerCardHttpFixture.attribution(request,
+                                batchResponse(entry(chapters.first(), "张三", "1" to "B1")))
+                            val partial = full.dropLast(1) + ","
+                            val bytes = (AnswerCardHttpFixture.event(partial) +
+                                AnswerCardHttpFixture.end("length")).toByteArray()
+                            exchange.responseHeaders.set("Content-Type", "text/event-stream")
+                            exchange.sendResponseHeaders(200, bytes.size.toLong())
+                            exchange.responseBody.use { it.write(bytes) }
+                        } else {
+                            exchange.sendResponseHeaders(400, 0)
+                        }
+                    } else {
+                        AnswerCardHttpFixture.reply(exchange,
+                            batchResponse(*chapters.map { entry(it, "张三", "1" to "B1") }.toTypedArray()))
+                    }
+                }
+            }) { f ->
+                val chapters = (0 until 5).map { index ->
+                    chapter(index, "张三说：“第${index + 1}句。”")
+                }
+                val committed = CopyOnWriteArrayList<Int>()
+                val result = withTimeout(60_000) {
+                    f.runner().run("split-$mode", "src", chapters, "split-batch",
+                        onChapterReady = { index, ready -> if (ready) committed.add(index) })
+                }
+                assertEquals(listOf(0, 1, 2, 3, 4), result.ready)
+                assertTrue(result.failed.isEmpty())
+                assertEquals(listOf(0, 1, 2, 3, 4), committed.toList())
+                assertEquals(5, batchSizes.first())
+                assertEquals(batchSizes.sortedDescending(), batchSizes.toList())
+                assertTrue(batchSizes.last() <= 2)
+                assertEquals(batchSizes.size, stage2Calls.get())
+            }
+        }
+    }
+
     private fun chapter(index: Int, vararg lines: String): BatchAnalysisRunner.ChapterText {
         val paragraphs = lines.mapIndexed { i, line -> CanonicalSpeechParagraph(i, line, i * 30) }
         return BatchAnalysisRunner.ChapterText(index, "第${index + 1}章", paragraphs, "", "",
@@ -976,7 +1026,34 @@ class BatchRoomPipelineTest {
             assertTrue(config.save(AnalysisConfigStore.Config(prevLimit = 200, nextLimit = 200)))
         }
 
-        fun runner() = BatchAnalysisRunner(builds, characters, resolver, casting, models, ai, config, words, pipeline)
+        fun runner() = BatchAnalysisRunner(builds, characters, resolver, casting, models, ai, config, words, pipeline, catalog)
+    }
+
+    private suspend fun splitFixture(
+        handler: (JSONObject, com.sun.net.httpserver.HttpExchange) -> Unit,
+        test: suspend (Fixture) -> Unit,
+    ) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).build()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            val fixture = Fixture(app, db)
+            fixture.configure(server.address.port, emotion = false)
+            server.createContext("/chat/completions") { exchange ->
+                try {
+                    val request = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
+                    fixture.captured.add(request)
+                    AnswerCardHttpFixture.withRequest(request) { handler(request, exchange) }
+                } finally {
+                    exchange.close()
+                }
+            }
+            server.start()
+            withTimeout(60_000) { test(fixture) }
+        } finally {
+            server.stop(0)
+            db.close()
+        }
     }
 
     private suspend fun fixture(

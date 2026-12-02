@@ -55,7 +55,7 @@ class SynthesizeChapterAudioUseCase(
             AppLog.putAudio("【音频缓存】批量合成跳过：未找到书籍 $book")
             return@withContext Result(0, 0, 0)
         }
-        val chLabel = catalog.chapterLabel(summary.bookUrl, chapterIndex)
+        val chLabel = catalog.chapterShortLabel(summary.bookUrl, chapterIndex)
         val analysis = raBuild.getBuild(summary.bookKey, summary.sourceKey, chapterIndex)?.analysisId
             ?.let { raBuild.analysisById(it) }
             ?: raBuild.latestAnalysisForSource(summary.bookKey, summary.sourceKey, chapterIndex)

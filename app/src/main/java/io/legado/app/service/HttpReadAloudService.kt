@@ -39,6 +39,7 @@ import io.legado.app.domain.model.readaloud.SystemTtsVoiceConfig
 import io.legado.app.domain.model.settings.OtherSettings
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.model.settings.ReadSettings
+import io.legado.app.domain.usecase.PlanOutcome
 import io.legado.app.domain.usecase.SynthesizeChapterAudioUseCase
 import io.legado.app.feature.reader.core.readaloud.ReaderReadAloudChapter
 import io.legado.app.feature.reader.core.source.ReaderChapterSourceParser
@@ -335,7 +336,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         super.onPlaybackStateReplaced()
         val chapter = readerReadAloudChapter ?: return
         AppLog.putAudio(
-            "【音频缓存·${ChapterLabels.of(chapter.title, chapter.chapterIndex)}】播放队列就绪：${contentList.size}条"
+            "【音频缓存·${chapterTag()}】播放队列就绪：${contentList.size}条"
         )
     }
 
@@ -411,7 +412,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                         continue
                     }
                     val label = runCatching {
-                        catalog.chapterLabel(bookUrl, index)
+                        catalog.chapterShortLabel(bookUrl, index)
                     }.getOrDefault("第${index + 1}章")
                     ReadAloudAudioStore.updateProgress(
                         ReadAloudAudioStore.progress.value.copy(currentChapter = label)
@@ -844,22 +845,40 @@ class HttpReadAloudService : BaseReadAloudService(),
         val bookKey = bookIdentity.bookKeyOf(book.bookUrl)
         if (bookKey == null || !waitForChapterAnalysis(book, bookKey, chapter.index, paragraphs)) {
             AppLog.putAudio(
-                "【音频缓存·${ChapterLabels.of(displayTitle, chapter.index)}】跳过预合成（朗读分析未就绪）"
+                "【音频缓存·${catalog.chapterShortLabel(book.bookUrl, chapter.index)}】跳过预合成（朗读分析未就绪）"
             )
             return null
         }
-        val plan = buildSpeechPlan(book, chapter.index, paragraphs, bookKey)
-        val queue = runCatching {
-            ReadAloudPlaybackQueue.from(plan)
-                .withChapterTitle(displayTitle, ReadAloudPlaybackQueue.narratorVoiceOf(plan))
-        }.getOrDefault(ReadAloudPlaybackQueue.Empty)
-        val contentList = if (!queue.isEmpty) {
-            queue.cues.map { it.text }
-        } else {
-            listOf(displayTitle.trim()).filter { it.isNotEmpty() } +
-                    readAloudChapter.readAloudParagraphs()
-                        .map { it.text.replace(Regex("[袮祢꧁\uFFFC]"), " ") }
+        val planOutcome = buildSpeechPlan(book, chapter.index, paragraphs, bookKey)
+        if (planOutcome is PlanOutcome.Blocked) {
+            AppLog.putAudio(
+                "【音频缓存·${catalog.chapterShortLabel(book.bookUrl, chapter.index)}】跳过预合成（${planOutcome.message}）"
+            )
+            return null
         }
+        val items = when (planOutcome) {
+            is PlanOutcome.Ready -> planOutcome.items
+            is PlanOutcome.QuickFallback -> planOutcome.items
+            is PlanOutcome.Blocked -> return null
+        }
+        if (items.isEmpty()) {
+            if (readAloudSettings.useMultiSpeaker) {
+                // 多角色已开启却没有计划：绝不拿单声线去污染多角色音频缓存。
+                AppLog.putAudio(
+                    "【音频缓存·${catalog.chapterShortLabel(book.bookUrl, chapter.index)}】跳过预合成（多角色计划为空）"
+                )
+                return null
+            }
+            // 多角色关闭：沿用旧的单声线预合成，不生成多角色队列。
+            val contentList = listOf(displayTitle.trim()).filter { it.isNotEmpty() } +
+                readAloudChapter.readAloudParagraphs().map { it.text.replace(Regex("[袮祢꧁\\uFFFC]"), " ") }
+            return PreDownloadChapter(book.name, chapter.index, displayTitle, ReadAloudPlaybackQueue.Empty, contentList)
+        }
+        val queue = runCatching {
+            ReadAloudPlaybackQueue.from(items)
+                .withChapterTitle(displayTitle, ReadAloudPlaybackQueue.narratorVoiceOf(items))
+        }.getOrDefault(ReadAloudPlaybackQueue.Empty)
+        val contentList = queue.cues.map { it.text }
         return PreDownloadChapter(book.name, chapter.index, displayTitle, queue, contentList)
     }
 
@@ -919,14 +938,15 @@ class HttpReadAloudService : BaseReadAloudService(),
                 }
                 if (prepared == null) {
                     AppLog.putAudio(
-                        "【音频缓存·${ChapterLabels.of(chapter.title, targetIndex)}】跳过预合成（等待分析就绪超时）"
+                        "【音频缓存·${catalog.chapterShortLabel(book.bookUrl, targetIndex)}】跳过预合成（等待分析就绪超时）"
                     )
                     continue
                 }
+                val chapterLabel = catalog.chapterShortLabel(book.bookUrl, targetIndex)
                 AppLog.putAudio(
-                    "【音频缓存·${ChapterLabels.of(prepared.chapterTitle, prepared.chapterIndex)}】预合成 ${prepared.contentList.size}条"
+                    "【音频缓存·$chapterLabel】预合成 ${prepared.contentList.size}条"
                 )
-                val chapterFailed = synthesizeChapterCues(prepared, concurrency)
+                val chapterFailed = synthesizeChapterCues(prepared, concurrency, chapterLabel)
                 consecutiveFailures = if (chapterFailed) consecutiveFailures + 1 else 0
                 // B33.4-前置：本章人声完成 → 音效/背景音预合成（远程→合成），全部到终态才进入下一章（同步闸门）
                 runCatching {
@@ -934,7 +954,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                         chapterKey = "${book.bookUrl}|$targetIndex",
                         texts = prepared.queue.cues.map { it.text },
                         book = book.name,
-                        label = ChapterLabels.of(chapter.title, targetIndex),
+                        label = chapterLabel,
                     )
                 }
             }
@@ -959,6 +979,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     private suspend fun synthesizeChapterCues(
         prepared: PreDownloadChapter,
         concurrency: Int,
+        label: String,
     ): Boolean = coroutineScope {
         val semaphore = kotlinx.coroutines.sync.Semaphore(concurrency)
         val totalCues = prepared.contentList.size
@@ -974,7 +995,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     val cue = prepared.queue.cues.getOrNull(index)
                     val segIndex = index - prepared.queue.leadingTitleCueCount
                     synthesizeSingleCueWithRetry(
-                        routedVoice, cue, content, prepared, segIndex,
+                        routedVoice, cue, content, prepared, segIndex, label,
                     )
                 } finally {
                     semaphore.release()
@@ -987,7 +1008,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         val skipped = outcomes.count { it == CueSyncOutcome.Skipped }
         val failedCount = outcomes.count { it == CueSyncOutcome.Failed }
         AppLog.putAudio(
-            "【音频缓存·${ChapterLabels.of(prepared.chapterTitle, prepared.chapterIndex)}】预合成完成：" +
+            "【音频缓存·$label】预合成完成：" +
                 "新增 $stored、命中 $cached、跳过 $skipped、失败 $failedCount（共 $totalCues 条）"
         )
         failedCount > totalCues / 2
@@ -1003,6 +1024,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         content: String,
         prepared: PreDownloadChapter,
         segIndex: Int,
+        chapterLabel: String,
     ): CueSyncOutcome {
         val label = routedVoice.speakerId.ifBlank { routedVoice.displayName }
         var result = synthesizeSingleCue(routedVoice, cue, content, prepared, segIndex)
@@ -1012,14 +1034,14 @@ class HttpReadAloudService : BaseReadAloudService(),
         while (n < maxRetry) {
             n++
             AppLog.putAudio(
-                "【音频缓存·${ChapterLabels.of(prepared.chapterTitle, prepared.chapterIndex)}】预合成失败，第 $n/$maxRetry 次重试 $label: ${result.reason} | ${snippet(content)}"
+                "【音频缓存·$chapterLabel】预合成失败，第 $n/$maxRetry 次重试 $label: ${result.reason} | ${snippet(content)}"
             )
             delay(500)
             result = synthesizeSingleCue(routedVoice, cue, content, prepared, segIndex)
             if (result.outcome != CueSyncOutcome.Failed) return result.outcome
         }
         AppLog.putAudio(
-            "【音频缓存·${ChapterLabels.of(prepared.chapterTitle, prepared.chapterIndex)}】预合成失败（已重试 $n 次后放弃）$label" +
+            "【音频缓存·$chapterLabel】预合成失败（已重试 $n 次后放弃）$label" +
                 " | ${snippet(content)} | ${result.reason}"
         )
         return result.outcome
@@ -1121,9 +1143,11 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun cueLabel(index: Int, voice: ReadAloudVoice): String =
         "#$index " + voice.speakerId.ifBlank { voice.displayName }
 
-    /** B33.3c-附3 · M2：音频缓存日志章节前缀（与分析侧一致：优先真实章名，回退第N章） */
+    /** B33.3c-附3 · M2：音频缓存日志章节前缀（整书目录解析的短号，回退第N章）。 */
     private fun chapterTag(): String =
-        readerReadAloudChapter?.let { ChapterLabels.of(it.title, it.chapterIndex) } ?: "第?章"
+        preparedChapterShortLabel.ifBlank {
+            readerReadAloudChapter?.let { ChapterLabels.of(null, it.chapterIndex) } ?: "第?章"
+        }
 
     /**
      * M1-B 播放门：朗读推进（追加媒体项）前，等本行挂钩音效到合成终态（done/failed），不设上限。
@@ -1224,7 +1248,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun resumeReadAloud() {
-        if (tryStartFromStandby()) return
+        if (tryStartPendingPreparation()) return
         super.resumeReadAloud()
         kotlin.runCatching {
             if (pageChanged) {

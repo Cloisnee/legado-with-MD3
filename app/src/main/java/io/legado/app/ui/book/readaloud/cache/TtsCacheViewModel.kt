@@ -166,7 +166,7 @@ class TtsCacheViewModel : ViewModel() {
                 val chapterUi = _uiState.value.books.firstOrNull { it.book == intent.book }
                     ?.chapters?.firstOrNull { it.chapterIndex == intent.chapterIndex }
                 _effects.tryEmit(
-                    TtsCacheEffect.ShowToast("已删除${ChapterLabels.of(chapterUi?.title, intent.chapterIndex)}音频缓存")
+                    TtsCacheEffect.ShowToast("已删除${chapterUi?.shortLabel?.ifBlank { ChapterLabels.of(null, intent.chapterIndex) }}音频缓存")
                 )
                 loadAudioCache()
             }
@@ -226,7 +226,7 @@ class TtsCacheViewModel : ViewModel() {
                 val summary = catalog.booksWithData().firstOrNull { it.name == book || it.bookKey == book }
                 val author = summary?.author.orEmpty()
                 val bookUrl = summary?.bookUrl.orEmpty()
-                val titles = if (bookUrl.isBlank()) emptyMap() else catalog.chapterTitles(bookUrl)
+                val resolved = if (bookUrl.isBlank()) emptyMap() else catalog.resolvedChapters(bookUrl)
                 val lineCounts = if (summary == null) emptyMap() else raBuild.lineCounts(summary.bookKey, summary.sourceKey)
                 // 听书下载区（与朗读侧同一 Store）：按 bookUrl 查已下载章集合，两处状态互通
                 val downloadedSet = if (bookUrl.isBlank()) {
@@ -241,7 +241,8 @@ class TtsCacheViewModel : ViewModel() {
                         val stats = audioCache.chapterStats(book, chapterIndex, total)
                         AudioChapterUi(
                             chapterIndex = chapterIndex,
-                            title = titles[chapterIndex].orEmpty(),
+                            title = resolved[chapterIndex]?.fullTitle.orEmpty(),
+                            shortLabel = resolved[chapterIndex]?.shortLabel.orEmpty(),
                             cached = stats.cached,
                             total = stats.total,
                             sizeBytes = stats.sizeBytes,
@@ -425,7 +426,7 @@ class TtsCacheViewModel : ViewModel() {
                     val itemLabel = runCatching {
                         catalog.booksWithData().firstOrNull {
                             it.name == item.book || it.bookKey == item.book
-                        }?.let { catalog.chapterLabel(it.bookUrl, item.chapterIndex) }
+                        }?.let { catalog.chapterShortLabel(it.bookUrl, item.chapterIndex) }
                             ?: "第${item.chapterIndex + 1}章"
                     }.getOrDefault("第${item.chapterIndex + 1}章")
                     AppLog.putAudio(
@@ -465,7 +466,7 @@ class TtsCacheViewModel : ViewModel() {
             cur != null -> {
                 val chapterUi = books.firstOrNull { it.book == cur.book }
                     ?.chapters?.firstOrNull { it.chapterIndex == cur.chapterIndex }
-                "音频缓存 ${ChapterLabels.of(chapterUi?.title, cur.chapterIndex)} " +
+                "音频缓存 ${chapterUi?.shortLabel?.ifBlank { ChapterLabels.of(null, cur.chapterIndex) }} " +
                     chapterUi?.progressLabel.orEmpty()
             }
 

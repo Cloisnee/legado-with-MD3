@@ -6,6 +6,7 @@ import io.legado.app.data.dao.BookDao
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.repository.AiModelRepository
+import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.data.repository.sourceKeyOf
 import io.legado.app.domain.gateway.RaBookIdentityGateway
 import io.legado.app.domain.gateway.RaBuildGateway
@@ -19,7 +20,6 @@ import io.legado.app.domain.model.readaloud.v4.isTerminalFailure
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner
-import io.legado.app.utils.ChapterLabels
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -61,6 +61,7 @@ class ReadAloudBuildCoordinator(
     private val readAloudSettings: ReadAloudSettingsGateway,
     private val analysisConfig: AnalysisConfigStore,
     private val jobs: ChapterJobRegistry,
+    private val catalog: ReadAloudCatalogRepository,
 ) {
 
     data class ReadyEvent(
@@ -74,7 +75,6 @@ class ReadAloudBuildCoordinator(
         RUNNING,
         WAITING_CACHE,
         WAITING_MODELS,
-        WAITING_CAPACITY,
         BUDGET_REACHED,
         PAUSED,
         STOPPED,
@@ -110,6 +110,7 @@ class ReadAloudBuildCoordinator(
         val foregroundWake = Channel<Unit>(Channel.CONFLATED)
         val pendingForeground = LinkedHashMap<Int, ForegroundTask>()
         val wake = Channel<Unit>(Channel.CONFLATED)
+        val modelWake = Channel<Unit>(Channel.CONFLATED)
         var worker: Job? = null
         var activeJob: Job? = null
         var activeChapter: Int? = null
@@ -430,7 +431,7 @@ class ReadAloudBuildCoordinator(
                     }
                     if (build.state == RaChapterState.EXTRACTED) {
                         val local = batch.convergeExisting(task.bookKey, task.sourceKey,
-                            listOf(text.toBatchText(input)), task.priority)
+                            listOf(text.toBatchText(task.bookUrl, input)), task.priority)
                         if (task.chapterIndex in local.ready) {
                             emitReady(task, text, message = "已就绪", usedAi = true)
                             return
@@ -446,7 +447,7 @@ class ReadAloudBuildCoordinator(
                     if (reusedSource != null) {
                         val sameSource = reusedSource == task.sourceKey
                         if (!sameSource) {
-                            AppLog.putAnalysis("【V4·${labelFor(text, task.chapterIndex)}·换源复用】同正文分析来自 $reusedSource")
+                            AppLog.putAnalysis("【V4·${labelFor(task)}·换源复用】同正文分析来自 $reusedSource")
                         }
                         emitReady(task, text, message = if (sameSource) "已就绪" else "换源复用", usedAi = sameSource)
                         return
@@ -512,8 +513,7 @@ class ReadAloudBuildCoordinator(
         }
     }
 
-    private fun labelFor(text: ChapterTextProvider.Text, chapterIndex: Int): String =
-        ChapterLabels.of(text.title, chapterIndex)
+    private suspend fun labelFor(task: ForegroundTask): String = label(task)
 
     private suspend fun markNoContent(
         bookUrl: String,
@@ -556,8 +556,8 @@ class ReadAloudBuildCoordinator(
         }
     }
 
-    private fun label(task: ForegroundTask): String =
-        ChapterLabels.of("", task.chapterIndex)
+    private suspend fun label(task: ForegroundTask): String =
+        catalog.chapterShortLabel(task.bookUrl, task.chapterIndex)
 
     // ---------------- 后台 ----------------
 
@@ -569,6 +569,7 @@ class ReadAloudBuildCoordinator(
                         if (session === s && !s.stopping) {
                             s.window.chapters.forEach { chapter -> enqueueForeground(s, chapter, cacheRefresh = false) }
                             s.wake.trySend(Unit)
+                            s.modelWake.trySend(Unit)
                         }
                     }
                 }
@@ -597,9 +598,6 @@ class ReadAloudBuildCoordinator(
     private fun startBackgroundWorker(s: Session) {
         s.background = scope.launch {
             val deferredRecovery = HashSet<Int>()
-            val blockedBodies = HashMap<Int, Long>()
-            var modelChanges = -1L
-            var analysisChanges = -1L
             var observedGeneration = -1L
             while (isActive) {
                 val selection = synchronized(lock) {
@@ -620,11 +618,6 @@ class ReadAloudBuildCoordinator(
                 }
                 val modelRevision = AiModelRepository.changes.value
                 val analysisRevision = AnalysisConfigStore.changes.value
-                if (modelChanges != modelRevision || analysisChanges != analysisRevision) {
-                    blockedBodies.clear()
-                    modelChanges = modelRevision
-                    analysisChanges = analysisRevision
-                }
                 val signalled = s.wake.tryReceive().isSuccess
                 if (observedGeneration != window.generation || signalled) {
                     deferredRecovery.clear()
@@ -649,7 +642,7 @@ class ReadAloudBuildCoordinator(
                         if (reuseSavedAnalysis(s.bookKey, s.sourceKey, text, beforeLoad, input, allowCrossSource = false) != null) {
                             return@mapNotNull null
                         }
-                        text.toBatchText(input)
+                        text.toBatchText(s.book.bookUrl, input)
                     }
                     if (texts.isEmpty()) continue
                     if (!canStartBackground(s, window)) continue
@@ -658,20 +651,24 @@ class ReadAloudBuildCoordinator(
                     deferredRecovery.addAll(texts.map { it.chapterIndex }.filterNot { it in outcome.ready })
                     continue
                 }
+                if (!pipeline.hasCardModels()) {
+                    // 没有已验证的严格答题卡模型：不选批、不拉正文，也不打「批次完成」空日志。
+                    setStatus(BackgroundState.WAITING_MODELS, s, states)
+                    awaitModelRevision(s, modelRevision, analysisRevision)
+                    continue
+                }
                 val occupied = jobs.occupiedChapters(s.bookKey, s.sourceKey)
                 val chapters = bookChapterDao.getChapterList(s.book.bookUrl)
-                val blocked = chapters.filter { blockedBodies[it.index] == cachedModifiedAt(s.book, it) &&
-                    !s.changedCache.containsKey(it.index) }.mapTo(HashSet()) { it.index }
                 val batchIndices = BatchSelector.nextBatch(
                     states = states,
                     anchor = window.anchor,
                     fgWindow = window.chapters,
                     budgetLeft = budgetLeft,
                     maxBatch = cfg.bgBatchMaxChapters,
-                    occupied = occupied + blocked,
+                    occupied = occupied,
                 )
                 if (batchIndices == null) {
-                    setStatus(if (blocked.isEmpty()) BackgroundState.WAITING_CACHE else BackgroundState.WAITING_CAPACITY, s, states)
+                    setStatus(BackgroundState.WAITING_CACHE, s, states)
                     s.wake.receive()
                     deferredRecovery.clear()
                     continue
@@ -705,9 +702,8 @@ class ReadAloudBuildCoordinator(
                         if (change != null) s.changedCache.remove(chapter, change)
                         reselect = true
                     } else {
-                        blockedBodies.remove(chapter)
                         if (change != null) s.changedCache.remove(chapter, change)
-                        texts.add(text.toBatchText(RaBuildInput(s.buildGeneration, text.matchesContent)))
+                        texts.add(text.toBatchText(s.book.bookUrl, RaBuildInput(s.buildGeneration, text.matchesContent)))
                     }
                 }
                 // 已就绪章和正文缺口都断开批次，按最新状态重新选连续章。
@@ -715,28 +711,35 @@ class ReadAloudBuildCoordinator(
                 if (!canStartBackground(s, window)) continue
                 val started = System.currentTimeMillis()
                 val outcome = runBatchOnce(s, window, texts)
-                for (chapter in outcome.overCapacity + outcome.deferred) {
-                    val info = metadata.getValue(chapter)
-                    val body = texts.first { it.chapterIndex == chapter }
-                    if (body.input?.matchesContent() == true) {
-                        blockedBodies[chapter] = cachedModifiedAt(s.book, info)
-                        if (chapter in outcome.overCapacity) {
-                            AppLog.putAnalysis("【答题卡·后台】第${chapter + 1}章 ${CardFailure.CAPACITY.label}")
-                        }
-                    }
+                if (outcome.waitingForModels) {
+                    setStatus(BackgroundState.WAITING_MODELS, s, computeStates(s))
+                    AppLog.putAnalysis(
+                        "【V4·后台·${texts.first().chapterLabel}~${texts.last().chapterLabel}】" +
+                            "模型资格失效，批次暂停（就绪 ${outcome.ready.size}、失败 ${outcome.failed.size}、" +
+                            "待收敛 ${outcome.extracted.size}），等待配置更新",
+                    )
+                    awaitModelRevision(s, modelRevision, analysisRevision)
+                    continue
                 }
-                val nextState = if (outcome.waitingForModels) BackgroundState.WAITING_MODELS else BackgroundState.RUNNING
-                setStatus(nextState, s, computeStates(s))
+                setStatus(BackgroundState.RUNNING, s, computeStates(s))
                 AppLog.putAnalysis(
-                    "【V4·后台】批次 ${texts.first().chapterIndex + 1}~${texts.last().chapterIndex + 1} " +
+                    "【V4·后台】批次 ${texts.first().chapterLabel}~${texts.last().chapterLabel} " +
                         "完成：就绪 ${outcome.ready.size}、失败 ${outcome.failed.size}、" +
                         "待收敛 ${outcome.extracted.size}，${(System.currentTimeMillis() - started) / 1000}s，" +
                         "额度剩余 ${s.budgetLeft}",
                 )
-                if (outcome.waitingForModels && modelRevision == AiModelRepository.changes.value &&
-                    analysisRevision == AnalysisConfigStore.changes.value
-                ) s.wake.receive()
             }
+        }
+    }
+
+    /** 只等模型/解析配置版本变化；前台结束等残留 wake 信号不会让后台空转。 */
+    private suspend fun awaitModelRevision(s: Session, modelRevision: Long, analysisRevision: Long) {
+        while (currentCoroutineContext().isActive) {
+            if (session !== s || s.stopping) return
+            if (AiModelRepository.changes.value != modelRevision ||
+                AnalysisConfigStore.changes.value != analysisRevision
+            ) return
+            s.modelWake.receive()
         }
     }
 
@@ -1008,10 +1011,13 @@ class ReadAloudBuildCoordinator(
         }
     }
 
-    private fun ChapterTextProvider.Text.toBatchText(input: RaBuildInput): BatchAnalysisRunner.ChapterText =
+    private suspend fun ChapterTextProvider.Text.toBatchText(
+        bookUrl: String,
+        input: RaBuildInput,
+    ): BatchAnalysisRunner.ChapterText =
         BatchAnalysisRunner.ChapterText(
             chapterIndex = chapterIndex,
-            chapterLabel = ChapterLabels.of(title, chapterIndex),
+            chapterLabel = catalog.chapterShortLabel(bookUrl, chapterIndex),
             paragraphs = paragraphs,
             prevText = prevText,
             nextText = nextText,

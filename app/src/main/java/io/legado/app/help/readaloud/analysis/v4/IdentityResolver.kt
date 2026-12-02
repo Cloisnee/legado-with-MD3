@@ -166,7 +166,8 @@ class IdentityResolver(
     ): ChapterResult {
         val answers = prepareChapter(bookKey, chapterIndex, chapterLabel, speakers, evidence, contextBySpeaker, context)
         return bookLock(bookKey).withLock {
-            applyChapter(bookKey, chapterIndex, speakers, mentions, evidence, contextBySpeaker, answers)
+            applyChapter(bookKey, chapterIndex, speakers, mentions, evidence, contextBySpeaker, answers,
+                chapterLabel)
         }
     }
 
@@ -209,8 +210,9 @@ class IdentityResolver(
         evidence: List<RaEvidence>,
         contextBySpeaker: Map<String, String>,
         answers: Map<ArbitrationKey, IdentityAnswer>,
+        chapterLabel: String = "",
     ): ChapterResult = applyChapter(bookKey, chapterIndex, speakers, mentions, evidence, contextBySpeaker,
-        answers, collect = null)
+        answers, collect = null, chapterLabels = mapOf(chapterIndex to chapterLabel))
 
     private suspend fun applyChapter(
         bookKey: String,
@@ -229,6 +231,7 @@ class IdentityResolver(
         nameHints: NameHints? = null,
         hintMembers: Map<String, List<HintMember>> = emptyMap(),
         revisions: Set<String> = emptySet(),
+        chapterLabels: Map<Int, String> = emptyMap(),
     ): ChapterResult {
         val cannotPairs = cannotPairs(bookKey)
         fun isCannot(a: String, b: String): Boolean = pairOf(a, b) in cannotPairs
@@ -290,6 +293,7 @@ class IdentityResolver(
                 status = status.storageValue,
                 aliasSource = "ai",
                 attributeSource = "default",
+                chapterLabel = chapterLabels[chapter].orEmpty(),
             )
         }
 
@@ -802,8 +806,8 @@ class IdentityResolver(
         val pending = ArrayList<Pending>()
         applyBatch(bookKey, chapters, emptyMap(), collect = pending)
         val first = chapters.minBy { it.chapterIndex }
-        val last = chapters.maxOf { it.chapterIndex }
-        val label = if (first.chapterIndex == last) first.chapterLabel else "第${first.chapterIndex + 1}~${last + 1}章"
+        val last = chapters.maxBy { it.chapterIndex }
+        val label = if (first.chapterIndex == last.chapterIndex) first.chapterLabel else "${first.chapterLabel}~${last.chapterLabel}"
         return decideAll(bookKey, label, pending, context)
     }
 
@@ -827,6 +831,7 @@ class IdentityResolver(
             chapter.speakers.map { chapter.chapterIndex to it.withoutProofObjects(evidenceBySpeaker[it.id].orEmpty()) }
         }
         val publishChapters = ordered.filter { it.publish }.mapTo(HashSet()) { it.chapterIndex }
+        val chapterLabels = ordered.associate { it.chapterIndex to it.chapterLabel }
         val finalIds = ordered.flatMap { it.speakers }.mapNotNull { it.characterId }.distinct()
             .associateWith { characters.finalCharacterId(it) }
         val cannotPairs = cannotPairs(bookKey)
@@ -1243,6 +1248,7 @@ class IdentityResolver(
             nameHints = nameHints,
             hintMembers = hintMembers,
             revisions = revisions.keys,
+            chapterLabels = chapterLabels,
         )
         groupsToResolve.forEach { (key, members) ->
             val resolution = result.resolutions[key] ?: return@forEach
