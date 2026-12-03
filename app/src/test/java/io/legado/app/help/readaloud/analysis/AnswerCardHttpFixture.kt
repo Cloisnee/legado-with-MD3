@@ -28,6 +28,14 @@ object AnswerCardHttpFixture {
 
     fun isSelection(request: JSONObject) = schema(request)?.optJSONObject("\$defs")?.has("flag") == true
 
+    /** 旧自定义 socket 服务器共用：按当前请求阶段把历史回包转成 1A/1B/2。 */
+    fun compatContent(request: JSONObject, legacyPayload: String): String = when {
+        isSelection(request) -> selection(request)
+        isLines(request) -> lineReply(request, legacyPayload)
+        isObservation(request) -> observationReply(request, legacyPayload)
+        else -> attribution(request, legacyPayload)
+    }
+
     fun isLines(request: JSONObject): Boolean {
         val defs = schema(request)?.optJSONObject("\$defs") ?: return false
         return defs.keys().asSequence().any { it.startsWith("line_c") }
@@ -106,7 +114,10 @@ object AnswerCardHttpFixture {
 
     /** 历史固定回包 → 新 1B lines；不可转换时原样返回，让新解析器按协议失败。 */
     fun lineReply(value: JSONObject, payload: String): String {
-        val root = runCatching { JSONObject(payload) }.getOrNull() ?: return payload
+        val root = runCatching { JSONObject(payload) }.getOrNull()
+        val rowPayload = payload.lineSequence().mapNotNull { runCatching { JSONObject(it) }.getOrNull() }.toList()
+        if (rowPayload.any { it.has("seqmap") }) return lineReplyRows(value, rowPayload)
+        if (root == null) return payload
         if (root.keys().asSequence().any { root.optJSONObject(it)?.has("lines") == true }) return payload
         val chapters = chapters(value)
         if (chapters.isEmpty()) return payload
@@ -152,7 +163,10 @@ object AnswerCardHttpFixture {
 
     /** 历史固定回包 → 新 2 mentions/facts；不可转换时原样返回。 */
     fun observationReply(value: JSONObject, payload: String): String {
-        val root = runCatching { JSONObject(payload) }.getOrNull() ?: return payload
+        val root = runCatching { JSONObject(payload) }.getOrNull()
+        val rowPayload = payload.lineSequence().mapNotNull { runCatching { JSONObject(it) }.getOrNull() }.toList()
+        if (rowPayload.any { it.has("seqmap") }) return observationReplyRows(value, rowPayload)
+        if (root == null) return payload
         val chapters = chapters(value)
         if (chapters.isEmpty()) return payload
         val result = JSONObject()
@@ -209,6 +223,97 @@ object AnswerCardHttpFixture {
         }
         return if (converted) result.toString() else payload
     }
+
+    private fun lineReplyRows(value: JSONObject, rows: List<JSONObject>): String {
+        val result = JSONObject()
+        var converted = false
+        for (row in rows) {
+            val chapter = row.optInt("ch", 0)
+            if (chapter <= 0) continue
+            val seq = row.optJSONObject("seqmap") ?: continue
+            val local = row.optJSONObject("localSpeakers")
+            val seqToPara = paragraphForSpeech(value, chapter)
+            val first = HashMap<String, Int>()
+            seq.keys().asSequence().toList().sortedBy { it.toIntOrNull() ?: 0 }.forEach { k ->
+                val ref = seq.optString(k)
+                if (ref != "N" && ref !in first) first[ref] = k.toIntOrNull() ?: 1
+            }
+            val lines = JSONObject()
+            seq.keys().asSequence().toList().sortedBy { it.toIntOrNull() ?: 0 }.forEach { k ->
+                val ref = seq.optString(k)
+                val number = k.toIntOrNull() ?: return@forEach
+                val localRef = if (ref == "N") "N" else "s${first[ref] ?: number}"
+                val name = if (ref == "N") "旁白" else local?.optJSONObject(ref)?.optString("name")
+                    ?.takeIf { it.isNotBlank() } ?: ref
+                lines.put("s$number", JSONObject().put("ref", localRef).put("name", name)
+                    .put("emotion", "平静").put("instruction", "自然朗读")
+                    .put("at", seqToPara[number] ?: "p1"))
+                converted = true
+            }
+            if (lines.length() > 0) result.put("c$chapter", JSONObject().put("lines", lines))
+        }
+        return if (converted) result.toString() else rowPayloadToString(rows)
+    }
+
+    private fun observationReplyRows(value: JSONObject, rows: List<JSONObject>): String {
+        val result = JSONObject()
+        var converted = false
+        val mentionKeys = HashMap<String, String>()
+        for (row in rows) {
+            val chapter = row.optInt("ch", 0)
+            if (chapter <= 0) continue
+            val seq = row.optJSONObject("seqmap") ?: continue
+            val local = row.optJSONObject("localSpeakers")
+            val first = HashMap<String, Int>()
+            seq.keys().asSequence().toList().sortedBy { it.toIntOrNull() ?: 0 }.forEach { k ->
+                val ref = seq.optString(k)
+                if (ref != "N" && ref !in first) first[ref] = k.toIntOrNull() ?: 1
+            }
+            local?.keys()?.asSequence()?.forEach { key ->
+                if (key !in first && key !in mentionKeys) mentionKeys[key] = "M${mentionKeys.size + 1}"
+            }
+            val mentions = JSONArray()
+            mentionKeys.forEach { (old, key) ->
+                val name = local?.optJSONObject(old)?.optString("name").orEmpty()
+                val at = firstParagraphContaining(value, chapter, name)
+                mentions.put(JSONObject().put("key", key).put("surface", name)
+                    .put("at", at.first).put("quote", at.second))
+            }
+            val facts = JSONArray()
+            row.optJSONArray("evidence")?.objects()?.forEach { proof ->
+                val subjectOld = proof.optString("subject")
+                val sub = first[subjectOld]?.let { "s$it" } ?: mentionKeys[subjectOld] ?: return@forEach
+                val type = proof.optString("type")
+                val kind = when (type) {
+                    "ALIAS_EQUAL" -> "ALIAS_EQUAL"
+                    "CONTRADICTION" -> "NOT_SAME"
+                    "RELATION" -> "RELATION"
+                    "VOICE_STATE" -> "VOICE_STATE"
+                    "APPEARANCE" -> "APPEARANCE"
+                    else -> "EVENT"
+                }
+                val objectOld = proof.optString("object")
+                val other = first[objectOld]?.let { "s$it" } ?: mentionKeys[objectOld] ?: "none"
+                val quote = proof.optString("quote")
+                val at = proof.optString("at").takeIf { it.matches(Regex("p[0-9]+")) }
+                    ?: proof.optInt("p", 1).let { "p$it" }
+                val value = when (type) {
+                    "ALIAS_EQUAL", "CONTRADICTION" -> objectOld.ifBlank { proof.optString("detail") }
+                    else -> proof.optString("object").ifBlank { proof.optString("detail") }.ifBlank { "事件" }
+                }
+                facts.put(JSONObject().put("sub", sub).put("kind", kind).put("value", value)
+                    .put("other", other).put("mode", "NARRATION")
+                    .put("polarity", if (type == "CONTRADICTION") "DENY" else "AFFIRM")
+                    .put("anchors", JSONArray().put(JSONObject().put("at", at).put("quote", quote))))
+                converted = true
+            }
+            result.put("c$chapter", JSONObject().put("mentions", mentions).put("facts", facts))
+            converted = true
+        }
+        return if (converted) result.toString() else rowPayloadToString(rows)
+    }
+
+    private fun rowPayloadToString(rows: List<JSONObject>): String = rows.joinToString("\n")
 
     private fun promptParagraphs(value: JSONObject, chapter: Int): Map<String, String> {
         val out = LinkedHashMap<String, String>()
