@@ -37,6 +37,12 @@ interface RaDirectionDao {
     @Query("select * from ra_direction_plan where bookKey = :bookKey and chapterIndex in (:indexes)")
     suspend fun plansOfChapters(bookKey: String, indexes: List<Int>): List<RaDirectionPlanEntity>
 
+    @Query("select * from ra_direction_plan where bookKey = :bookKey")
+    suspend fun plansOfBook(bookKey: String): List<RaDirectionPlanEntity>
+
+    @Query("select * from ra_direction_line where planId in (select id from ra_direction_plan where bookKey = :bookKey)")
+    suspend fun linesOfBook(bookKey: String): List<RaDirectionLineEntity>
+
     @Query("delete from ra_direction_plan where analysisId = :analysisId")
     suspend fun deletePlan(analysisId: String)
 

@@ -86,10 +86,11 @@ class CardR7RegressionRoomTest {
         lateinit var key: String
 
         fun pipeline() = SpeechAnalysisPipelineV4(
-            ids, builds, people, direction, catalog, resolver, casting, words, models, ai, config, planA)
+            ids, builds, people, direction, catalog, resolver, casting, words, models, ai, config, planA,
+        )
 
         fun runner() = BatchAnalysisRunner(
-            builds, people, resolver, casting, models, ai, config, words, pipeline(), catalog,
+            builds, people, resolver, casting, models, ai, config, words, pipeline(), catalog, planA,
         )
 
         fun coordinator() = ReadAloudBuildCoordinator(
@@ -263,7 +264,7 @@ class CardR7RegressionRoomTest {
             AnswerCardHttpFixture.approve(env.models, provider, s1, s2)
             assertTrue(env.models.save(AiModelsConfig(
                 listOf(provider), listOf(s1, s2),
-                AiStageAssignments(stage1 = listOf("s1"), stage2 = listOf("s2")),
+                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("s2"), stage2 = listOf("s2")),
             )))
             assertTrue(env.config.save(AnalysisConfigStore.Config(
                 prevLimit = 0, nextLimit = 0, bgSessionBudget = 10, bgBatchMaxChapters = 10,
@@ -332,7 +333,7 @@ class CardR7RegressionRoomTest {
             AnswerCardHttpFixture.approve(env.models, provider, s1, m1, m2)
             assertTrue(env.models.save(AiModelsConfig(
                 listOf(provider), listOf(s1, m1, m2),
-                AiStageAssignments(stage1 = listOf("s1"), stage2 = listOf("m1", "m2")),
+                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("m1", "m2"), stage2 = listOf("m1", "m2")),
             )))
             assertTrue(env.config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0)))
 
@@ -381,7 +382,7 @@ class CardR7RegressionRoomTest {
             AnswerCardHttpFixture.approve(env.models, provider, s1, m1, m2)
             assertTrue(env.models.save(AiModelsConfig(
                 listOf(provider), listOf(s1, m1, m2),
-                AiStageAssignments(stage1 = listOf("s1"), stage2 = listOf("m1", "m2")),
+                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("m1", "m2"), stage2 = listOf("m1", "m2")),
             )))
             assertTrue(env.config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0)))
 
@@ -419,7 +420,7 @@ class CardR7RegressionRoomTest {
             AnswerCardHttpFixture.approve(env.models, provider, s1, s2)
             assertTrue(env.models.save(AiModelsConfig(
                 listOf(provider), listOf(s1, s2),
-                AiStageAssignments(stage1 = listOf("s1"), stage2 = listOf("s2")),
+                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("s2"), stage2 = listOf("s2")),
             )))
             assertTrue(env.config.save(AnalysisConfigStore.Config(
                 prevLimit = 0, nextLimit = 0, fallbackDefaultVoice = false, waitAnalysisSec = 30,
@@ -500,7 +501,7 @@ class CardR7RegressionRoomTest {
             AnswerCardHttpFixture.approve(env.models, provider, s1, s2)
             assertTrue(env.models.save(AiModelsConfig(
                 listOf(provider), listOf(s1, s2),
-                AiStageAssignments(stage1 = listOf("s1"), stage2 = listOf("s2")),
+                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("s2"), stage2 = listOf("s2")),
             )))
             // 后台额度 0：只验证前台重入队，不让后台 worker 抢跑补做。
             assertTrue(env.config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0, bgSessionBudget = 0)))
@@ -540,7 +541,7 @@ class CardR7RegressionRoomTest {
             val s2 = AiModelEntry("s2", provider.id, "s2", "s2", requestAttempts = 1, validateRetries = 1)
             assertTrue(env.models.save(AiModelsConfig(
                 listOf(provider), listOf(s1, s2),
-                AiStageAssignments(stage1 = listOf("s1"), stage2 = listOf("s2")),
+                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("s2"), stage2 = listOf("s2")),
             )))
             assertTrue(env.config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0, bgSessionBudget = 1)))
 

@@ -81,10 +81,11 @@ class CardR8RegressionRoomTest {
         lateinit var key: String
 
         fun pipeline() = SpeechAnalysisPipelineV4(
-            ids, builds, people, direction, catalog, resolver, casting, words, models, ai, config, planA)
+            ids, builds, people, direction, catalog, resolver, casting, words, models, ai, config, planA,
+        )
 
         fun runner() = BatchAnalysisRunner(
-            builds, people, resolver, casting, models, ai, config, words, pipeline(), catalog,
+            builds, people, resolver, casting, models, ai, config, words, pipeline(), catalog, planA,
         )
 
         fun coordinator() = ReadAloudBuildCoordinator(
@@ -205,7 +206,7 @@ class CardR8RegressionRoomTest {
         AnswerCardHttpFixture.approve(env.models, provider, s1, s2)
         assertTrue(env.models.save(AiModelsConfig(
             listOf(provider), listOf(s1, s2),
-            AiStageAssignments(stage1 = listOf("s1"), stage2 = listOf("s2")),
+            AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("s2"), stage2 = listOf("s2")),
         )))
     }
 

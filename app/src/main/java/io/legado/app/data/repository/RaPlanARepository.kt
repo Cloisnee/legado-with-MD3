@@ -86,6 +86,14 @@ class RaPlanARepository(
         dao.deleteChapterCheckpoints(bookKey, chapterIndex)
     }
 
+    suspend fun clearBook(bookKey: String) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            dao.deleteBookCheckpoints(bookKey)
+            dao.deleteOverridesOfBook(bookKey)
+            dao.deleteEventsOfBook(bookKey)
+        }
+    }
+
     suspend fun overrides(bookKey: String, characterId: String): List<RaUserOverrideEntity> =
         withContext(Dispatchers.IO) { dao.overrides(bookKey, characterId) }
 
@@ -170,6 +178,14 @@ class RaPlanARepository(
             )
             entity
         }
+    }
+
+    suspend fun saveOverrideRow(entity: RaUserOverrideEntity) = withContext(Dispatchers.IO) {
+        dao.upsertOverride(entity)
+    }
+
+    suspend fun saveEventRow(entity: RaIdentityEventEntity) = withContext(Dispatchers.IO) {
+        dao.upsertEvent(entity)
     }
 
     suspend fun appendEvent(entity: RaIdentityEventEntity) = withContext(Dispatchers.IO) {

@@ -32,6 +32,10 @@ data class Stage2Evidence(
     val detail: String = "",
     val scope: RaEvidenceScope = RaEvidenceScope.MAIN_TEXT,
     val verified: Boolean = true,
+    val locator: String = "EXACT",
+    val support: String = "DIRECT",
+    val assertion: String = "AFFIRM",
+    val anchorsJson: String = "",
 )
 
 data class Stage2Payload(

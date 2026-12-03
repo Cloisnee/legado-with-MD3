@@ -47,6 +47,8 @@ class RaBookMaintenanceExportTest {
             ReadAloudAudioCacheRepository(context),
             catalog,
             buildRepository,
+            io.legado.app.data.repository.RaPlanARepository(db, db.raPlanADao),
+            db.raDirectionDao,
         )
     }
 

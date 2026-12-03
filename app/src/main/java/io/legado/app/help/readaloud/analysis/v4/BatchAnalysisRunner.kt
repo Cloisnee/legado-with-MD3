@@ -55,7 +55,7 @@ class BatchAnalysisRunner(
     private val wordLibrary: WordLibraryRepository,
     private val pipeline: SpeechAnalysisPipelineV4,
     private val catalog: ReadAloudCatalogRepository,
-    private val planA: io.legado.app.data.repository.RaPlanARepository? = null,
+    private val planA: io.legado.app.data.repository.RaPlanARepository,
 ) {
 
     private val cards = AnswerCardAnalysis(ai, aiModels)
@@ -127,7 +127,7 @@ class BatchAnalysisRunner(
                 SpeechAnalysisPipelineV4.RESOLVER_VERSION, text.contentHash, cfg.stage1Prompt,
             )
             val cp = runCatching {
-                planA?.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "SEL_OK",
+                planA.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "SEL_OK",
                     text.input?.generation ?: 0L)
             }.getOrNull()?.takeIf { it.inputFingerprint == fingerprint }
             val decoded = cp?.let {
@@ -139,7 +139,7 @@ class BatchAnalysisRunner(
         }
         val selection = cards.select(toSelect, queues, cfg, context) { chapter, segments, receipt ->
             withContext(NonCancellable) {
-                planA?.saveCheckpoint(
+                planA.saveCheckpoint(
                     bookKey, sourceKey, chapter.chapterIndex, chapter.contentHash, "SEL_OK",
                     chapter.input?.generation ?: 0L, SpeechAnalysisPipelineV4.RESOLVER_VERSION,
                     PlanACheckpoints.stage1Fingerprint(
@@ -174,7 +174,7 @@ class BatchAnalysisRunner(
                 cfg.prevLimit, cfg.nextLimit, known[text.chapterIndex].orEmpty(),
             )
             val cp = runCatching {
-                planA?.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "LINES_OK",
+                planA.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "LINES_OK",
                     text.input?.generation ?: 0L)
             }.getOrNull()?.takeIf { it.inputFingerprint == fingerprint }
             val decoded = cp?.let { runCatching { PlanACheckpoints.decodeDirections(it.payloadJson) }.getOrNull() }
@@ -184,7 +184,7 @@ class BatchAnalysisRunner(
                 val empty = LineDirectionPayload(emptyList(), emptyList(), 0)
                 directions[text.chapterIndex] = empty
                 withContext(NonCancellable) {
-                    planA?.saveCheckpoint(
+                    planA.saveCheckpoint(
                         bookKey, sourceKey, text.chapterIndex, text.contentHash, "LINES_OK",
                         text.input?.generation ?: 0L, SpeechAnalysisPipelineV4.RESOLVER_VERSION,
                         fingerprint, stage1Digest, PlanACheckpoints.encodeDirections(empty), "",
@@ -212,7 +212,7 @@ class BatchAnalysisRunner(
                             val stage1Digest = PlanACheckpoints.digestOfSegments(
                                 segmentsByChapter.getValue(chapter.chapterIndex),
                             )
-                            planA?.saveCheckpoint(
+                            planA.saveCheckpoint(
                                 bookKey, sourceKey, chapter.chapterIndex, chapter.contentHash, "LINES_OK",
                                 chapter.input?.generation ?: 0L, SpeechAnalysisPipelineV4.RESOLVER_VERSION,
                                 PlanACheckpoints.stage1bFingerprint(

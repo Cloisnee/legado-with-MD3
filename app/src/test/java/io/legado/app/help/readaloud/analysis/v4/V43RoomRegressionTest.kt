@@ -847,7 +847,7 @@ class V43RoomRegressionTest {
         private val casting = VoiceCastingService(ReadAloudVoicePoolRepository(app), people)
         private val identity = RaBookIdentityRepository(db, db.raBuildDao, db.bookDao, builds)
         private val catalog = ReadAloudCatalogRepository(db.bookDao, db.bookChapterDao, db.raBuildDao, builds)
-        val maintenance = RaBookMaintenanceRepository(db, db.raBuildDao, db.raCharacterDao, ReadAloudAudioCacheRepository(app), catalog, builds)
+        val maintenance = RaBookMaintenanceRepository(db, db.raBuildDao, db.raCharacterDao, ReadAloudAudioCacheRepository(app), catalog, builds, planA, db.raDirectionDao)
         private val models = AiModelRepository(app)
         private val config = AnalysisConfigStore(app)
         private val ai = AiSpeechClient(models, config, AiRequestScheduler())
@@ -859,7 +859,7 @@ class V43RoomRegressionTest {
         fun pipeline(gateway: RaBuildGateway = builds) = SpeechAnalysisPipelineV4(identity, gateway, people,
             direction, catalog, resolver, casting, words, models, ai, config, planA)
         fun runner(gateway: RaBuildGateway = builds) = BatchAnalysisRunner(gateway, people, resolver,
-            casting, models, ai, config, words, pipeline(gateway), catalog)
+            casting, models, ai, config, words, pipeline(gateway), catalog, planA)
         val prepare = PrepareChapterSpeechPlanUseCase(BuildSpeechPlanUseCase(people, object : SpeechVoiceSource {
             override suspend fun byTag(tag: String) = ReadAloudVoice(tag, "tts_server", "e", tag, tag)
             override suspend fun narrator() = ReadAloudVoice("n", "tts_server", "e", "n", "旁白")
@@ -888,8 +888,7 @@ class V43RoomRegressionTest {
             val select = model("card-select")
             AnswerCardHttpFixture.approve(models, provider, select, primary)
             assertTrue(models.save(AiModelsConfig(listOf(provider), listOf(select, primary) + extra, AiStageAssignments(
-                stage1 = listOf(select.id), stage1b = listOf(primary.id), stage2 = listOf(primary.id),
-                resolve = listOfNotNull(stage?.takeIf { it == "resolve" }),
+                stage1 = listOf(select.id), stage1b = listOf(primary.id), stage2 = listOf(primary.id), resolve = listOfNotNull(stage?.takeIf { it == "resolve" }),
                 audioDirector = listOfNotNull(stage?.takeIf { it == "audioDirector" }),
             ))))
             assertTrue(config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0, timeoutSec = 90)))

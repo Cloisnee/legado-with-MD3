@@ -834,7 +834,7 @@ class ReadAloudBuildCoordinatorRoomTest {
         private val catalog = ReadAloudCatalogRepository(db.bookDao, db.bookChapterDao, db.raBuildDao, builds)
         private fun pipeline(gateway: RaBuildGateway) = SpeechAnalysisPipelineV4(identity, gateway, people,
             direction, catalog, resolver, casting, words, models, ai, config, planA)
-        val runner = BatchAnalysisRunner(builds, people, resolver, casting, models, ai, config, words, pipeline(builds), catalog)
+        val runner = BatchAnalysisRunner(builds, people, resolver, casting, models, ai, config, words, pipeline(builds), catalog, planA)
         val texts = ChapterTextProvider(db.bookChapterDao, read)
         val prepare = PrepareChapterSpeechPlanUseCase(BuildSpeechPlanUseCase(people, object : SpeechVoiceSource {
             override suspend fun byTag(tag: String) = ReadAloudVoice(tag, "tts_server", "fixture", tag, tag)

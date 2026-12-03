@@ -21,6 +21,11 @@ import io.legado.app.data.entities.readaloud.RaRelationObsEntity
 import io.legado.app.data.entities.readaloud.RaSegmentEntity
 import io.legado.app.data.entities.readaloud.RaSegmentOverrideEntity
 import io.legado.app.data.entities.readaloud.RaVoiceProfileEntity
+import io.legado.app.data.entities.readaloud.RaUserOverrideEntity
+import io.legado.app.data.entities.readaloud.RaIdentityEventEntity
+import io.legado.app.data.entities.readaloud.RaDirectionPlanEntity
+import io.legado.app.data.entities.readaloud.RaDirectionLineEntity
+import io.legado.app.data.dao.readaloud.RaDirectionDao
 import io.legado.app.domain.gateway.RaBuildGateway
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,10 +43,12 @@ class RaBookMaintenanceRepository(
     private val audioCache: ReadAloudAudioCacheRepository,
     private val catalog: ReadAloudCatalogRepository,
     private val buildGateway: RaBuildGateway,
+    private val planA: RaPlanARepository,
+    private val directionDao: RaDirectionDao,
 ) {
 
     data class ExportPackage(
-        val schemaVersion: Int = 3,
+        val schemaVersion: Int = 4,
         val books: List<BookData> = emptyList(),
     )
 
@@ -63,6 +70,10 @@ class RaBookMaintenanceRepository(
         val redirects: List<RaCharacterRedirectEntity> = emptyList(),
         val voiceProfiles: List<RaVoiceProfileEntity> = emptyList(),
         val overrides: List<RaSegmentOverrideEntity> = emptyList(),
+        val userOverrides: List<RaUserOverrideEntity> = emptyList(),
+        val identityEvents: List<RaIdentityEventEntity> = emptyList(),
+        val directionPlans: List<RaDirectionPlanEntity> = emptyList(),
+        val directionLines: List<RaDirectionLineEntity> = emptyList(),
     )
 
     suspend fun deleteChapters(
@@ -75,6 +86,7 @@ class RaBookMaintenanceRepository(
         if (chapterIndexes.isEmpty()) return@withContext
         val floor = chapterIndexes.min()
         database.withTransaction {
+            chapterIndexes.forEach { chapter -> planA.clearChapter(bookKey, chapter) }
             buildGateway.deleteChapters(bookKey, sourceKey, chapterIndexes.toList(),
                 rollbackFrom = floor.takeIf { rollback }, bookName = bookName)
             refreshCharacters(bookKey)
@@ -89,6 +101,7 @@ class RaBookMaintenanceRepository(
 
     suspend fun deleteBook(bookKey: String, bookName: String) = withContext(Dispatchers.IO) {
         buildGateway.deleteBook(bookKey, bookName)
+        planA.clearBook(bookKey)
         if (bookName.isNotBlank()) audioCache.deleteBook(bookName)
     }
 
@@ -110,7 +123,7 @@ class RaBookMaintenanceRepository(
             val text = input.bufferedReader().use { it.readText() }
             val packageData = Gson().fromJson(text, ExportPackage::class.java)
                 ?: return@runCatching false to "JSON 为空"
-            if (packageData.schemaVersion != 3) {
+            if (packageData.schemaVersion != 4) {
                 return@runCatching false to "不支持的 schemaVersion=${packageData.schemaVersion}"
             }
             var imported = 0
@@ -147,6 +160,10 @@ class RaBookMaintenanceRepository(
             redirects = redirects,
             voiceProfiles = characterDao.voiceProfilesOfBook(bookKey),
             overrides = buildDao.overridesOfBook(bookKey),
+            userOverrides = planA.overridesOfBook(bookKey),
+            identityEvents = planA.events(bookKey, 10_000),
+            directionPlans = directionDao.plansOfBook(bookKey).filter { it.module == "LINE_PERFORMANCE" },
+            directionLines = directionDao.linesOfBook(bookKey),
         )
     }
 
@@ -167,6 +184,12 @@ class RaBookMaintenanceRepository(
         book.redirects.forEach { characterDao.upsertRedirect(it) }
         book.voiceProfiles.forEach { characterDao.upsertVoiceProfile(it) }
         book.overrides.forEach { buildDao.upsertOverride(it) }
+        book.userOverrides.forEach { runCatching { planA.saveOverrideRow(it) } }
+        book.identityEvents.forEach { runCatching { planA.saveEventRow(it) } }
+        book.directionPlans.forEach { plan ->
+            val lines = book.directionLines.filter { it.planId == plan.id }
+            directionDao.savePlan(plan, lines, emptyList(), emptyList())
+        }
     }
 
     private suspend fun refreshCharacters(bookKey: String) {

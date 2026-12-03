@@ -951,6 +951,8 @@ class ReadAloudBuildCoordinator(
     }
 
     private suspend fun markFailed(s: Session, text: BatchAnalysisRunner.ChapterText, reason: String): Boolean {
+        // 落库异常单列 PUBLICATION：不扣章额度，也不冒充模型失败。
+        if (reason == CardFailure.PUBLICATION.label) return false
         val existing = raBuild.getBuild(s.bookKey, s.sourceKey, text.chapterIndex)
         if (existing != null && (existing.updatedAt > text.loadedAt ||
                 existing.state == RaChapterState.EXTRACTED ||

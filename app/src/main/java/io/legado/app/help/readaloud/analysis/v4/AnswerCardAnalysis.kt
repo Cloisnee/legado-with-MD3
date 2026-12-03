@@ -52,12 +52,14 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
 
     suspend fun queues(): Queues {
         val configuration = AiModelRepository.cardRevision.value
-        val settings = AnalysisConfigStore.changes.value
         return Queues(
             select = ai.cardModels(models.queueRefs("stage1")),
             directions = ai.cardModels(models.queueRefs("stage1b")),
             observations = ai.cardModels(models.queueRefs("stage2")),
-        ) { configuration == AiModelRepository.cardRevision.value && settings == AnalysisConfigStore.changes.value }
+        ) {
+            // 声景/音频导演设置变化不得让 1A/1B/2 在途失效；只跟随卡队列能力修订。
+            configuration == AiModelRepository.cardRevision.value
+        }
     }
 
     data class Selection(

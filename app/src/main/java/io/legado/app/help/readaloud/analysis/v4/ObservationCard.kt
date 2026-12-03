@@ -336,10 +336,18 @@ internal object ObservationProjection {
             paragraphIndex = anchor.paragraph,
             start = anchor.start,
             end = anchor.end,
-            quote = fact.anchors.firstOrNull()?.quote ?: anchor.raw,
+            quote = anchor.raw,
             detail = fact.value,
             scope = RaEvidenceScope.MAIN_TEXT,
             verified = verified,
+            locator = fact.locator,
+            support = fact.support,
+            assertion = fact.assertion,
+            anchorsJson = JSONArray().apply {
+                fact.anchors.forEach { input ->
+                    put(JSONObject().put("at", input.at).put("quote", input.quote))
+                }
+            }.toString(),
         )
     }
 

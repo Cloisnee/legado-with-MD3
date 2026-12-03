@@ -106,25 +106,6 @@ object ObservationAssembly {
         source = SpeechResolutionSource.Rule,
     )
 
-    /** 编号渲染（B31：[n]〔content（外层引号已去除）〕/ [N]旁白；一行一项、段间空行）——发给旧情绪接口 */
-    fun renderNumbered(segments: List<RaSegment>): String {
-        val sb = StringBuilder()
-        var n = 0
-        var lastP = -1
-        segments.forEach { s ->
-            if (lastP != -1 && s.paragraphIndex != lastP) sb.append("\n")
-            if (s.roleType == SpeechRoleType.Narrator) {
-                sb.append("[N]").append(s.text)
-            } else {
-                n++
-                sb.append("[").append(n).append("]〔").append(QuoteSpeechRules.unwrapOuterBlock(s.text)).append("〕")
-            }
-            sb.append("\n")
-            lastP = s.paragraphIndex
-        }
-        return sb.toString().trimEnd('\n')
-    }
-
     /** 前情/后续取文：按完整段落取，累计不超过 limit（0..3000），不截断段落 */
     fun takeContextByParagraphs(text: String, limit: Int, fromTail: Boolean): String {
         if (limit <= 0 || text.isBlank()) return ""
@@ -213,13 +194,15 @@ object ObservationAssembly {
             scope = e.scope,
             verified = e.verified,
             objectLocalId = e.objectKey.orEmpty(),
-            locator = "EXACT",
-            assertion = if (e.type == RaEvidenceType.CONTRADICTION) "DENY" else "AFFIRM",
-            support = if (e.verified) "DIRECT" else "REPORTED",
-            anchorsJson = org.json.JSONArray().put(org.json.JSONObject().apply {
-                put("at", "p${e.paragraphIndex + 1}")
-                put("quote", e.quote)
-            }).toString(),
+            locator = e.locator,
+            assertion = e.assertion.ifBlank { if (e.type == RaEvidenceType.CONTRADICTION) "DENY" else "AFFIRM" },
+            support = e.support.ifBlank { if (e.verified) "DIRECT" else "REPORTED" },
+            anchorsJson = e.anchorsJson.ifBlank {
+                org.json.JSONArray().put(org.json.JSONObject().apply {
+                    put("at", "p${e.paragraphIndex + 1}")
+                    put("quote", e.quote)
+                }).toString()
+            },
         )
     }
 

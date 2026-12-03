@@ -90,7 +90,7 @@ class BatchRoomPipelineTest {
         }, "batch-room-model").apply { isDaemon = true; start() }
         try {
             val planA = io.legado.app.data.repository.RaPlanARepository(db, db.raPlanADao)
-        val builds = RaBuildRepository(db, db.raBuildDao, db.raCharacterDao, db.raDirectionDao)
+            val builds = RaBuildRepository(db, db.raBuildDao, db.raCharacterDao, db.raDirectionDao)
             val words = WordLibraryRepository(app)
             val characters = RaCharacterRepository(db, db.raCharacterDao, db.raBuildDao, words)
             val casting = VoiceCastingService(ReadAloudVoicePoolRepository(app), characters)
