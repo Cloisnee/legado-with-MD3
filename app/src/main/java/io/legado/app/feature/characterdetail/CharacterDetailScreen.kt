@@ -425,7 +425,7 @@ fun CharacterDetailScreen(
                 state.events.take(30).forEach { event ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            AppText("${event.op} · ${event.source} · ${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(event.createdAt))}",
+                            AppText("${event.op} · ${event.source} · ${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(event.createdAt))}",
                                 style = LegadoTheme.typography.bodySmall)
                             if (event.reason.isNotBlank()) AppText(event.reason, style = LegadoTheme.typography.labelSmall,
                                 color = LegadoTheme.colorScheme.onSurfaceVariant)
