@@ -193,10 +193,8 @@ class CardR8RegressionRoomTest {
         .put("evidence", JSONArray())
 
     private fun replyRaw(exchange: HttpExchange, json: String) {
-        val bytes = (AnswerCardHttpFixture.event(json) + AnswerCardHttpFixture.end()).toByteArray()
-        exchange.responseHeaders.set("Content-Type", "text/event-stream")
-        exchange.sendResponseHeaders(200, bytes.size.toLong())
-        exchange.responseBody.use { it.write(bytes) }
+        // 历史固定回包交给夹具按请求阶段转译成 1B/2 协议；无法转译时保持原样以触发真实协议失败。
+        AnswerCardHttpFixture.reply(exchange, json)
     }
 
     private suspend fun approveModels(env: Env, port: Int) {

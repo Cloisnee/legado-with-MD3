@@ -209,10 +209,8 @@ class CardR7RegressionRoomTest {
         .put("evidence", JSONArray(evidence))
 
     private fun replyRaw(exchange: HttpExchange, json: String) {
-        val bytes = (AnswerCardHttpFixture.event(json) + AnswerCardHttpFixture.end()).toByteArray()
-        exchange.responseHeaders.set("Content-Type", "text/event-stream")
-        exchange.sendResponseHeaders(200, bytes.size.toLong())
-        exchange.responseBody.use { it.write(bytes) }
+        // 历史固定回包交给夹具按请求阶段转译成 1B/2 协议；无法转译时保持原样以触发真实协议失败。
+        AnswerCardHttpFixture.reply(exchange, json)
     }
 
     /** AC7-1：同批同伴章节重答后分两个 scope 收敛，事务内不得再调阻塞 DAO。 */
@@ -231,7 +229,7 @@ class CardR7RegressionRoomTest {
                 if (AnswerCardHttpFixture.isSelection(request)) {
                     AnswerCardHttpFixture.reply(exchange, AnswerCardHttpFixture.selection(request))
                 } else {
-                    val call = stage2Calls.incrementAndGet()
+                    val call = AnswerCardHttpFixture.pairedCall(stage2Calls.incrementAndGet(), request)
                     val chapters = AnswerCardHttpFixture.chapters(request)
                     val out = JSONObject()
                     if (call == 1 && chapters == listOf(1)) {

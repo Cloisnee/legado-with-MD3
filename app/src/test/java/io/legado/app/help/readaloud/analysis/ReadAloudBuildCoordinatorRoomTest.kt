@@ -857,7 +857,7 @@ class ReadAloudBuildCoordinatorRoomTest {
             recordStage1 = stage1
             if (qualify) AnswerCardHttpFixture.approve(models, provider, *entries.toTypedArray())
             assertTrue(models.save(AiModelsConfig(listOf(provider), entries, AiStageAssignments(
-                stage1 = listOf("stage1"), stage2 = listOf("stage2"),
+                stage1 = listOf("stage1"), stage1b = listOf("stage2"), stage2 = listOf("stage2"),
             ))))
             assertTrue(config.save(AnalysisConfigStore.Config(bgSessionBudget = budget, bgBatchMaxChapters = maxBatch,
                 prevLimit = 0, nextLimit = 0)))

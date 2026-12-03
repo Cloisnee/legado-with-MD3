@@ -33,6 +33,13 @@ object AnswerCardHttpFixture {
         return defs.keys().asSequence().any { it.startsWith("line_c") }
     }
 
+    /** 1B 与 2 是同一章的两份独立请求；旧脚本按「章」计数时把两者配成同一序号。 */
+    fun pairedCall(raw: Int, request: JSONObject): Int = when {
+        isLines(request) -> raw
+        isObservation(request) -> (raw - 1).coerceAtLeast(1)
+        else -> raw
+    }
+
     fun isObservation(request: JSONObject): Boolean {
         val shape = schema(request) ?: return false
         val chapter = shape.optJSONObject("properties")?.optJSONObject("c1") ?: return false
@@ -186,8 +193,12 @@ object AnswerCardHttpFixture {
                 val other = first[objectOld]?.let { "s$it" } ?: mentionKeys[objectOld] ?: "none"
                 val quote = proof.optString("quote")
                 val at = proof.optString("at").takeIf { it.matches(Regex("p[0-9]+")) } ?: "p1"
+                val value = when (type) {
+                    "ALIAS_EQUAL", "CONTRADICTION" -> objectOld.ifBlank { proof.optString("detail") }
+                    else -> proof.optString("object").ifBlank { proof.optString("detail") }.ifBlank { "事件" }
+                }
                 facts.put(JSONObject().put("sub", sub).put("kind", kind)
-                    .put("value", proof.optString("detail").ifBlank { objectOld.ifBlank { "事件" } })
+                    .put("value", value)
                     .put("other", other).put("mode", "NARRATION")
                     .put("polarity", if (type == "CONTRADICTION") "DENY" else "AFFIRM")
                     .put("anchors", JSONArray().put(JSONObject().put("at", at).put("quote", quote))))
