@@ -11,6 +11,11 @@ on:
     paths-ignore:
       - '**/modules/web/**'
   workflow_dispatch:
+    inputs:
+      test_filter:
+        description: 'Optional test filter for diagnostics'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -42,6 +47,7 @@ jobs:
           sed -i '/maven.aliyun.com/d' settings.gradle
 
       - name: Run tests, lint, architecture check, and debug build
+        if: ${{ inputs.test_filter == '' }}
         run: |
           chmod +x gradlew
           ./gradlew \
@@ -52,6 +58,15 @@ jobs:
             --continue \
             --no-daemon \
             --no-configuration-cache
+
+      - name: Diagnostic test filter
+        if: ${{ inputs.test_filter != '' }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testAppDebugUnitTest \
+            --tests '${{ inputs.test_filter }}' \
+            verifyConfigArchitecture :app:compileAppDebugKotlin \
+            --no-daemon --no-configuration-cache
 
       - name: Upload unit test reports
         if: ${{ always() }}
