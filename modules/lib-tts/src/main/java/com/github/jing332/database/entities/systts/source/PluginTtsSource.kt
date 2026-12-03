@@ -30,6 +30,14 @@ data class PluginTtsSource(
     @Transient
     @IgnoredOnParcel
     val emotion: String = "",
+
+    /**
+     * 阅读朗读演绎词（阅读侧注入；插件经 `ttsrv.tts.instruction` 读取）。
+     * 空串 = 无演绎词；不参与序列化与配置持久化。
+     */
+    @Transient
+    @IgnoredOnParcel
+    val instruction: String = "",
 ) : TextToSpeechSource() {
     companion object{
         const val SPEED_FOLLOW = 0f

@@ -65,6 +65,7 @@ class CardR7RegressionRoomTest {
         val read: ReadSettingsGateway,
     ) {
         val source = sourceKeyOf(book)
+        val planA = io.legado.app.data.repository.RaPlanARepository(db, db.raPlanADao)
         val builds = RaBuildRepository(db, db.raBuildDao, db.raCharacterDao, db.raDirectionDao)
         val ids = RaBookIdentityRepository(db, db.raBuildDao, db.bookDao, builds)
         private val words = WordLibraryRepository(app)
@@ -85,8 +86,7 @@ class CardR7RegressionRoomTest {
         lateinit var key: String
 
         fun pipeline() = SpeechAnalysisPipelineV4(
-            ids, builds, people, direction, catalog, resolver, casting, words, models, ai, config,
-        )
+            ids, builds, people, direction, catalog, resolver, casting, words, models, ai, config, planA)
 
         fun runner() = BatchAnalysisRunner(
             builds, people, resolver, casting, models, ai, config, words, pipeline(), catalog,

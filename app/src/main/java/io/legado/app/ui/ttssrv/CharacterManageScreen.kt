@@ -119,6 +119,7 @@ fun CharacterManageScreen(
     hostTab: Int = 0,
     onHostTabSelected: (Int) -> Unit = {},
     bookTabLabel: String = "剧本",
+    onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val vm: CharacterManageViewModel = koinViewModel()
@@ -731,6 +732,15 @@ fun CharacterManageScreen(
                 },
             )
             Spacer(modifier = Modifier.height(6.dp))
+            TinyClickableSettingItem(
+                title = "查看档案",
+                description = "字段锁 / 原句证物 / 时间线 / 撤销误合",
+                onClick = {
+                    val target = state.records.getOrNull(editIdx ?: return@TinyClickableSettingItem) ?: return@TinyClickableSettingItem
+                    editIdx = null
+                    onOpenCharacterDetail(state.currentBookKey, target.id)
+                },
+            )
             TinyClickableSettingItem(
                 title = "保存",
                 onClick = { saveEditWithCheck() },

@@ -1404,6 +1404,20 @@ fun MainActivity.mainEntryProvider(
     entry<MainRouteRoleScriptManage> {
         io.legado.app.ui.ttssrv.RoleScriptManageRouteScreen(
             onBackClick = { onNavigateBack() },
+            onOpenCharacterDetail = { bookKey, characterId ->
+                onNavigateToRoute(MainRouteCharacterDetail(bookKey, characterId))
+            },
+        )
+    }
+
+    entry<MainRouteCharacterDetail> { route ->
+        io.legado.app.feature.characterdetail.CharacterDetailRouteScreen(
+            bookKey = route.bookKey,
+            characterId = route.characterId,
+            onBackClick = { onNavigateBack() },
+            onOpenChapter = { chapterIndex, bookName, bookUrl ->
+                onNavigateToRoute(MainRouteScriptReview(bookName, bookUrl, chapterIndex))
+            },
         )
     }
 

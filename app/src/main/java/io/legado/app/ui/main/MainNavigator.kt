@@ -251,7 +251,8 @@ object MainNavigator {
             }
 
             MainRouteTtsCache,
-            is MainRouteScriptReview -> {
+            is MainRouteScriptReview,
+            is MainRouteCharacterDetail -> {
                 if (
                     currentRoute is MainRouteBookInfo ||
                     currentRoute == MainRouteTtsCache ||

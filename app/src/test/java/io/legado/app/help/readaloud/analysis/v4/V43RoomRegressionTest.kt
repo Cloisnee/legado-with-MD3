@@ -282,12 +282,12 @@ class V43RoomRegressionTest {
             assertEquals("src", f.builds.reuseAnalysis(donor.copy(sourceKey = "copy", analysisId = null),
                 SpeechAnalysisPipelineV4.RESOLVER_VERSION, input))
             val id = requireNotNull(f.builds.getBuild(book, "copy", 0)?.analysisId)
-            assertNull(f.direction.plan(id, PrepareChapterSpeechPlanUseCase.MODULE))
+            assertNull(f.direction.plan(id, PrepareChapterSpeechPlanUseCase.LINE_MODULE))
             val actor = f.builds.segments(donor.analysisId!!).single { it.seq == 1 }.characterId
             repeat(2) {
                 assertEquals(actor, f.plan(copyUrl, book, "copy", 0, text.paragraphs, bookName = name)
                     .single { it.segment.seq == 1 }.segment.characterId)
-                val plan = requireNotNull(f.direction.plan(id, PrepareChapterSpeechPlanUseCase.MODULE))
+                val plan = requireNotNull(f.direction.plan(id, PrepareChapterSpeechPlanUseCase.LINE_MODULE))
                 assertEquals(listOf("开门"), f.direction.audio(plan.id).map { it.tag })
                 assertEquals(listOf("开门"), AudioPlanStore.load(name, copyUrl, 0)?.sfx?.map { it.tag })
             }
@@ -569,7 +569,7 @@ class V43RoomRegressionTest {
             f.disableDirector()
             val revised = chapter(0, "一加一等于二。")
             val result = requireNotNull(pipeline.run(url, name, key, "src", 0, revised.paragraphs, "", ""))
-            val plan = requireNotNull(f.direction.plan(result.analysis.id, PrepareChapterSpeechPlanUseCase.MODULE))
+            val plan = requireNotNull(f.direction.plan(result.analysis.id, PrepareChapterSpeechPlanUseCase.LINE_MODULE))
             assertTrue(f.direction.audio(plan.id).isEmpty())
             assertNull(AudioPlanStore.load(name, url, 0))
             assertEquals(retained, AudioPlanStore.load(name, url, 1))
@@ -839,6 +839,7 @@ class V43RoomRegressionTest {
     }
 
     private class Fixture(app: Application, db: AppDatabase) {
+        val planA = io.legado.app.data.repository.RaPlanARepository(db, db.raPlanADao)
         val builds = RaBuildRepository(db, db.raBuildDao, db.raCharacterDao, db.raDirectionDao)
         val direction = RaDirectionRepository(db.raDirectionDao)
         private val words = WordLibraryRepository(app)
@@ -856,7 +857,7 @@ class V43RoomRegressionTest {
             requireNotNull(identity.keyOf(url, source, builds.generation()))
 
         fun pipeline(gateway: RaBuildGateway = builds) = SpeechAnalysisPipelineV4(identity, gateway, people,
-            direction, catalog, resolver, casting, words, models, ai, config)
+            direction, catalog, resolver, casting, words, models, ai, config, planA)
         fun runner(gateway: RaBuildGateway = builds) = BatchAnalysisRunner(gateway, people, resolver,
             casting, models, ai, config, words, pipeline(gateway), catalog)
         val prepare = PrepareChapterSpeechPlanUseCase(BuildSpeechPlanUseCase(people, object : SpeechVoiceSource {
@@ -887,9 +888,9 @@ class V43RoomRegressionTest {
             val select = model("card-select")
             AnswerCardHttpFixture.approve(models, provider, select, primary)
             assertTrue(models.save(AiModelsConfig(listOf(provider), listOf(select, primary) + extra, AiStageAssignments(
-                stage1 = listOf(select.id), stage2 = listOf(primary.id), resolve = listOfNotNull(stage?.takeIf { it == "resolve" }),
+                stage1 = listOf(select.id), stage1b = listOf(primary.id), stage2 = listOf(primary.id),
+                resolve = listOfNotNull(stage?.takeIf { it == "resolve" }),
                 audioDirector = listOfNotNull(stage?.takeIf { it == "audioDirector" }),
-                emotion = listOfNotNull(stage?.takeIf { it == "emotion" }),
             ))))
             assertTrue(config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0, timeoutSec = 90)))
         }

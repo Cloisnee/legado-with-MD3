@@ -585,9 +585,9 @@ suspend fun AiModelRepository.queueRefs(key: String): List<AiSpeechClient.ModelR
     val cfg = load()
     val ids = when (key) {
         "stage1" -> cfg.stages.stage1
+        "stage1b" -> cfg.stages.stage1b
         "stage2" -> cfg.stages.stage2
         "resolve" -> cfg.stages.resolve
-        "emotion" -> cfg.stages.emotion
         "audioDirector" -> cfg.stages.audioDirector
         "synthSfx" -> cfg.stages.synthSfx
         "synthBgm" -> cfg.stages.synthBgm

@@ -177,7 +177,7 @@ class PrepareChapterSpeechPlanUseCase(
             }
         val segments = runCatching { raBuild.segments(analysis.id) }.getOrDefault(emptyList())
         if (segments.isEmpty()) return null
-        val plan = runCatching { raDirection.plan(analysis.id, MODULE) }.getOrNull()
+        val plan = runCatching { raDirection.plan(analysis.id, LINE_MODULE) }.getOrNull()
         val lines = if (plan != null) {
             runCatching { raDirection.lines(plan.id) }.getOrDefault(emptyList())
         } else {
@@ -248,6 +248,6 @@ class PrepareChapterSpeechPlanUseCase(
             .toMap()
 
     companion object {
-        const val MODULE = "PLAYBACK_BASE"
+        const val LINE_MODULE = "LINE_PERFORMANCE"
     }
 }

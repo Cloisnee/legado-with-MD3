@@ -569,6 +569,10 @@ abstract class BaseReadAloudService : BaseService(),
         }
         val pending = blockedPreparation ?: return false
         blockedPreparation = null
+        runCatching {
+            get<ReadAloudBuildCoordinator>(ReadAloudBuildCoordinator::class.java)
+                .releasePlaybackBlock(analysisOwner)
+        }
         newReadAloud(
             play = true,
             requestedPageIndex = pending.pageIndex,
@@ -666,6 +670,11 @@ abstract class BaseReadAloudService : BaseService(),
             if (planOutcome is PlanOutcome.Blocked) {
                 val tag = preparedChapterShortLabel.ifBlank { "第${input.chapter.index + 1}章" }
                 AppLog.putAudio("【V4·$tag·开播阻断】${planOutcome.message}")
+                // 3A：先立共享阻断栅栏，取消在途并阻止后台/预加载抢跑，再更新 UI。
+                runCatching {
+                    get<ReadAloudBuildCoordinator>(ReadAloudBuildCoordinator::class.java)
+                        .holdForPlaybackBlock(analysisOwner, planOutcome.message)
+                }.onFailure { AppLog.putAudio("【V4·$tag·3A】建立阻断失败：${it.localizedMessage}") }
                 withContext(Main.immediate) {
                     if (!currentPreparation()) return@withContext
                     blockedPreparation = PendingPreparation(requestedPageIndex, requestedStartPos, requestedChapterPosition)

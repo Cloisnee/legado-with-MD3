@@ -20,10 +20,10 @@ import java.util.concurrent.atomic.AtomicLong
 /** AI 任务类型：决定日志与后续可能的差异化策略。 */
 enum class AiTaskKind {
     STAGE1,
+    STAGE1B,
     STAGE2,
     RESOLVE,
     DIRECTOR,
-    EMOTION,
 }
 
 /** 请求优先级（数值越小越优先）。P0~P2 视为前台，可抢占后台。 */
@@ -229,8 +229,7 @@ class AiRequestScheduler(
                 return@filter false
             }
             // 同章已提交观察包时，裁决、情绪或导演可以让受保护的流尾交回许可。
-            active.canPreempt || ((context.kind == AiTaskKind.RESOLVE || context.kind == AiTaskKind.DIRECTOR ||
-                context.kind == AiTaskKind.EMOTION) &&
+            active.canPreempt || ((context.kind == AiTaskKind.RESOLVE || context.kind == AiTaskKind.DIRECTOR) &&
                 active.kind == AiTaskKind.STAGE2 && active.preemptible &&
                 active.bookKey == context.bookKey && active.sourceKey == context.sourceKey &&
                 active.chapters.any { it in context.chapters })

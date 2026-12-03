@@ -28,6 +28,7 @@ import io.legado.app.data.dao.ReadAloudVoiceDao
 import io.legado.app.data.dao.readaloud.RaBuildDao
 import io.legado.app.data.dao.readaloud.RaCharacterDao
 import io.legado.app.data.dao.readaloud.RaDirectionDao
+import io.legado.app.data.dao.readaloud.RaPlanADao
 import io.legado.app.data.dao.ReadRecordDao
 import io.legado.app.data.dao.ReplaceRuleDao
 import io.legado.app.data.dao.RssArticleDao
@@ -87,6 +88,9 @@ import io.legado.app.data.entities.readaloud.RaLocalMentionEntity
 import io.legado.app.data.entities.readaloud.RaLocalSpeakerEntity
 import io.legado.app.data.entities.readaloud.RaRelationObsEntity
 import io.legado.app.data.entities.readaloud.RaSceneEntity
+import io.legado.app.data.entities.readaloud.RaIdentityEventEntity
+import io.legado.app.data.entities.readaloud.RaStageCheckpointEntity
+import io.legado.app.data.entities.readaloud.RaUserOverrideEntity
 import io.legado.app.data.entities.readaloud.RaSegmentEntity
 import io.legado.app.data.entities.readaloud.RaSegmentOverrideEntity
 import io.legado.app.data.entities.readaloud.RaVoiceProfileEntity
@@ -111,7 +115,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 112,
+    version = 113,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -134,7 +138,8 @@ val appDb by lazy {
         RaIdentityDecisionEntity::class, RaCharacterRedirectEntity::class,
         RaVoiceProfileEntity::class, RaSegmentOverrideEntity::class, RaSceneEntity::class,
         RaDirectionPlanEntity::class, RaDirectionLineEntity::class,
-        RaDirectionAudioEntity::class, RaDirectionSceneEntity::class],
+        RaDirectionAudioEntity::class, RaDirectionSceneEntity::class,
+        RaStageCheckpointEntity::class, RaUserOverrideEntity::class, RaIdentityEventEntity::class],
     views = [BookSourcePart::class],
     autoMigrations = [
         AutoMigration(from = 43, to = 44),
@@ -218,6 +223,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract val raBuildDao: RaBuildDao
     abstract val raCharacterDao: RaCharacterDao
     abstract val raDirectionDao: RaDirectionDao
+    abstract val raPlanADao: RaPlanADao
     abstract val readAloudAudioDownloadDao: ReadAloudAudioDownloadDao
     abstract val replaceRuleDao: ReplaceRuleDao
     abstract val searchBookDao: SearchBookDao

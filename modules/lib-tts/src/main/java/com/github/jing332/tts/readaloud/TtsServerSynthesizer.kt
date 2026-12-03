@@ -35,6 +35,8 @@ class TtsServerSynthesizer(context: Context) {
         timeoutMs: Long = TtsEngineContext.AUDITION_TIMEOUT,
         /** 阅读朗读情绪（空 = 无）；桥给插件 `ttsrv.tts.emotion` */
         emotion: String = "",
+        /** 阅读朗读演绎词（空 = 无）；桥给插件 `ttsrv.tts.instruction` */
+        instruction: String = "",
         /** v8：水印硬样本重抽次数（0=关闭）；试听/听书同一条 */
         maxWatermarkRetry: Int = 0,
     ): Outcome = withContext(Dispatchers.IO) {
@@ -64,7 +66,7 @@ class TtsServerSynthesizer(context: Context) {
                     context = appContext,
                     engineId = "",
                     synthTimeoutMs = timeoutMs,
-                ).synthesizeByConfig(traitsJson, text, emotion)
+                ).synthesizeByConfig(traitsJson, text, emotion, instruction)
                 if (r.bytes == null) lastReason = r.reason ?: "未知原因"
                 r.bytes
             }

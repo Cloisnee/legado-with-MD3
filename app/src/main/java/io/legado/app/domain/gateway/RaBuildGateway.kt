@@ -119,6 +119,16 @@ interface RaBuildGateway {
 
     suspend fun evidenceOfCharacter(bookKey: String, characterId: String, limit: Int = 6): List<RaEvidence>
 
+    /**
+     * 与身份绑定同一事务写逐句演绎（LINE_PERFORMANCE），避免事务内切线程。
+     * 默认实现供测试假网关使用；真实仓库必须覆盖。
+     */
+    suspend fun saveLinePerformance(
+        analysis: RaAnalysis,
+        planId: String,
+        lines: List<io.legado.app.domain.gateway.RaDirectionLine>,
+    ): Boolean = false
+
     suspend fun overrides(bookKey: String, chapterIndex: Int): List<RaSegmentOverride>
 
     suspend fun updateLocalSpeakerResolution(

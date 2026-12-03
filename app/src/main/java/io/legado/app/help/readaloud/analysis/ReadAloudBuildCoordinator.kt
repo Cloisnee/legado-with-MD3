@@ -106,6 +106,8 @@ class ReadAloudBuildCoordinator(
         var budgetLeft: Int,
         var paused: Boolean,
     ) {
+        /** 3A 可线性化阻断：非普通暂停，只有用户明确重开才解除。 */
+        var strongHold: PlaybackBlock? = null
         var stopping = false
         /** 后台 worker 正在等模型/解析配置；恢复播放时保持 WAITING_MODELS，不改写成 RUNNING。 */
         @Volatile var awaitingModels = false
@@ -151,9 +153,19 @@ class ReadAloudBuildCoordinator(
         var chapter: Int,
         var paused: Boolean,
         val buildGeneration: Long,
+        var holdReason: String? = null,
     ) {
         var job: Job? = null
     }
+
+    private data class PlaybackBlock(
+        val owner: Any?,
+        val bookUrl: String,
+        val bookKey: String,
+        val sourceKey: String,
+        val reason: String,
+        val epoch: Long,
+    )
 
     private var pendingStart: StartIntent? = null
     private var session: Session? = null
@@ -222,6 +234,9 @@ class ReadAloudBuildCoordinator(
                 Window(intent.anchor, intent.chapter..intent.chapter + preloadCount()),
                 intent.buildGeneration, cfg.bgSessionBudget, intent.paused,
             )
+            intent.holdReason?.let { reason ->
+                s.strongHold = PlaybackBlock(intent.owner, s.book.bookUrl, bookKey, intent.sourceKey, reason, intent.id)
+            }
             session = s
             startForegroundWorker(s)
             enqueueWindow(s)
@@ -277,9 +292,52 @@ class ReadAloudBuildCoordinator(
         Unit
     }
 
+    /**
+     * 3A：当前章确定不可播时，在共享协调点先立阻断栅栏，再让 worker 停止领章。
+     * 不是普通暂停，也不 stop 整个服务；只有用户明确重开才解除。
+     */
+    fun holdForPlaybackBlock(owner: Any?, reason: String): Boolean = synchronized(lock) {
+        val pending = pendingStart?.takeIf { it.owner === owner && it.job?.isCancelled != true }
+        if (pending != null && session == null) {
+            pending.holdReason = reason
+            pending.paused = true
+            return@synchronized true
+        }
+        val s = session?.takeIf { it.owner === owner && !it.stopping } ?: return@synchronized false
+        if (s.strongHold == null) {
+            s.strongHold = PlaybackBlock(owner, s.book.bookUrl, s.bookKey, s.sourceKey, reason, s.id)
+            s.pendingForeground.clear()
+            s.activeJob?.cancel(CancellationException("开播阻断"))
+            s.background?.cancel()
+            AppLog.putAnalysis("【V4·3A】开播阻断：${s.book.name} 原因=$reason，已停止领章并取消在途")
+        }
+        s.wake.trySend(Unit)
+        s.foregroundWake.trySend(Unit)
+        setStatus(BackgroundState.PAUSED, s)
+        true
+    }
+
+    /** 用户明确重开同一胶囊/章节后，新会话 epoch 解除阻断；旧回调无法解锁新会话。 */
+    fun releasePlaybackBlock(owner: Any?): Boolean = synchronized(lock) {
+        val s = session?.takeIf { it.owner === owner && !it.stopping } ?: return@synchronized false
+        val hold = s.strongHold ?: return@synchronized false
+        if (hold.epoch != s.id) return@synchronized false
+        s.strongHold = null
+        s.awaitingModels = false
+        s.wake.trySend(Unit)
+        s.foregroundWake.trySend(Unit)
+        if (s.budgetLeft > 0 && s.background?.isActive != true) startBackgroundWorker(s)
+        setStatus(BackgroundState.RUNNING, s)
+        AppLog.putAnalysis("【V4·3A】阻断解除：${s.book.name}，按最新窗口重排 P0→P1→P2")
+        true
+    }
+
     // 等模型期间保持 WAITING_MODELS：恢复播放不能把状态误写成 RUNNING。
-    private fun activeState(s: Session): BackgroundState =
-        if (s.awaitingModels) BackgroundState.WAITING_MODELS else BackgroundState.RUNNING
+    private fun activeState(s: Session): BackgroundState = when {
+        s.strongHold != null -> BackgroundState.PAUSED
+        s.awaitingModels -> BackgroundState.WAITING_MODELS
+        else -> BackgroundState.RUNNING
+    }
 
     /** 停止领取新任务；返回仍需收尾的任务。 */
     fun stopSession(owner: Any? = null): List<Job> = synchronized(lock) {
@@ -289,12 +347,14 @@ class ReadAloudBuildCoordinator(
         }
         val current = session?.takeIf { it.owner === owner } ?: return@synchronized listOfNotNull(starting)
         current.stopping = true
+        current.strongHold = null
         current.background?.cancel()
         current.watcher?.cancel()
         current.configWatcher?.cancel()
         current.pendingForeground.clear()
         current.worker?.cancel()
         current.foregroundWake.close()
+        runCatching { pipeline.cancelDeferredAudio() }
         setStatus(BackgroundState.STOPPED, current)
         listOfNotNull(starting, current.worker, current.background, current.watcher, current.configWatcher)
     }
@@ -326,6 +386,7 @@ class ReadAloudBuildCoordinator(
             while (isActive) {
                 val job = synchronized(lock) {
                     if (session !== s && !s.stopping) return@synchronized null
+                    if (s.strongHold != null) return@synchronized null
                     // Pick by priority when the worker is free, not when a cache event arrives.
                     val task = s.pendingForeground.values.minByOrNull { it.priority.level }
                         ?: return@synchronized null
@@ -351,6 +412,7 @@ class ReadAloudBuildCoordinator(
     }
 
     private fun enqueueWindow(s: Session, retryActive: Boolean = false) {
+        if (s.strongHold != null) return
         s.window.chapters.forEach { chapter ->
             // LAZY 任务领到后还可能没 start；取消中的任务则不能再为新窗口交付。
             // retryActive：用户重新点播同一章时，即使它正在跑也要在当前任务收尾后补排一次，
@@ -614,8 +676,8 @@ class ReadAloudBuildCoordinator(
             while (isActive) {
                 val selection = synchronized(lock) {
                     if (session !== s || s.stopping) return@launch
-                    if (s.paused || s.budgetLeft <= 0) {
-                        setStatus(BackgroundState.RUNNING, s)
+                    if (s.paused || s.strongHold != null || s.budgetLeft <= 0) {
+                        setStatus(if (s.strongHold != null) BackgroundState.PAUSED else BackgroundState.RUNNING, s)
                         null
                     } else s.window to s.budgetLeft
                 }

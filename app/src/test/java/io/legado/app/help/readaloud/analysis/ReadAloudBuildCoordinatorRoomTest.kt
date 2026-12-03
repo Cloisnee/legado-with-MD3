@@ -820,6 +820,7 @@ class ReadAloudBuildCoordinatorRoomTest {
     ) {
         val sourceKey = sourceKeyOf(book)
         lateinit var bookKey: String
+        val planA = io.legado.app.data.repository.RaPlanARepository(db, db.raPlanADao)
         val builds = RaBuildRepository(db, db.raBuildDao, db.raCharacterDao, db.raDirectionDao)
         val identity = RaBookIdentityRepository(db, db.raBuildDao, db.bookDao, builds)
         private val words = WordLibraryRepository(app)
@@ -832,7 +833,7 @@ class ReadAloudBuildCoordinatorRoomTest {
         private val direction = RaDirectionRepository(db.raDirectionDao)
         private val catalog = ReadAloudCatalogRepository(db.bookDao, db.bookChapterDao, db.raBuildDao, builds)
         private fun pipeline(gateway: RaBuildGateway) = SpeechAnalysisPipelineV4(identity, gateway, people,
-            direction, catalog, resolver, casting, words, models, ai, config)
+            direction, catalog, resolver, casting, words, models, ai, config, planA)
         val runner = BatchAnalysisRunner(builds, people, resolver, casting, models, ai, config, words, pipeline(builds), catalog)
         val texts = ChapterTextProvider(db.bookChapterDao, read)
         val prepare = PrepareChapterSpeechPlanUseCase(BuildSpeechPlanUseCase(people, object : SpeechVoiceSource {

@@ -125,10 +125,10 @@ private sealed interface TestUi {
 }
 
 private val STAGE_CARDS = listOf(
-    "stage1" to "stage1 话语选号",
-    "stage2" to "stage2 角色归并",
-    "resolve" to "裁决 同人判定",
-    "emotion" to "情绪分析",
+    "stage1" to "阶段 1A·话语选择",
+    "stage1b" to "阶段 1B·台词导演",
+    "stage2" to "阶段 2·人物观察",
+    "resolve" to "阶段 3·身份裁决",
 )
 
 /** B33 背景音乐与音效：分析（音频导演·判插点）+ 三路合成（音效/BGM/环境声），均可多选轮换 */
@@ -235,9 +235,9 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
 
     fun stageIds(c: AiModelsConfig, key: String): List<String> = when (key) {
         "stage1" -> c.stages.stage1
+        "stage1b" -> c.stages.stage1b
         "stage2" -> c.stages.stage2
         "resolve" -> c.stages.resolve
-        "emotion" -> c.stages.emotion
         "audioDirector" -> c.stages.audioDirector
         "synthSfx" -> c.stages.synthSfx
         "synthBgm" -> c.stages.synthBgm
@@ -1495,9 +1495,10 @@ private fun AllocationPage(
         STAGE_CARDS.forEach { (key, title) ->
             val queue = when (key) {
                 "stage1" -> config.stages.stage1
+                "stage1b" -> config.stages.stage1b
                 "stage2" -> config.stages.stage2
                 "resolve" -> config.stages.resolve
-                else -> config.stages.emotion
+                else -> emptyList()
             }
             item(key = "stage_$key") {
                 val expanded = key in expandedStages
@@ -1698,9 +1699,9 @@ private fun AllocationPage(
         if (ctx0 != null && selQueue.isNotEmpty()) {
             val queueForCtx0 = when (ctx0) {
                 "stage1" -> config?.stages?.stage1
+                "stage1b" -> config?.stages?.stage1b
                 "stage2" -> config?.stages?.stage2
                 "resolve" -> config?.stages?.resolve
-                "emotion" -> config?.stages?.emotion
                 "audioDirector" -> config?.stages?.audioDirector
                 "synthSfx" -> config?.stages?.synthSfx
                 "synthBgm" -> config?.stages?.synthBgm

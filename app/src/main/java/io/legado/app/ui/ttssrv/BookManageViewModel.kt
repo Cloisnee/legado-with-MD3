@@ -160,7 +160,7 @@ class BookManageViewModel : ViewModel() {
             ?.let { raBuild.analysisById(it) }
             ?: raBuild.latestAnalysisForSource(state.currentBookKey, state.currentSourceKey, ch)
         val directionLines = analysis?.let { item ->
-            raDirection.plan(item.id, "PLAYBACK_BASE")?.let { plan -> raDirection.lines(plan.id) }
+            raDirection.plan(item.id, "LINE_PERFORMANCE")?.let { plan -> raDirection.lines(plan.id) }
         }.orEmpty().associateBy { it.segmentId }
         val charactersRaw = characters.charactersRaw(state.currentBookKey).associateBy { it.id }
         val finalIdCache = HashMap<String, String>()

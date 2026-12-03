@@ -89,7 +89,8 @@ class BatchRoomPipelineTest {
             } catch (error: Throwable) { serverError.set(error) }
         }, "batch-room-model").apply { isDaemon = true; start() }
         try {
-            val builds = RaBuildRepository(db, db.raBuildDao, db.raCharacterDao, db.raDirectionDao)
+            val planA = io.legado.app.data.repository.RaPlanARepository(db, db.raPlanADao)
+        val builds = RaBuildRepository(db, db.raBuildDao, db.raCharacterDao, db.raDirectionDao)
             val words = WordLibraryRepository(app)
             val characters = RaCharacterRepository(db, db.raCharacterDao, db.raBuildDao, words)
             val casting = VoiceCastingService(ReadAloudVoicePoolRepository(app), characters)
@@ -99,7 +100,7 @@ class BatchRoomPipelineTest {
             val model = AiModelEntry("fixture", provider.id, "fixture", "fixture", requestAttempts = 1, validateRetries = 1)
             AnswerCardHttpFixture.approve(models, provider, model)
             assertTrue(models.save(AiModelsConfig(listOf(provider), listOf(model),
-                AiStageAssignments(stage1 = listOf(model.id), stage2 = listOf(model.id)))))
+                AiStageAssignments(stage1 = listOf(model.id), stage1b = listOf(model.id), stage2 = listOf(model.id)))))
             val config = AnalysisConfigStore(app)
             assertTrue(config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0)))
             val ai = AiSpeechClient(models, config, AiRequestScheduler())
@@ -107,9 +108,9 @@ class BatchRoomPipelineTest {
             val pipeline = SpeechAnalysisPipelineV4(
                 RaBookIdentityRepository(db, db.raBuildDao, db.bookDao, builds), builds, characters,
                 RaDirectionRepository(db.raDirectionDao), catalog,
-                resolver, casting, words, models, ai, config,
+                resolver, casting, words, models, ai, config, planA,
             )
-            val runner = BatchAnalysisRunner(builds, characters, resolver, casting, models, ai, config, words, pipeline, catalog)
+            val runner = BatchAnalysisRunner(builds, characters, resolver, casting, models, ai, config, words, pipeline, catalog, planA)
             val inputs = paragraphs.mapIndexed { chapter, lines ->
                 BatchAnalysisRunner.ChapterText(chapter, "第${chapter + 1}章", lines, "", "",
                     SpeechIdentity.chapterContentHash(lines))
@@ -874,7 +875,7 @@ class BatchRoomPipelineTest {
             """{"emotions":{"1":"温柔"}}"""), emotion = true) { f ->
             assertEquals(listOf(0), f.runner().run("bk", "src", listOf(text), "one").ready)
             val analysisId = f.builds.getBuild("bk", "src", 0)!!.analysisId!!
-            assertNull(f.direction.plan(analysisId, PrepareChapterSpeechPlanUseCase.MODULE))
+            assertNull(f.direction.plan(analysisId, PrepareChapterSpeechPlanUseCase.LINE_MODULE))
             val narrator = f.builds.segments(analysisId).single { it.seq == 1 }
             f.builds.saveOverride("bk", 0, narrator.paragraphIndex, MD5Utils.md5Encode16(narrator.text), null, true)
             val prepare = PrepareChapterSpeechPlanUseCase(BuildSpeechPlanUseCase(f.characters, voices), f.builds,
@@ -1003,6 +1004,7 @@ class BatchRoomPipelineTest {
     private class Fixture(app: Application, db: AppDatabase) {
         val captured = CopyOnWriteArrayList<JSONObject>()
         val requests = AtomicInteger()
+        val planA = io.legado.app.data.repository.RaPlanARepository(db, db.raPlanADao)
         val builds = RaBuildRepository(db, db.raBuildDao, db.raCharacterDao, db.raDirectionDao)
         private val words = WordLibraryRepository(app)
         val characters = RaCharacterRepository(db, db.raCharacterDao, db.raBuildDao, words)
@@ -1014,19 +1016,19 @@ class BatchRoomPipelineTest {
         val direction = RaDirectionRepository(db.raDirectionDao)
         val catalog = ReadAloudCatalogRepository(db.bookDao, db.bookChapterDao, db.raBuildDao, builds)
         val pipeline = SpeechAnalysisPipelineV4(RaBookIdentityRepository(db, db.raBuildDao, db.bookDao, builds),
-            builds, characters, direction, catalog, resolver, casting, words, models, ai, config)
+            builds, characters, direction, catalog, resolver, casting, words, models, ai, config, planA)
 
         suspend fun configure(port: Int, emotion: Boolean) {
             val provider = AiProvider("fixture", "fixture", "http://127.0.0.1:$port", "fixture-key")
             val model = AiModelEntry("fixture", provider.id, "fixture", "fixture", requestAttempts = 1)
             AnswerCardHttpFixture.approve(models, provider, model)
             assertTrue(models.save(AiModelsConfig(listOf(provider), listOf(model), AiStageAssignments(
-                stage1 = listOf(model.id), stage2 = listOf(model.id), emotion = if (emotion) listOf(model.id) else emptyList(),
+                stage1 = listOf(model.id), stage1b = listOf(model.id), stage2 = listOf(model.id),
             ))))
             assertTrue(config.save(AnalysisConfigStore.Config(prevLimit = 200, nextLimit = 200)))
         }
 
-        fun runner() = BatchAnalysisRunner(builds, characters, resolver, casting, models, ai, config, words, pipeline, catalog)
+        fun runner() = BatchAnalysisRunner(builds, characters, resolver, casting, models, ai, config, words, pipeline, catalog, planA)
     }
 
     private suspend fun splitFixture(

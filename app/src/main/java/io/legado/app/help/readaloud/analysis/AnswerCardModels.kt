@@ -7,8 +7,8 @@ import java.security.MessageDigest
 
 /** Exact endpoint/model protocol requirements from the interface trials. No provider is provisioned here. */
 internal object AnswerCardModels {
-    const val VERSION = "v4.3-card1"
-    private const val SCHEMA_REVISION = "inline-para-anchor-1"
+    const val VERSION = "v4.4-planA.1"
+    private const val SCHEMA_REVISION = "plan-a-lines-observation-1"
     private val negative = setOf(
         "https://api-inference.modelscope.cn/v1" to "Qwen/Qwen3.8-27B",
         "https://maas-api.unisound.com/v1" to "u2-flash",

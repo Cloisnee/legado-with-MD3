@@ -68,7 +68,7 @@ class SynthesizeChapterAudioUseCase(
             AppLog.putAudio("【音频缓存·$chLabel】批量合成跳过：本章无台词")
             return@withContext Result(0, 0, 0)
         }
-        val directionPlan = raDirection.plan(analysis.id, PrepareChapterSpeechPlanUseCase.MODULE)
+        val directionPlan = raDirection.plan(analysis.id, PrepareChapterSpeechPlanUseCase.LINE_MODULE)
         val lines = directionPlan?.let { raDirection.lines(it.id) }.orEmpty()
         val speechPlan = buildSpeechPlan(
             bookKey = summary.bookKey,
@@ -140,9 +140,10 @@ class SynthesizeChapterAudioUseCase(
                 voice.traitsJson,
                 text,
                 file,
-                timeoutMs,
-                emotion,
-                settings.watermarkRetry,
+                timeoutMs = timeoutMs,
+                emotion = emotion,
+                instruction = if (item.segment.roleType == SpeechRoleType.Narrator) "" else item.instruction,
+                maxWatermarkRetry = settings.watermarkRetry,
             )
             val maxRetry = settings.ttsMaxRetry.coerceIn(0, 10)
             var retried = 0
@@ -154,9 +155,10 @@ class SynthesizeChapterAudioUseCase(
                     voice.traitsJson,
                     text,
                     file,
-                    timeoutMs,
-                    emotion,
-                    settings.watermarkRetry,
+                    timeoutMs = timeoutMs,
+                    emotion = emotion,
+                    instruction = if (item.segment.roleType == SpeechRoleType.Narrator) "" else item.instruction,
+                    maxWatermarkRetry = settings.watermarkRetry,
                 )
             }
             if (outcome.ok) {

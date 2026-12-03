@@ -133,6 +133,16 @@ internal sealed class CardShape {
         }
     }
 
+    /**
+     * 服务端 Schema 仍声明完整记录形态，但读取时先保留整条 JSON，交给业务层逐条校验。
+     * 用于观察卡：坏叶记录只隔离本记录，不连坐整章。
+     */
+    class LooseObject(private val declared: JSONObject) : CardShape() {
+        override fun schema(defs: MutableMap<String, JSONObject>) = declared
+        override fun read(reader: JsonReader, budget: CardValueBudget): JSONObject =
+            readLoose(reader, budget) as? JSONObject ?: throw CardRejected(CardFailure.SHAPE)
+    }
+
     class Shared(private val name: String, private val field: CardShape) : CardShape() {
         override fun schema(defs: MutableMap<String, JSONObject>): JSONObject {
             if (name !in defs) defs[name] = field.schema(defs)
@@ -157,6 +167,34 @@ internal sealed class CardShape {
             }
         }
     }
+}
+
+private fun readLoose(reader: JsonReader, budget: CardValueBudget): Any = when (reader.peek()) {
+    JsonToken.BEGIN_OBJECT -> JSONObject().apply {
+        reader.beginObject()
+        budget.use(2)
+        while (reader.hasNext()) {
+            val name = reader.nextName()
+            requireCard(!has(name), CardFailure.SHAPE)
+            budget.use(name.length + 4)
+            put(name, readLoose(reader, budget))
+        }
+        reader.endObject()
+    }
+    JsonToken.BEGIN_ARRAY -> JSONArray().apply {
+        reader.beginArray()
+        budget.use(2)
+        while (reader.hasNext()) {
+            budget.use(1)
+            put(readLoose(reader, budget))
+        }
+        reader.endArray()
+    }
+    JsonToken.STRING -> reader.nextString().also { budget.use(it.toByteArray(Charsets.UTF_8).size + 2) }
+    JsonToken.NUMBER -> reader.nextString()
+    JsonToken.BOOLEAN -> reader.nextBoolean()
+    JsonToken.NULL -> { reader.nextNull(); JSONObject.NULL }
+    else -> throw CardRejected(CardFailure.SHAPE)
 }
 
 internal class CardValueBudget(private var remaining: Int, val fieldRead: () -> Unit) {

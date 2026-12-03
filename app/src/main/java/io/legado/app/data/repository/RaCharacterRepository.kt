@@ -434,6 +434,26 @@ class RaCharacterRepository(
         decisionId,
     )
 
+    /** 撤销一次合并：按合并时快照恢复来源人物的段/别名/观察/声线/锁，不重建人物。 */
+    override suspend fun unmergeCharacter(fromCharacterId: String): Boolean = withContext(Dispatchers.IO) {
+        val redirect = dao.redirect(fromCharacterId) ?: return@withContext false
+        val reason = redirect.reason
+        val prefix = when {
+            reason.startsWith("user_merge|") -> "user_merge|"
+            reason.startsWith("ai_merge|") -> "ai_merge|"
+            else -> return@withContext false
+        }
+        val snapshot = runCatching {
+            Gson().fromJson(reason.removePrefix(prefix), MergeSnapshot::class.java)
+        }.getOrNull() ?: return@withContext false
+        database.withTransaction {
+            restoreMergeSnapshot(redirect.fromCharacterId, redirect.toCharacterId, snapshot)
+            dao.deleteRedirect(redirect.fromCharacterId)
+            dao.updateStatus(redirect.fromCharacterId, "ACTIVE", System.currentTimeMillis())
+        }
+        true
+    }
+
     private suspend fun mergeCharactersInternal(
         fromCharacterId: String,
         toCharacterId: String,
@@ -448,8 +468,7 @@ class RaCharacterRepository(
             val fromCharacter = dao.character(from) ?: return@withContext
             val toCharacter = dao.character(to) ?: return@withContext
             val now = System.currentTimeMillis()
-            val snapshot = if (source == "ai") {
-                MergeSnapshot(
+            val snapshot = MergeSnapshot(
                     localSpeakerIds = buildDao.localSpeakersOfCharacter(from).map { it.id },
                     segmentIds = buildDao.segmentsOfCharacter(from).map { it.id },
                     aliases = dao.aliasesOf(from),
@@ -464,14 +483,7 @@ class RaCharacterRepository(
                     toUserEdited = toCharacter.userEdited,
                     toIdentityRevision = toCharacter.identityRevision,
                 )
-            } else {
-                null
-            }
-            val redirectReason = if (snapshot != null) {
-                "ai_merge|" + Gson().toJson(snapshot)
-            } else {
-                reason
-            }
+            val redirectReason = (if (source == "ai") "ai_merge|" else "user_merge|") + Gson().toJson(snapshot)
             database.withTransaction {
                 // 1. 台词与章内说话人外键
                 buildDao.reassignSegmentCharacter(from, to, now)
@@ -740,7 +752,79 @@ class RaCharacterRepository(
     override suspend fun deleteVoiceProfile(profileId: String) = withContext(Dispatchers.IO) {
         dao.deleteVoiceProfile(profileId)
     }
+
+
+    private suspend fun restoreMergeSnapshot(
+        fromCharacterId: String,
+        toCharacterId: String,
+        snapshot: MergeSnapshot,
+    ) {
+        val now = System.currentTimeMillis()
+        if (snapshot.localSpeakerIds.isNotEmpty()) {
+            database.raBuildDao.updateLocalSpeakerCharacterByIds(snapshot.localSpeakerIds, fromCharacterId, now)
+        }
+        if (snapshot.segmentIds.isNotEmpty()) {
+            database.raBuildDao.updateSegmentCharacterByIds(snapshot.segmentIds, fromCharacterId, now)
+        }
+        // 只逆向本次合并实际移动的别名/方案；合并后新增的别名、声线、用户编辑全部保留
+        val toOriginalAliasKeys = snapshot.toAliases.map { it.normalized }.toSet()
+        val movedAliasKeys = snapshot.aliases
+            .map { it.normalized }
+            .filter { it !in toOriginalAliasKeys }
+            .toSet()
+        dao.aliasesOf(toCharacterId)
+            .filter { it.normalized in movedAliasKeys && it.source != "user" }
+            .forEach { dao.deleteAlias(toCharacterId, it.normalized) }
+        // from 侧始终恢复原有别名；与 to 同 normalized 不冲突（别名表按 characterId 区分）
+        val fromAliasNow = dao.aliasesOf(fromCharacterId).associateBy { it.normalized }
+        snapshot.aliases.forEach { original ->
+            val current = fromAliasNow[original.normalized]
+            if (current == null || current.source != "user") {
+                dao.upsertAliases(
+                    listOf(original.copy(characterId = fromCharacterId, updatedAt = now)),
+                )
+            }
+        }
+
+        // 合并时可能删除 to 的默认方案或把 from 的方案移到 to：只处理这些 id
+        snapshot.voiceProfiles.forEach { profile ->
+            val current = dao.voiceProfile(profile.id)
+            // 合并本身可能把 DEFAULT 改成 CUSTOM（双方均锁）；source=user 才视为用户后续修订
+            val restored = if (current != null && current.source == "user" && profile.source != "user") {
+                current.copy(characterId = fromCharacterId, updatedAt = now)
+            } else {
+                profile.copy(characterId = fromCharacterId, updatedAt = now)
+            }
+            dao.upsertVoiceProfile(restored)
+        }
+        snapshot.toVoiceProfiles.forEach { profile ->
+            if (dao.voiceProfile(profile.id) == null) {
+                dao.upsertVoiceProfile(profile.copy(characterId = toCharacterId, updatedAt = now))
+            }
+        }
+        snapshot.attributes.forEach {
+            dao.updateAttributeCharacter(it.id, fromCharacterId, now)
+        }
+        snapshot.relations.forEach {
+            dao.updateRelationCharacter(it.id, fromCharacterId, now)
+        }
+        // 目标人物被合并改写的资料字段恢复
+        dao.character(toCharacterId)?.let { target ->
+            dao.upsertCharacter(
+                target.copy(
+                    firstChapter = snapshot.toFirstChapter,
+                    lastChapter = snapshot.toLastChapter,
+                    appearanceCount = snapshot.toAppearanceCount,
+                    userEdited = snapshot.toUserEdited,
+                    identityRevision = snapshot.toIdentityRevision,
+                    updatedAt = now,
+                ),
+            )
+        }
+    }
+
 }
+
 
 data class MergeSnapshot(
     val localSpeakerIds: List<String> = emptyList(),

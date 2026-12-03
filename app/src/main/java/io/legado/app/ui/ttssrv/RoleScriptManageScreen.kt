@@ -22,16 +22,24 @@ import io.legado.app.ui.widget.components.text.AppText
  *  - Q4：进入即把「当前书」切到最近朗读的书（cunfang 同步；与剧本审查进入口径一致）。
  */
 @Composable
-fun RoleScriptManageRouteScreen(onBackClick: () -> Unit) {
+fun RoleScriptManageRouteScreen(
+    onBackClick: () -> Unit,
+    onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
+) {
     val context = LocalContext.current
     RoleScriptManageScreen(
         app = context.applicationContext as Application,
         onBack = onBackClick,
+        onOpenCharacterDetail = onOpenCharacterDetail,
     )
 }
 
 @Composable
-fun RoleScriptManageScreen(app: Application, onBack: () -> Unit) {
+fun RoleScriptManageScreen(
+    app: Application,
+    onBack: () -> Unit,
+    onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
+) {
     var tab by remember { mutableStateOf(0) }
     val ready = true
     if (!ready) {
@@ -48,6 +56,7 @@ fun RoleScriptManageScreen(app: Application, onBack: () -> Unit) {
             hostTab = tab,
             onHostTabSelected = { tab = it },
             bookTabLabel = "书籍管理",
+            onOpenCharacterDetail = onOpenCharacterDetail,
         )
         else -> BookManageScreen(
             app = app,

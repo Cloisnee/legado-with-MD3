@@ -171,6 +171,8 @@ data class TtsEngineContext(
         text: String,
         /** 阅读朗读情绪（空 = 无）；桥给插件 `ttsrv.tts.emotion` */
         emotion: String = "",
+        /** 阅读朗读演绎词（空 = 无）；桥给插件 `ttsrv.tts.instruction` */
+        instruction: String = "",
     ): SynthOutcome {
         val found = runCatching {
             val cfg = JSONObject(configJson)
@@ -207,7 +209,7 @@ data class TtsEngineContext(
             ?: return SynthOutcome(null, "插件不存在(${found.pluginId})")
         val engine = TtsPluginEngineManager.get(context, TtsConfigStore.toEnginePlugin(pluginJson))
         return withSynthesisLock(engine, { reason -> SynthOutcome(null, reason) }) {
-            synthesizeWithEmptyRetry(engine, found, text, emotion)
+            synthesizeWithEmptyRetry(engine, found, text, emotion, instruction)
         }
     }
 
@@ -244,8 +246,9 @@ data class TtsEngineContext(
         found: TtsConfigStore.FoundConfig,
         text: String,
         emotion: String = "",
+        instruction: String = "",
     ): SynthOutcome {
-        val first = synthesizeLocked(engine, found, text, emotion)
+        val first = synthesizeLocked(engine, found, text, emotion, instruction)
         if (!first.emptyBytes || !engine.emptyRetried.compareAndSet(false, true)) return first
         PipelineProbe.log(
             context, "synth.empty.retry",
@@ -253,7 +256,7 @@ data class TtsEngineContext(
         )
         runCatching { engine.cancelAudio() }
         Thread.sleep(EMPTY_RETRY_DELAY_MS)
-        return synthesizeLocked(engine, found, text, emotion)
+        return synthesizeLocked(engine, found, text, emotion, instruction)
     }
 
     private fun synthesizeLocked(
@@ -261,6 +264,7 @@ data class TtsEngineContext(
         found: TtsConfigStore.FoundConfig,
         text: String,
         emotion: String = "",
+        instruction: String = "",
     ): SynthOutcome {
         // 注入插件特殊参数（source.data）、音频参数与情绪，插件侧经 ttsrv.tts.data / .speed / .emotion 读取
         engine.source = PluginTtsSource(
@@ -272,6 +276,7 @@ data class TtsEngineContext(
             pitch = found.pitch,
             data = found.sourceData,
             emotion = emotion,
+            instruction = instruction,
         )
         val rate = found.speed.takeIf { it > 0f } ?: 1f
         val volume = found.volume.takeIf { it > 0f } ?: 1f

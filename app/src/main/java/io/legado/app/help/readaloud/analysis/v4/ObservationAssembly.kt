@@ -212,6 +212,14 @@ object ObservationAssembly {
             objectText = objectText,
             scope = e.scope,
             verified = e.verified,
+            objectLocalId = e.objectKey.orEmpty(),
+            locator = "EXACT",
+            assertion = if (e.type == RaEvidenceType.CONTRADICTION) "DENY" else "AFFIRM",
+            support = if (e.verified) "DIRECT" else "REPORTED",
+            anchorsJson = org.json.JSONArray().put(org.json.JSONObject().apply {
+                put("at", "p${e.paragraphIndex + 1}")
+                put("quote", e.quote)
+            }).toString(),
         )
     }
 

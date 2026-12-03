@@ -69,19 +69,19 @@ fun AiAnalysisSettingsRouteScreen(onBackClick: () -> Unit) {
 }
 
 private enum class PromptTarget(val title: String, val key: String) {
-    Stage1("stage1 话语选号 提示词", "stage1"),
-    Stage2("stage2 角色归并 提示词", "stage2"),
+    Stage1("stage1 话语选择 提示词", "stage1"),
+    Stage1B("stage1b 台词导演 提示词", "stage1b"),
+    Stage2("stage2 人物观察 提示词", "stage2"),
     Resolve("裁决 同人判定 提示词", "resolve"),
-    Emotion("情绪分析 提示词", "emotion"),
     AudioDirector("音频导演 提示词", "audioDirector"),
 }
 
 private fun AnalysisConfigStore.Config.withPrompt(key: String, value: String): AnalysisConfigStore.Config =
     when (key) {
         "stage1" -> copy(stage1Prompt = value)
+        "stage1b" -> copy(stage1bPrompt = value)
         "stage2" -> copy(stage2Prompt = value)
         "resolve" -> copy(resolvePrompt = value)
-        "emotion" -> copy(emotionPrompt = value)
         else -> copy(audioDirectorPrompt = value)
     }
 
@@ -109,7 +109,6 @@ fun AiAnalysisSettingsScreen(
     var showWait by remember { mutableStateOf(false) }
     var showPrev by remember { mutableStateOf(false) }
     var showNext by remember { mutableStateOf(false) }
-    var showEmotionJoin by remember { mutableStateOf(false) }
     var showBgBudget by remember { mutableStateOf(false) }
     var showBgBatch by remember { mutableStateOf(false) }
     var promptTarget by remember { mutableStateOf<PromptTarget?>(null) }
@@ -196,6 +195,16 @@ fun AiAnalysisSettingsScreen(
                         },
                     )
                     TinyClickableSettingItem(
+                        title = PromptTarget.Stage1B.title,
+                        description = promptDesc(cfg.stage1bPrompt),
+                        onClick = {
+                            promptDraft = cfg.stage1bPrompt.ifBlank {
+                                SpeechAnalysisPipelineV4.defaultPrompt(PromptTarget.Stage1B.key)
+                            }
+                            promptTarget = PromptTarget.Stage1B
+                        },
+                    )
+                    TinyClickableSettingItem(
                         title = PromptTarget.Stage2.title,
                         description = promptDesc(cfg.stage2Prompt),
                         onClick = {
@@ -216,16 +225,6 @@ fun AiAnalysisSettingsScreen(
                         },
                     )
                     TinyClickableSettingItem(
-                        title = PromptTarget.Emotion.title,
-                        description = promptDesc(cfg.emotionPrompt),
-                        onClick = {
-                            promptDraft = cfg.emotionPrompt.ifBlank {
-                                SpeechAnalysisPipelineV4.defaultPrompt(PromptTarget.Emotion.key)
-                            }
-                            promptTarget = PromptTarget.Emotion
-                        },
-                    )
-                    TinyClickableSettingItem(
                         title = PromptTarget.AudioDirector.title,
                         description = promptDesc(cfg.audioDirectorPrompt),
                         onClick = {
@@ -241,18 +240,13 @@ fun AiAnalysisSettingsScreen(
                 SplicedColumnGroup(title = "取文") {
                     TinyClickableSettingItem(
                         title = "前情提要字数",
-                        description = "stage2 取上一章结尾作前情 · ${cfg.prevLimit} 字（0=不取）",
+                        description = "1B/2 取上一章结尾作前情 · ${cfg.prevLimit} 字（0=不取）",
                         onClick = { showPrev = true },
                     )
                     TinyClickableSettingItem(
                         title = "后续剧情字数",
-                        description = "stage2 取下一章开头作后续 · ${cfg.nextLimit} 字（0=不取）",
+                        description = "1B/2 取下一章开头作后续 · ${cfg.nextLimit} 字（0=不取）",
                         onClick = { showNext = true },
-                    )
-                    TinyClickableSettingItem(
-                        title = "情绪等待时间",
-                        description = "第4阶段完成后最多再等情绪结果 · ${cfg.emotionJoinTimeoutMs / 1000} 秒",
-                        onClick = { showEmotionJoin = true },
                     )
                 }
             }
@@ -306,8 +300,6 @@ fun AiAnalysisSettingsScreen(
                     text = when (target) {
                         PromptTarget.Resolve ->
                             "已载入内置默认文本，可直接编辑；输出为三态 JSON；保存后下次分析生效"
-                        PromptTarget.Emotion ->
-                            "已载入内置默认文本，可直接编辑；支持 %VOCAB% 占位符（自动替换为情绪词表）；保存后下次分析生效"
                         PromptTarget.AudioDirector ->
                             "已载入内置默认文本，可直接编辑；输入=按 [n] 编号的章节文本，输出=纯 JSON 音频计划；保存后下次分析生效"
                         else -> "已载入内置默认文本，可直接编辑；保存后下次分析生效"
@@ -374,7 +366,7 @@ fun AiAnalysisSettingsScreen(
     ReadAloudNumberConfigSheet(
         show = showPrev,
         title = "前情提要字数",
-        description = "stage2 取上一章结尾作前情（0=不取）",
+        description = "1B/2 取上一章结尾作前情（0=不取）",
         value = cfg.prevLimit,
         defaultValue = 600,
         valueRange = 0f..3000f,
@@ -384,22 +376,12 @@ fun AiAnalysisSettingsScreen(
     ReadAloudNumberConfigSheet(
         show = showNext,
         title = "后续剧情字数",
-        description = "stage2 取下一章开头作后续（0=不取）",
+        description = "1B/2 取下一章开头作后续（0=不取）",
         value = cfg.nextLimit,
         defaultValue = 400,
         valueRange = 0f..3000f,
         onValueChange = { v -> update { it.copy(nextLimit = v.coerceIn(0, 3000)) } },
         onDismissRequest = { showNext = false },
-    )
-    ReadAloudNumberConfigSheet(
-        show = showEmotionJoin,
-        title = "情绪等待时间",
-        description = "第4阶段完成后最多再等情绪结果（超时先落库）",
-        value = (cfg.emotionJoinTimeoutMs / 1000L).toInt(),
-        defaultValue = 120,
-        valueRange = 5f..1800f,
-        onValueChange = { v -> update { it.copy(emotionJoinTimeoutMs = v.coerceIn(5, 1800) * 1000L) } },
-        onDismissRequest = { showEmotionJoin = false },
     )
     ReadAloudNumberConfigSheet(
         show = showBgBudget,

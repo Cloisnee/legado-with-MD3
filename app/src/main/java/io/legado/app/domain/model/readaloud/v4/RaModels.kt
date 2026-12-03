@@ -257,6 +257,11 @@ data class RaEvidence(
     val objectText: String = "",
     val scope: RaEvidenceScope = RaEvidenceScope.MAIN_TEXT,
     val verified: Boolean = true,
+    val objectLocalId: String = "",
+    val locator: String = "EXACT",
+    val assertion: String = "AFFIRM",
+    val support: String = "DIRECT",
+    val anchorsJson: String = "[]",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -349,6 +354,17 @@ data class RaSegmentOverride(
     val textHash: String,
     val characterId: String? = null,
     val narrator: Boolean = false,
+)
+
+/** 1A/1B 的可恢复断点（只服务未完成的同一正文/协议版本）。 */
+data class RaStageCheckpoint(
+    val stage: String,
+    val payloadJson: String,
+    val modelId: String = "",
+    val inputFingerprint: String = "",
+    val parentDigest: String = "",
+    val generation: Long = 0L,
+    val createdAt: Long = 0L,
 )
 
 data class RaPipelineResult(

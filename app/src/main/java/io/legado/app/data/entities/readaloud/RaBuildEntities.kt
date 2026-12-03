@@ -193,6 +193,20 @@ data class RaEvidenceEntity(
     val scope: String = "MAIN_TEXT",
     @ColumnInfo(defaultValue = "1")
     val verified: Boolean = true,
+    @ColumnInfo(defaultValue = "")
+    val objectLocalId: String = "",
+    /** 定位方式：EXACT / REALIGNED / NORMALIZED / UNLOCATED */
+    @ColumnInfo(defaultValue = "EXACT")
+    val locator: String = "EXACT",
+    /** 陈述意义：AFFIRM / DENY / UNCERTAIN */
+    @ColumnInfo(defaultValue = "AFFIRM")
+    val assertion: String = "AFFIRM",
+    /** 发布分级：DIRECT / REPORTED / INFERRED / CONTESTED / DISCARDED */
+    @ColumnInfo(defaultValue = "DIRECT")
+    val support: String = "DIRECT",
+    /** 多锚 JSON：[{"at":"p1","quote":"..."}]，主列保留第一锚坐标 */
+    @ColumnInfo(defaultValue = "[]")
+    val anchorsJson: String = "[]",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

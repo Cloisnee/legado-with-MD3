@@ -22,7 +22,7 @@ object DatabaseMigrations {
             migration_39_40, migration_40_41, migration_41_42, migration_42_43,
             migration_82_83, migration_98_99, migration_99_100,
             migration_102_103, migration_105_106, migration_106_107, migration_107_108,
-            migration_108_109, migration_109_110, migration_110_111, migration_111_112,
+            migration_108_109, migration_109_110, migration_110_111, migration_111_112, migration_112_113,
         )
     }
 
@@ -32,6 +32,57 @@ object DatabaseMigrations {
             db.execSQL("ALTER TABLE `ra_chapter_analysis` ADD COLUMN `observationJson` TEXT NOT NULL DEFAULT ''")
             db.execSQL("DROP INDEX IF EXISTS `index_ra_chapter_analysis_bookKey_sourceKey_chapterIndex_contentHash_resolverVersion`")
             db.execSQL("CREATE INDEX `index_ra_chapter_analysis_bookKey_sourceKey_chapterIndex_contentHash_resolverVersion` ON `ra_chapter_analysis` (`bookKey`, `sourceKey`, `chapterIndex`, `contentHash`, `resolverVersion`)")
+        }
+    }
+
+    /**
+     * 112 → 113：方案 A 阶段断点、用户权威覆盖、可逆身份事件；证据补多锚/定位/语义分级。
+     * 不重建、不清空既有 ra_* 数据。
+     */
+    val migration_112_113 = object : Migration(112, 113) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_stage_checkpoint` (
+                    `id` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `sourceKey` TEXT NOT NULL,
+                    `chapterIndex` INTEGER NOT NULL, `contentHash` TEXT NOT NULL, `stage` TEXT NOT NULL,
+                    `generation` INTEGER NOT NULL DEFAULT 0, `semanticVersion` TEXT NOT NULL,
+                    `inputFingerprint` TEXT NOT NULL, `parentDigest` TEXT NOT NULL DEFAULT '',
+                    `payloadJson` TEXT NOT NULL, `modelId` TEXT NOT NULL DEFAULT '',
+                    `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))""",
+            )
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_ra_stage_checkpoint_bookKey_sourceKey_chapterIndex_contentHash_stage_generation` ON `ra_stage_checkpoint` (`bookKey`, `sourceKey`, `chapterIndex`, `contentHash`, `stage`, `generation`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_stage_checkpoint_bookKey_chapterIndex` ON `ra_stage_checkpoint` (`bookKey`, `chapterIndex`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_user_override` (
+                    `id` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `subjectKey` TEXT NOT NULL,
+                    `fieldKey` TEXT NOT NULL, `value` TEXT NOT NULL DEFAULT '',
+                    `deleted` INTEGER NOT NULL DEFAULT 0, `locked` INTEGER NOT NULL DEFAULT 0,
+                    `source` TEXT NOT NULL DEFAULT 'user', `revision` INTEGER NOT NULL DEFAULT 1,
+                    `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))""",
+            )
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_ra_user_override_bookKey_subjectKey_fieldKey` ON `ra_user_override` (`bookKey`, `subjectKey`, `fieldKey`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_user_override_bookKey_subjectKey` ON `ra_user_override` (`bookKey`, `subjectKey`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_identity_event` (
+                    `id` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `op` TEXT NOT NULL,
+                    `localId` TEXT NOT NULL DEFAULT '', `sourceId` TEXT NOT NULL DEFAULT '',
+                    `targetId` TEXT NOT NULL DEFAULT '', `evidenceIds` TEXT NOT NULL DEFAULT '[]',
+                    `dependencyIds` TEXT NOT NULL DEFAULT '[]', `beforeJson` TEXT NOT NULL DEFAULT '{}',
+                    `afterJson` TEXT NOT NULL DEFAULT '{}', `source` TEXT NOT NULL DEFAULT 'AUTO',
+                    `revision` INTEGER NOT NULL DEFAULT 1, `revertedBy` TEXT NOT NULL DEFAULT '',
+                    `reason` TEXT NOT NULL DEFAULT '', `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_identity_event_bookKey_createdAt` ON `ra_identity_event` (`bookKey`, `createdAt`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_identity_event_bookKey_sourceId` ON `ra_identity_event` (`bookKey`, `sourceId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_identity_event_bookKey_targetId` ON `ra_identity_event` (`bookKey`, `targetId`)")
+
+            db.execSQL("ALTER TABLE `ra_evidence` ADD COLUMN `objectLocalId` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `ra_evidence` ADD COLUMN `locator` TEXT NOT NULL DEFAULT 'EXACT'")
+            db.execSQL("ALTER TABLE `ra_evidence` ADD COLUMN `assertion` TEXT NOT NULL DEFAULT 'AFFIRM'")
+            db.execSQL("ALTER TABLE `ra_evidence` ADD COLUMN `support` TEXT NOT NULL DEFAULT 'DIRECT'")
+            db.execSQL("ALTER TABLE `ra_evidence` ADD COLUMN `anchorsJson` TEXT NOT NULL DEFAULT '[]'")
         }
     }
 

@@ -182,6 +182,12 @@ data object MainRouteAiModelManage : MainRoute
 data object MainRouteRoleScriptManage : MainRoute
 
 @Serializable
+data class MainRouteCharacterDetail(
+    val bookKey: String,
+    val characterId: String,
+) : MainRoute
+
+@Serializable
 data object MainRouteAudioLibrary : MainRoute
 
 @Serializable

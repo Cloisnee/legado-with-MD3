@@ -107,6 +107,9 @@ interface RaCharacterGateway {
         mergeCharacters(fromCharacterId, toCharacterId, reason)
     }
 
+    /** 撤销合并；默认实现表示不支持，由真实仓库覆盖。 */
+    suspend fun unmergeCharacter(fromCharacterId: String): Boolean = false
+
     suspend fun updateStatus(characterId: String, status: String) {}
 
     suspend fun linksOfBook(bookKey: String): List<RaIdentityLink>

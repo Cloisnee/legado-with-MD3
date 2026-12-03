@@ -37,6 +37,8 @@ import io.legado.app.data.repository.ChangeSourceSettingsRepository
 import io.legado.app.data.repository.RaBookIdentityRepository
 import io.legado.app.data.repository.RaBookMaintenanceRepository
 import io.legado.app.data.repository.RaBuildRepository
+import io.legado.app.data.repository.RaPlanARepository
+import io.legado.app.feature.characterdetail.CharacterDetailViewModel
 import io.legado.app.data.repository.RaCharacterRepository
 import io.legado.app.data.repository.RaDirectionRepository
 import io.legado.app.data.repository.ReadAloudCatalogRepository
@@ -310,6 +312,7 @@ val appModule = module {
     single { get<AppDatabase>().searchContentHistoryDao }
     single { get<AppDatabase>().rssStarDao }
     single { get<AppDatabase>().ruleSubDao }
+    single { get<AppDatabase>().raPlanADao }
 
     singleOf(::ReadRecordRepository)
     single<HomeDashboardGateway> { HomeDashboardRepository(get(), get()) }
@@ -405,6 +408,7 @@ val appModule = module {
     singleOf(::ReadAloudCatalogRepository)
     singleOf(::RaBookIdentityRepository)
     singleOf(::RaBuildRepository)
+    singleOf(::RaPlanARepository)
     singleOf(::RaBookMaintenanceRepository)
     singleOf(::RaCharacterRepository)
     singleOf(::RaDirectionRepository)
@@ -623,6 +627,7 @@ val appModule = module {
     }
     viewModelOf(::TtsCacheViewModel)
     viewModelOf(::CharacterManageViewModel)
+    viewModelOf(::CharacterDetailViewModel)
     viewModelOf(::BookManageViewModel)
     singleOf(::ReadAloudPlayerCoordinator)
     /**

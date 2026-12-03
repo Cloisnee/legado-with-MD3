@@ -10,6 +10,8 @@ import io.legado.app.data.entities.readaloud.RaBookIdentityEntity
 import io.legado.app.data.entities.readaloud.RaChapterAnalysisEntity
 import io.legado.app.data.entities.readaloud.RaChapterBuildEntity
 import io.legado.app.data.entities.readaloud.RaEvidenceEntity
+import io.legado.app.data.entities.readaloud.RaDirectionLineEntity
+import io.legado.app.data.entities.readaloud.RaDirectionPlanEntity
 import io.legado.app.data.entities.readaloud.RaIdentityDecisionEntity
 import io.legado.app.data.entities.readaloud.RaLocalMentionEntity
 import io.legado.app.data.entities.readaloud.RaLocalSpeakerEntity
@@ -423,6 +425,43 @@ class RaBuildRepository(
             relations.forEach { characterDao.insertRelation(it.toEntity()) }
             RaBuildPublication.PUBLISHED
         }
+    }
+
+    override suspend fun saveLinePerformance(
+        analysis: RaAnalysis,
+        planId: String,
+        lines: List<io.legado.app.domain.gateway.RaDirectionLine>,
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        val prior = directionDao.plan(analysis.id, "LINE_PERFORMANCE")?.directorRevision ?: 0L
+        directionDao.savePlan(
+            plan = RaDirectionPlanEntity(
+                id = planId,
+                analysisId = analysis.id,
+                bookKey = analysis.bookKey,
+                chapterIndex = analysis.chapterIndex,
+                module = "LINE_PERFORMANCE",
+                status = "READY",
+                directorRevision = prior + 1,
+                identityRevisionSnapshot = 0,
+                origin = analysis.origin.storageValue,
+                createdAt = now,
+                updatedAt = now,
+            ),
+            lines = lines.map { line ->
+                RaDirectionLineEntity(
+                    planId = planId,
+                    segmentId = line.segmentId,
+                    emotionTag = line.emotionTag,
+                    instruction = line.instruction,
+                    createdAt = now,
+                    updatedAt = now,
+                )
+            },
+            audio = emptyList(),
+            scenes = emptyList(),
+        )
+        return true
     }
 
     override suspend fun reviseBatchIdentity(
@@ -1152,6 +1191,11 @@ internal fun RaEvidenceEntity.toDomain() = RaEvidence(
     objectText = objectText,
     scope = RaEvidenceScope.fromStorage(scope),
     verified = verified,
+    objectLocalId = objectLocalId,
+    locator = locator,
+    assertion = assertion,
+    support = support,
+    anchorsJson = anchorsJson,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -1170,6 +1214,11 @@ internal fun RaEvidence.toEntity() = RaEvidenceEntity(
     objectText = objectText,
     scope = scope.storageValue,
     verified = verified,
+    objectLocalId = objectLocalId,
+    locator = locator,
+    assertion = assertion,
+    support = support,
+    anchorsJson = anchorsJson,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
