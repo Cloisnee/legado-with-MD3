@@ -370,8 +370,9 @@ interface RaBuildDao {
     suspend fun evidenceOfType(bookKey: String, type: String, limit: Int): List<RaEvidenceEntity>
 
     @Query(
-        "select * from ra_evidence where bookKey = :bookKey and subjectLocalId in " +
-            "(select id from ra_local_speaker where characterId = :characterId) " +
+        "select * from ra_evidence where bookKey = :bookKey and (subjectLocalId in " +
+            "(select id from ra_local_speaker where characterId = :characterId) or subjectLocalId in " +
+            "(select id from ra_local_mention where characterId = :characterId)) " +
             "order by case type when 'ALIAS_EQUAL' then 0 when 'CONTRADICTION' then 1 else 2 end, " +
             "sourceChapter desc limit :limit",
     )

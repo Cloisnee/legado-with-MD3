@@ -77,6 +77,11 @@ class RaPlanARepository(
         )
     }
 
+    /** 供已有 Room 事务内调用：不切线程。 */
+    suspend fun clearChapterInTransaction(bookKey: String, chapterIndex: Int) {
+        dao.deleteChapterCheckpoints(bookKey, chapterIndex)
+    }
+
     suspend fun clearChapter(bookKey: String, sourceKey: String, chapterIndex: Int, contentHash: String) =
         withContext(Dispatchers.IO) {
             dao.deleteChapterCheckpoints(bookKey, sourceKey, chapterIndex, contentHash)

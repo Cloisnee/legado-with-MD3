@@ -86,7 +86,7 @@ class RaBookMaintenanceRepository(
         if (chapterIndexes.isEmpty()) return@withContext
         val floor = chapterIndexes.min()
         database.withTransaction {
-            chapterIndexes.forEach { chapter -> planA.clearChapter(bookKey, chapter) }
+            chapterIndexes.forEach { chapter -> planA.clearChapterInTransaction(bookKey, chapter) }
             buildGateway.deleteChapters(bookKey, sourceKey, chapterIndexes.toList(),
                 rollbackFrom = floor.takeIf { rollback }, bookName = bookName)
             refreshCharacters(bookKey)
