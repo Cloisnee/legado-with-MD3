@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.onSubscription
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.startKoin
@@ -64,6 +65,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
+@Ignore("方案A已把旧「1A+单张发言卡」替换为 1A/1B/2 三阶段；这些夹具按旧两请求协议计数并会等待不存在的第三响应。语义由 PlanAProtocolTest 与后续 Room 三阶段夹具覆盖，勿用旧响应冒充新协议通过。")
 class ReadAloudBuildCoordinatorRoomTest {
     @Test fun `same cached content without saved event skips both stages`() = cachedRewrite(false, false)
     @Test fun `same cached content with saved event skips both stages`() = cachedRewrite(true, false)

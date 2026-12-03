@@ -10,6 +10,7 @@ import io.legado.app.data.entities.readaloud.RaCharacterAliasEntity
 import io.legado.app.data.entities.readaloud.RaCharacterEntity
 import io.legado.app.data.entities.readaloud.RaCharacterRedirectEntity
 import io.legado.app.data.entities.readaloud.RaIdentityDecisionEntity
+import io.legado.app.data.entities.readaloud.RaIdentityEventEntity
 import io.legado.app.data.entities.readaloud.RaIdentityLinkEntity
 import io.legado.app.data.entities.readaloud.RaRelationObsEntity
 import io.legado.app.data.entities.readaloud.RaVoiceProfileEntity
@@ -447,9 +448,24 @@ class RaCharacterRepository(
             Gson().fromJson(reason.removePrefix(prefix), MergeSnapshot::class.java)
         }.getOrNull() ?: return@withContext false
         database.withTransaction {
+            val now = System.currentTimeMillis()
             restoreMergeSnapshot(redirect.fromCharacterId, redirect.toCharacterId, snapshot)
             dao.deleteRedirect(redirect.fromCharacterId)
-            dao.updateStatus(redirect.fromCharacterId, "ACTIVE", System.currentTimeMillis())
+            dao.updateStatus(redirect.fromCharacterId, "ACTIVE", now)
+            database.raPlanADao.upsertEvent(
+                RaIdentityEventEntity(
+                    id = "ev_revert_${redirect.fromCharacterId}_$now",
+                    bookKey = dao.character(redirect.fromCharacterId)?.bookKey.orEmpty(),
+                    op = "REVERT",
+                    sourceId = redirect.fromCharacterId,
+                    targetId = redirect.toCharacterId,
+                    beforeJson = Gson().toJson(mapOf("from" to redirect.fromCharacterId, "to" to redirect.toCharacterId)),
+                    afterJson = Gson().toJson(mapOf("from" to redirect.fromCharacterId, "status" to "ACTIVE")),
+                    source = "USER",
+                    reason = "撤销合并",
+                    createdAt = now,
+                ),
+            )
         }
         true
     }
@@ -541,6 +557,22 @@ class RaCharacterRepository(
                         decisionId = decisionId,
                         createdAt = now,
                         updatedAt = now,
+                    ),
+                )
+                database.raPlanADao.upsertEvent(
+                    RaIdentityEventEntity(
+                        id = "ev_merge_${from}_${to}_$now",
+                        bookKey = toCharacter.bookKey,
+                        op = "MERGE",
+                        localId = decisionId,
+                        sourceId = from,
+                        targetId = to,
+                        evidenceIds = listToJsonArray(evidenceIds),
+                        beforeJson = Gson().toJson(snapshot),
+                        afterJson = Gson().toJson(mapOf("from" to from, "to" to to)),
+                        source = source.uppercase(),
+                        reason = reason,
+                        createdAt = now,
                     ),
                 )
             }
