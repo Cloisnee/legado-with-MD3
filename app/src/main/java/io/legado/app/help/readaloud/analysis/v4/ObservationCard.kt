@@ -359,7 +359,11 @@ internal object ObservationProjection {
         if (fact.support != "DIRECT" || fact.assertion != "AFFIRM" || fact.ambiguous) return false
         val flags = Regex("传闻|据说|听说|猜|以为|可能|难道|是否|冒充|假扮|模仿|学着|假装|不是|并非|并未|无法证实|没有证据")
         if (fact.located.any { hit -> flags.containsMatchIn(sentenceAround(hit, textByParagraph)) }) return false
-        val text = fact.anchors.joinToString(" ") { it.quote }
+        val text = buildString {
+            append(fact.anchors.joinToString(" ") { it.quote })
+            append(' ').append(fact.value)
+            fact.located.forEach { append(' ').append(sentenceAround(it, textByParagraph)) }
+        }
         val verbs = Regex("就是|正是|即是?|名叫|本名|原名|也叫|又叫|又称|也称|人称|外号|绰号|化名|乃是|我叫|我是")
         return verbs.containsMatchIn(text)
     }
