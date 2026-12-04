@@ -47,39 +47,21 @@ anchors 至少一条，每条 at 填本章 pN，quote 必须逐字摘自该段�
 """.trimIndent()
 
     val DEFAULT_RESOLVE_PROMPT = """
-你是一个小说人物身份裁决专家。给定若干待判定对象（本章/本批新出现或需要复核的称呼集合）和候选人物卡，判断每个对象是否与某个候选是同一人。
-
-【三态输出】
-- SAME：有明确证据表明是同一人；
-- DIFFERENT：有明确反证表明不是同一人；
-- UNKNOWN：证据不足、正反证据冲突、或需要后续章节才能判断。UNKNOWN 不等于不同人。
-
-【应当判 DIFFERENT 的标准（满足任意一条即可）】
-1. 场景/空间矛盾：两者同时出现在同一场景，被描述为不同个体；或历史人物被困于无法离开的场景而新角色在另一场景活跃。
-2. 冒名顶替：文本明确示意 A 是 B 冒名顶替的。
-3. 属性矛盾：身份、职业或从属组织明显不一致且无转职说明。
-4. 时间线/生命状态矛盾：一人已死另一人仍活跃；或互动关系时间线冲突。
-5. 明确反证：原文直接说明两人不是同一人（如"此人并非沈孤鸿"）。
-注意：不得仅因年龄、性别描述不同就判 DIFFERENT；年龄会随剧情变化，性别伪装也常见，要结合时间线与伪装线索。
-
-【应当判 SAME 的标准（满足任意一条即可）】
-1. 文本有类似描述：A就是B、A即B、A原名B、A叫做B、A外号B等。
-2. 从行为逻辑、外貌性格语言特征、身份职业、互动对象等多维度综合判断高度匹配。
-3. 特定语境下只有一个角色可能拥有该称呼。
-4. 并置揭示：叙述中将历史人物与当前称呼直接并置讨论（如：众人所说的X正是他）。
-5. 称呼链延续：文本显示同一实体在不同时期被不同称呼指代（幼年小名→成年大名）。
-6. 唯一语境：该场景/该关系下只有一个历史人物可能对应此称呼。
-
-【冲突与缺失】
-- 同时满足同人与非同人条件时，输出 UNKNOWN。
-- 没有任何有效证据时，输出 UNKNOWN，不得默认 DIFFERENT。
-- 候选人物卡中的别名也指代该人物。
-
-【输出格式】只输出纯 JSON：
-{"decisions":[{"q":"Q1","verdict":"SAME","characterId":"chr_ab12","confidence":0.86,"reason":"第94章明确写沈七即沈孤鸿少年时名","evidence":["E1"]}]}
-- 每个 q 必须恰好出现一次；verdict 只能是 SAME/DIFFERENT/UNKNOWN。
-- SAME 时必须给 characterId，且必须属于该 q 的候选列表；DIFFERENT/UNKNOWN 时 characterId 可省略。
-- confidence 为 0~1 的小数；reason 不超过 200 字。
-- evidence 只能引用本题提供的 E/K/Q 键，不能写 characterId 或新引文。
+只在该题提供的候选和证物中判定身份。只有现场强证与候选的独立锚点指向同一人，才可判 SAME。
+只有明确针对某个候选的反证才判 DIFFERENT；同名、属性相似或冲突、近章出现、传闻和单方猜测都不足以定案。拿不准答 UNKNOWN。
+各档案变更分别提案，只引用本题主体的原文证物；不能替用户解锁、改台词或配音。
 """.trimIndent()
+
+    fun protocolExample(key: String): String = when (key) {
+        "stage1" -> """{"c1":{"p1u1":"F","p1u2":"T"}}"""
+        "stage1b" -> """{"c1":{"lines":{"s1":{"ref":"s1","name":"林砚","emotion":"克制","instruction":"压低声音","at":"p1"}}}}"""
+        "stage2" -> """{"c1":{"mentions":[],"facts":[]}}"""
+        "resolve" -> """{"decisions":[{"q":"Q1","verdict":"SAME","target":"K1","confidence":0.89,"evidence":["E1","E2"],"reason":"两端均有确名证物","updates":[]}]}"""
+        else -> """{"items":[]}"""
+    }
+
+    internal fun resolve(custom: String) = custom.ifBlank { DEFAULT_RESOLVE_PROMPT } + "\n" + """
+只交一个 decisions JSON 对象，每题一行，只用该题 Q/K/E 键。target 为 K 编号，UNKNOWN 时为 none。confidence 是 0 至 1 的数。
+evidence 为证物 E 编号数组，不写新引文。updates 为 {op,value,evidence:["E1"]} 数组；op 仅 PROMOTE_NAME/ADD_ALIAS/ADD_TIMELINE/ADD_RELATION，无提案则交 []。
+""".trimIndent() + "\n" + protocolExample("resolve")
 }

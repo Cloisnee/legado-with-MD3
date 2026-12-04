@@ -9,6 +9,8 @@ import io.legado.app.data.entities.readaloud.RaUserOverrideEntity
 import io.legado.app.domain.model.readaloud.v4.RaStageCheckpoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import io.legado.app.domain.model.readaloud.v4.RaEvidence
+
 import java.security.MessageDigest
 
 /**
@@ -148,9 +150,11 @@ class RaPlanARepository(
         deleted: Boolean,
         locked: Boolean,
         reason: String = "",
+        write: suspend () -> Unit = {},
     ): RaUserOverrideEntity = withContext(Dispatchers.IO) {
         database.withTransaction {
             val previous = dao.override(bookKey, characterId, fieldKey)
+            write()
             val now = System.currentTimeMillis()
             val entity = RaUserOverrideEntity(
                 id = previous?.id ?: ("ov_" + digest("$bookKey|$characterId|$fieldKey").take(32)),
@@ -185,16 +189,23 @@ class RaPlanARepository(
         }
     }
 
-    suspend fun saveOverrideRow(entity: RaUserOverrideEntity) = withContext(Dispatchers.IO) {
-        dao.upsertOverride(entity)
+    suspend fun evidencePage(bookKey: String, characterId: String, offset: Int, limit: Int): List<RaEvidence> =
+        withContext(Dispatchers.IO) { database.raBuildDao.archiveEvidence(bookKey, characterId, limit, offset).map { it.toDomain() } }
+
+    suspend fun evidenceById(bookKey: String, id: String): RaEvidence? = withContext(Dispatchers.IO) {
+        database.raBuildDao.evidenceByIds(listOf(id)).singleOrNull { it.bookKey == bookKey }?.toDomain()
     }
 
-    suspend fun saveEventRow(entity: RaIdentityEventEntity) = withContext(Dispatchers.IO) {
-        dao.upsertEvent(entity)
-    }
+    suspend fun eventsForActor(bookKey: String, actor: String): List<RaIdentityEventEntity> =
+        withContext(Dispatchers.IO) { dao.eventsForActor(bookKey, actor) }
 
-    suspend fun appendEvent(entity: RaIdentityEventEntity) = withContext(Dispatchers.IO) {
-        dao.upsertEvent(entity)
+    suspend fun appearances(bookKey: String, characterId: String): Pair<Set<Int>, Set<Int>> = withContext(Dispatchers.IO) {
+        val chapters = database.raBuildDao.allBuildsOf(bookKey).filter { it.state == "IDENTITY_READY" }
+            .associate { it.analysisId to it.chapterIndex }
+        val spoken = database.raBuildDao.segmentsOfCharacter(characterId).filter { it.roleType != "narrator" }
+            .mapNotNull { chapters[it.analysisId] }.toSet()
+        val mentioned = database.raBuildDao.localMentionsOfCharacter(characterId).mapNotNull { chapters[it.analysisId] }.toSet()
+        spoken to mentioned
     }
 
     suspend fun events(bookKey: String, limit: Int = 100): List<RaIdentityEventEntity> =

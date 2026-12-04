@@ -27,7 +27,6 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
-import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -41,7 +40,6 @@ import java.util.concurrent.atomic.AtomicReference
 /** 生产阶段1/阶段2/收敛 → Room → 播放计划；只替换外部模型为 loopback HTTP。 */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
-@Ignore("方案A已把旧「1A+单张发言卡」替换为 1A/1B/2 三阶段；这些夹具按旧两请求协议计数并会等待不存在的第三响应。语义由 PlanAProtocolTest 与后续 Room 三阶段夹具覆盖，勿用旧响应冒充新协议通过。")
 class BatchRoomPipelineTest {
     private val voices = object : SpeechVoiceSource {
         override suspend fun byTag(tag: String) = ReadAloudVoice(tag, "tts_server", "e", tag, tag)
@@ -67,7 +65,7 @@ class BatchRoomPipelineTest {
         ).joinToString("\n", postfix = "\n")
         val thread = Thread({
             try {
-                repeat(12) {
+                repeat(3) {
                     server.accept().use { socket ->
                         socket.soTimeout = 5_000
                         val input = socket.getInputStream()
@@ -78,6 +76,7 @@ class BatchRoomPipelineTest {
                         val length = Regex("Content-Length: (\\d+)", RegexOption.IGNORE_CASE)
                             .find(headers)?.groupValues?.get(1)?.toInt() ?: 0
                         val request = JSONObject(String(input.readNBytes(length), Charsets.UTF_8))
+                        requests.incrementAndGet()
                         val content = AnswerCardHttpFixture.compatContent(request, stage2)
                         val bytes = (AnswerCardHttpFixture.event(content) + AnswerCardHttpFixture.end()).toByteArray()
                         socket.getOutputStream().apply {
@@ -142,9 +141,10 @@ class BatchRoomPipelineTest {
                 assertTrue(analysis.observationJson.contains("genderSource"))
                 assertEquals(model.id, analysis.modelId)
             }
-            assertEquals(2, builds.evidence(builds.getBuild("bk", "src", 0)!!.analysisId!!)
-                .count { it.type.storageValue == "SPEAKER_ATTRIBUTION" })
-            assertEquals(2, requests.get())
+            val aid = builds.getBuild("bk", "src", 0)!!.analysisId!!
+            assertEquals(2, db.raDirectionDao.lines(requireNotNull(db.raDirectionDao.plan(aid, "LINE_PERFORMANCE")).id).size)
+            assertEquals("张三说", builds.evidence(aid).single { it.type.storageValue == "ATTRIBUTE" }.excerpt)
+            assertEquals(3, requests.get())
             assertNull(serverError.get())
         } finally {
             server.close()
@@ -155,9 +155,10 @@ class BatchRoomPipelineTest {
 
     @Test fun `same response converges into one identity and default voice across persisted recovery`() = runBlocking {
         val first = chapter(0, "张三说：“在这里。”")
-        val second = chapter(1, "青衣客说：“跟我来。”")
+        val second = chapter(1, "青衣客就是张三。青衣客说：“跟我来。”")
         val response = batchResponse(
-            entry(1, "张三", "1" to "B1"), entry(2, "青衣客", "1" to "B1"),
+            entry(1, "张三", "1" to "B1"), entry(2, "青衣客", "1" to "B1").put("evidence", JSONArray()
+                .put(proof(2, "张三", "青衣客就是张三"))),
         )
         fixture(listOf(response, response, response)) { f ->
             for (path in 0..2) {
@@ -288,12 +289,10 @@ class BatchRoomPipelineTest {
                             onChapterReady = { c, done -> if (done) foreground.add(c) }).ready)
                     }
                     earlyBuilds.addAll(f.builds.builds(book, "src"))
-                    seedId = f.characters.charactersRaw(book).single().id
-                    val weak = f.builds.localSpeakers(requireNotNull(earlyBuilds[order.last()].analysisId)).single()
-                    assertEquals(seedId, weak.characterId)
-                    assertEquals(RaResolution.BATCH_LINKED, weak.resolution)
-                    assertEquals(RaCharacterAlias.BATCH_LINK_SOURCE,
-                        f.characters.aliasesOf(seedId).single { it.surface == weak.primaryName }.source)
+                    seedId = requireNotNull(f.line(book, seedChapter).characterId)
+                    val other = f.builds.localSpeakers(requireNotNull(earlyBuilds[order.last()].analysisId)).single()
+                    assertNotEquals("跨章同号不能自动挂接", seedId, other.characterId)
+                    assertEquals(RaResolution.RESOLVED, other.resolution)
                     f.characters.setDefaultVoice(seedId, "locked-voice", "locked-entry")
                     f.characters.setVoiceProfileLocked(f.characters.voiceProfilesOf(seedId).single().id, true)
                     f.characters.attachAliases(book, seedId, listOf("手动别名"), seedChapter, "user")
@@ -371,21 +370,23 @@ class BatchRoomPipelineTest {
                     if (early && index == 1 && !published) {
                         for (i in 0..1) assertEquals(listOf(i), runner.convergeExisting(book, "src", listOf(texts[i])).ready)
                         val second = requireNotNull(f.builds.getBuild(book, "src", 1)?.analysisId)
-                        assertEquals(RaResolution.BATCH_LINKED, f.builds.localSpeakers(second).single().resolution)
+                        assertEquals(RaResolution.RESOLVED, f.builds.localSpeakers(second).single().resolution)
+                        assertNotEquals(f.line(book, 0).characterId, f.line(book, 1).characterId)
                     }
                 })
                 assertEquals((0..3).toList(), ready.ready)
-                val actor = f.characters.charactersRaw(book).single().id
+                val actor = requireNotNull(f.line(book, 0).characterId)
                 f.characters.setDefaultVoice(actor, "original-voice", "test")
                 val aliases = f.characters.aliasesOf(actor).associate { it.surface to it.source }
                 assertEquals(RaCharacterAlias.BATCH_PROOF_SOURCE, aliases["蒙面客"])
-                assertEquals(RaCharacterAlias.BATCH_LINK_SOURCE, aliases["青衫客"])
+                assertNull("仅相同题号没有同人证据", aliases["青衫客"])
                 val second = requireNotNull(f.builds.getBuild(book, "src", 1)?.analysisId)
                 assertEquals(RaResolution.RESOLVED, f.builds.localSpeakers(second).single().resolution)
                 assertNotNull(f.pipeline.run("fixture", book, book, "src", 4, texts[4].paragraphs, "", ""))
                 val lines = (0..4).map { f.builds.segmentsOfChapter(book, "src", it).single { segment -> segment.seq == 1 } }
-                assertTrue(lines.all { it.characterId == actor })
-                assertEquals(List(5) { "original-voice" }, BuildSpeechPlanUseCase(f.characters, voices)(book, lines).map { it.voice?.id })
+                assertEquals(listOf(0, 1, 2, 4), lines.indices.filter { lines[it].characterId == actor })
+                assertEquals(listOf("original-voice", "original-voice", "original-voice", "d", "original-voice"),
+                    BuildSpeechPlanUseCase(f.characters, voices)(book, lines).map { it.voice?.id })
             }
             assertEquals(4, f.requests.get())
         }
@@ -587,7 +588,7 @@ class BatchRoomPipelineTest {
 
     @Test fun `verified alias chain preserves one voice across responses, separate batches and recovery`() = runBlocking {
         val reveal = chapter(1, "张三就是青衣客。", "青衣客说：“过来。”")
-        val disguise = chapter(3, "蒙面客就是青衣客。", "青衣客说：“先走。”", "蒙面客说：“等我。”")
+        val disguise = chapter(3, "青衣客就是蒙面客。", "青衣客说：“先走。”", "蒙面客说：“等我。”")
         val follow = chapter(5, "蒙面客说：“我回来了。”")
         // Nonconsecutive chapters give each card its own HTTP response and its own B1 namespace.
         val texts = listOf(reveal, disguise, follow)
@@ -606,7 +607,7 @@ class BatchRoomPipelineTest {
         val replies = listOf(
             sheet(2, "青衣客", listOf("张三"), listOf(answer("青衣客", 2)), listOf(equality("张三", "张三就是青衣客"))),
             sheet(4, "青衣客", listOf("蒙面客"), listOf(answer("青衣客", 2), answer("蒙面客", 3)),
-                listOf(equality("青衣客", "蒙面客就是青衣客"))),
+                listOf(equality("蒙面客", "青衣客就是蒙面客"))),
             sheet(6, "蒙面客", emptyList(), listOf(answer("蒙面客", 1)), emptyList()),
         )
         fixture(List(3) { replies }.flatten()) { f ->
@@ -639,7 +640,7 @@ class BatchRoomPipelineTest {
                 }
                 assertEquals(path, indices, ready)
                 assertEquals(indices.map { listOf(it + 1) }, f.captured.drop(firstRequest)
-                    .filterNot(AnswerCardHttpFixture::isSelection).map(AnswerCardHttpFixture::chapters))
+                    .filter(AnswerCardHttpFixture::isObservation).map(AnswerCardHttpFixture::chapters))
                 val segments = indices.flatMap { ch -> f.builds.segmentsOfChapter(book, "src", ch).filter { it.seq > 0 } }
                 assertEquals(4, segments.size)
                 assertEquals(path, List(4) { actor.id }, segments.map { it.characterId })
@@ -846,37 +847,38 @@ class BatchRoomPipelineTest {
         }
     }
 
-    @Test fun `batch evidence uses sent boundary excerpts and names use own chapter`() = runBlocking {
+    @Test fun `observation rejects batch boundary citations without losing the chapter`() = runBlocking {
         val first = chapter(1, "张三说：“你好。”").copy(prevText = "前情的甲")
-        val middle = chapter(2, "青衣客说：“我来。”").copy(prevText = "未发送的乙", nextText = "未发送的丙")
+        val middle = chapter(2, "青衣客说：“我来。”").copy(prevText = "未发送的乙")
         val last = chapter(3, "张三说：“请进。”").copy(nextText = "后续的丁")
         val response = batchResponse(entry(2, "张三", "1" to "B1"),
             entry(3, "青衣客", "1" to "B1").put("evidence", JSONArray()
                 .put(JSONObject("""{"type":"ATTRIBUTE","subject":"B1","object":"甲","ch":1,"p":1,"quote":"前情的甲"}"""))
-                .put(JSONObject("""{"type":"ATTRIBUTE","subject":"B1","object":"乙","ch":2,"p":1,"quote":"未发送的乙"}"""))),
+                .put(JSONObject("""{"type":"ATTRIBUTE","subject":"B1","object":"乙","ch":2,"p":1,"quote":"未发送的乙"}"""))
+                .put(JSONObject("""{"type":"ATTRIBUTE","subject":"B1","object":"说话者","ch":3,"p":1,"quote":"青衣客说"}"""))),
             entry(4, "张三", "1" to "B1"))
-        val invalid = batchResponse(entry(3, "张三", "1" to "B1"))
-        fixture(listOf(response, invalid, invalid)) { f ->
+        fixture(listOf(response)) { f ->
             val result = f.runner().run("clean", "src", listOf(first, middle, last), "good")
             assertEquals(listOf(1, 2, 3), result.ready)
+            val requests = f.captured.filter(AnswerCardHttpFixture::isObservation)
+            assertEquals(1, requests.size)
+            assertFalse(AnswerCardHttpFixture.prompt(requests.single()).contains("前情的甲"))
+            assertFalse(AnswerCardHttpFixture.prompt(requests.single()).contains("未发送的乙"))
             val analysis = f.builds.getBuild("clean", "src", 2)!!.analysisId!!
-            val evidence = f.builds.evidence(analysis).single { it.type.storageValue == "ATTRIBUTE" }
-            assertEquals("前情的甲", evidence.excerpt)
-            assertEquals(RaEvidenceScope.CONTEXT_CLUE, evidence.scope)
+            val evidence = f.builds.evidence(analysis).single()
+            assertEquals("青衣客说", evidence.excerpt)
+            assertEquals(RaEvidenceScope.MAIN_TEXT, evidence.scope)
             assertFalse(evidence.verified)
-            val bad = f.runner().run("invalid", "src", listOf(middle), "bad-name")
-            assertEquals(listOf(2), bad.failed)
-            assertNull(f.builds.getBuild("invalid", "src", 2))
         }
     }
 
-    @Test fun `foreground consumption of cached batch chapter restores legacy emotion once`() = runBlocking {
+    @Test fun `foreground consumes previously published line performance with no legacy emotion call`() = runBlocking {
         val text = chapter(0, "张三说：“你好。”", "张三说：“我来。”")
-        fixture(listOf(batchResponse(entry(1, "张三", "1" to "B1", "2" to "B1")),
-            """{"emotions":{"1":"温柔"}}"""), emotion = true) { f ->
+        fixture(listOf(batchResponse(entry(1, "张三", "1" to "B1", "2" to "B1"))), emotion = true) { f ->
             assertEquals(listOf(0), f.runner().run("bk", "src", listOf(text), "one").ready)
             val analysisId = f.builds.getBuild("bk", "src", 0)!!.analysisId!!
-            assertNull(f.direction.plan(analysisId, PrepareChapterSpeechPlanUseCase.LINE_MODULE))
+            val direction = requireNotNull(f.direction.plan(analysisId, PrepareChapterSpeechPlanUseCase.LINE_MODULE))
+            assertEquals(2, f.direction.lines(direction.id).size)
             val narrator = f.builds.segments(analysisId).single { it.seq == 1 }
             f.builds.saveOverride("bk", 0, narrator.paragraphIndex, MD5Utils.md5Encode16(narrator.text), null, true)
             val prepare = PrepareChapterSpeechPlanUseCase(BuildSpeechPlanUseCase(f.characters, voices), f.builds,
@@ -886,35 +888,28 @@ class BatchRoomPipelineTest {
                 assertEquals("温柔", plan.single { it.segment.seq == 2 }.emotionTag)
                 assertEquals("", plan.single { it.segment.text == narrator.text }.emotionTag)
             }
-            assertEquals(2, f.requests.get())
+            assertEquals(3, f.captured.size)
+            assertEquals(1, f.requests.get())
         }
     }
 
-    @Test fun `broken batch suffix retries only the uncommitted chapter as a whole card`() = runBlocking {
-        val first = chapter(0, "张三说：“先走。”")
-        val second = chapter(1, "李四说：“再会。”")
-        val third = chapter(2, "周七说：“等一下。”")
-        val chapters = listOf(first, second, third)
-        val prefix = batchResponse(entry(1, "张三", "1" to "B1"))
-        val invalid = batchResponse(entry(2, "不在正文中的人", "1" to "B1"))
-        fixture(listOf(prefix, invalid, batchResponse(entry(3, "周七", "1" to "B1")))) { f ->
-            val extracted = ArrayList<Pair<Int, String>>()
-            val result = f.runner().run("strict-prefix", "src", chapters, "first-attempt", onChapterReady = { index, ready ->
-                if (!ready) extracted.add(index to requireNotNull(f.builds.getBuild("strict-prefix", "src", index)?.analysisId))
-            })
-            assertEquals(listOf(0, 2), result.ready)
-            assertEquals(listOf(1), result.failed)
-            assertEquals(3, f.requests.get())
-            assertEquals(listOf(0, 2), extracted.map { it.first })
-            assertNull(f.builds.getBuild("strict-prefix", "src", 1))
-            assertEquals(extracted.first().second, f.builds.getBuild("strict-prefix", "src", 0)?.analysisId)
-            assertEquals(setOf("张三", "周七"), f.characters.charactersRaw("strict-prefix").map { it.displayName }.toSet())
+    @Test fun `broken observation prefix retries only the uncommitted suffix without re-requesting committed chapters`() = runBlocking {
+        val chapters = listOf(chapter(0, "张三说：“先走。”"), chapter(1, "李四说：“再会。”"), chapter(2, "周七说：“等一下。”"))
+        val good = """{"mentions":[],"facts":[]}"""
+        fixture(listOf("""{"c1":$good}""", """{"c2":$good,"c3":$good}""")) { f ->
+            val result = f.runner().run("strict-prefix", "src", chapters, "first-attempt")
+            assertEquals(listOf(0, 1, 2), result.ready)
+            assertTrue(result.failed.isEmpty())
+            assertEquals(listOf(listOf(1, 2, 3), listOf(2, 3)),
+                f.captured.filter(AnswerCardHttpFixture::isObservation).map(AnswerCardHttpFixture::chapters))
+            assertEquals(setOf("张三", "李四", "周七"), f.characters.charactersRaw("strict-prefix").map { it.displayName }.toSet())
         }
     }
 
-    @Test fun `single card stopped by length is discarded and a compact whole card is requested`() = runBlocking {
+    @Test fun `single card stopped by length is discarded and retried with no content retake hint`() = runBlocking {
         val text = chapter(0, "客人离开后，蒙面客说：“走吧。”")
-        fixture(listOf(single("客人"), single("蒙面客")), firstReplyFinish = "length") { f ->
+        val card = single("蒙面客")
+        fixture(listOf(card, card), firstReplyFinish = "length", requestAttempts = 2) { f ->
             val book = "strict-single-length"
             val character = f.characters.ensureCharacter(book, "旧名甲", "核心", "男", "男青年", 0,
                 listOf("蒙面客"), "ACTIVE", "user", "default")
@@ -923,17 +918,17 @@ class BatchRoomPipelineTest {
             assertEquals(character.id, f.line(book, 0).characterId)
             assertEquals(listOf(character.id), f.characters.charactersRaw(book).map { it.id })
             assertEquals(0, f.builds.getBuild(book, "src", 0)?.attempts)
-
             val calls = f.captured.toList()
-            assertEquals(3, calls.size)
+            assertEquals(4, calls.size)
             assertTrue(AnswerCardHttpFixture.isSelection(calls[0]))
-            val (first, retake) = calls.drop(1)
-            assertEquals(AnswerCardHttpFixture.schema(first).toString(), AnswerCardHttpFixture.schema(retake).toString())
+            assertTrue(AnswerCardHttpFixture.isLines(calls[1]))
+            val (first, retry) = calls.drop(2)
+            assertEquals(AnswerCardHttpFixture.schema(first).toString(), AnswerCardHttpFixture.schema(retry).toString())
             val prompt = AnswerCardHttpFixture.prompt(first)
-            assertEquals(prompt, AnswerCardHttpFixture.prompt(retake))
-            assertTrue(prompt.endsWith("【已知人物参考·只读】\n[c1] [\"蒙面客\"]\n"))
+            assertEquals(prompt, AnswerCardHttpFixture.prompt(retry))
+            assertTrue(prompt.contains("[\"蒙面客\"]"))
             assertFalse(prompt.contains("旧名甲"))
-            assertTrue(retake.getJSONArray("messages").getJSONObject(0).getString("content").contains("用紧凑 JSON"))
+            assertFalse(retry.getJSONArray("messages").getJSONObject(0).getString("content").contains("上一次本章本阶段失败"))
         }
     }
 
@@ -950,7 +945,7 @@ class BatchRoomPipelineTest {
                     batchSizes.add(chapters.size)
                     if (chapters.size > 2) {
                         if (mode == "length") {
-                            val full = AnswerCardHttpFixture.attribution(request,
+                            val full = AnswerCardHttpFixture.observationReply(request,
                                 batchResponse(entry(chapters.first(), "张三", "1" to "B1")))
                             val partial = full.dropLast(1) + ","
                             val bytes = (AnswerCardHttpFixture.event(partial) +
@@ -979,7 +974,7 @@ class BatchRoomPipelineTest {
                 assertTrue(result.failed.isEmpty())
                 assertEquals(listOf(0, 1, 2, 3, 4), committed.toList())
                 assertEquals(5, batchSizes.first())
-                assertEquals(batchSizes.sortedDescending(), batchSizes.toList())
+                assertEquals(if (mode == "length") listOf(5, 2, 2) else listOf(5, 3, 2, 1, 2), batchSizes.toList())
                 assertTrue(batchSizes.last() <= 2)
                 assertEquals(batchSizes.size, stage2Calls.get())
             }
@@ -1019,9 +1014,9 @@ class BatchRoomPipelineTest {
         val pipeline = SpeechAnalysisPipelineV4(RaBookIdentityRepository(db, db.raBuildDao, db.bookDao, builds),
             builds, characters, direction, catalog, resolver, casting, words, models, ai, config, planA)
 
-        suspend fun configure(port: Int, emotion: Boolean) {
+        suspend fun configure(port: Int, requestAttempts: Int = 1) {
             val provider = AiProvider("fixture", "fixture", "http://127.0.0.1:$port", "fixture-key")
-            val model = AiModelEntry("fixture", provider.id, "fixture", "fixture", requestAttempts = 1)
+            val model = AiModelEntry("fixture", provider.id, "fixture", "fixture", requestAttempts = requestAttempts)
             AnswerCardHttpFixture.approve(models, provider, model)
             assertTrue(models.save(AiModelsConfig(listOf(provider), listOf(model), AiStageAssignments(
                 stage1 = listOf(model.id), stage1b = listOf(model.id), stage2 = listOf(model.id),
@@ -1041,12 +1036,16 @@ class BatchRoomPipelineTest {
         val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
         try {
             val fixture = Fixture(app, db)
-            fixture.configure(server.address.port, emotion = false)
+            fixture.configure(server.address.port)
             server.createContext("/chat/completions") { exchange ->
                 try {
                     val request = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
                     fixture.captured.add(request)
-                    AnswerCardHttpFixture.withRequest(request) { handler(request, exchange) }
+                    AnswerCardHttpFixture.withRequest(request) {
+                        if (AnswerCardHttpFixture.isLines(request)) AnswerCardHttpFixture.sse(exchange,
+                            AnswerCardHttpFixture.lineReply(request, emptyList(), selectName = { "张三" }))
+                        else handler(request, exchange)
+                    }
                 } finally {
                     exchange.close()
                 }
@@ -1060,7 +1059,7 @@ class BatchRoomPipelineTest {
     }
 
     private suspend fun fixture(
-        replies: List<String>, emotion: Boolean = false, firstReplyFinish: String = "stop",
+        replies: List<String>, emotion: Boolean = false, firstReplyFinish: String = "stop", requestAttempts: Int = 1,
         test: suspend (Fixture) -> Unit,
     ) {
         val app = ApplicationProvider.getApplicationContext<Application>()
@@ -1068,7 +1067,7 @@ class BatchRoomPipelineTest {
         val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
         try {
             val fixture = Fixture(app, db)
-            fixture.configure(server.address.port, emotion)
+            fixture.configure(server.address.port, requestAttempts)
             server.createContext("/chat/completions") { exchange ->
                 try {
                     val request = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
@@ -1076,11 +1075,19 @@ class BatchRoomPipelineTest {
                     AnswerCardHttpFixture.withRequest(request) {
                         if (AnswerCardHttpFixture.isSelection(request)) {
                             AnswerCardHttpFixture.reply(exchange, AnswerCardHttpFixture.selection(request))
+                        } else if (AnswerCardHttpFixture.isLines(request)) {
+                            AnswerCardHttpFixture.sse(exchange, AnswerCardHttpFixture.lineReply(request, replies.drop(fixture.requests.get()),
+                                emotion = { if (emotion) "温柔" else "平静" }))
                         } else {
                             val index = fixture.requests.getAndIncrement()
                             val payload = replies.getOrNull(index) ?: error("额外的模型请求 $index")
-                            val finish = if (index == 0) firstReplyFinish else "stop"
-                            AnswerCardHttpFixture.reply(exchange, payload, finish)
+                            val length = payload.startsWith("LENGTH:")
+                            val finish = when {
+                                length -> "length"
+                                index == 0 -> firstReplyFinish
+                                else -> "stop"
+                            }
+                            AnswerCardHttpFixture.reply(exchange, payload.removePrefix("LENGTH:"), finish)
                         }
                     }
                 } finally {

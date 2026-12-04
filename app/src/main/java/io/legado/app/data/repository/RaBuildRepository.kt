@@ -22,6 +22,8 @@ import io.legado.app.domain.gateway.RaBuildInput
 import io.legado.app.domain.gateway.RaBuildPublication
 import io.legado.app.domain.gateway.RaIdentityCommit
 import io.legado.app.domain.model.readaloud.SpeechIdentity
+import io.legado.app.domain.model.readaloud.spanOverrideKey
+import io.legado.app.domain.model.readaloud.v4.overrideKey
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.v4.BATCH_BINDING_CONFIRMATION
@@ -224,7 +226,8 @@ class RaBuildRepository(
                 val own = reuseDonor(correction, historical = true) ?: return@withTransaction null
                 val overrides = dao.overrides(bookKey, chapter).associateBy { it.paragraphIndex to it.textHash }
                 val revised = own.segments.mapNotNull { row ->
-                    val override = overrides[row.paragraphIndex to MD5Utils.md5Encode16(row.text)] ?: return@mapNotNull null
+                    val override = (overrides[row.paragraphIndex to row.spanOverrideKey()] ?: overrides[row.paragraphIndex to MD5Utils.md5Encode16(row.text)])
+                        ?: return@mapNotNull null
                     row.toDomain().applyOverride(override).toEntity()
                 }
                 if (revised.isNotEmpty()) dao.upsertSegments(revised)
@@ -232,6 +235,8 @@ class RaBuildRepository(
                 return@withTransaction sourceKey
             }
             if (!allowCrossSource) return@withTransaction null
+            if (database.raPlanADao.checkpoint(bookKey, sourceKey, chapter, hash, "SEL_OK", input.generation)
+                    ?.semanticVersion == resolverVersion) return@withTransaction null
             // A local observation may have been committed after the coordinator's lookup.
             if (current?.state == RaChapterState.EXTRACTED.storageValue && current.contentHash == hash) {
                 val local = current.analysisId?.let { dao.getAnalysisById(it) }
@@ -278,12 +283,51 @@ class RaBuildRepository(
                 evidence = dao.evidence(old.id).map { proof ->
                     val subject = localIds[proof.subjectLocalId] ?: proof.subjectLocalId
                     proof.toDomain().copy(id = SpeechIdentity.evidenceId(id, proof.sourceChapter, proof.paragraphIndex,
-                        proof.start, proof.type, subject, proof.objectText, proof.excerpt),
-                        analysisId = id, subjectLocalId = subject, createdAt = now, updatedAt = now)
+                        proof.start, proof.type, subject, proof.objectText, proof.excerpt, proof.assertion,
+                        localIds[proof.objectLocalId].orEmpty(), proof.end, proof.anchorsJson),
+                        analysisId = id, subjectLocalId = subject, objectLocalId = localIds[proof.objectLocalId].orEmpty(), createdAt = now, updatedAt = now)
                 },
                 build = build.copy(analysisId = id),
                 input = input,
             )
+            // 换源复用必须连同逐句演绎一起复制：否则复用章播放时情绪/导演词全丢。
+            if (publication == RaBuildPublication.PUBLISHED) {
+                val oldPlan = directionDao.plan(old.id, "LINE_PERFORMANCE")
+                if (oldPlan != null) {
+                    val oldLines = directionDao.lines(oldPlan.id)
+                    val donorSegments = oldSegments.associateBy { it.id }
+                    val newPlanId = "dp_${id}_LINE_PERFORMANCE"
+                    directionDao.savePlan(
+                        plan = RaDirectionPlanEntity(
+                            id = newPlanId,
+                            analysisId = id,
+                            bookKey = bookKey,
+                            chapterIndex = chapter,
+                            module = "LINE_PERFORMANCE",
+                            status = "READY",
+                            directorRevision = 1L,
+                            identityRevisionSnapshot = 0,
+                            origin = RaAnalysisOrigin.CROSS_SOURCE_REUSE.storageValue,
+                            createdAt = now,
+                            updatedAt = now,
+                        ),
+                        lines = oldLines.mapNotNull { line ->
+                            val segment = donorSegments[line.segmentId]
+                                ?: return@mapNotNull null
+                            RaDirectionLineEntity(
+                                planId = newPlanId,
+                                segmentId = SpeechIdentity.segmentId(id, segment.paragraphIndex, segment.start, segment.end),
+                                emotionTag = line.emotionTag,
+                                instruction = line.instruction,
+                                createdAt = now,
+                                updatedAt = now,
+                            )
+                        },
+                        audio = emptyList(),
+                        scenes = emptyList(),
+                    )
+                }
+            }
             old.sourceKey.takeIf { publication == RaBuildPublication.PUBLISHED }
         }
     }
@@ -401,14 +445,14 @@ class RaBuildRepository(
             // 删除或换正文已撤销任务资格，连历史观察也不能由这些任务写回。
             if (!matchesInput(build, input)) return@withTransaction RaBuildPublication.IGNORED
             val current = dao.getBuild(build.bookKey, build.sourceKey, build.chapterIndex)
-            val publish = canPublish(RaIdentityCommit(analysis, build, expectedExtraction), current)
+            val publish = canPublish(RaIdentityCommit(analysis, build, expectedExtraction, input), current)
             // 确定性 ID 可能复用。晚到结果只在历史 ID 尚不存在时入库，保护同 ID 的新段及人物外键。
             if (!publish && dao.getAnalysisById(analysis.id) != null) return@withTransaction RaBuildPublication.IGNORED
             val publishedSegments = if (publish && analysis.status != RaAnalysisStatus.EXTRACTED) {
                 val overrides = dao.overrides(analysis.bookKey, analysis.chapterIndex)
                     .associateBy { it.paragraphIndex to it.textHash }
                 if (overrides.isEmpty()) segments else segments.map { segment ->
-                    overrides[segment.paragraphIndex to MD5Utils.md5Encode16(segment.text)]
+                    (overrides[segment.paragraphIndex to segment.spanOverrideKey()] ?: overrides[segment.paragraphIndex to MD5Utils.md5Encode16(segment.text)])
                         ?.let { segment.applyOverride(it) } ?: segment
                 }
             } else segments
@@ -421,9 +465,20 @@ class RaBuildRepository(
             )
             if (!publish) return@withTransaction RaBuildPublication.HISTORY_ONLY
             dao.upsertBuild(build.toEntity())
-            attributes.forEach { characterDao.insertAttribute(it.toEntity()) }
-            relations.forEach { characterDao.insertRelation(it.toEntity()) }
+            writeObservations(analysis.bookKey, attributes, relations)
             RaBuildPublication.PUBLISHED
+        }
+    }
+
+    private suspend fun writeObservations(book: String, attributes: List<RaAttributeObservation>, relations: List<RaRelationObservation>) {
+        if (attributes.isEmpty() && relations.isEmpty()) return
+        val overrides = database.raPlanADao.overridesOfBook(book).filter { it.deleted }
+            .mapTo(HashSet()) { it.subjectKey to it.fieldKey }
+        attributes.filterNot { it.characterId to it.overrideKey() in overrides }.forEach {
+            characterDao.insertAttribute(it.toEntity())
+        }
+        relations.filterNot { it.characterId to it.overrideKey() in overrides }.forEach {
+            characterDao.insertRelation(it.toEntity())
         }
     }
 
@@ -492,8 +547,7 @@ class RaBuildRepository(
             val changes = previous.associate { old -> old.localKey to (old to revised.getValue(old.id).toEntity()) }
             reviseAutomaticBindings(saved, changes)
             for (copy in reuseCopies(saved)) reviseAutomaticBindings(copy, changes)
-            attributes.forEach { characterDao.insertAttribute(it.toEntity()) }
-            relations.forEach { characterDao.insertRelation(it.toEntity()) }
+            writeObservations(analysis.bookKey, attributes, relations)
 
             val movedByCharacter = previous.filter { revised.getValue(it.id).characterId != it.characterId }
                 .groupBy { requireNotNull(it.characterId) }
@@ -544,6 +598,15 @@ class RaBuildRepository(
 
     private suspend fun canPublish(target: RaIdentityCommit, current: RaChapterBuildEntity?): Boolean {
         val (analysis, build, expected) = target
+        target.input?.reanalysisBase?.let { base ->
+            // Keep the old playable pointer while a forced draft (new id) is built and arbitrated.
+            return analysis.origin == RaAnalysisOrigin.USER_REANALYZE && analysis.status == RaAnalysisStatus.RESOLVED &&
+                current == base.toEntity() && expected?.analysisId == analysis.id &&
+                dao.getAnalysisById(analysis.id)?.let {
+                    it.status == RaAnalysisStatus.EXTRACTED.storageValue && it.contentHash == analysis.contentHash &&
+                        it.resolverVersion == analysis.resolverVersion
+                } == true
+        }
         if (expected != null) {
             if (current != expected.toEntity() || current.state != RaChapterState.EXTRACTED.storageValue ||
                 current.analysisId != analysis.id || current.contentHash != analysis.contentHash
@@ -669,9 +732,10 @@ class RaBuildRepository(
             )
             dao.upsertOverride(override)
             val matches = dao.currentSegmentsForOverride(bookKey, chapterIndex, paragraphIndex)
-                .filter { MD5Utils.md5Encode16(it.text) == textHash }
+                .filter { it.spanOverrideKey() == textHash || MD5Utils.md5Encode16(it.text) == textHash }
                 .map { it.toDomain().applyOverride(override).copy(updatedAt = override.updatedAt).toEntity() }
             if (matches.isNotEmpty()) dao.upsertSegments(matches)
+            if (narrator) matches.forEach { directionDao.deleteLinePerformanceForSegment(it.id) }
         }
     }
 
@@ -711,6 +775,7 @@ class RaBuildRepository(
             }
             dao.deleteBuildsAllSources(bookKey, targets)
             dao.deleteOverridesOfChapters(bookKey, targets)
+            targets.forEach { database.raPlanADao.deleteChapterCheckpoints(bookKey, it) }
             // 回滚/删章：清理这些章节贡献的观察与 AI 约束（用户手动编辑保留）
             characterDao.deleteAttributesFromChapters(bookKey, targets)
             characterDao.deleteRelationsFromChapters(bookKey, targets)
@@ -738,29 +803,9 @@ class RaBuildRepository(
             }.forEach { link ->
                 characterDao.deleteLink(link.id)
                 if (link.kind == "SAME") {
-                    // 回滚区证据支撑的 AI 合并：撤销 redirect 并恢复 from 的 ACTIVE 状态。
-                    // 按 ai_merge 快照恢复段/章内键/别名/观察/方案；旧快照缺失时才仅恢复状态。
-                    val redirect = characterDao.redirect(link.aCharacterId)
-                        ?: characterDao.redirect(link.bCharacterId)
-                    if (redirect != null) {
-                        val reason = redirect.reason
-                        if (reason.startsWith("ai_merge|")) {
-                            val snapshot = runCatching {
-                                Gson().fromJson(
-                                    reason.removePrefix("ai_merge|"),
-                                    MergeSnapshot::class.java,
-                                )
-                            }.getOrNull()
-                            if (snapshot != null) {
-                                restoreMergeSnapshot(redirect.fromCharacterId, redirect.toCharacterId, snapshot)
-                            }
-                        }
-                        characterDao.deleteRedirect(redirect.fromCharacterId)
-                        characterDao.updateStatus(
-                            redirect.fromCharacterId,
-                            "ACTIVE",
-                            System.currentTimeMillis(),
-                        )
+                    val redirect = characterDao.redirect(link.aCharacterId) ?: characterDao.redirect(link.bCharacterId)
+                    if (redirect?.reason?.startsWith("ai_merge|") == true) {
+                        revertCharacterMerge(database, redirect.fromCharacterId, confirmDifferent = false, eventId = "", user = false)
                     }
                 }
             }
@@ -906,75 +951,6 @@ class RaBuildRepository(
         }
     }
 
-    private suspend fun restoreMergeSnapshot(
-        fromCharacterId: String,
-        toCharacterId: String,
-        snapshot: MergeSnapshot,
-    ) {
-        val now = System.currentTimeMillis()
-        if (snapshot.localSpeakerIds.isNotEmpty()) {
-            dao.updateLocalSpeakerCharacterByIds(snapshot.localSpeakerIds, fromCharacterId, now)
-        }
-        if (snapshot.segmentIds.isNotEmpty()) {
-            dao.updateSegmentCharacterByIds(snapshot.segmentIds, fromCharacterId, now)
-        }
-        // 只逆向本次合并实际移动的别名/方案；合并后新增的别名、声线、用户编辑全部保留
-        val toOriginalAliasKeys = snapshot.toAliases.map { it.normalized }.toSet()
-        val movedAliasKeys = snapshot.aliases
-            .map { it.normalized }
-            .filter { it !in toOriginalAliasKeys }
-            .toSet()
-        characterDao.aliasesOf(toCharacterId)
-            .filter { it.normalized in movedAliasKeys && it.source != "user" }
-            .forEach { characterDao.deleteAlias(toCharacterId, it.normalized) }
-        // from 侧始终恢复原有别名；与 to 同 normalized 不冲突（别名表按 characterId 区分）
-        val fromAliasNow = characterDao.aliasesOf(fromCharacterId).associateBy { it.normalized }
-        snapshot.aliases.forEach { original ->
-            val current = fromAliasNow[original.normalized]
-            if (current == null || current.source != "user") {
-                characterDao.upsertAliases(
-                    listOf(original.copy(characterId = fromCharacterId, updatedAt = now)),
-                )
-            }
-        }
-
-        // 合并时可能删除 to 的默认方案或把 from 的方案移到 to：只处理这些 id
-        snapshot.voiceProfiles.forEach { profile ->
-            val current = characterDao.voiceProfile(profile.id)
-            // 合并本身可能把 DEFAULT 改成 CUSTOM（双方均锁）；source=user 才视为用户后续修订
-            val restored = if (current != null && current.source == "user" && profile.source != "user") {
-                current.copy(characterId = fromCharacterId, updatedAt = now)
-            } else {
-                profile.copy(characterId = fromCharacterId, updatedAt = now)
-            }
-            characterDao.upsertVoiceProfile(restored)
-        }
-        snapshot.toVoiceProfiles.forEach { profile ->
-            if (characterDao.voiceProfile(profile.id) == null) {
-                characterDao.upsertVoiceProfile(profile.copy(characterId = toCharacterId, updatedAt = now))
-            }
-        }
-        snapshot.attributes.forEach {
-            characterDao.updateAttributeCharacter(it.id, fromCharacterId, now)
-        }
-        snapshot.relations.forEach {
-            characterDao.updateRelationCharacter(it.id, fromCharacterId, now)
-        }
-        // 目标人物被合并改写的资料字段恢复
-        characterDao.character(toCharacterId)?.let { target ->
-            characterDao.upsertCharacter(
-                target.copy(
-                    firstChapter = snapshot.toFirstChapter,
-                    lastChapter = snapshot.toLastChapter,
-                    appearanceCount = snapshot.toAppearanceCount,
-                    userEdited = snapshot.toUserEdited,
-                    identityRevision = snapshot.toIdentityRevision,
-                    updatedAt = now,
-                ),
-            )
-        }
-    }
-
     override suspend fun deleteBook(bookKey: String, bookName: String) = withContext(Dispatchers.IO) {
         database.withTransaction {
             val identities = dao.identitiesOf(bookKey)
@@ -1002,6 +978,9 @@ class RaBuildRepository(
             dao.deleteSegmentsOfBook(bookKey)
             dao.deleteAnalysesOfBook(bookKey)
             dao.deleteOverridesOfBook(bookKey)
+            database.raPlanADao.deleteBookCheckpoints(bookKey)
+            database.raPlanADao.deleteOverridesOfBook(bookKey)
+            database.raPlanADao.deleteEventsOfBook(bookKey)
             characters.forEach { characterDao.deleteCharacter(it.id) }
             dao.allBuildsOf(bookKey).forEach {
                 dao.deleteBuilds(bookKey, it.sourceKey, listOf(it.chapterIndex))

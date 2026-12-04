@@ -46,7 +46,6 @@ import kotlinx.coroutines.flow.onSubscription
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
-import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.startKoin
@@ -65,7 +64,6 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
-@Ignore("方案A已把旧「1A+单张发言卡」替换为 1A/1B/2 三阶段；这些夹具按旧两请求协议计数并会等待不存在的第三响应。语义由 PlanAProtocolTest 与后续 Room 三阶段夹具覆盖，勿用旧响应冒充新协议通过。")
 class ReadAloudBuildCoordinatorRoomTest {
     @Test fun `same cached content without saved event skips both stages`() = cachedRewrite(false, false)
     @Test fun `same cached content with saved event skips both stages`() = cachedRewrite(true, false)
@@ -228,7 +226,8 @@ class ReadAloudBuildCoordinatorRoomTest {
 
     private fun resumeLocalExtraction(lateCommit: Boolean) = runBlocking {
         val donorReply = AtomicBoolean(true)
-        fixture("local-extraction-$lateCommit", chapterCount = 2, onStage2 = { exchange, _ ->
+        fixture("local-extraction-$lateCommit", chapterCount = 2,
+            lineName = { if (donorReply.get()) "张三" else "李四" }, onStage2 = { exchange, _ ->
             exchange.reply(singleResponse(if (donorReply.getAndSet(false)) "张三" else "李四"))
         }) { f ->
             f.save(1, "张三离开后，李四说：“请留步。”")
@@ -296,9 +295,11 @@ class ReadAloudBuildCoordinatorRoomTest {
         val old = "张三离开后，李四说：“请留步。”"
         val edited = "张三说：“这是一版新正文。”"
         val correcting = AtomicBoolean()
-        fixture("restore-correction-$background-$safe", chapterCount = 2, onStage2 = { exchange, body ->
+        fixture("restore-correction-$background-$safe", chapterCount = 2,
+            lineName = { if (correcting.get()) "李四" else "张三" }, onStage2 = { exchange, body ->
             val name = if (correcting.get()) "李四" else "张三"
-            exchange.reply(singleResponse(name))
+            if ("=== ch=1 ===" in body) exchange.reply("""{"c1":{"mentions":[],"facts":[]}}""")
+            else exchange.reply(singleResponse(name))
         }) { f ->
             f.save(1, old)
             val initial = f.analyze(1)
@@ -318,7 +319,7 @@ class ReadAloudBuildCoordinatorRoomTest {
                 f.people.attachAliases(f.bookKey, fixedActor, listOf("李四"), 1, RaCharacterAlias.BATCH_LINK_SOURCE)
             }
             f.save(1, old)
-            val before = f.calls.toList()
+            val before = f.calls.filter { it.second == 2 }
             val coordinator = f.coordinator()
             try {
                 val opening = if (background) 0 else 1
@@ -348,7 +349,7 @@ class ReadAloudBuildCoordinatorRoomTest {
                 val line = f.play(1)
                 assertEquals(if (safe) fixedActor else initialActor, line.segment.characterId)
                 assertEquals(if (safe) "corrected-voice" else "original-voice", line.voice?.id)
-                assertEquals(if (safe) before else before + ("stage2" to 2), f.calls.toList())
+                assertEquals(if (safe) before else before + ("stage2" to 2), f.calls.filter { it.second == 2 })
                 assertEquals(if (safe) 1 else 0, coordinator.status.value.budgetLeft)
             } finally { withContext(NonCancellable) { coordinator.stopSession().joinAll() } }
         }
@@ -364,10 +365,9 @@ class ReadAloudBuildCoordinatorRoomTest {
         val old = "张三说：“旧版。”"
         val changed = "李四说：“新版。”"
         fixture("failed-body-$restart", chapterCount = 2, onStage2 = { exchange, body ->
-            exchange.reply(when {
-                "旧版" in body -> "{\"c2\":{\"answers\":{\"s1\":{\"name\":\"张三\",\"ref\":\"U\",\"basis\":\"unknown\",\"at\":\"none\",\"quote\":\"无明确依据\"}},\"people\":[],\"mentions\":[],\"evidence\":[]}}"
-                else -> singleResponse("李四")
-            })
+            if ("旧版" in body) exchange.sendResponseHeaders(500, -1)
+            else if ("=== ch=1 ===" in body) exchange.reply("""{"c1":{"mentions":[],"facts":[]}}""")
+            else exchange.reply(singleResponse("李四"))
         }) { f ->
             f.configure(budget = 2)
             f.write(1, old)
@@ -375,7 +375,7 @@ class ReadAloudBuildCoordinatorRoomTest {
             val failed = requireNotNull(f.builds.getBuild(f.bookKey, f.sourceKey, 1))
             assertEquals(3, failed.attempts)
             assertEquals(RaChapterState.FAILED, failed.state)
-            val callsBefore = f.calls.toList()
+            val callsBefore = f.calls.filter { it.second > 1 }
             val coordinator = f.coordinator()
             suspend fun settle() = withTimeout(30_000) {
                 coordinator.status.first { it.state == ReadAloudBuildCoordinator.BackgroundState.WAITING_CACHE }
@@ -390,7 +390,7 @@ class ReadAloudBuildCoordinatorRoomTest {
             try {
                 start()
                 assertEquals(2, settle().budgetLeft)
-                assertEquals(callsBefore, f.calls.toList())
+                assertEquals(callsBefore, f.calls.filter { it.second > 1 })
                 assertEquals(failed, f.builds.getBuild(f.bookKey, f.sourceKey, 1))
                 val mtime = f.file(1).lastModified()
                 if (restart) {
@@ -413,7 +413,7 @@ class ReadAloudBuildCoordinatorRoomTest {
                 assertEquals(text.contentHash, live.contentHash)
                 assertEquals(RaChapterState.IDENTITY_READY, live.state)
                 assertEquals(0, live.attempts)
-                assertEquals(callsBefore + ("stage2" to 2), f.calls.toList())
+                assertEquals(callsBefore + ("stage2" to 2), f.calls.filter { it.second > 1 })
                 assertEquals(1, settled.budgetLeft)
             } finally { withContext(NonCancellable) { coordinator.stopSession().joinAll() } }
         }
@@ -426,6 +426,9 @@ class ReadAloudBuildCoordinatorRoomTest {
         val replyNew = CountDownLatch(1)
         val requests = CopyOnWriteArrayList<String>()
         fixture("content-in-flight", onStage2 = { exchange, body ->
+            if ("=== ch=1 ===" in body) {
+                exchange.reply("""{"c1":{"mentions":[],"facts":[]}}""")
+            } else {
             val name = if ("一切顺利" in body) "李四" else {
                 check("来了" in body)
                 "张三"
@@ -439,6 +442,7 @@ class ReadAloudBuildCoordinatorRoomTest {
                 check(replyNew.await(75, TimeUnit.SECONDS))
             }
             exchange.reply(batchResponse(batchRow(2, name)))
+            }
         }) { f ->
             val coordinator = f.coordinator()
             try {
@@ -501,6 +505,8 @@ class ReadAloudBuildCoordinatorRoomTest {
                     continueBuild.complete(Unit)
                     exchange.reply(batchResponse(batchRow(3, "张三")))
                 }
+                "=== ch=1 ===" in body -> exchange.reply("""{"c1":{"mentions":[],"facts":[]}}""")
+                "=== ch=4 ===" in body -> exchange.reply("""{"c4":{"mentions":[],"facts":[]}}""")
                 else -> error("unexpected chapter in stage2 fixture: $body")
             }
         }) { f -> coroutineScope {
@@ -529,7 +535,7 @@ class ReadAloudBuildCoordinatorRoomTest {
                 withTimeout(25_000) { fourthReady.await() }
                 assertFalse(continueBuild.isCompleted)
                 assertNull(f.builds.getBuild(f.bookKey, f.sourceKey, 2))
-                assertEquals(listOf("stage2" to 2), f.calls.toList())
+                assertEquals(listOf("stage2" to 1, "stage2" to 2, "stage2" to 4), f.calls.toList())
                 coordinator.onChapterChanged(f.book.bookUrl, 8)
                 withTimeout(25_000) { jumpRequest.await(); ninthReady.await(); continueBuild.await() }
                 val settled = withTimeout(25_000) { coordinator.status.first { it.state == ReadAloudBuildCoordinator.BackgroundState.WAITING_CACHE } }
@@ -579,7 +585,7 @@ class ReadAloudBuildCoordinatorRoomTest {
                 assertEquals(0, withTimeout(10_000) { ready.await() }.chapterIndex)
                 assertEquals(2, calls.get())
                 assertEquals(RaChapterState.IDENTITY_READY, f.builds.getBuild(f.bookKey, f.sourceKey, 0)?.state)
-                assertTrue(f.calls.isEmpty())
+                assertEquals(listOf("stage2" to 1), f.calls.toList())
                 println("R3-4 1→2→1: two entries including cancelled original, current chapter emitted READY")
             } finally { release.complete(Unit); ready.cancelAndJoin(); withContext(NonCancellable) { coordinator.stopSession().joinAll() } }
         } }
@@ -590,10 +596,14 @@ class ReadAloudBuildCoordinatorRoomTest {
         val release = CountDownLatch(1)
         val requests = CopyOnWriteArrayList<String>()
         fixture("current-rewrite", onStage2 = { exchange, body ->
+            if ("=== ch=2 ===" in body) {
+                exchange.reply("""{"c2":{"mentions":[],"facts":[]}}""")
+            } else {
             val who = if ("新句" in body) "李四" else "张三"
             requests.add(who)
             if (who == "张三") { sent.complete(Unit); check(release.await(60, TimeUnit.SECONDS)) }
             exchange.reply("""{"seqmap":{"1":"L1"},"speakers":[{"key":"L1","name":"$who","roletype":"核心"}]}""")
+            }
         }) { f -> coroutineScope {
             f.configure(budget = 0)
             f.preload = 1
@@ -809,7 +819,7 @@ class ReadAloudBuildCoordinatorRoomTest {
                     it.state == ReadAloudBuildCoordinator.BackgroundState.BUDGET_REACHED
                 } }
                 assertEquals(0, ready.budgetLeft)
-                assertEquals(listOf("stage2" to 2), f.calls.toList())
+                assertEquals(listOf("stage2" to 1, "stage2" to 2), f.calls.toList())
                 assertEquals(RaChapterState.IDENTITY_READY, f.builds.getBuild(f.bookKey, f.sourceKey, 1)?.state)
             } finally { withContext(NonCancellable) { coordinator.stopSession().joinAll() } }
         }
@@ -903,6 +913,7 @@ class ReadAloudBuildCoordinatorRoomTest {
     private suspend fun fixture(
         key: String,
         chapterCount: Int = TEXTS.size,
+        lineName: ((String) -> String)? = null,
         onStage2: ((HttpExchange, String) -> Unit)? = null,
         test: suspend (Fixture) -> Unit,
     ) {
@@ -938,15 +949,25 @@ class ReadAloudBuildCoordinatorRoomTest {
                     try {
                         val request = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
                         val model = request.getString("model")
-                        val prompt = AnswerCardHttpFixture.prompt(request)
-                        val body = prompt.substringAfterLast("=== 待分析文本 ===").substringBefore("【已知人物参考·只读】")
+                        val body = AnswerCardHttpFixture.body(request)
                         val chapters = AnswerCardHttpFixture.chapters(request)
                         val chapter = chapters.first()
                         if (model == "stage1") fixture.stage1Calls.add(chapters)
-                        if (model != "stage1" || fixture.recordStage1) calls.add(model to chapter)
+                        if (!AnswerCardHttpFixture.isLines(request) && (model != "stage1" || fixture.recordStage1)) calls.add(model to chapter)
                         AnswerCardHttpFixture.withRequest(request) {
                             when {
-                                model == "stage1" -> exchange.reply(AnswerCardHttpFixture.selection(request))
+                                AnswerCardHttpFixture.isSelection(request) -> exchange.reply(AnswerCardHttpFixture.selection(request))
+                                AnswerCardHttpFixture.isLines(request) -> AnswerCardHttpFixture.sse(exchange,
+                                    AnswerCardHttpFixture.lineReply(request, emptyList(), selectName = lineName ?: { text ->
+                                        when {
+                                            "第二章改稿" in text -> "周七"
+                                            "新版" in text || "新句" in text || "一切顺利" in text -> "李四"
+                                            "王五" in text -> "王五"
+                                            "赵六" in text -> "赵六"
+                                            "李四" in text -> "李四"
+                                            else -> "张三"
+                                        }
+                                    }))
                                 onStage2 != null -> onStage2(exchange, body)
                                 else -> exchange.reply(batchResponse(*chapters.map { batchRow(it, "张三") }.toTypedArray()))
                             }

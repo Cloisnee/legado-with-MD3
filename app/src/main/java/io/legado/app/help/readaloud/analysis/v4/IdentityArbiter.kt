@@ -1,19 +1,20 @@
 package io.legado.app.help.readaloud.analysis.v4
 
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import io.legado.app.data.repository.AiModelRepository
-import io.legado.app.domain.model.readaloud.v4.RaCharacterCard
-import io.legado.app.domain.model.readaloud.v4.RaEvidence
-import io.legado.app.domain.model.readaloud.v4.RaLocalSpeaker
-import io.legado.app.domain.model.readaloud.v4.RaVerdict
+import io.legado.app.domain.model.readaloud.v4.*
 import io.legado.app.help.readaloud.analysis.AiSchedulerContext
 import io.legado.app.help.readaloud.analysis.AiSpeechClient
-import io.legado.app.help.readaloud.analysis.queueRefs
 import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
 import io.legado.app.help.readaloud.analysis.ValidateOutcome
+import io.legado.app.help.readaloud.analysis.queueRefs
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.StringReader
 
-/** 一个待裁决的章内说话人。 */
+/** E/K 只在各题生效；候选历史证物不能冒充本章主体的陈述。 */
 data class IdentityQuestion(
     val key: String,
     val chapterLabel: String,
@@ -21,7 +22,25 @@ data class IdentityQuestion(
     val evidence: List<RaEvidence>,
     val contextText: String,
     val candidates: List<RaCharacterCard>,
-)
+    val candidateEvidence: Map<String, List<RaEvidence>> = emptyMap(),
+    val independentNames: Map<String, Set<String>> = emptyMap(),
+) {
+    internal val targets = candidates.take(5).mapIndexed { i, card -> "K${i + 1}" to card }.toMap()
+    internal val exhibits = buildMap {
+        fun append(rows: List<RaEvidence>, owner: String?) {
+            for (row in rows.distinctBy { it.id }.sortedBy { it.id }) {
+                put("E${size + 1}", Exhibit(row, owner))
+            }
+        }
+        append(evidence, null)
+        targets.forEach { (key, card) -> append(candidateEvidence[card.characterId].orEmpty(), key) }
+    }
+}
+
+internal data class Exhibit(val row: RaEvidence, val owner: String?)
+
+enum class IdentityUpdateOp { PROMOTE_NAME, ADD_ALIAS, ADD_TIMELINE, ADD_RELATION }
+data class IdentityUpdate(val op: IdentityUpdateOp, val value: String, val evidenceIds: List<String>)
 
 data class IdentityAnswer(
     val key: String,
@@ -31,164 +50,155 @@ data class IdentityAnswer(
     val reason: String,
     val evidenceQuotes: List<String>,
     val modelId: String = "",
+    val evidenceIds: List<String> = emptyList(),
+    val updates: List<IdentityUpdate> = emptyList(),
 )
 
 interface IdentityArbiter {
     suspend fun decide(bookKey: String, questions: List<IdentityQuestion>): List<IdentityAnswer>?
 
-    /** 带调度上下文的裁决入口；默认退化为无调度版本（测试桩、旧调用方）。 */
-    suspend fun decide(
-        bookKey: String,
-        questions: List<IdentityQuestion>,
-        context: AiSchedulerContext?,
-    ): List<IdentityAnswer>? = decide(bookKey, questions)
+    suspend fun decide(bookKey: String, questions: List<IdentityQuestion>, context: AiSchedulerContext?): List<IdentityAnswer>? =
+        decide(bookKey, questions)
 }
 
-/**
- * 身份裁决（resolve 队列）：一次请求可裁多个对象（最多 8 个）。
- * 无模型队列 / 调用失败返回 null，由 [IdentityResolver] 建 PROVISIONAL。
- */
 class AiIdentityArbiter(
     private val aiModels: AiModelRepository,
     private val ai: AiSpeechClient,
     private val configStore: AnalysisConfigStore,
     private val cardProjector: CharacterCardProjector,
 ) : IdentityArbiter {
+    override suspend fun decide(bookKey: String, questions: List<IdentityQuestion>) = decide(bookKey, questions, null)
 
     override suspend fun decide(
-        bookKey: String,
-        questions: List<IdentityQuestion>,
-    ): List<IdentityAnswer>? = decide(bookKey, questions, null)
-
-    override suspend fun decide(
-        bookKey: String,
-        questions: List<IdentityQuestion>,
-        context: AiSchedulerContext?,
+        bookKey: String, questions: List<IdentityQuestion>, context: AiSchedulerContext?,
     ): List<IdentityAnswer>? {
         if (questions.isEmpty()) return emptyList()
-        val refs = runCatching { aiModels.queueRefs("resolve") }.getOrDefault(emptyList())
+        val refs = aiModels.queueRefs("resolve")
         if (refs.isEmpty()) return null
-        val cfg = runCatching { configStore.load() }.getOrDefault(AnalysisConfigStore.Config())
-        val head = cfg.resolvePrompt.ifBlank { V4Prompts.DEFAULT_RESOLVE_PROMPT }
         val user = buildString {
-            append("【待判定对象】\n")
             questions.forEach { q ->
-                append("${q.key}：${q.chapterLabel}中的「${q.speaker.primaryName}」")
-                append("（章内键 ${q.speaker.localKey}）\n")
-                val names = q.speaker.surfaceNames.filter { it.isNotBlank() }
-                if (names.isNotEmpty()) append("  本批称呼：").append(names.joinToString("、")).append("\n")
-                if (q.evidence.isNotEmpty()) {
-                    append("  本批证据：\n")
-                    q.evidence.take(5).forEach { e ->
-                        append("    - ").append(e.type.storageValue).append("：")
-                            .append(e.excerpt.take(80)).append("\n")
+                appendLine("[${q.key}] ${q.chapterLabel}现场人物：${q.speaker.primaryName}（${q.speaker.surfaceNames.joinToString("、")}）")
+                q.targets.forEach { (key, card) -> appendLine("$key：${cardProjector.toResolverText(card, q.evidence)}") }
+                q.exhibits.forEach { (key, exhibit) ->
+                    val row = exhibit.row
+                    val label = exhibit.owner ?: "本题主体"
+                    val anchors = runCatching { JSONArray(row.anchorsJson) }.getOrNull()
+                    val contextByAnchor = if (anchors == null) emptyList() else (0 until anchors.length()).mapNotNull { i ->
+                        anchors.optJSONObject(i)?.optString("context")?.takeIf(String::isNotBlank)
                     }
+                    appendLine("$key $label 章${row.sourceChapter} 段${row.paragraphIndex + 1} " +
+                        "${row.type.storageValue}/${row.support}/${row.assertion} 对象=${row.objectText} 原文=${row.excerpt}")
+                    contextByAnchor.distinct().forEach { appendLine("  上下文：$it") }
                 }
-                if (q.contextText.isNotBlank()) {
-                    append("  本批相关原文：\n").append(q.contextText.take(1200)).append("\n")
-                }
-            }
-            append("\n【候选人物】\n")
-            val allCandidates = questions.flatMap { it.candidates }.distinctBy { it.characterId }
-            allCandidates.forEach { card ->
-                append(card.characterId).append("：")
-                    .append(cardProjector.toResolverText(card)).append("\n")
-            }
-        }
-        val promptFactory = { failHint: String ->
-            buildString {
-                append(head)
-                if (failHint.isNotBlank()) {
-                    append("\n【重要】你上一次的输出存在以下问题：").append(failHint)
-                        .append("。请修正后重新输出完整JSON。\n")
-                }
-                append("\n=== 待裁决内容 ===\n").append(user)
+                if (q.contextText.isNotBlank()) appendLine("本章语境：${q.contextText}")
             }
         }
         var usedModel = ""
-        val result = ai.completeValidated(
+        return ai.completeValidated(
             refs = refs,
-            system = "只输出 JSON。",
-            promptFactory = promptFactory,
-            logTag = "裁决",
-            context = context,
-            onModelUsed = { usedModel = it },
-        ) { raw -> validateIdentityDecisions(raw, questions) }
-        return result?.map { if (it.modelId.isBlank()) it.copy(modelId = usedModel) else it }
+            system = V4Prompts.resolve(configStore.load().resolvePrompt),
+            promptFactory = { failure -> if (failure.isBlank()) user else "$user\n上份外壳不合格：$failure。请整份重新填写。" },
+            logTag = "裁决", context = context, onModelUsed = { usedModel = it },
+        ) { raw -> validateIdentityDecisions(raw, questions) }?.map { it.copy(modelId = usedModel) }
     }
 }
 
-fun validateIdentityDecisions(
-    raw: String,
-    questions: List<IdentityQuestion>,
-): ValidateOutcome<List<IdentityAnswer>> {
-        val root = runCatching {
-            JSONObject(raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim())
-        }.getOrNull() ?: return ValidateOutcome(null, "返回不是JSON对象")
-        val arr = root.optJSONArray("decisions") ?: root.optJSONArray("裁决")
-            ?: return ValidateOutcome(null, "缺少decisions")
-        val byKey = questions.associateBy { it.key }
-        val out = LinkedHashMap<String, IdentityAnswer>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: return ValidateOutcome(null, "decisions存在非对象条目")
-            val key = o.optString("q").trim()
-            val question = byKey[key] ?: return ValidateOutcome(null, "未知q=$key")
-            if (out.containsKey(key)) return ValidateOutcome(null, "q重复：$key")
-            val verdict = when (o.optString("verdict").trim().uppercase()) {
-                "SAME" -> RaVerdict.SAME
-                "DIFFERENT" -> RaVerdict.DIFFERENT
-                "UNKNOWN" -> RaVerdict.UNKNOWN
-                else -> return ValidateOutcome(null, "$key verdict非法")
-            }
-            if (!o.has("confidence")) return ValidateOutcome(null, "$key 缺少confidence")
-            val rawConfidence = o.optDouble("confidence", Double.NaN)
-            if (rawConfidence.isNaN() || rawConfidence < 0.0 || rawConfidence > 1.0) {
-                return ValidateOutcome(null, "$key confidence越界")
-            }
-            var confidence = rawConfidence.toFloat()
-            val candidateIds = question.candidates.map { it.characterId }.toSet()
-            val characterId = o.optString("characterId").trim().takeIf { it.isNotEmpty() }
-            if (verdict == RaVerdict.SAME && characterId !in candidateIds) {
-                return ValidateOutcome(null, "$key SAME的characterId不在候选列表")
-            }
-            val quotes = ArrayList<String>()
-            val ev = o.optJSONArray("evidence")
-            if (ev != null) {
-                for (j in 0 until ev.length()) {
-                    val quoteObj = ev.optJSONObject(j) ?: continue
-                    val quote = quoteObj.optString("quote").trim()
-                        .takeIf { it.isNotEmpty() } ?: continue
-                    val ch = quoteObj.optInt("ch", -1)
-                    val p = quoteObj.optInt("p", -1)
-                    if (isVerifiableQuote(question, quote, ch, p)) quotes.add(quote)
-                }
-            }
-            if (verdict == RaVerdict.SAME && quotes.isEmpty()) {
-                confidence = minOf(confidence, 0.6f)
-            }
-            out[key] = IdentityAnswer(
-                key = key,
-                verdict = verdict,
-                characterId = characterId,
-                confidence = confidence,
-                reason = o.optString("reason").trim().take(200),
-                evidenceQuotes = quotes,
-                modelId = "",
-            )
+fun validateIdentityDecisions(raw: String, questions: List<IdentityQuestion>): ValidateOutcome<List<IdentityAnswer>> {
+    val body = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+    // JSONObject alone accepts duplicate keys (last wins). A duplicate in one independently
+    // decodable row invalidates that row, while envelope errors use the existing retry path.
+    val root = runCatching { decodeDecisionEnvelope(body) }.getOrNull()
+        ?: return ValidateOutcome(null, "decisions 外壳无效")
+    val byKey = root.filterNotNull().groupBy { it.opt("q") as? String }
+    val results = questions.map { q ->
+        val row = byKey[q.key]?.singleOrNull()
+        fun unknown(reason: String) = IdentityAnswer(q.key, RaVerdict.UNKNOWN, null, 0f, reason, emptyList())
+        if (row == null) return@map unknown("缺答或重复题号")
+        val verdict = (row.opt("verdict") as? String)?.let { token -> RaVerdict.entries.firstOrNull { it.name == token } }
+            ?: return@map unknown("非法裁决")
+        val confidence = (row.opt("confidence") as? Number)?.toDouble()?.takeIf { it in 0.0..1.0 }
+            ?: return@map unknown("置信度无效")
+        val targetKey = row.opt("target") as? String
+        val candidate = q.targets[targetKey]
+        val exhibits = q.evidenceSelection(row.optJSONArray("evidence")) ?: return@map unknown("证物越权或格式无效")
+        val local = exhibits.filter { it.owner == null && it.row.subjectLocalId == q.speaker.id }.map { it.row }
+        val targetNames = candidate?.let { q.independentNames[it.characterId] }.orEmpty()
+        val strong = local.any {
+            it.verified && it.scope == RaEvidenceScope.MAIN_TEXT && it.support == "DIRECT" &&
+                RaNameUtils.normalize(it.objectText) in targetNames &&
+                (it.type == RaEvidenceType.ALIAS_EQUAL && it.assertion == "AFFIRM" && verdict == RaVerdict.SAME ||
+                    it.type == RaEvidenceType.CONTRADICTION && it.assertion == "DENY" && verdict == RaVerdict.DIFFERENT)
         }
-        val missing = questions.map { it.key }.filter { it !in out.keys }
-        if (missing.isNotEmpty()) return ValidateOutcome(null, "缺少q=${missing.joinToString(",")}")
-        return ValidateOutcome(questions.map { out.getValue(it.key) })
+        val candidateAnchor = exhibits.any { exhibit ->
+            exhibit.owner == targetKey && exhibit.row.support == "DIRECT" && exhibit.row.assertion == "AFFIRM" &&
+                targetNames.any { name -> name in RaNameUtils.normalize(exhibit.row.excerpt) ||
+                    name in RaNameUtils.normalize(exhibit.row.anchorsMetadata()?.optString("context").orEmpty()) }
+        }
+        if (verdict == RaVerdict.UNKNOWN && targetKey != "none" ||
+            verdict == RaVerdict.SAME && (candidate == null || confidence < 0.75 || !strong || !candidateAnchor) ||
+            verdict == RaVerdict.DIFFERENT && (candidate == null || !strong)) return@map unknown("缺少对应端点的有效证物")
+        val updates = row.optJSONArray("updates")?.let { array ->
+            (0 until array.length()).mapNotNull { i ->
+                val update = array.optJSONObject(i) ?: return@mapNotNull null
+                val op = IdentityUpdateOp.entries.firstOrNull { it.name == update.opt("op") } ?: return@mapNotNull null
+                val value = (update.opt("value") as? String)?.trim()?.takeIf { it.isNotBlank() && it.length <= 120 }
+                    ?: return@mapNotNull null
+                val support = q.evidenceSelection(update.optJSONArray("evidence"))?.takeIf { list ->
+                    list.isNotEmpty() && list.all { it.owner == null && it.row.subjectLocalId == q.speaker.id }
+                } ?: return@mapNotNull null
+                IdentityUpdate(op, value, support.map { it.row.id }.sorted())
+            }.distinct()
+        }.orEmpty()
+        IdentityAnswer(q.key, verdict, candidate?.characterId, confidence.toFloat(),
+            (row.opt("reason") as? String).orEmpty().take(200), exhibits.map { it.row.excerpt },
+            evidenceIds = exhibits.map { it.row.id }.distinct(), updates = updates)
     }
+    return ValidateOutcome(results)
+}
 
-    private fun isVerifiableQuote(
-        question: IdentityQuestion,
-        quote: String,
-        ch: Int,
-        p: Int,
-    ): Boolean {
-        return question.evidence.any { e ->
-            e.sourceChapter == ch && e.paragraphIndex == p - 1 &&
-                (e.excerpt.contains(quote) || e.objectText.contains(quote))
+private fun IdentityQuestion.evidenceSelection(array: JSONArray?): List<Exhibit>? {
+    if (array == null) return null
+    return (0 until array.length()).map { exhibits[array.opt(it) as? String] ?: return null }.distinctBy { it.row.id }
+}
+
+private fun decodeDecisionEnvelope(body: String): List<JSONObject?> = JsonReader(StringReader(body)).use { json ->
+    json.strictness = Strictness.STRICT
+    json.nestingLimit = 16
+    json.beginObject()
+    require(json.nextName() == "decisions")
+    json.beginArray()
+    val rows = buildList {
+        while (json.hasNext()) {
+            var duplicates = false
+            val item = readDecisionValue(json) { duplicates = true } as? JSONObject
+            // Keep the question id for duplicate accounting, but strip the invalid row's actions.
+            add(if (duplicates && item != null) JSONObject().put("q", item.opt("q")) else item)
         }
     }
+    json.endArray()
+    json.endObject()
+    require(json.peek() == JsonToken.END_DOCUMENT)
+    rows
+}
+
+private fun readDecisionValue(json: JsonReader, duplicate: () -> Unit): Any = when (json.peek()) {
+    JsonToken.BEGIN_OBJECT -> JSONObject().apply {
+        json.beginObject()
+        while (json.hasNext()) {
+            val key = json.nextName()
+            val value = readDecisionValue(json, duplicate)
+            if (!has(key)) put(key, value) else duplicate()
+        }
+        json.endObject()
+    }
+    JsonToken.BEGIN_ARRAY -> JSONArray().apply {
+        json.beginArray()
+        while (json.hasNext()) put(readDecisionValue(json, duplicate))
+        json.endArray()
+    }
+    JsonToken.STRING -> json.nextString()
+    JsonToken.NUMBER -> json.nextDouble()
+    JsonToken.BOOLEAN -> json.nextBoolean()
+    JsonToken.NULL -> { json.nextNull(); JSONObject.NULL }
+    else -> error("Invalid JSON")
+}

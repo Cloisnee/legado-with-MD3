@@ -4,7 +4,9 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.repository.AiModelRepository
 import io.legado.app.domain.gateway.RaBuildInput
 import io.legado.app.domain.model.readaloud.v4.RaSegment
+import io.legado.app.domain.model.readaloud.v4.RaSegmentOverride
 import io.legado.app.help.readaloud.analysis.AiSchedulerContext
+import io.legado.app.help.readaloud.analysis.AiTaskKind
 import io.legado.app.help.readaloud.analysis.AiSpeechClient
 import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
 import io.legado.app.help.readaloud.analysis.CardFailure
@@ -12,13 +14,13 @@ import io.legado.app.help.readaloud.analysis.CardRejected
 import io.legado.app.help.readaloud.analysis.CardShape
 import io.legado.app.help.readaloud.analysis.SpeechSelectionAssembly
 import io.legado.app.help.readaloud.analysis.queueRefs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -29,7 +31,11 @@ import java.util.UUID
  * 三队列独立，同一模型也发独立请求。响应失败与业务校验失败按各模型 R/V 独立计账，
  * 失败只影响当前章/阶段，已提交断点保留。
  */
-internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val models: AiModelRepository) {
+internal class AnswerCardAnalysis(
+    private val ai: AiSpeechClient,
+    private val models: AiModelRepository,
+    private val pause: suspend (Long) -> Unit = { delay(it) },
+) {
 
     data class Queues(
         val select: List<AiSpeechClient.CardModel>,
@@ -102,7 +108,7 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
             refs = queues.select,
             valid = queues.current,
             systemProvider = { hint -> retryPrompt(system, hint) },
-            context = context.copy(kind = io.legado.app.help.readaloud.analysis.AiTaskKind.STAGE1),
+            context = context.copy(kind = AiTaskKind.STAGE1),
             stageLabel = "话语选择",
             onChapter = { chapter, flags, receipt ->
                 results.getOrPut(chapter.chapterIndex) { HashMap() }.putAll(flags)
@@ -174,6 +180,7 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
         cfg: AnalysisConfigStore.Config,
         context: AiSchedulerContext,
         knownCharacters: Map<Int, List<String>>,
+        overrides: Map<Int, List<RaSegmentOverride>> = emptyMap(),
         onChapter: suspend (BatchAnalysisRunner.ChapterText, LineDirectionPayload, Receipt) -> Publication,
     ): Map<Int, CardFailure> {
         val sheets = chapters.mapNotNull { chapter ->
@@ -187,6 +194,7 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
                 prevLimit = cfg.prevLimit,
                 nextLimit = cfg.nextLimit,
                 knownNames = knownCharacters[chapter.chapterIndex].orEmpty(),
+                overrides = overrides[chapter.chapterIndex].orEmpty(),
             )
             Sheet(
                 text = chapter,
@@ -202,7 +210,7 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
             refs = queues.directions,
             valid = queues.current,
             systemProvider = { hint -> retryPrompt(V4Prompts.stage1b(cfg.stage1bPrompt), hint) },
-            context = context.copy(kind = io.legado.app.help.readaloud.analysis.AiTaskKind.STAGE1B),
+            context = context.copy(kind = AiTaskKind.STAGE1B),
             stageLabel = "台词导演",
             onChapter = onChapter,
         )
@@ -242,7 +250,7 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
             refs = queues.observations,
             valid = queues.current,
             systemProvider = { hint -> retryPrompt(V4Prompts.stage2(cfg.stage2Prompt), hint) },
-            context = context.copy(kind = io.legado.app.help.readaloud.analysis.AiTaskKind.STAGE2),
+            context = context.copy(kind = AiTaskKind.STAGE2),
             stageLabel = "人物观察",
             onChapter = onChapter,
         )
@@ -250,10 +258,17 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
 
     // ---------------- 共用执行器 ----------------
 
-    private class Cursor {
-        var respFails = 0
-        var validFails = 0
-        var rateCount = 0
+    private data class Cursor(
+        var respFails: Int = 0,
+        var validFails: Int = 0,
+        var rateCount: Int = 0,
+        var retake: CardFailure? = null,
+        var batchEnd: Int = Int.MAX_VALUE,
+        var attempts: Int = 0,
+    ) {
+        fun canGroupWith(other: Cursor): Boolean = respFails == other.respFails &&
+            validFails == other.validFails && rateCount == other.rateCount && retake == other.retake &&
+            attempts == other.attempts && batchEnd == other.batchEnd
     }
 
     private class Sheet<T>(
@@ -271,19 +286,9 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
         var settled = false
         var failure: CardFailure? = null
         var lastFailure: CardFailure? = null
+
+        fun cursor(route: String) = cursors.getOrPut(route) { Cursor() }
     }
-
-    private data class Request<T>(
-        val sheets: List<Sheet<T>>,
-        val system: String,
-        val prompt: String,
-        val schema: JSONObject,
-    )
-
-    private data class StageAttempt<T>(
-        val call: AiSpeechClient.CardCall,
-        val rejected: Map<Sheet<T>, CardRejected>,
-    )
 
     private suspend fun <T> runStage(
         sheets: List<Sheet<T>>,
@@ -295,208 +300,183 @@ internal class AnswerCardAnalysis(private val ai: AiSpeechClient, private val mo
         onChapter: suspend (BatchAnalysisRunner.ChapterText, T, Receipt) -> Publication,
     ): Map<Int, CardFailure> {
         val failures = linkedMapOf<Int, CardFailure>()
-        val waiting = sheets.toMutableList()
-        val batchLimit = HashMap<String, Int>()
-        val authSkipped = HashSet<String>()
-        var lastReason = ""
+        val waiting = sheets.sortedBy { it.index }.toMutableList()
+        val unavailable = HashSet<String>()
+        var http = 0
 
         fun settle(sheet: Sheet<T>, reason: CardFailure?) {
-            if (sheet.settled) return
             sheet.settled = true
             sheet.failure = reason
             waiting.remove(sheet)
-            if (reason != null) {
-                failures[sheet.index] = reason
-                sheet.lastFailure = reason
-            }
+            if (reason != null) failures[sheet.index] = reason
         }
 
-        while (true) {
+        while (waiting.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
+            fun isCurrent(sheet: Sheet<T>) = valid() && sheet.text.input?.matchesContent() != false
+            for (sheet in waiting.toList()) if (!isCurrent(sheet)) settle(sheet, CardFailure.STALE)
             val first = waiting.firstOrNull() ?: break
-            if (!valid() || first.text.input?.matchesContent() == false) {
-                settle(first, CardFailure.STALE)
-                continue
-            }
-            val eligible = refs.filter(ai::accepts).filterNot { it.route.key in authSkipped }
-            if (eligible.isEmpty()) {
-                // 从未有合格模型 → NO_MODEL；全部耗尽 → 保留最后一次真实失败。
-                val reason = first.lastFailure ?: CardFailure.NO_MODEL
-                waiting.toList().forEach { settle(it, it.lastFailure ?: reason) }
-                break
-            }
-            val model = eligible.firstOrNull { it.route.key !in first.tried }
+            val eligible = refs.filter { it.route.key !in unavailable && ai.accepts(it) }
+            fun next(sheet: Sheet<T>) = eligible.firstOrNull { it.route.key !in sheet.tried }
+            val model = next(first)
             if (model == null) {
                 settle(first, first.lastFailure ?: CardFailure.NO_MODEL)
                 continue
             }
-            val limit = batchLimit[model.route.key] ?: 0
-            val active = ArrayList<Sheet<T>>()
-            active.add(first)
-            for (next in waiting.drop(1)) {
-                if (next.index != active.last().index + 1) break
-                if (next.text.input?.matchesContent() == false) break
-                if (model.route.key in next.tried) break
-                val cursor = next.cursors.getOrPut(model.route.key) { Cursor() }
-                if (cursor.respFails > 0 || cursor.validFails > 0 || cursor.rateCount > 0) break
-                if (limit > 0 && active.size >= limit) break
-                active.add(next)
+            val route = model.route.key
+            val cursor = first.cursor(route)
+            val active = arrayListOf(first)
+            for (sheet in waiting.drop(1)) {
+                if (sheet.index != active.last().index + 1 || sheet.index > cursor.batchEnd ||
+                    next(sheet) != model || !cursor.canGroupWith(sheet.cursor(route))) break
+                active.add(sheet)
             }
-            val request = plan(active, systemProvider(active.first().lastFailure?.name.orEmpty()))
+            val shapes = active.associate { it.key to it.shape() }
+            val byKey = active.associateBy { it.key }
             val scope = UUID.randomUUID().toString()
             val receipt = Receipt(scope, model.ref.model.id)
-            val byKey = active.associateBy { it.key }
+            val source = if (context.effectivePriority.foreground) "前台" else "后台"
+            val tag = "【答题卡·$source·$stageLabel】批=${context.batchId ?: scope} " +
+                "模型=${model.ref.model.name} 章=${active.joinToString(",") { it.text.chapterLabel }}"
+            val counts = "尝试=${cursor.attempts + 1} R=${cursor.respFails}/${model.ref.model.requestAttempts.coerceIn(1, 5)} " +
+                "V=${cursor.validFails}/${model.ref.model.validateRetries.coerceIn(0, 5)} 限流=${cursor.rateCount}"
+            val rejected = linkedMapOf<Sheet<T>, CardRejected>()
             val attempt = coroutineScope {
                 val completed = Channel<Pair<Sheet<T>, T>>(active.size)
-                val rejected = linkedMapOf<Sheet<T>, CardRejected>()
+                var accepted = 0
+                var degraded = 0
+                var discarded = 0
+                var unusable = 0
                 val consumer = launch {
                     for ((sheet, value) in completed) {
-                        val result = if (valid() && sheet.text.input?.matchesContent() != false) {
-                            try {
-                                onChapter(sheet.text, value, receipt)
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                AppLog.putAnalysis("【答题卡·$stageLabel】提交异常：${e.localizedMessage}")
-                                Publication.FAILED
-                            }
-                        } else Publication.SUPERSEDED
-                        settle(
-                            sheet,
-                            when (result) {
-                                Publication.ACCEPTED -> null
-                                Publication.SUPERSEDED -> CardFailure.STALE
-                                Publication.FAILED -> CardFailure.PUBLICATION
+                        val result = if (isCurrent(sheet)) onChapter(sheet.text, value, receipt)
+                        else Publication.SUPERSEDED
+                        if (result == Publication.ACCEPTED && value is ObservationPayload) {
+                            accepted += value.accepted
+                            degraded += value.degraded
+                            discarded += value.discarded
+                            if (value.quality == "NO_USABLE_FACTS") unusable++
+                        }
+                        settle(sheet, when (result) {
+                            Publication.ACCEPTED -> null
+                            Publication.SUPERSEDED -> CardFailure.STALE
+                            Publication.FAILED -> CardFailure.PUBLICATION
+                        })
+                    }
+                }
+                val queuedAt = System.nanoTime()
+                var startedAt = 0L
+                var requestNumber = 0
+                var call: AiSpeechClient.CardCall? = null
+                var reason = "CANCELLED"
+                var networkMs = 0L
+                try {
+                    try {
+                        call = ai.sendCard(
+                            model, systemProvider(cursor.retake?.name.orEmpty()), active.joinToString("\n") { it.prompt },
+                            CardShape.schema(shapes), shapes,
+                            context.copy(chapters = active.map { it.index }), rateLimitAttempt = cursor.rateCount + 1,
+                            validConfig = { active.all(::isCurrent) },
+                            onStart = { timeout, total ->
+                                active.forEach { it.cursor(route).attempts++ }
+                                requestNumber = ++http
+                                startedAt = System.nanoTime()
+                                AppLog.putAnalysis("$tag 发起 HTTP#$requestNumber $counts t=${timeout}ms 总=${total}ms")
                             },
+                        ) { key, row ->
+                            val sheet = byKey.getValue(key)
+                            try {
+                                completed.trySend(sheet to sheet.decode(row))
+                            } catch (error: CardRejected) {
+                                rejected[sheet] = error
+                            }
+                        }
+                    } finally {
+                        if (startedAt != 0L) networkMs = (System.nanoTime() - startedAt) / 1_000_000
+                        completed.close()
+                    }
+                    consumer.join()
+                    val result = checkNotNull(call)
+                    val actual = result.failure ?: rejected.values.firstOrNull()?.reason
+                    ai.recordCardProtocol(model, actual)
+                    reason = (actual ?: active.firstNotNullOfOrNull { it.failure })?.name ?: "OK"
+                    result
+                } catch (e: CancellationException) {
+                    reason = context.fence?.reason ?: "取消或抢占"
+                    throw e
+                } catch (e: Exception) {
+                    reason = "PUBLICATION"
+                    throw e
+                } finally {
+                    if (requestNumber != 0) {
+                        val observation = if (context.kind == AiTaskKind.STAGE2) {
+                            " accepted=$accepted degraded=$degraded discarded=$discarded NO_USABLE_FACTS=$unusable"
+                        } else ""
+                        AppLog.putAnalysis(
+                            "$tag 结果 HTTP#$requestNumber $counts 原因=$reason " +
+                                "排队=${(startedAt - queuedAt) / 1_000_000}ms 网络=${networkMs}ms " +
+                                "状态码=${call?.httpCode ?: call?.streamErrorCode ?: "—"} " +
+                                "格=${call?.fields ?: 0}/${active.sumOf { it.fields }} " +
+                                "已提交=${active.count { it.settled && it.failure == null }}$observation",
                         )
                     }
                 }
-                var httpCount = 0
-                var rateLimits = 0
-                val started = System.nanoTime()
-                val result = try {
-                    var call: AiSpeechClient.CardCall
-                    do {
-                        val cursor = active.first().cursors.getOrPut(model.route.key) { Cursor() }
-                        call = ai.sendCard(
-                            model, request.system, request.prompt, request.schema,
-                            request.sheets.associate { it.key to it.shape() },
-                            context.copy(chapters = active.map { it.index }),
-                            rateLimitAttempt = cursor.rateCount + 1,
-                            validConfig = { valid() && active.any { !it.settled } },
-                        ) { key, row ->
-                            val sheet = byKey[key] ?: return@sendCard
-                            try {
-                                completed.trySend(sheet to sheet.decode(row))
-                            } catch (rejectedRow: CardRejected) {
-                                rejected[sheet] = rejectedRow
-                            }
-                        }
-                        if (call.sent) httpCount++
-                        if (call.failure == CardFailure.RATE_LIMIT) {
-                            rateLimits++
-                            active.filterNot { it.settled }.forEach { sheet ->
-                                sheet.cursors.getOrPut(model.route.key) { Cursor() }.rateCount++
-                            }
-                        }
-                    } while (call.failure == CardFailure.RATE_LIMIT && call.chapters == 0 &&
-                        rateLimits < 3 && valid())
-                    call
-                } finally {
-                    completed.close()
-                }
-                consumer.join()
-                val remaining = active.filterNot { it.settled }
-                val issue = (listOf(result.issue).filter(String::isNotBlank) + rejected.map { (sheet, row) ->
-                    "${sheet.key}:${row.issue.ifBlank { row.reason.name }}"
-                }).joinToString(",")
-                ai.recordCardProtocol(model, result.failure ?: rejected.values.firstOrNull()?.reason)
-                val source = if (context.priority.foreground) "前台" else "后台"
-                AppLog.putAnalysis(
-                    "【答题卡·$source·$stageLabel】${model.ref.provider.name}/${model.ref.model.name} " +
-                        "章=${active.joinToString(",") { it.text.chapterLabel }} " +
-                        "请求=${request.sheets.sumOf { it.fields }}格 HTTP=$httpCount 限流=$rateLimits " +
-                        "完成=${result.finish.ifBlank { "—" }} 通过=${active.count { it.settled && it.failure == null }} " +
-                        "原因=${(result.failure ?: rejected.values.firstOrNull()?.reason)?.name ?: "OK"}" +
-                        (if (issue.isBlank()) "" else "[$issue]") +
-                        " 耗时=${(System.nanoTime() - started) / 1_000_000}ms",
-                )
-                StageAttempt(result, rejected)
             }
-
-            val call = attempt.call
-            val remaining = active.filterNot { it.settled }
+            val remaining = active.filterNot { it.settled || !isCurrent(it).also { current ->
+                if (!current) settle(it, CardFailure.STALE)
+            } }
             if (remaining.isEmpty()) continue
-            when {
-                call.failure == CardFailure.RATE_LIMIT -> {
-                    remaining.forEach { sheet ->
-                        val cursor = sheet.cursors.getOrPut(model.route.key) { Cursor() }
-                        if (cursor.rateCount >= 3) {
-                            sheet.tried.add(model.route.key)
-                            sheet.lastFailure = CardFailure.RATE_LIMIT
-                        }
-                    }
-                    if (remaining.all { model.route.key in it.tried }) lastReason = "429"
+            val failure = attempt.failure
+            if (failure == CardFailure.STALE) {
+                for (sheet in remaining.filterNot(::isCurrent)) settle(sheet, CardFailure.STALE)
+                continue
+            }
+            if (failure in setOf(CardFailure.AUTH, CardFailure.UNSUPPORTED_SCHEMA) || !ai.accepts(model)) {
+                unavailable.add(route)
+                remaining.forEach { it.lastFailure = failure.takeIf { it == CardFailure.AUTH } ?: CardFailure.NO_MODEL }
+                continue
+            }
+            if (failure == CardFailure.RATE_LIMIT) {
+                remaining.forEach { sheet ->
+                    sheet.lastFailure = failure
+                    if (++sheet.cursor(route).rateCount >= 3) sheet.tried.add(route)
                 }
-                call.failure == CardFailure.AUTH -> {
-                    authSkipped.add(model.route.key)
-                    remaining.forEach { sheet ->
-                        sheet.tried.add(model.route.key)
-                        sheet.lastFailure = CardFailure.AUTH
-                    }
-                    lastReason = "AUTH"
+                continue
+            }
+            // 容量分支只处理未提交章；即使只剩 1 章，也有一次独立单章请求，不扣 R/V。
+            if (active.size > 1 && isBatchSizeFailure(attempt)) {
+                remaining.chunked((remaining.size + 1) / 2).forEach { half ->
+                    half.forEach { it.cursor(route).batchEnd = half.last().index }
                 }
-                remaining.size > 1 && isBatchSizeFailure(call) -> {
-                    // 只缩未完成集合；拆批不消耗 R/V。上限保持到本批剩余处理完。
-                    val size = remaining.size
-                    val next = (size + 1) / 2
-                    batchLimit[model.route.key] = maxOf(1, next)
-                    // 拆批后重新从第一张未完成章开始，已提交前缀不在 waiting 中。
-                    continue
-                }
-                else -> {
-                    // 单条坏记录：只惩罚该条；同响应里尚未读到的章不连坐，留待下批重发。
-                    val penalized = if (call.failure == null && attempt.rejected.isNotEmpty()) {
-                        remaining.filter { it in attempt.rejected }
-                    } else remaining
-                    penalized.forEach { sheet ->
-                        val reason = attempt.rejected[sheet]?.reason ?: call.failure ?: CardFailure.INCOMPLETE
-                        sheet.lastFailure = reason
-                        val cursor = sheet.cursors.getOrPut(model.route.key) { Cursor() }
-                        val respMax = model.ref.model.requestAttempts.coerceIn(1, 5)
-                        val validMax = model.ref.model.validateRetries.coerceIn(0, 5)
-                        val contentFailure = reason in setOf(CardFailure.SHAPE, CardFailure.EVIDENCE)
-                        if (contentFailure) cursor.validFails++ else cursor.respFails++
-                        val exhausted = if (contentFailure) cursor.validFails > validMax else cursor.respFails >= respMax
-                        if (exhausted) {
-                            sheet.tried.add(model.route.key)
-                        } else if (!contentFailure) {
-                            delay(2_000L * cursor.respFails)
-                        }
+                continue
+            }
+            var backoff = 0L
+            for (sheet in remaining) {
+                val row = rejected[sheet]
+                if (failure == null && rejected.isNotEmpty() && row == null) continue
+                if (failure == CardFailure.SHAPE && row == null && attempt.rejectedChapter != null &&
+                    attempt.rejectedChapter != sheet.key) continue
+                val reason = row?.reason ?: failure ?: CardFailure.INCOMPLETE
+                val state = sheet.cursor(route)
+                sheet.lastFailure = reason
+                when (reason) {
+                    CardFailure.SHAPE, CardFailure.EVIDENCE -> {
+                        state.retake = reason
+                        if (++state.validFails > model.ref.model.validateRetries.coerceIn(0, 5)) sheet.tried.add(route)
                     }
-                    // 协议失格在该响应后立即生效。
-                    if (!ai.accepts(model)) {
-                        remaining.forEach { it.tried.add(model.route.key) }
+                    else -> {
+                        if (++state.respFails >= model.ref.model.requestAttempts.coerceIn(1, 5)) sheet.tried.add(route)
+                        else backoff = maxOf(backoff, 2_000L * state.respFails)
                     }
-                    lastReason = penalized.firstOrNull()?.lastFailure?.name ?: lastReason
                 }
             }
-        }
-        if (failures.isEmpty() && waiting.isNotEmpty()) {
-            waiting.forEach { failures[it.index] = it.lastFailure ?: CardFailure.NO_MODEL }
+            if (backoff > 0) pause(backoff)
         }
         return failures
     }
 
     private fun retryPrompt(base: String, hint: String): String =
         if (hint.isBlank()) base else base + "\n上一次本章本阶段失败：$hint。请重新独立填写完整本章卡，不补号、不引用上一版答卷。\n"
-
-    private fun <T> plan(sheets: List<Sheet<T>>, system: String): Request<T> = Request(
-        sheets = sheets,
-        system = system,
-        prompt = sheets.joinToString("\n") { it.prompt },
-        schema = CardShape.schema(sheets.associate { it.key to it.shape() }),
-    )
 
     /** 只把网关/服务端的容量类失败视为拆批信号；鉴权、限流、结构错误不拆批。 */
     private fun isBatchSizeFailure(call: AiSpeechClient.CardCall): Boolean = when (call.failure) {

@@ -41,6 +41,7 @@ class RaBuildDeletionTest {
 
     private lateinit var db: AppDatabase
     private lateinit var repository: RaBuildRepository
+    private lateinit var characters: RaCharacterRepository
 
     @Before
     fun setUp() {
@@ -48,6 +49,7 @@ class RaBuildDeletionTest {
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries().build()
         repository = RaBuildRepository(db, db.raBuildDao, db.raCharacterDao, db.raDirectionDao)
+        characters = RaCharacterRepository(db, db.raCharacterDao, db.raBuildDao, WordLibraryRepository(context))
         runBlocking { seed() }
     }
 
@@ -216,21 +218,11 @@ class RaBuildDeletionTest {
         db.raCharacterDao.upsertCharacter(
             RaCharacterEntity(
                 id = "chr_test_from", bookKey = BOOK, displayName = "被合并人物",
-                status = "MERGED",
+                status = "ACTIVE",
             ),
         )
-        db.raCharacterDao.upsertRedirect(
-            RaCharacterRedirectEntity(
-                fromCharacterId = "chr_test_from", toCharacterId = "chr_test",
-            ),
-        )
-        db.raCharacterDao.upsertLink(
-            RaIdentityLinkEntity(
-                id = "link_same", bookKey = BOOK, aCharacterId = "chr_test",
-                bCharacterId = "chr_test_from", kind = "SAME", source = "ai",
-                evidenceIds = "[\"e1\"]",
-            ),
-        )
+        // 走真实 AI 合并：写入带快照的 redirect 与 SAME 边，删章回滚才有完整依据。
+        characters.mergeCharactersAsAi("chr_test_from", "chr_test", "删除回滚", listOf("e1"), "d1")
     }
 
     @Test

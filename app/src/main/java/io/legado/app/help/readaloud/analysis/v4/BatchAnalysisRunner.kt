@@ -23,6 +23,7 @@ import io.legado.app.domain.model.readaloud.v4.RaLocalMention
 import io.legado.app.domain.model.readaloud.v4.RaLocalSpeaker
 import io.legado.app.domain.model.readaloud.v4.RaResolution
 import io.legado.app.domain.model.readaloud.v4.RaSegment
+import io.legado.app.domain.model.readaloud.v4.observationKind
 import io.legado.app.help.readaloud.analysis.AiPriority
 import io.legado.app.help.readaloud.analysis.AiRequestControl
 import io.legado.app.help.readaloud.analysis.AiSchedulerContext
@@ -30,6 +31,8 @@ import io.legado.app.help.readaloud.analysis.AiSpeechClient
 import io.legado.app.help.readaloud.analysis.AiTaskKind
 import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
 import io.legado.app.help.readaloud.analysis.CardFailure
+import io.legado.app.help.readaloud.analysis.AnalysisDispatchFence
+import io.legado.app.help.readaloud.analysis.nonChapterFailures
 import io.legado.app.help.readaloud.analysis.ChapterTextProvider
 import io.legado.app.help.readaloud.analysis.SpeechAnalysisPipelineV4
 import io.legado.app.utils.ChapterLabels
@@ -98,6 +101,16 @@ class BatchAnalysisRunner(
         val directions: LineDirectionPayload = LineDirectionPayload(emptyList(), emptyList(), 0),
     )
 
+    internal suspend fun canStartCards(bookKey: String, sourceKey: String, chapters: List<ChapterText>): Boolean {
+        val queues = cards.queues()
+        if (queues.missingReason() == null) return true
+        if (queues.observations.isEmpty()) return false
+        val cfg = configStore.load()
+        return chapters.all { chapter ->
+            pipeline.missingCardModelReason(bookKey, sourceKey, chapter, cfg, queues) == null
+        }
+    }
+
     suspend fun run(
         bookKey: String,
         sourceKey: String,
@@ -106,16 +119,16 @@ class BatchAnalysisRunner(
         priority: AiPriority = AiPriority.P3_BACKGROUND,
         onChapterReady: (suspend (chapterIndex: Int, identityReady: Boolean) -> Unit)? = null,
         control: AiRequestControl? = null,
+        fence: AnalysisDispatchFence? = null,
     ): Outcome {
         val current = eligibleChapters(bookKey, chapters).sortedBy { it.chapterIndex }
         if (current.isEmpty()) return Outcome()
         val queues = cards.queues()
-        if (queues.missingReason() != null) return Outcome(waitingForModels = true)
         val cfg = configStore.load()
         val active = current.map { it.copy(input = queues.bind(requireNotNull(it.input))) }
         val context = AiSchedulerContext(
             AiTaskKind.STAGE1, priority, bookKey, active.map { it.chapterIndex },
-            preemptible = !priority.foreground, control = control, sourceKey = sourceKey,
+            preemptible = !priority.foreground, control = control, sourceKey = sourceKey, batchId = batchId, fence = fence,
         )
         val failed = linkedMapOf<Int, CardFailure>()
 
@@ -137,6 +150,10 @@ class BatchAnalysisRunner(
                 restored[text.chapterIndex] = decoded
             } else toSelect.add(text)
         }
+        if (toSelect.isNotEmpty() && queues.missingReason() != null) return Outcome(waitingForModels = true)
+        // 2 是任何有正文章节的必需项；1B 只在 1A 判出对白后由下方按章检查，
+        // 已有有效 SEL_OK(K=0) 的章节不得因为 1B 队列空而整体拒绝运行。
+        if (queues.observations.isEmpty()) return Outcome(waitingForModels = true)
         val selection = cards.select(toSelect, queues, cfg, context) { chapter, segments, receipt ->
             withContext(NonCancellable) {
                 planA.saveCheckpoint(
@@ -161,6 +178,8 @@ class BatchAnalysisRunner(
         val directions = HashMap<Int, LineDirectionPayload>()
         val toDirect = ArrayList<ChapterText>()
         val known = pipeline.cardNameHints(bookKey, active.filter { it.chapterIndex in segmentsByChapter })
+        val fingerprints = HashMap<Int, Pair<String, String>>()
+        val overrides = active.associate { it.chapterIndex to raBuild.overrides(bookKey, it.chapterIndex) }
         for (text in active) {
             if (text.chapterIndex in failed) continue
             val segs = segmentsByChapter[text.chapterIndex] ?: run {
@@ -169,14 +188,16 @@ class BatchAnalysisRunner(
             }
             val dialogue = segs.count { it.roleType != SpeechRoleType.Narrator }
             val stage1Digest = PlanACheckpoints.digestOfSegments(segs)
-            val fingerprint = PlanACheckpoints.stage1bFingerprint(
-                SpeechAnalysisPipelineV4.RESOLVER_VERSION, stage1Digest, cfg.stage1bPrompt,
-                cfg.prevLimit, cfg.nextLimit, known[text.chapterIndex].orEmpty(),
+            val fingerprint = PlanACheckpoints.lineFingerprint(
+                SpeechAnalysisPipelineV4.RESOLVER_VERSION,
+                PlanACheckpoints.stage1Fingerprint(SpeechAnalysisPipelineV4.RESOLVER_VERSION, text.contentHash, cfg.stage1Prompt),
+                stage1Digest, text, cfg, overrides.getValue(text.chapterIndex),
             )
+            fingerprints[text.chapterIndex] = fingerprint to stage1Digest
             val cp = runCatching {
                 planA.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "LINES_OK",
                     text.input?.generation ?: 0L)
-            }.getOrNull()?.takeIf { it.inputFingerprint == fingerprint }
+            }.getOrNull()?.takeIf { it.inputFingerprint == fingerprint && it.parentDigest == stage1Digest }
             val decoded = cp?.let { runCatching { PlanACheckpoints.decodeDirections(it.payloadJson) }.getOrNull() }
             if (decoded != null && decoded.lines.size == dialogue) {
                 directions[text.chapterIndex] = decoded
@@ -200,7 +221,7 @@ class BatchAnalysisRunner(
             } else {
                 failed.putAll(cards.direct(
                     chapters = toDirect, segments = segmentsByChapter, queues = queues, cfg = cfg,
-                    context = context.copy(kind = AiTaskKind.STAGE1B), knownCharacters = known,
+                    context = context.copy(kind = AiTaskKind.STAGE1B), knownCharacters = known, overrides = overrides,
                 ) { chapter, payload, receipt ->
                     val dialogue = segmentsByChapter.getValue(chapter.chapterIndex)
                         .count { it.roleType != SpeechRoleType.Narrator }
@@ -209,16 +230,11 @@ class BatchAnalysisRunner(
                     } else {
                         directions[chapter.chapterIndex] = payload
                         withContext(NonCancellable) {
-                            val stage1Digest = PlanACheckpoints.digestOfSegments(
-                                segmentsByChapter.getValue(chapter.chapterIndex),
-                            )
+                            val (fingerprint, stage1Digest) = fingerprints.getValue(chapter.chapterIndex)
                             planA.saveCheckpoint(
                                 bookKey, sourceKey, chapter.chapterIndex, chapter.contentHash, "LINES_OK",
                                 chapter.input?.generation ?: 0L, SpeechAnalysisPipelineV4.RESOLVER_VERSION,
-                                PlanACheckpoints.stage1bFingerprint(
-                                    SpeechAnalysisPipelineV4.RESOLVER_VERSION, stage1Digest, cfg.stage1bPrompt,
-                                    cfg.prevLimit, cfg.nextLimit, known[chapter.chapterIndex].orEmpty(),
-                                ),
+                                fingerprint,
                                 stage1Digest, PlanACheckpoints.encodeDirections(payload), receipt.modelId,
                             )
                         }
@@ -238,21 +254,23 @@ class BatchAnalysisRunner(
             if (queues.observations.isEmpty()) {
                 observable.forEach { failed[it.chapterIndex] = CardFailure.NO_MODEL }
             } else {
-                val observeKnown = pipeline.cardNameHints(bookKey, observable)
+                val bareWords = wordLibrary.bareWords()
+                val specialWords = wordLibrary.specialWords()
                 failed.putAll(cards.observe(
                     chapters = observable, segments = segmentsByChapter, directions = directions,
                     queues = queues, cfg = cfg, context = context.copy(kind = AiTaskKind.STAGE2),
-                    knownCharacters = observeKnown,
+                    knownCharacters = known,
                 ) { chapter, observation, receipt ->
                     val direction = directions.getValue(chapter.chapterIndex)
                     val projected = ObservationProjection.build(
                         direction, observation, chapter.chapterIndex, chapter.paragraphs,
+                        segmentsByChapter.getValue(chapter.chapterIndex), bareWords, specialWords,
                     )
                     val saved = try {
                         withContext(NonCancellable) {
                             commitChapter(
                                 bookKey, sourceKey, chapter, segmentsByChapter.getValue(chapter.chapterIndex),
-                                direction, projected, batchId, receipt.modelId,
+                                direction, projected, receipt.scope, receipt.modelId, observation.quality,
                             )
                         }
                     } catch (e: CancellationException) {
@@ -260,7 +278,7 @@ class BatchAnalysisRunner(
                     } catch (_: Exception) {
                         null
                     }
-                    if (saved == null) AnswerCardAnalysis.Publication.FAILED else {
+                    if (saved == null) AnswerCardAnalysis.Publication.SUPERSEDED else {
                         extracted.add(saved)
                         onChapterReady?.invoke(chapter.chapterIndex, false)
                         AnswerCardAnalysis.Publication.ACCEPTED
@@ -269,14 +287,14 @@ class BatchAnalysisRunner(
             }
         }
 
-        val converged = converge(bookKey, extracted, priority, onChapterReady, control)
-        val terminal = failed.filterValues { it !in setOf(CardFailure.NO_MODEL, CardFailure.STALE) }
+        val converged = converge(bookKey, extracted, priority, onChapterReady, control, fence)
+        val terminal = failed.filterValues { it !in nonChapterFailures }
         return Outcome(
             ready = converged.ready.distinct().sorted(),
             failed = terminal.keys.sorted(),
             extracted = converged.extracted,
             failureReasons = terminal.mapValues { it.value.label },
-            waitingForModels = failed.containsValue(CardFailure.NO_MODEL),
+            waitingForModels = failed.values.any { it in nonChapterFailures && it != CardFailure.STALE },
         )
     }
 
@@ -287,6 +305,7 @@ class BatchAnalysisRunner(
         priority: AiPriority = AiPriority.P3_BACKGROUND,
         onChapterReady: (suspend (Int, Boolean) -> Unit)? = null,
         control: AiRequestControl? = null,
+        fence: AnalysisDispatchFence? = null,
     ): Outcome {
         val items = eligibleChapters(bookKey, chapters).mapNotNull { text ->
             val build = raBuild.getBuild(bookKey, sourceKey, text.chapterIndex)
@@ -316,7 +335,7 @@ class BatchAnalysisRunner(
             val restored = runCatching {
                 val snapshot = JSONObject(analysis.observationJson)
                 val payload = Stage2Payload(seqMap, restoredEntries(snapshot, "speakers"),
-                    restoredEntries(snapshot, "mentions"), restoredEvidence(snapshot, evidence))
+                    restoredEntries(snapshot, "mentions"), restoredEvidence(evidence))
                 val savedContexts = snapshot.getJSONObject("contexts")
                 val contexts = savedContexts.keys().asSequence().associateWith(savedContexts::getString)
                 val directions = snapshot.optJSONObject("directions")?.let { directions ->
@@ -343,7 +362,7 @@ class BatchAnalysisRunner(
             )
         }
         if (items.isEmpty()) return Outcome()
-        val result = converge(bookKey, items, priority, onChapterReady, control)
+        val result = converge(bookKey, items, priority, onChapterReady, control, fence)
         return Outcome(ready = result.ready, extracted = result.extracted)
     }
 
@@ -383,33 +402,30 @@ class BatchAnalysisRunner(
         payload: Stage2Payload,
         batchId: String,
         modelId: String,
+        quality: String,
     ): Extracted? {
         val analysisId = SpeechIdentity.analysisId(bookKey, sourceKey, text.chapterIndex, text.contentHash,
             SpeechAnalysisPipelineV4.RESOLVER_VERSION)
         val speakers = ObservationAssembly.buildLocalSpeakers(
-            analysisId, payload.speakers, true, batchId,
+            analysisId, payload.speakers,
         )
         val bound = SpeakerBinder.bind(
-            ObservationAssembly.applyStage2(segments, payload.seqMap),
+            ObservationAssembly.applyStage2(segments, payload.seqMap, directions),
             speakers,
             emptyMap(),
             payload.seqMap,
         )
         val mentions = ObservationAssembly.buildLocalMentions(
-            analysisId, payload.mentions, true, batchId,
+            analysisId, payload.mentions,
         )
         val evidence = ObservationAssembly.buildEvidence(analysisId, bookKey, payload.evidence)
         val contexts = ObservationAssembly.buildContextBySpeaker(text.paragraphs, bound, payload.seqMap, speakers)
         val snapshot = JSONObject().apply {
+            put("quality", quality)
             put("directions", JSONObject(PlanACheckpoints.encodeDirections(directions)))
             put("speakers", packEntries(payload.speakers))
             put("mentions", packEntries(payload.mentions))
             put("contexts", JSONObject(contexts))
-            val objectKeys = JSONObject()
-            payload.evidence.zip(evidence).forEach { (proof, row) ->
-                proof.objectKey?.let { objectKeys.put(row.id, it) }
-            }
-            if (objectKeys.length() > 0) put("evidenceObjectKeys", objectKeys)
             text.cachedBody?.let {
                 put("bodyUrl", it.bookUrl)
                 put("bodyHash", it.hash)
@@ -484,8 +500,7 @@ class BatchAnalysisRunner(
         }
     }
 
-    private fun restoredEvidence(snapshot: JSONObject, evidence: List<RaEvidence>): List<Stage2Evidence> {
-        val keys = snapshot.optJSONObject("evidenceObjectKeys")
+    private fun restoredEvidence(evidence: List<RaEvidence>): List<Stage2Evidence> {
         return evidence.map { row ->
             val parts = when (row.type) {
                 RaEvidenceType.RELATION -> row.objectText.split('|', limit = 3)
@@ -495,8 +510,8 @@ class BatchAnalysisRunner(
             Stage2Evidence(
                 type = row.type,
                 subjectKey = row.subjectLocalId.removePrefix("${row.analysisId}#"),
-                objectKey = keys?.optString(row.id)?.takeIf { it.isNotEmpty() }
-                    ?: parts.getOrNull(2)?.takeIf { it.isNotEmpty() },
+                objectKey = row.objectLocalId.substringAfterLast('#').takeIf { it.isNotEmpty() }
+                    ,
                 objectText = parts.firstOrNull() ?: row.objectText,
                 chapter = row.sourceChapter,
                 paragraphIndex = row.paragraphIndex,
@@ -506,6 +521,11 @@ class BatchAnalysisRunner(
                 detail = parts.getOrNull(1).orEmpty(),
                 scope = row.scope,
                 verified = row.verified,
+                kind = row.observationKind,
+                locator = row.locator,
+                support = row.support,
+                assertion = row.assertion,
+                anchorsJson = row.anchorsJson,
             )
         }
     }
@@ -520,6 +540,7 @@ class BatchAnalysisRunner(
         priority: AiPriority,
         onChapterReady: (suspend (Int, Boolean) -> Unit)?,
         control: AiRequestControl?,
+        fence: AnalysisDispatchFence?,
     ): Convergence {
         val locked = ArrayList<Mutex>()
         try {
@@ -563,7 +584,7 @@ class BatchAnalysisRunner(
             }
             for (run in runs) {
                 currentCoroutineContext().ensureActive()
-                val result = convergeLocked(bookKey, run, priority, chapterLabels, onChapterReady, control)
+                val result = convergeLocked(bookKey, run, priority, chapterLabels, onChapterReady, control, fence)
                 ready.addAll(result.ready)
                 uncommitted.addAll(result.extracted)
             }
@@ -580,6 +601,7 @@ class BatchAnalysisRunner(
         chapterLabels: Map<Int, String>,
         onChapterReady: (suspend (Int, Boolean) -> Unit)?,
         control: AiRequestControl?,
+        fence: AnalysisDispatchFence?,
     ): Convergence {
         if (extracted.isEmpty()) return Convergence()
         val sourceKey = extracted.first().build.sourceKey
@@ -600,7 +622,7 @@ class BatchAnalysisRunner(
             chapters = extracted.map { it.text.chapterIndex },
             preemptible = !priority.foreground,
             control = control,
-            sourceKey = sourceKey,
+            sourceKey = sourceKey, fence = fence,
         )
         val ready = try {
             val prepared = mergeExtractedSpeakers(bookKey, extracted)
@@ -650,12 +672,14 @@ class BatchAnalysisRunner(
                             val snapshot = JSONObject(target.analysis.observationJson)
                                 .put("speakers", packEntries(item.payload.speakers))
                                 .put("contexts", JSONObject(item.contextBySpeaker))
-                            snapshot.remove("evidenceObjectKeys")
                             target.analysis.copy(observationJson = snapshot.toString())
                         }
                         val (attributes, relations) = ObservationAssembly.collectObservations(
-                            bookKey, item.text.chapterIndex, item.payload.speakers, keyToCharacter, item.evidence,
-                            batchAnalysisId = item.analysisId,
+                            bookKey, item.text.chapterIndex, item.payload.speakers,
+                            keyToCharacter + mentions.mapNotNull { mention ->
+                                mention.characterId?.let { mention.localKey to it }
+                            }.toMap(), item.evidence, batchAnalysisId = item.analysisId,
+                            mentions = item.payload.mentions,
                         )
                         val publication = raBuild.saveAnalysisBundle(
                             analysis = analysis,
@@ -666,9 +690,7 @@ class BatchAnalysisRunner(
                         )
                         check(publication == RaBuildPublication.PUBLISHED)
                         pipeline.publishLinePerformance(
-                            analysis = analysis, segments = segments, seqMap = item.payload.seqMap,
-                            directions = item.directions, speakers = emptyList(),
-                            keyToCharacter = keyToCharacter,
+                            analysis = analysis, segments = raBuild.segments(analysis.id), directions = item.directions,
                         )
                     }
                     val generation = active.minOf { requireNotNull(it.text.input).generation }
@@ -732,7 +754,7 @@ class BatchAnalysisRunner(
         return extracted.map { item ->
             val original = raBuild.localSpeakers(item.analysisId)
             val speakers = if (original.size == item.payload.speakers.size) original else {
-                ObservationAssembly.buildLocalSpeakers(item.analysisId, item.payload.speakers, true, item.batchId)
+                ObservationAssembly.buildLocalSpeakers(item.analysisId, item.payload.speakers)
             }
             IdentityResolver.BatchChapterInput(
                 chapterIndex = item.text.chapterIndex,

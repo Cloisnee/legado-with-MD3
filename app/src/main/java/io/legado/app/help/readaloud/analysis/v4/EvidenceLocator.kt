@@ -7,6 +7,7 @@ import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
  *
  * 顺序：原段精确匹配 → 本章 p±2 窗精确匹配 → 白名单归一（仅弯/直引号、全半角标点与空白）。
  * 不做同音、同义、删字或编辑距离匹配，尤其保留“不/未/非/别”。
+ * 候选必须在整个 p±2 窗内比较：窗内还有同名短语时一律标歧义，不能随手拿最近的一条当强证。
  */
 object EvidenceLocator {
 
@@ -29,65 +30,67 @@ object EvidenceLocator {
         val wanted = quote.trim()
         if (wanted.isEmpty()) return null
         val byIndex = paragraphs.associateBy { it.index }
-        fromParagraph(byIndex, atParagraph, wanted)?.let { return it }
-        for (distance in 1..window.coerceAtLeast(0)) {
-            for (index in intArrayOf(atParagraph - distance, atParagraph + distance)) {
-                fromParagraph(byIndex, index, wanted)?.let { hit ->
-                    return hit.copy(method = "REALIGNED")
-                }
-            }
+        val indexes = paragraphs.asSequence().map { it.index }.filter {
+            kotlin.math.abs(it.toLong() - atParagraph) <= window.coerceAtLeast(0)
+        }.sortedWith(compareBy({ kotlin.math.abs(it.toLong() - atParagraph) }, { it })).toList()
+        // 精确匹配：先收集全窗候选再判唯一定位。
+        val exact = ArrayList<Located>()
+        indexes.forEach { index ->
+            val paragraph = byIndex[index] ?: return@forEach
+            exact += exactHits(paragraph, wanted)
         }
-        // 窗内归一匹配：仍限定本章 p±2。
-        for (distance in 0..window.coerceAtLeast(0)) {
-            val indexes = if (distance == 0) intArrayOf(atParagraph) else intArrayOf(atParagraph - distance, atParagraph + distance)
-            for (index in indexes) {
-                val paragraph = byIndex[index] ?: continue
-                normalizedLocated(paragraph, wanted)?.let { hit ->
-                    return hit.copy(method = "NORMALIZED")
-                }
-            }
+        if (exact.isNotEmpty()) {
+            val preferred = exact.filter { it.paragraph == atParagraph }
+            val chosen = preferred.firstOrNull() ?: exact.first()
+            val ambiguous = exact.size > 1
+            return chosen.copy(method = if (chosen.paragraph == atParagraph) "EXACT" else "REALIGNED",
+                ambiguous = ambiguous)
         }
-        return null
+        // 归一匹配：仍限定本章 p±2；同样全窗比较。
+        val normalized = ArrayList<Located>()
+        indexes.forEach { index ->
+            val paragraph = byIndex[index] ?: return@forEach
+            normalized += normalizedHits(paragraph, wanted)
+        }
+        if (normalized.isEmpty()) return null
+        val preferred = normalized.filter { it.paragraph == atParagraph }
+        val chosen = preferred.firstOrNull() ?: normalized.first()
+        return chosen.copy(method = "NORMALIZED",
+            ambiguous = normalized.size > 1 || chosen.ambiguous)
     }
 
-    private fun fromParagraph(
-        byIndex: Map<Int, CanonicalSpeechParagraph>,
-        index: Int,
-        quote: String,
-    ): Located? {
-        val paragraph = byIndex[index] ?: return null
+    private fun exactHits(paragraph: CanonicalSpeechParagraph, quote: String): List<Located> {
         val hits = ArrayList<Int>()
         var from = 0
         while (true) {
             val at = paragraph.text.indexOf(quote, from)
             if (at < 0) break
-            hits.add(at)
+            if (at.isCodePointBoundary(paragraph.text) && (at + quote.length).isCodePointBoundary(paragraph.text)) hits.add(at)
             from = at + 1
         }
-        if (hits.isEmpty()) return null
-        val start = hits.first()
-        return Located(index, start, start + quote.length, quote, "EXACT", hits.size > 1)
+        return hits.map { start ->
+            Located(paragraph.index, start, start + quote.length, quote, "EXACT", hits.size > 1)
+        }
     }
 
-    private fun normalizedLocated(
-        paragraph: CanonicalSpeechParagraph,
-        quote: String,
-    ): Located? {
-        val map = IntArray(paragraph.text.length + 1) { -1 }
-        val normalized = StringBuilder(paragraph.text.length)
-        paragraph.text.forEachIndexed { index, char ->
+    private fun normalizedHits(paragraph: CanonicalSpeechParagraph, quote: String): List<Located> {
+        val text = paragraph.text
+        val startMap = IntArray(text.length + 1) { -1 }
+        val endMap = IntArray(text.length + 1) { -1 }
+        val normalized = StringBuilder(text.length)
+        text.forEachIndexed { index, char ->
             val mapped = normalizeChar(char)
             if (mapped != null) {
-                map[normalized.length] = index
+                val slot = normalized.length
+                if (startMap[slot] < 0) startMap[slot] = index
                 normalized.append(mapped)
+                endMap[slot] = index + 1
             }
-            map[normalized.length] = index
         }
-        map[normalized.length] = paragraph.text.length
         val needle = buildString {
             quote.forEach { char -> normalizeChar(char)?.let(::append) }
         }
-        if (needle.isEmpty()) return null
+        if (needle.isEmpty() || normalized.isEmpty()) return emptyList()
         val hits = ArrayList<Int>()
         var from = 0
         while (true) {
@@ -96,13 +99,19 @@ object EvidenceLocator {
             hits.add(at)
             from = at + 1
         }
-        if (hits.isEmpty()) return null
-        val at = hits.first()
-        val start = map[at]
-        val end = map[at + needle.length]
-        if (start < 0 || end < start || end > paragraph.text.length) return null
-        return Located(paragraph.index, start, end, paragraph.text.substring(start, end), "NORMALIZED", hits.size > 1)
+        return hits.mapNotNull { at ->
+            val start = startMap[at]
+            val end = endMap[at + needle.length - 1]
+            if (start < 0 || end <= start || end > text.length ||
+                !start.isCodePointBoundary(text) || !end.isCodePointBoundary(text)
+            ) return@mapNotNull null
+            Located(paragraph.index, start, end, text.substring(start, end), "NORMALIZED",
+                hits.size > 1)
+        }
     }
+
+    private fun Int.isCodePointBoundary(text: String): Boolean =
+        this <= 0 || this >= text.length || !Character.isSurrogatePair(text[this - 1], text[this])
 
     /** 仅空白与等价标点；返回 null 表示该字符不参与匹配。 */
     private fun normalizeChar(char: Char): Char? = when (char) {

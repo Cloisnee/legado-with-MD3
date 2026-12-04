@@ -55,6 +55,11 @@ class ReadAloudCatalogRepository(
         identityDao.identitiesOf(bookKey).firstNotNullOfOrNull { bookDao.getBook(it.bookUrl) }
     }
 
+    suspend fun bookBySource(bookKey: String, sourceKey: String): Book? = withContext(Dispatchers.IO) {
+        identityDao.identitiesOf(bookKey).asSequence().filter { it.sourceKey == sourceKey }
+            .mapNotNull { bookDao.getBook(it.bookUrl) }.firstOrNull()
+    }
+
     suspend fun bookKeyByBookUrl(bookUrl: String): String? = withContext(Dispatchers.IO) {
         identityDao.getIdentity(bookUrl)?.bookKey
     }

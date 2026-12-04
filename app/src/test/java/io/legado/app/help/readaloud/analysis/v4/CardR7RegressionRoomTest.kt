@@ -38,7 +38,6 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
-import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.startKoin
@@ -56,7 +55,6 @@ import java.util.concurrent.atomic.AtomicInteger
 /** 第 7 轮审核 AC7-1～AC7-4 的仓内回归：真实 Room + loopback 严格答题卡模型。 */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
-@Ignore("方案A已把旧「1A+单张发言卡」替换为 1A/1B/2 三阶段；这些夹具按旧两请求协议计数并会等待不存在的第三响应。语义由 PlanAProtocolTest 与后续 Room 三阶段夹具覆盖，勿用旧响应冒充新协议通过。")
 class CardR7RegressionRoomTest {
 
     private class Env(
@@ -231,30 +229,23 @@ class CardR7RegressionRoomTest {
                 if (AnswerCardHttpFixture.isSelection(request)) {
                     AnswerCardHttpFixture.reply(exchange, AnswerCardHttpFixture.selection(request))
                 } else {
-                    val call = AnswerCardHttpFixture.pairedCall(stage2Calls.incrementAndGet(), request)
-                    val chapters = AnswerCardHttpFixture.chapters(request)
-                    val out = JSONObject()
-                    if (call == 1 && chapters == listOf(1)) {
-                        out.put("c1", card(listOf(person("B1", "张三")),
-                            mapOf("s1" to answer("张三", "B1", "direct", "p1", "张三说"))))
-                    } else if (chapters.size > 1) {
-                        out.put("c2", card(
-                            listOf(person("B1", "青衣客", "张三")),
-                            mapOf("s1" to answer("青衣客", "B1", "direct", "p2", "青衣客说")),
-                            listOf(JSONObject().put("type", "ALIAS_EQUAL").put("subject", "B1")
-                                .put("object", "张三").put("detail", "就是")
-                                .put("at", "p1").put("quote", "原来张三就是青衣客")),
-                        ))
-                        // c3 引文不存在 → EVIDENCE → 单独重答，使 c2/c4 与 c3 分属两个 scope。
-                        out.put("c3", card(listOf(person("B1", "李四")),
-                            mapOf("s1" to answer("李四", "B1", "direct", "p1", "不存在的引文"))))
-                        out.put("c4", card(listOf(person("B1", "青衣客")),
-                            mapOf("s1" to answer("青衣客", "B1", "direct", "p1", "青衣客说"))))
-                    } else if (chapters == listOf(3)) {
-                        out.put("c3", card(listOf(person("B1", "李四")),
-                            mapOf("s1" to answer("李四", "B1", "direct", "p1", "李四说"))))
+                    val chs = AnswerCardHttpFixture.chapters(request)
+                    if (AnswerCardHttpFixture.isLines(request)) {
+                        AnswerCardHttpFixture.sse(exchange, AnswerCardHttpFixture.lineReply(request, emptyList()))
+                    } else {
+                        stage2Calls.incrementAndGet()
+                        val out = JSONObject(AnswerCardHttpFixture.emptyObservations(request))
+                        if (2 in chs) out.getJSONObject("c2").getJSONArray("facts").put(JSONObject()
+                            .put("sub", "s1").put("kind", "ALIAS_EQUAL").put("value", "张三").put("other", "none")
+                            .put("mode", "NARRATION").put("polarity", "AFFIRM").put("anchors", JSONArray()
+                                .put(JSONObject().put("at", "p1").put("quote", "原来张三就是青衣客"))))
+                        if (chs.size > 1 && 3 in chs) {
+                            // Bad fixed chapter wrapper, not an optional bad fact. Put it last so peers commit first.
+                            out.remove("c3")
+                            out.put("c3", JSONObject().put("mentions", JSONArray()))
+                        }
+                        AnswerCardHttpFixture.sse(exchange, out.toString())
                     }
-                    replyRaw(exchange, out.toString())
                 }
             },
         ) { env, port ->
@@ -302,26 +293,22 @@ class CardR7RegressionRoomTest {
                 if (AnswerCardHttpFixture.isSelection(request)) {
                     AnswerCardHttpFixture.reply(exchange, AnswerCardHttpFixture.selection(request))
                 } else {
-                    val model = request.getString("model")
-                    val system = request.getJSONArray("messages").getJSONObject(0).getString("content")
-                    val chapters = AnswerCardHttpFixture.chapters(request)
-                    if (model == "m1") {
-                        val out = JSONObject()
-                        if (1 in chapters) out.put("c1", card(listOf(person("B1", "张三")),
-                            mapOf("s1" to answer("张三", "B1", "direct", "p1", "错引文"))))
-                        if (2 in chapters) out.put("c2", card(listOf(person("B1", "李四")),
-                            mapOf("s1" to answer("李四", "B1", "direct", "p1", "李四说"))))
-                        replyRaw(exchange, out.toString())
+                    if (AnswerCardHttpFixture.isObservation(request)) {
+                        AnswerCardHttpFixture.sse(exchange, AnswerCardHttpFixture.emptyObservations(request))
                     } else {
-                        m2Requests.add(system to chapters)
-                        val call = m2Calls.incrementAndGet()
-                        val out = JSONObject()
-                        if (1 in chapters) out.put("c1", card(listOf(person("B1", "张三")),
-                            mapOf("s1" to answer("张三", "B1", "direct", "p1",
-                                if (call == 1) "错引文" else "张三说"))))
-                        if (2 in chapters) out.put("c2", card(listOf(person("B1", "李四")),
-                            mapOf("s1" to answer("李四", "B1", "direct", "p1", "李四说"))))
-                        replyRaw(exchange, out.toString())
+                        val model = request.getString("model")
+                        val system = request.getJSONArray("messages").getJSONObject(0).getString("content")
+                        val chapters = AnswerCardHttpFixture.chapters(request)
+                        val normal = AnswerCardHttpFixture.lineReply(request, emptyList())
+                        val payload = when {
+                            model == "m1" && 1 in chapters -> AnswerCardHttpFixture.changeFirstEmotion(normal, 1, "三个字")
+                            model == "m2" -> {
+                                m2Requests.add(system to chapters)
+                                if (m2Calls.incrementAndGet() == 1) AnswerCardHttpFixture.changeFirstEmotion(normal, 1, "三个字") else normal
+                            }
+                            else -> normal
+                        }
+                        AnswerCardHttpFixture.sse(exchange, payload)
                     }
                 }
             },
@@ -360,6 +347,8 @@ class CardR7RegressionRoomTest {
             handler = { request, exchange ->
                 if (AnswerCardHttpFixture.isSelection(request)) {
                     AnswerCardHttpFixture.reply(exchange, AnswerCardHttpFixture.selection(request))
+                } else if (AnswerCardHttpFixture.isObservation(request)) {
+                    AnswerCardHttpFixture.sse(exchange, AnswerCardHttpFixture.emptyObservations(request))
                 } else if (request.getString("model") == "m1") {
                     m1Calls.incrementAndGet()
                     exchange.sendResponseHeaders(400, 0)
@@ -382,7 +371,7 @@ class CardR7RegressionRoomTest {
             AnswerCardHttpFixture.approve(env.models, provider, s1, m1, m2)
             assertTrue(env.models.save(AiModelsConfig(
                 listOf(provider), listOf(s1, m1, m2),
-                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("m1", "m2"), stage2 = listOf("m1", "m2")),
+                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("m1", "m2"), stage2 = listOf("s1")),
             )))
             assertTrue(env.config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0)))
 
@@ -508,14 +497,15 @@ class CardR7RegressionRoomTest {
 
             val coordinator = env.coordinator()
             try {
-                coordinator.startSession(env.book, 0, paused = false)
+                coordinator.startSession(env.book, 0, paused = false, blockOnFailure = true)
                 val failed = withTimeout(30_000) {
                     while (env.builds.getBuild(env.key, env.source, 0)?.state != RaChapterState.FAILED) delay(50)
                     requireNotNull(env.builds.getBuild(env.key, env.source, 0))
                 }
                 assertEquals(1, failed.attempts)
+                withTimeout(5_000) { coordinator.status.first { it.state == ReadAloudBuildCoordinator.BackgroundState.PAUSED } }
                 failing.set(false)
-                coordinator.startSession(env.book, 0, paused = false)
+                coordinator.startSession(env.book, 0, paused = false, blockOnFailure = true, retryBlocked = true)
                 println("AC7-4 capsule restart status=${coordinator.status.value}")
                 withTimeout(30_000) {
                     while (env.builds.getBuild(env.key, env.source, 0)?.state != RaChapterState.IDENTITY_READY) delay(50)

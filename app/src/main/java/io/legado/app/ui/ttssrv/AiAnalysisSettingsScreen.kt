@@ -240,12 +240,12 @@ fun AiAnalysisSettingsScreen(
                 SplicedColumnGroup(title = "取文") {
                     TinyClickableSettingItem(
                         title = "前情提要字数",
-                        description = "1B/2 取上一章结尾作前情 · ${cfg.prevLimit} 字（0=不取）",
+                        description = "1B 台词导演取上一章结尾作前情 · ${cfg.prevLimit} 字（0=不取）",
                         onClick = { showPrev = true },
                     )
                     TinyClickableSettingItem(
                         title = "后续剧情字数",
-                        description = "1B/2 取下一章开头作后续 · ${cfg.nextLimit} 字（0=不取）",
+                        description = "1B 台词导演取下一章开头作后续 · ${cfg.nextLimit} 字（0=不取）",
                         onClick = { showNext = true },
                     )
                 }
@@ -297,13 +297,7 @@ fun AiAnalysisSettingsScreen(
                     .padding(bottom = 120.dp),
             ) {
                 AppText(
-                    text = when (target) {
-                        PromptTarget.Resolve ->
-                            "已载入内置默认文本，可直接编辑；输出为三态 JSON；保存后下次分析生效"
-                        PromptTarget.AudioDirector ->
-                            "已载入内置默认文本，可直接编辑；输入=按 [n] 编号的章节文本，输出=纯 JSON 音频计划；保存后下次分析生效"
-                        else -> "已载入内置默认文本，可直接编辑；保存后下次分析生效"
-                    },
+                    text = "可编辑判断与演绎口径（保存后下次分析生效）",
                     style = LegadoTheme.typography.labelSmall,
                     color = LegadoTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 4.dp),
@@ -313,10 +307,13 @@ fun AiAnalysisSettingsScreen(
                     onValueChange = { promptDraft = it },
                     modifier = Modifier.fillMaxWidth(),
                     backgroundColor = LegadoTheme.colorScheme.surface,
-                    label = "提示词",
+                    label = "判断口径",
                     minLines = 8,
                     maxLines = 16,
                 )
+                AppText("只读返回样例 · 实际字段和编号由程序生成", style = LegadoTheme.typography.labelSmall)
+                AppText(io.legado.app.help.readaloud.analysis.v4.V4Prompts.protocolExample(target?.key.orEmpty()),
+                    style = LegadoTheme.typography.bodySmall)
             }
             Box(
                 modifier = Modifier
@@ -366,7 +363,7 @@ fun AiAnalysisSettingsScreen(
     ReadAloudNumberConfigSheet(
         show = showPrev,
         title = "前情提要字数",
-        description = "1B/2 取上一章结尾作前情（0=不取）",
+        description = "1B 台词导演取上一章结尾作前情（0=不取）",
         value = cfg.prevLimit,
         defaultValue = 600,
         valueRange = 0f..3000f,
@@ -376,7 +373,7 @@ fun AiAnalysisSettingsScreen(
     ReadAloudNumberConfigSheet(
         show = showNext,
         title = "后续剧情字数",
-        description = "1B/2 取下一章开头作后续（0=不取）",
+        description = "1B 台词导演取下一章开头作后续（0=不取）",
         value = cfg.nextLimit,
         defaultValue = 400,
         valueRange = 0f..3000f,

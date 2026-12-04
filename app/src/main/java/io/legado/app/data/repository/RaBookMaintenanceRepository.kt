@@ -27,6 +27,7 @@ import io.legado.app.data.entities.readaloud.RaDirectionPlanEntity
 import io.legado.app.data.entities.readaloud.RaDirectionLineEntity
 import io.legado.app.data.dao.readaloud.RaDirectionDao
 import io.legado.app.domain.gateway.RaBuildGateway
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.InputStream
@@ -101,7 +102,6 @@ class RaBookMaintenanceRepository(
 
     suspend fun deleteBook(bookKey: String, bookName: String) = withContext(Dispatchers.IO) {
         buildGateway.deleteBook(bookKey, bookName)
-        planA.clearBook(bookKey)
         if (bookName.isNotBlank()) audioCache.deleteBook(bookName)
     }
 
@@ -135,6 +135,7 @@ class RaBookMaintenanceRepository(
             }
             true to "已导入 $imported 本书的分析数据"
         }.getOrElse {
+            if (it is CancellationException) throw it
             false to "导入失败：${it.localizedMessage ?: it.javaClass.simpleName}"
         }
     }
@@ -142,6 +143,8 @@ class RaBookMaintenanceRepository(
     private suspend fun exportBook(bookKey: String): BookData {
         val characters = characterDao.allCharacters(bookKey)
         val redirects = characterDao.redirectsOfBook(bookKey)
+        val plans = directionDao.plansOfBook(bookKey).filter { it.module == "LINE_PERFORMANCE" && it.status == "READY" }
+        val planIds = plans.mapTo(HashSet()) { it.id }
         return BookData(
             bookKey = bookKey,
             identities = buildDao.identitiesOf(bookKey),
@@ -160,14 +163,15 @@ class RaBookMaintenanceRepository(
             redirects = redirects,
             voiceProfiles = characterDao.voiceProfilesOfBook(bookKey),
             overrides = buildDao.overridesOfBook(bookKey),
-            userOverrides = planA.overridesOfBook(bookKey),
-            identityEvents = planA.events(bookKey, 10_000),
-            directionPlans = directionDao.plansOfBook(bookKey).filter { it.module == "LINE_PERFORMANCE" },
-            directionLines = directionDao.linesOfBook(bookKey),
+            userOverrides = database.raPlanADao.overridesOfBook(bookKey),
+            identityEvents = database.raPlanADao.events(bookKey, Int.MAX_VALUE),
+            directionPlans = plans,
+            directionLines = directionDao.linesOfBook(bookKey).filter { it.planId in planIds },
         )
     }
 
     private suspend fun importBook(book: BookData) {
+        validateBook(book)
         book.identities.forEach { buildDao.upsertIdentity(it) }
         book.builds.forEach { buildDao.upsertBuild(it) }
         book.analyses.forEach { buildDao.upsertAnalysis(it) }
@@ -184,18 +188,96 @@ class RaBookMaintenanceRepository(
         book.redirects.forEach { characterDao.upsertRedirect(it) }
         book.voiceProfiles.forEach { characterDao.upsertVoiceProfile(it) }
         book.overrides.forEach { buildDao.upsertOverride(it) }
-        book.userOverrides.forEach { runCatching { planA.saveOverrideRow(it) } }
-        book.identityEvents.forEach { runCatching { planA.saveEventRow(it) } }
+        book.userOverrides.forEach { database.raPlanADao.upsertOverride(it) }
+        book.identityEvents.forEach { database.raPlanADao.upsertEvent(it) }
         book.directionPlans.forEach { plan ->
             val lines = book.directionLines.filter { it.planId == plan.id }
             directionDao.savePlan(plan, lines, emptyList(), emptyList())
         }
     }
 
+    /** Complete validation precedes the first write, on the same Room transaction as the import. */
+    private suspend fun validateBook(data: BookData) {
+        val book = data.bookKey
+        require(book.isNotBlank()) { "缺书籍标识" }
+        fun checkRow(valid: Boolean, table: String) = require(valid) { "书籍 $book：$table 存在跨书、重复或悬垂引用" }
+        fun <T> index(rows: List<T>, table: String, key: (T) -> String): Map<String, T> =
+            rows.associateBy(key).also { checkRow(it.size == rows.size && "" !in it, table) }
+        val analyses = index(data.analyses, "分析", RaChapterAnalysisEntity::id)
+        val characters = index(data.characters, "人物", RaCharacterEntity::id)
+        val speakers = index(data.localSpeakers, "发话人", RaLocalSpeakerEntity::id)
+        val mentions = index(data.localMentions, "仅提及", RaLocalMentionEntity::id)
+        val segments = index(data.segments, "台词", RaSegmentEntity::id)
+        val evidence = index(data.evidence, "证物", RaEvidenceEntity::id)
+        val decisions = index(data.decisions, "裁决", RaIdentityDecisionEntity::id)
+        val events = index(data.identityEvents, "档案事件", RaIdentityEventEntity::id)
+        val plans = index(data.directionPlans, "演绎计划", RaDirectionPlanEntity::id)
+        fun actor(id: String?) = id == null || id in characters
+        fun local(id: String, analysis: String? = null): Boolean =
+            (speakers[id]?.analysisId ?: mentions[id]?.analysisId)?.let { analysis == null || analysis == it } == true
+        fun proofs(ids: String) = jsonArrayToList(ids).all { it in evidence }
+        val redirects = index(data.redirects, "重定向", RaCharacterRedirectEntity::fromCharacterId)
+        for (row in data.identities) checkRow(row.bookKey == book &&
+            buildDao.getIdentity(row.bookUrl)?.bookKey?.let { it == book } != false, "书源")
+        for (row in data.builds) checkRow(row.bookKey == book && (row.analysisId == null ||
+            analyses[row.analysisId]?.let { it.chapterIndex == row.chapterIndex && it.sourceKey == row.sourceKey } == true), "发布指针")
+        for (row in data.analyses) checkRow(row.bookKey == book &&
+            buildDao.getAnalysisById(row.id)?.bookKey?.let { it == book } != false, "分析")
+        for (row in data.characters) checkRow(row.bookKey == book &&
+            characterDao.character(row.id)?.bookKey?.let { it == book } != false, "人物")
+        for (row in data.localSpeakers) checkRow(actor(row.characterId) && row.analysisId in analyses, "发话人")
+        for (row in data.localMentions) checkRow(actor(row.characterId) && row.analysisId in analyses, "仅提及")
+        for (row in data.segments) checkRow(row.bookKey == book && actor(row.characterId) &&
+            analyses[row.analysisId]?.chapterIndex == row.chapterIndex &&
+            (row.localSpeakerId == null || speakers[row.localSpeakerId]?.analysisId == row.analysisId), "台词")
+        for (row in data.evidence) checkRow(row.bookKey == book && row.analysisId in analyses &&
+            (row.subjectLocalId.isEmpty() || local(row.subjectLocalId, row.analysisId)) &&
+            (row.objectLocalId.isEmpty() || local(row.objectLocalId, row.analysisId)), "证物")
+        for (row in data.aliases) checkRow(row.bookKey == book && row.characterId in characters, "别名")
+        for (row in data.attributes) checkRow(row.bookKey == book && row.characterId in characters &&
+            (row.evidenceId.isEmpty() || row.evidenceId in evidence), "属性")
+        for (row in data.relations) checkRow(row.bookKey == book && row.characterId in characters &&
+            actor(row.targetCharacterId) && (row.evidenceId.isEmpty() || row.evidenceId in evidence), "关系")
+        for (row in data.links) checkRow(row.bookKey == book && row.aCharacterId in characters &&
+            row.bCharacterId in characters && row.aCharacterId != row.bCharacterId && proofs(row.evidenceIds) &&
+            (row.decisionId.isEmpty() || row.decisionId in decisions), "身份边")
+        for (row in data.decisions) checkRow(row.bookKey == book && local(row.localSpeakerId) && actor(row.chosenCharacterId) &&
+            jsonArrayToList(row.candidateIds).all { it in characters } && proofs(row.evidenceIds), "裁决")
+        for (row in data.redirects) {
+            checkRow(row.fromCharacterId in characters && row.toCharacterId in characters, "重定向")
+            val visited = hashSetOf(row.fromCharacterId)
+            var next: String? = row.toCharacterId
+            while (next != null) {
+                checkRow(visited.add(next), "重定向环")
+                next = redirects[next]?.toCharacterId
+            }
+        }
+        for (row in data.voiceProfiles) checkRow(row.bookKey == book && row.characterId in characters, "发声方案")
+        for (row in data.overrides) checkRow(row.bookKey == book && actor(row.characterId), "逐句覆盖")
+        for (row in data.userOverrides) checkRow(row.bookKey == book && row.subjectKey in characters, "用户覆盖")
+        for (row in data.identityEvents) checkRow(row.bookKey == book &&
+            (row.revertedBy.isEmpty() || row.revertedBy in events) && jsonArrayToList(row.dependencyIds).all { it in events }, "档案事件")
+        for (row in data.directionPlans) checkRow(row.bookKey == book && row.module == "LINE_PERFORMANCE" &&
+            analyses[row.analysisId]?.chapterIndex == row.chapterIndex, "演绎计划")
+        for (row in data.directionLines) checkRow(plans[row.planId]?.analysisId?.let { it == segments[row.segmentId]?.analysisId } == true,
+            "演绎行")
+        val incoming = data.userOverrides.associateBy { it.subjectKey to it.fieldKey }
+        checkRow(incoming.size == data.userOverrides.size, "用户覆盖")
+        for (local in database.raPlanADao.overridesOfBook(book).filter { it.locked || it.deleted }) {
+            val row = incoming[local.subjectKey to local.fieldKey]
+            if (local.subjectKey !in characters && row == null) continue
+            require(row != null && row.revision >= local.revision && row.value == local.value &&
+                row.locked == local.locked && row.deleted == local.deleted) { "书籍 $book：本地用户锁冲突（${local.fieldKey}）" }
+        }
+    }
+
     private suspend fun refreshCharacters(bookKey: String) {
         characterDao.allCharacters(bookKey).forEach { character ->
             val aggregate = buildDao.appearanceOf(character.id)
-            if (aggregate.lineCount <= 0) {
+            if (aggregate.lineCount <= 0 && character.status != "MERGED" && !character.userEdited &&
+                database.raPlanADao.overrides(bookKey, character.id).isEmpty() &&
+                buildDao.localMentionsOfBook(bookKey).none { it.characterId == character.id }
+            ) {
                 characterDao.deleteRedirectsForCharacter(character.id)
                 characterDao.deleteLinksForCharacter(bookKey, character.id)
                 characterDao.deleteDecisionsByChosenCharacter(character.id)

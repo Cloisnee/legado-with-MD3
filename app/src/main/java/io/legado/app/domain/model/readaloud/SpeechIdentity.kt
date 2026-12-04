@@ -40,12 +40,22 @@ object SpeechIdentity {
         subjectLocalId: String,
         objectText: String,
         quote: String,
+        assertion: String = "",
+        objectLocalId: String = "",
+        end: Int = -1,
+        anchors: String = "",
     ): String = "ev_${sha256(
         "$analysisId\u0000$sourceChapter\u0000$paragraphIndex\u0000$start\u0000$type\u0000$subjectLocalId" +
-            "\u0000$objectText\u0000$quote",
+            "\u0000$objectText\u0000$quote\u0000$assertion\u0000$objectLocalId\u0000$end\u0000$anchors",
     ).take(32)}"
 
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(StandardCharsets.UTF_8))
         .joinToString("") { byte -> "%02x".format(byte) }
 }
+
+internal fun io.legado.app.domain.model.readaloud.v4.RaSegment.spanOverrideKey() =
+    spanOverrideKey(text, start, end)
+
+internal fun spanOverrideKey(text: String, start: Int, end: Int) =
+    "${io.legado.app.utils.MD5Utils.md5Encode16(text)}:$start:$end"

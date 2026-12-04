@@ -13,6 +13,9 @@ import io.legado.app.domain.model.readaloud.v4.RaLocalSpeaker
 import io.legado.app.domain.model.readaloud.v4.RaRelationObservation
 import io.legado.app.domain.model.readaloud.v4.RaResolution
 import io.legado.app.domain.model.readaloud.v4.RaSegment
+import io.legado.app.domain.model.readaloud.v4.observationKind
+import io.legado.app.domain.model.readaloud.v4.attributeKey
+import io.legado.app.domain.model.readaloud.v4.relationParts
 import io.legado.app.help.readaloud.analysis.QuoteSpeechRules
 
 /**
@@ -128,8 +131,6 @@ object ObservationAssembly {
     fun buildLocalSpeakers(
         analysisId: String,
         entries: List<Stage2Speaker>,
-        batchEntityIdFromKey: Boolean = false,
-        batchScope: String? = null,
     ): List<RaLocalSpeaker> = entries.map { entry ->
         RaLocalSpeaker(
             id = "$analysisId#${entry.key}",
@@ -140,16 +141,13 @@ object ObservationAssembly {
             roleType = entry.roleType,
             gender = entry.gender,
             ageBand = entry.ageBand,
-            batchEntityId = if (batchEntityIdFromKey && entry.name.isNotEmpty()) batchScope?.let { "$it#${entry.key}" } else null,
-            resolution = RaResolution.PENDING,
+                resolution = RaResolution.PENDING,
         )
     }
 
     fun buildLocalMentions(
         analysisId: String,
         entries: List<Stage2Speaker>,
-        batchEntityIdFromKey: Boolean = false,
-        batchScope: String? = null,
     ): List<RaLocalMention> = entries.map { entry ->
         RaLocalMention(
             id = "$analysisId#${entry.key}",
@@ -160,9 +158,6 @@ object ObservationAssembly {
             roleType = entry.roleType,
             gender = entry.gender,
             ageBand = entry.ageBand,
-            batchEntityId = if (batchEntityIdFromKey) {
-                batchScope?.takeIf { it.isNotBlank() }?.let { "$it#${entry.key}" } ?: entry.key
-            } else null,
             resolution = RaResolution.PENDING,
         )
     }
@@ -180,7 +175,9 @@ object ObservationAssembly {
         }
         RaEvidence(
             id = SpeechIdentity.evidenceId(analysisId, e.chapter, e.paragraphIndex, e.start,
-                e.type.storageValue, subjectLocalId, objectText, e.quote),
+                e.type.storageValue, subjectLocalId, objectText, e.quote,
+                assertion = e.assertion, objectLocalId = e.objectKey.orEmpty(), end = e.end,
+                anchors = e.anchorsJson),
             bookKey = bookKey,
             analysisId = analysisId,
             sourceChapter = e.chapter,
@@ -193,7 +190,7 @@ object ObservationAssembly {
             objectText = objectText,
             scope = e.scope,
             verified = e.verified,
-            objectLocalId = e.objectKey.orEmpty(),
+            objectLocalId = e.objectKey?.let { "$analysisId#$it" }.orEmpty(),
             locator = e.locator,
             assertion = e.assertion.ifBlank { if (e.type == RaEvidenceType.CONTRADICTION) "DENY" else "AFFIRM" },
             support = e.support.ifBlank { if (e.verified) "DIRECT" else "REPORTED" },
@@ -204,7 +201,7 @@ object ObservationAssembly {
                 }).toString()
             },
         )
-    }
+    }.distinctBy { it.id }
 
     /** 给裁决的“本批相关原文”：每人取首句所在段 + 前后各 1 段，≤1200 字。 */
     fun buildContextBySpeaker(
@@ -230,7 +227,7 @@ object ObservationAssembly {
         return out
     }
 
-    /** 属性/关系观察与章节分析同事务写入（default 来源不写）。批内观察用 localSpeaker 键，修订归属时覆盖同一行。 */
+    /** 属性/关系观察与章节分析同事务写入（casting_default 不写）。批内观察用 localSpeaker 键，修订归属时覆盖同一行。 */
     fun collectObservations(
         bookKey: String,
         chapterIndex: Int,
@@ -238,13 +235,14 @@ object ObservationAssembly {
         keyToCharacter: Map<String, String>,
         evidence: List<RaEvidence>,
         batchAnalysisId: String? = null,
+        mentions: List<Stage2Speaker> = emptyList(),
     ): Pair<List<RaAttributeObservation>, List<RaRelationObservation>> {
         val attributes = ArrayList<RaAttributeObservation>()
         val relations = ArrayList<RaRelationObservation>()
-        speakers.forEach { speaker ->
+        (speakers + mentions).forEach { speaker ->
             val characterId = keyToCharacter[speaker.key] ?: return@forEach
             val subject = batchAnalysisId?.let { "$it#${speaker.key}" } ?: characterId
-            if (speaker.genderSource != "default" && speaker.gender.isNotBlank()) {
+            if (speaker.genderSource == "inferred" && speaker.gender.isNotBlank()) {
                 attributes.add(
                     RaAttributeObservation(
                         id = "att_${subject}_gender_$chapterIndex",
@@ -257,7 +255,7 @@ object ObservationAssembly {
                     ),
                 )
             }
-            if (speaker.ageSource != "default" && speaker.ageBand.isNotBlank()) {
+            if (speaker.ageSource == "inferred" && speaker.ageBand.isNotBlank()) {
                 attributes.add(
                     RaAttributeObservation(
                         id = "att_${subject}_ageBand_$chapterIndex",
@@ -271,43 +269,32 @@ object ObservationAssembly {
                 )
             }
         }
-        evidence.filter { it.scope == RaEvidenceScope.MAIN_TEXT && it.verified }.forEach { e ->
+        evidence.filter { it.scope == RaEvidenceScope.MAIN_TEXT }.forEach { e ->
             val localKey = e.subjectLocalId.substringAfterLast('#')
             val characterId = keyToCharacter[localKey] ?: return@forEach
+            val key = e.observationKind
             when (e.type) {
                 RaEvidenceType.RELATION -> {
-                    if (e.objectText.isNotBlank()) {
-                        val parts = e.objectText.split('|', limit = 3)
-                        val targetKey = parts.getOrElse(2) { "" }
-                        relations.add(
-                            RaRelationObservation(
-                                id = "rel_${e.id}",
-                                bookKey = bookKey,
-                                characterId = characterId,
-                                relation = parts.getOrElse(1) { "关系" },
-                                targetCharacterId = keyToCharacter[targetKey],
-                                targetText = parts[0],
-                                fromChapter = chapterIndex,
-                                evidenceId = e.id,
-                            ),
-                        )
-                    }
+                    val (targetText, relation) = e.relationParts()
+                    val target = keyToCharacter[e.objectLocalId.substringAfterLast('#')]
+                    if (target == characterId || relation.isBlank()) return@forEach
+                    relations.add(RaRelationObservation(
+                        id = "rel_${e.id}", bookKey = bookKey, characterId = characterId,
+                        relation = relation, targetCharacterId = target, targetText = targetText,
+                        fromChapter = chapterIndex, evidenceId = e.id,
+                    ))
                 }
-                RaEvidenceType.ATTRIBUTE -> {
-                    if (e.objectText.isNotBlank()) {
-                        attributes.add(
-                            RaAttributeObservation(
-                                id = "att_${e.id}",
-                                bookKey = bookKey,
-                                characterId = characterId,
-                                key = "identity",
-                                value = e.objectText.take(60),
-                                fromChapter = chapterIndex,
-                                evidenceId = e.id,
-                                source = "explicit",
-                            ),
-                        )
-                    }
+                RaEvidenceType.ATTRIBUTE, RaEvidenceType.APPEARANCE, RaEvidenceType.VOICE_STATE -> {
+                    if (e.objectText.isBlank() || e.assertion == "DENY" && key in setOf("GENDER", "AGE")) return@forEach
+                    attributes.add(RaAttributeObservation(
+                        id = "att_${e.id}", bookKey = bookKey, characterId = characterId,
+                        key = key.attributeKey(), value = if (e.type == RaEvidenceType.VOICE_STATE) e.relationParts().second else e.objectText,
+                        fromChapter = chapterIndex, evidenceId = e.id,
+                        source = when (e.support) {
+                            "DIRECT" -> "explicit"
+                            else -> e.support.lowercase(java.util.Locale.ROOT)
+                        },
+                    ))
                 }
                 else -> Unit
             }
@@ -315,11 +302,13 @@ object ObservationAssembly {
         return attributes to relations
     }
 
-    fun applyStage2(
+    internal fun applyStage2(
         segments: List<RaSegment>,
         seqMap: Map<Int, String>,
+        directions: LineDirectionPayload? = null,
     ): List<RaSegment> {
         var n = 0
+        val unconfirmed = directions?.lines.orEmpty().filter { it.narratorUnconfirmed }.mapTo(HashSet()) { it.seq }
         return segments.map { s ->
             if (s.roleType == SpeechRoleType.Narrator) {
                 s
@@ -339,7 +328,7 @@ object ObservationAssembly {
                     s.copy(
                         surfaceName = "",
                         characterId = null,
-                        source = SpeechResolutionSource.Ai,
+                        source = if (n in unconfirmed) SpeechResolutionSource.NarratorUnconfirmed else SpeechResolutionSource.Ai,
                         confidence = if (reference.startsWith('U')) 0f else 0.9f,
                         seq = n,
                     )

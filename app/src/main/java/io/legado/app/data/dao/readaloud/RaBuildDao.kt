@@ -352,6 +352,15 @@ interface RaBuildDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLocalMentions(entities: List<RaLocalMentionEntity>)
 
+    @Query("select * from ra_local_mention where characterId = :id")
+    suspend fun localMentionsOfCharacter(id: String): List<RaLocalMentionEntity>
+
+    @Query("update ra_local_mention set characterId = :to, updatedAt = :now where characterId = :from")
+    suspend fun reassignMentions(from: String, to: String?, now: Long)
+
+    @Query("update ra_segment_override set characterId = :to where characterId = :from")
+    suspend fun reassignSegmentOverrides(from: String, to: String?)
+
     @Query("delete from ra_local_mention where analysisId = :analysisId")
     suspend fun deleteLocalMentions(analysisId: String)
 
@@ -381,6 +390,31 @@ interface RaBuildDao {
         characterId: String,
         limit: Int,
     ): List<RaEvidenceEntity>
+
+    @Query("""
+        select e.* from ra_evidence e where e.bookKey = :bookKey and (
+            e.subjectLocalId in (select id from ra_local_speaker where characterId = :actor)
+            or e.subjectLocalId in (select id from ra_local_mention where characterId = :actor)
+        ) order by e.sourceChapter desc, e.paragraphIndex, e.start, e.id limit :limit offset :offset
+    """)
+    suspend fun archiveEvidence(bookKey: String, actor: String, limit: Int, offset: Int): List<RaEvidenceEntity>
+
+    @Query("""
+        select e.* from ra_evidence e join ra_chapter_build b on b.analysisId = e.analysisId
+        join ra_chapter_analysis a on a.id = e.analysisId
+        where e.bookKey = :bookKey and b.bookKey = e.bookKey and b.contentHash = a.contentHash
+          and b.state = 'IDENTITY_READY' and a.origin != 'CROSS_SOURCE_REUSE'
+        order by e.sourceChapter desc, e.paragraphIndex, e.start, e.id
+    """)
+    suspend fun currentEvidenceOfBook(bookKey: String): List<RaEvidenceEntity>
+
+    @Query("""
+        select e.* from ra_evidence e join ra_chapter_build b on b.analysisId = e.analysisId
+        join ra_chapter_analysis a on a.id = e.analysisId
+        where e.bookKey = :bookKey and b.bookKey = e.bookKey and b.contentHash = a.contentHash
+          and b.state in ('IDENTITY_READY', 'EXTRACTED') and e.id in (:ids)
+    """)
+    suspend fun liveEvidenceByIds(bookKey: String, ids: List<String>): List<RaEvidenceEntity>
 
     @Query("select * from ra_evidence where analysisId in (:analysisIds)")
     suspend fun evidenceByAnalysisIds(analysisIds: List<String>): List<RaEvidenceEntity>

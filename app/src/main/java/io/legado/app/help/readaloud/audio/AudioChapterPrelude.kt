@@ -84,7 +84,7 @@ class AudioChapterPrelude(
         }
 
     /** 当前章：开章触发（不阻塞播放；章尾未完成则至多补一条失败汇总） */
-    fun startChapter(chapterKey: String, texts: List<String>, book: String = "", label: String = "") {
+    fun startChapter(chapterKey: String, texts: List<String>, plan: AudioPlan?, label: String = "") {
         if (label.isNotBlank()) chapterLabels[chapterKey] = label
         if (!enabled() || chapterKey.isBlank() || texts.isEmpty()) return
         finishChapter()
@@ -94,7 +94,7 @@ class AudioChapterPrelude(
             return
         }
         activeJob = scope.launch {
-            runCatching { runPrep(chapterKey, texts, book, ahead = false) }
+            runCatching { runPrep(chapterKey, texts, plan, ahead = false) }
         }
     }
 
@@ -103,7 +103,7 @@ class AudioChapterPrelude(
         if (label.isNotBlank()) chapterLabels[chapterKey] = label
         if (!enabled() || chapterKey.isBlank() || texts.isEmpty()) return
         if (!attemptedAhead.add(chapterKey)) return
-        runCatching { runPrep(chapterKey, texts, book, ahead = true) }
+        runCatching { runPrep(chapterKey, texts, loadPlan(chapterKey, book), ahead = true) }
     }
 
     /** 章/服务结束：仍未终态 → 仅补一条失败汇总 */
@@ -194,9 +194,9 @@ class AudioChapterPrelude(
     }
 
     /** 主流程：剧本统计 → 远程命中 → 入队 → 等待 → 总结（Ai 计划优先；无计划回退规则层） */
-    private suspend fun runPrep(chapterKey: String, texts: List<String>, book: String, ahead: Boolean) {
+    private suspend fun runPrep(chapterKey: String, texts: List<String>, plan: AudioPlan?, ahead: Boolean) {
         // 1) 剧本统计（本章计划条目 / 全章文本过规则层；唯一条目按轨计数）
-        val items = scanItems(chapterKey, texts, book)
+        val items = scanItems(texts, plan)
         val totals = HashMap<SynthLane, Int>()
         val hit = HashMap<SynthLane, Int>()
         val miss = HashMap<SynthLane, MutableList<Item>>()
@@ -340,8 +340,7 @@ class AudioChapterPrelude(
             } == true
 
     /** 条目来源：本章音频计划（Ai 导演）优先；无计划回退规则层扫描（[AudioLaneScan]） */
-    private suspend fun scanItems(chapterKey: String, texts: List<String>, book: String): List<Item> {
-        val plan = loadPlan(chapterKey, book)
+    private suspend fun scanItems(texts: List<String>, plan: AudioPlan?): List<Item> {
         if (plan != null) {
             return withContext(Dispatchers.IO) {
                 val out = ArrayList<Item>(plan.itemCount)

@@ -6,7 +6,15 @@ import io.legado.app.domain.model.readaloud.v4.BATCH_BINDING_CONFIRMATION
 import io.legado.app.domain.model.readaloud.v4.BATCH_BINDING_REVISION
 import io.legado.app.domain.model.readaloud.v4.RaCharacter
 import io.legado.app.domain.model.readaloud.v4.RaCharacterAlias
-import io.legado.app.domain.model.readaloud.v4.RaCharacterCard
+import io.legado.app.domain.model.readaloud.v4.RaCharacterRecall
+import io.legado.app.domain.model.readaloud.v4.RaPlanKey
+import io.legado.app.domain.model.readaloud.v4.RaAttributeObservation
+import io.legado.app.domain.model.readaloud.v4.RaRelationObservation
+import io.legado.app.domain.model.readaloud.v4.attributeKey
+import io.legado.app.domain.model.readaloud.v4.observationKind
+import io.legado.app.domain.model.readaloud.v4.overrideKey
+import io.legado.app.domain.model.readaloud.v4.relationParts
+import io.legado.app.help.readaloud.analysis.SpeechAnalysisPipelineV4
 import io.legado.app.domain.model.readaloud.v4.RaCharacterStatus
 import io.legado.app.domain.model.readaloud.v4.RaEvidence
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceScope
@@ -26,16 +34,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * V4-2 完整身份解析（01 §5.3）：
- *  ① 确定性快速链接：本章 ALIAS_EQUAL 证据 / 非泛称称呼唯一命中，且无 CANNOT、无反证；
- *  ② 否则候选召回 Top-5（非泛称 1.0；泛称+关系 0.4；PROVISIONAL 关联 0.5）；
- *  ③ 无候选 → 新建 ACTIVE；
- *  ④ 有候选 → AI 三态裁决（resolve 队列，最多 8 个/请求）；
- *  ⑤ SAME≥0.75 链接；DIFFERENT 新建并写 CANNOT；UNKNOWN/低置信/失败 → PROVISIONAL。
- *
- * 解析器不读写台词文本，只维护 localSpeaker→characterId 与别名/约束。
- */
+/** Local evidence and user authority decide identity; recall scores never certify a merge. */
 class IdentityResolver(
     private val characters: RaCharacterGateway,
     private val genericNames: GenericNameClassifier,
@@ -73,8 +72,13 @@ class IdentityResolver(
 
     private data class Candidate(
         val character: RaCharacter,
-        val score: Float,
-    )
+        val names: Int,
+        val relation: Int,
+        val features: Int,
+        val recent: Int,
+    ) {
+        val score get() = names + relation + features + recent
+    }
 
     private data class Pending(
         val speaker: RaLocalSpeaker,
@@ -257,7 +261,9 @@ class IdentityResolver(
         val created = ArrayList<RaCharacter>()
         val pending = ArrayList<Pending>()
 
-        val evidenceBySubject = evidence.groupBy { it.subjectLocalId }
+        val authority = characters.archiveOverrides(bookKey).associateBy { it.subjectId to it.key }
+        var recall: RaCharacterRecall? = null
+        val evidenceBySubject = evidence.filter { it.bookKey == bookKey }.groupBy { it.subjectLocalId }
         val verifiedBySpeaker = evidenceBySubject.mapValues { (_, proofs) ->
             proofs.filter { it.verified && it.scope == RaEvidenceScope.MAIN_TEXT }
         }
@@ -356,22 +362,32 @@ class IdentityResolver(
 
             // 已知主体和客体之间的 CANNOT 不依赖新 localSpeaker 是否已经有外键。
             val aliasEqualHints = HashSet<String>()
-            val aliasEqualTarget = aliasEqualTarget(bookKey, equalities, contradictions,
+            // 本名已是唯一在册人物时，本名是发言权的第一锚点；等价证据改为“合并两个已发布人物”，
+            // 不能把发言者改挂到证明客体，绕过用户在此人身上设置的声线。
+            val exactForProof = if (equalities.isEmpty()) emptyList()
+                else exactTargets(bookKey, speaker, contradictions)
+            val exactAnchorsSpeaker = exactForProof.size == 1 &&
+                isAllowed(speaker, exactForProof.first().id) && !conflictsWithIdentity(exactForProof.first().id)
+            val aliasEqualTarget = if (exactAnchorsSpeaker) null else aliasEqualTarget(bookKey, equalities, contradictions,
                 ownTargets + listOfNotNull(previous), cannotPairs, nameHints, aliasEqualHints)
             val proofHintOnly = aliasEqualTarget != null &&
                 aliasEqualTarget.id in aliasEqualHints && aliasEqualTarget.id !in ownTargets
-            if (aliasEqualTarget != null && (isAllowed(speaker, aliasEqualTarget.id) ||
+            if (aliasEqualTarget != null && equalities.any { proof ->
+                    authority[aliasEqualTarget.id to "alias:${RaNameUtils.normalize(speaker.primaryName)}"]?.deleted != true &&
+                        !retracted(bookKey, aliasEqualTarget.id, proof, authority)
+                } && (isAllowed(speaker, aliasEqualTarget.id) ||
                     (proofHintOnly && isFreeForProof(speaker, aliasEqualTarget.id)))
             ) {
                 claim(speaker, aliasEqualTarget.id)
                 if (collect != null) return@forEach
                 // 仅经批内证明衍生称呼才认到的身份：本批只能写弱别名，等正文证明提升。
                 if (proofHintOnly) proofHintGroups.add(speaker.localKey)
-                val matched = equalities.filter { proof ->
+                val matched = equalities.filter { proof -> !retracted(bookKey, aliasEqualTarget.id, proof, authority) && (
                     uniqueAliasTarget(bookKey, listOf(proof.objectText), contradictions)?.id == aliasEqualTarget.id ||
-                        aliasEqualTarget.id in nameHints?.ids(listOf(proof.objectText)).orEmpty()
+                        aliasEqualTarget.id in nameHints?.ids(listOf(proof.objectText)).orEmpty())
                 }
                 val evidenceIds = matched.map { it.id }
+                characters.recordAttachment(bookKey, speaker.id, aliasEqualTarget.id, evidenceIds)
                 val decisionId = charDecision(
                     bookKey = bookKey,
                     speaker = speaker,
@@ -431,6 +447,9 @@ class IdentityResolver(
                 !conflictsWithIdentity(exactTargets.first().id)
             ) {
                 val target = exactTargets.first()
+                if (collect == null && equalities.isNotEmpty()) {
+                    mergeProofCharacters(bookKey, speaker, target, equalities, contradictions, cannotPairs, currentChapter)
+                }
                 claim(speaker, target.id)
                 if (collect != null) return@forEach
                 if (target.id in exactProofHints) proofHintGroups.add(speaker.localKey)
@@ -450,12 +469,10 @@ class IdentityResolver(
                 cannotPairs.flatMap { (a, b) ->
                     listOfNotNull(a.takeIf(::conflictsWithIdentity), b.takeIf(::conflictsWithIdentity))
                 }
-            val candidates = recallCandidates(
-                bookKey = bookKey,
-                speaker = speaker,
-                evidence = verifiedMain,
-                exclude = occupied(speaker) + blockedByContradiction,
-            )
+            val currentIndex = recall ?: characters.recallIndex(bookKey).also { recall = it }
+            val subjectExhibits = evidenceBySubject[speaker.id].orEmpty()
+            val candidates = recallCandidates(currentIndex, speaker, subjectExhibits, currentChapter,
+                occupied(speaker) + blocked(speaker) + currentIndex.people.filter { conflictsWithIdentity(it.id) }.map { it.id })
             // 首次快链与候选召回之间，另一章可能刚发布了同一人物。
             // 只复核“原来无精确命中”的窄时序，沿用全部快链/反证/同章占用条件。
             if (exactTargets.isEmpty() && candidates.isNotEmpty()) {
@@ -516,15 +533,20 @@ class IdentityResolver(
             when {
                 candidates.isEmpty() -> {
                     if (collect != null) return@forEach
-                    // 同名对象被同章占用/排除，不等于“已证实是新人”：先建临时人物待定
+                    // 同名对象被同章占用/排除，不等于“已证实是新人”：先建临时人物待定。
+                    // 同章后续同名说话人必须复用同一候选集的既有临时人物，不能每句新建
+                    // （否则批量建库下同一章同一人会出现 N 个 PROVISIONAL、N 条声线）。
                     val ambiguous = exactTargets.isNotEmpty()
-                    val character = createCharacter(
+                    val reusable = if (ambiguous) findReusableProvisional(
+                        bookKey, speaker, exactTargets.map { it.id }, occupied(speaker) + blocked(speaker),
+                    ) else null
+                    val character = reusable ?: createCharacter(
                         currentChapter, speaker,
                         if (ambiguous) RaCharacterStatus.PROVISIONAL else RaCharacterStatus.ACTIVE,
                         reuseConcurrent = !ambiguous,
                         blocked = blockedByContradiction,
                     )
-                    created.add(character)
+                    if (reusable == null) created.add(character)
                     if (ambiguous) {
                         charDecision(
                             bookKey = bookKey,
@@ -549,7 +571,7 @@ class IdentityResolver(
                     pending.add(
                         Pending(
                             speaker = speaker,
-                            evidence = verifiedMain,
+                            evidence = subjectExhibits,
                             candidates = candidates,
                             contextText = contextBySpeaker[speaker.localKey].orEmpty(),
                             chapters = chaptersOf(speaker),
@@ -565,171 +587,55 @@ class IdentityResolver(
         }
         // 只消费事务外已完成、且仍与当前候选和证据一致的裁决。
         pending.forEach { item ->
-            val answer = answers[item.key()]
             val candidateIds = item.candidates.map { it.character.id }
-            if (answer == null) {
-                // A 策略：没有裁决能力时保持独立临时人物；不以同名强行复用
-                val character = createCharacter(item.chapterIndex, item.speaker, RaCharacterStatus.PROVISIONAL)
-                created.add(character)
-                charDecision(
-                    bookKey = bookKey,
-                    speaker = item.speaker,
-                    candidates = candidateIds,
-                    verdict = RaVerdict.UNKNOWN,
-                    chosen = character.id,
-                    confidence = 0f,
-                    reason = "裁决未执行（未配置 resolve 模型或调用失败）",
-                    evidenceIds = item.evidence.map { it.id },
-                )
-                resolutions[item.speaker.localKey] = Resolution(
-                    characterId = character.id,
-                    resolution = RaResolution.PROVISIONAL,
-                    created = true,
-                    candidateIds = candidateIds,
-                )
-                claim(item.speaker, character.id)
-                return@forEach
+            val answer = answers[item.key()]
+            val chosen = answer?.characterId?.let { id ->
+                characters.character(id)?.takeIf { it.id in candidateIds && it.bookKey == bookKey &&
+                    it.status != RaCharacterStatus.MERGED && isAllowed(item.speaker, it.id) }
             }
-            when {
-                answer.verdict == RaVerdict.SAME &&
-                    answer.confidence >= 0.75f &&
-                    answer.characterId != null -> {
-                    val target = characters.character(answer.characterId)
-                    val blockedByOwnConstraint = target != null &&
-                        item.speaker.characterId != null &&
-                        isCannot(item.speaker.characterId, target.id)
-                    val linkedSameWithEvidence = target != null &&
-                        target.id in occupied(item.speaker) &&
-                        answer.evidenceQuotes.isNotEmpty()
-                    if (target != null && (isAllowed(item.speaker, target.id) || linkedSameWithEvidence) &&
-                        target.id in candidateIds && target.id !in blocked(item.speaker) && !blockedByOwnConstraint
-                    ) {
-                        val decisionId = charDecision(
-                            bookKey = bookKey,
-                            speaker = item.speaker,
-                            candidates = candidateIds,
-                            verdict = RaVerdict.SAME,
-                            chosen = target.id,
-                            confidence = answer.confidence,
-                            reason = answer.reason,
-                            evidenceIds = item.evidence.map { it.id },
-                            modelId = answer.modelId,
-                        )
-                        // A 策略回溯：若同一称呼已有独立临时人物，确认同人后带证据链合并
-                        if (target.status == RaCharacterStatus.ACTIVE) {
-                            item.candidates.firstOrNull {
-                                it.character.status == RaCharacterStatus.PROVISIONAL &&
-                                    it.character.id !in blocked(item.speaker) &&
-                                    !isCannot(it.character.id, target.id) && nameOverlap(it.character, item.speaker)
-                            }?.let { provisional ->
-                                runCatching {
-                                    characters.mergeCharactersAsAi(
-                                        provisional.character.id,
-                                        target.id,
-                                        "AI 复审确认同人",
-                                        item.evidence.map { it.id },
-                                        decisionId,
-                                    )
-                                }
-                            }
-                        }
-                        val resolution = link(
-                            bookKey = bookKey,
-                            chapterIndex = item.chapterIndex,
-                            speaker = item.speaker,
-                            target = target,
-                            candidateIds = candidateIds,
-                            persistAliases = persistAliases,
-                        )
-                        resolutions[item.speaker.localKey] = resolution.copy(
-                            candidateIds = candidateIds,
-                        )
-                        claim(item.speaker, target.id)
-                    } else {
-                        val character = createCharacter(item.chapterIndex, item.speaker, RaCharacterStatus.PROVISIONAL)
-                        created.add(character)
-                        charDecision(
-                            bookKey = bookKey,
-                            speaker = item.speaker,
-                            candidates = candidateIds,
-                            verdict = RaVerdict.UNKNOWN,
-                            chosen = character.id,
-                            confidence = answer.confidence,
-                            reason = "SAME目标已被本章其他说话人占用或与本章约束冲突",
-                            evidenceIds = item.evidence.map { it.id },
-                            modelId = answer.modelId,
-                        )
-                        resolutions[item.speaker.localKey] = Resolution(
-                            characterId = character.id,
-                            resolution = RaResolution.PROVISIONAL,
-                            created = true,
-                            candidateIds = candidateIds,
-                        )
-                        claim(item.speaker, character.id)
-                    }
-                }
-                answer.verdict == RaVerdict.DIFFERENT -> {
-                    val evidenceIds = item.evidence.map { it.id }
-                    val character = createCharacter(item.chapterIndex, item.speaker, RaCharacterStatus.ACTIVE)
-                    created.add(character)
-                    // 新建人物与每个被否定候选建立 CANNOT
-                    item.candidates.forEach { candidate ->
-                        characters.saveCannotLink(
-                            bookKey = bookKey,
-                            aCharacterId = character.id,
-                            bCharacterId = candidate.character.id,
-                            source = "ai",
-                            evidenceIds = evidenceIds,
-                        )
-                    }
-                    charDecision(
-                        bookKey = bookKey,
-                        speaker = item.speaker,
-                        candidates = candidateIds,
-                        verdict = RaVerdict.DIFFERENT,
-                        chosen = character.id,
-                        confidence = answer.confidence,
-                        reason = answer.reason,
-                        evidenceIds = evidenceIds,
-                        modelId = answer.modelId,
-                    )
-                    resolutions[item.speaker.localKey] = Resolution(
-                        characterId = character.id,
-                        resolution = RaResolution.RESOLVED,
-                        created = true,
-                        candidateIds = candidateIds,
-                    )
-                    claim(item.speaker, character.id)
-                }
-                else -> {
-                    // A 策略：UNKNOWN/低置信保留临时身份；同称呼组最多复用 3 次，达到上限后保持待定
-                    val character = createCharacter(item.chapterIndex, item.speaker, RaCharacterStatus.PROVISIONAL)
-                    created.add(character)
-                    val linked = Resolution(
-                        characterId = character.id,
-                        resolution = RaResolution.PROVISIONAL,
-                        created = true,
-                        candidateIds = candidateIds,
-                    )
-                    charDecision(
-                        bookKey = bookKey,
-                        speaker = item.speaker,
-                        candidates = candidateIds,
-                        verdict = RaVerdict.UNKNOWN,
-                        chosen = character.id,
-                        confidence = answer.confidence,
-                        reason = answer.reason,
-                        evidenceIds = item.evidence.map { it.id },
-                        modelId = answer.modelId,
-                    )
-                    resolutions[item.speaker.localKey] = linked
-                    claim(item.speaker, character.id)
-                }
+            val local = item.evidence.associateBy { it.id }
+            val cited = answer?.evidenceIds.orEmpty().mapNotNull(local::get)
+            val remoteIds = answer?.evidenceIds.orEmpty().filterNot(local::containsKey)
+            val live = if (remoteIds.isEmpty()) emptyList() else characters.liveEvidence(bookKey, remoteIds)
+            val targetNames = chosen?.let { actor -> characters.aliasesOf(actor.id)
+                .filterNot { it.isGeneric || it.source == RaCharacterAlias.BATCH_LINK_SOURCE }.map { it.normalized }.toSet() }.orEmpty()
+            val retracted = chosen != null && cited.any { row ->
+                retracted(bookKey, chosen.id, row, authority)
             }
+            val freshCites = cited.filter { it.bookKey == bookKey && it.verified && it.scope == RaEvidenceScope.MAIN_TEXT &&
+                it.subjectLocalId == item.speaker.id && RaNameUtils.normalize(it.objectText) in targetNames }
+            val same = chosen != null && answer?.verdict == RaVerdict.SAME && answer.confidence >= 0.75f && !retracted &&
+                freshCites.any { it.type == RaEvidenceType.ALIAS_EQUAL && it.assertion == "AFFIRM" } &&
+                freshCites.none { it.type == RaEvidenceType.CONTRADICTION } && live.size == remoteIds.distinct().size && live.isNotEmpty()
+            val different = chosen != null && answer?.verdict == RaVerdict.DIFFERENT &&
+                freshCites.any { it.type == RaEvidenceType.CONTRADICTION && it.assertion == "DENY" }
+            val proofIds = (freshCites.map { it.id } + live.map { it.id }).distinct()
+            val reusable = if (same || different) null else findReusableProvisional(
+                bookKey, item.speaker, candidateIds, occupied(item.speaker) + blocked(item.speaker),
+            )
+            val actor = if (same) requireNotNull(chosen) else reusable ?: createCharacter(
+                item.chapterIndex, item.speaker, if (different) RaCharacterStatus.ACTIVE else RaCharacterStatus.PROVISIONAL,
+            ).also(created::add)
+            val verdict = when { same -> RaVerdict.SAME; different -> RaVerdict.DIFFERENT; else -> RaVerdict.UNKNOWN }
+            if (different) characters.saveCannotLink(bookKey, actor.id, requireNotNull(chosen).id, "ai", proofIds)
+            val decisionId = if (reusable != null && answer == null) "" else charDecision(
+                bookKey, item.speaker, candidateIds, verdict, actor.id,
+                if (verdict == RaVerdict.UNKNOWN) 0f else requireNotNull(answer).confidence,
+                if (verdict == RaVerdict.UNKNOWN) "无仍有效的身份裁决" else requireNotNull(answer).reason,
+                if (verdict == RaVerdict.UNKNOWN) emptyList() else proofIds, answer?.modelId.orEmpty(),
+            )
+            if (same) characters.recordAttachment(bookKey, item.speaker.id, actor.id, proofIds)
+            resolutions[item.speaker.localKey] = Resolution(actor.id,
+                if (actor.status == RaCharacterStatus.ACTIVE) RaResolution.RESOLVED else RaResolution.PROVISIONAL,
+                created = !same && reusable == null, candidateIds = candidateIds,
+            )
+            claim(item.speaker, actor.id)
+            if (answer != null) applyUpdates(bookKey, item, actor, answer.updates, decisionId, authority)
         }
 
         val mentionResolutions = if (collect == null && persistAliases) {
-            resolveTextMentions(bookKey, mentions.map { chapterIndex to it }, evidenceBySubject)
+            resolveTextMentions(bookKey, mentions.map { chapterIndex to it }, evidenceBySubject,
+                chapterLabels = mapOf(chapterIndex to chapterLabels[chapterIndex].orEmpty()))
         } else emptyMap()
         if (collect == null && persistAliases && evidence.any { it.type == RaEvidenceType.ALIAS_EQUAL }) {
             val byId = speakers.mapNotNull { speaker -> resolutions[speaker.localKey]?.let { speaker.id to it } }.toMap()
@@ -758,16 +664,59 @@ class IdentityResolver(
         bookKey: String,
         mentions: List<Pair<Int, RaLocalMention>>,
         evidence: Map<String, List<RaEvidence>>,
+        chapterLabels: Map<Int, String> = emptyMap(),
+        create: Boolean = true,
     ): Map<String, Resolution> = buildMap {
         for ((chapter, mention) in mentions) {
             val proofs = evidence[mention.id].orEmpty().filter { it.verified && it.scope == RaEvidenceScope.MAIN_TEXT &&
                 it.sourceChapter == chapter + 1 }
             val speaker = mention.toSpeakerForLookup().withoutProofObjects(evidence[mention.id].orEmpty())
-            if (proofs.none { it.type == RaEvidenceType.ALIAS_EQUAL }) continue
-            val target = uniqueAliasTarget(bookKey, speaker.surfaceNames + speaker.primaryName,
-                proofs.objectsOf(RaEvidenceType.CONTRADICTION))?.takeIf { it.status == RaCharacterStatus.ACTIVE }
-                ?: continue
-            put(mention.id, Resolution(target.id, RaResolution.RESOLVED, false))
+            val contradictions = proofs.objectsOf(RaEvidenceType.CONTRADICTION)
+            val aliasTarget = if (proofs.any { it.type == RaEvidenceType.ALIAS_EQUAL }) {
+                uniqueAliasTarget(bookKey, speaker.surfaceNames + speaker.primaryName, contradictions)
+                    ?.takeIf { it.status == RaCharacterStatus.ACTIVE }
+            } else null
+            if (aliasTarget != null) {
+                attachLinkedAliases(bookKey, aliasTarget.id, speaker.surfaceNames + speaker.primaryName, chapter)
+                put(mention.id, Resolution(aliasTarget.id, RaResolution.RESOLVED, false))
+                continue
+            }
+            // 具名仅提及人：建立可追溯档案（不抽声线、不占发声池），日后首次发声沿用同一 characterId。
+            val names = (speaker.surfaceNames + speaker.primaryName).map { it.trim() }
+                .filter { it.isNotEmpty() }.distinct()
+            val primary = names.firstOrNull() ?: continue
+            if (isGeneric(primary) || RaNameUtils.looksAnonymous(primary)) continue
+            val exact = namedCharacters(bookKey, names)
+                .filter { it.status == RaCharacterStatus.ACTIVE && it.id !in contradictionIds(bookKey, contradictions) }
+            val target = when {
+                exact.size == 1 -> exact.first()
+                exact.size > 1 || !create -> null
+                else -> {
+                    val reused = runCatching { characters.provisionalCharacters(bookKey) }
+                        .getOrDefault(emptyList())
+                        .firstOrNull { provisional ->
+                            RaNameUtils.normalize(provisional.displayName) == RaNameUtils.normalize(primary) &&
+                                contradictionIds(bookKey, contradictions).none { it == provisional.id }
+                        }
+                    reused ?: characters.ensureCharacter(
+                        bookKey = bookKey,
+                        displayName = primary,
+                        roleType = mention.roleType.ifBlank { "核心" },
+                        gender = mention.gender,
+                        ageBand = mention.ageBand,
+                        chapterIndex = chapter,
+                        aliases = names,
+                        status = RaCharacterStatus.ACTIVE.storageValue,
+                        aliasSource = "ai",
+                        attributeSource = "default",
+                        chapterLabel = chapterLabels[chapter].orEmpty(),
+                    )
+                }
+            }
+            if (target != null) {
+                attachLinkedAliases(bookKey, target.id, names, chapter)
+                put(mention.id, Resolution(target.id, RaResolution.RESOLVED, false))
+            }
         }
     }
 
@@ -843,7 +792,9 @@ class IdentityResolver(
             chapter to mention.toSpeakerForLookup().withoutProofObjects(evidenceBySpeaker[mention.id].orEmpty())
         }
         val recorded = HashSet<Triple<String, String, String>>()
-        val anchoredMentions = if (collect == null) resolveTextMentions(bookKey, mentions, evidenceBySpeaker) else emptyMap()
+        val anchoredMentions = if (collect == null) resolveTextMentions(bookKey,
+            mentions.filter { (_, mention) -> evidenceBySpeaker[mention.id].orEmpty().any { it.verified && it.type == RaEvidenceType.ALIAS_EQUAL } },
+            evidenceBySpeaker, chapterLabels, create = false) else emptyMap()
         if (anchoredMentions.isNotEmpty()) {
             // Give verified narration a chance to establish aliases before allocating speaker IDs.
             // Existing bindings and independently anchored speaker claims can still veto an alias.
@@ -872,10 +823,11 @@ class IdentityResolver(
         val proposedGroups = LinkedHashMap<String, MutableList<Pair<Int, RaLocalSpeaker>>>()
         val byChapter = ordered.associateBy { it.chapterIndex }
         for ((chapter, speaker) in speakersByChapter) {
-            val key = if (speaker.roleType == "路人" || speaker.batchEntityId.isNullOrBlank()) {
-                "solo:${speaker.id}"
-            } else {
-                "batch:${byChapter.getValue(chapter).batchId ?: speaker.analysisId}#${speaker.batchEntityId}"
+            val scope = byChapter.getValue(chapter).batchId
+            val key = when {
+                speaker.roleType == "路人" || speaker.primaryName.isBlank() || scope == null -> "solo:${speaker.id}"
+                speaker.batchEntityId != null -> "group:$scope#${speaker.batchEntityId}"
+                else -> "observed:$scope"
             }
             proposedGroups.getOrPut(key) { ArrayList() }.add(chapter to speaker)
         }
@@ -889,6 +841,7 @@ class IdentityResolver(
         val weakGroups = HashSet<String>()
         val revisions = HashMap<String, List<String>>()
         proposedGroups.forEach { (key, members) ->
+            val independent = key.startsWith("observed:")
             val verifiedByMember = members.associate { (_, speaker) ->
                 speaker.id to evidenceBySpeaker[speaker.id].orEmpty().filter {
                     it.verified && it.scope == RaEvidenceScope.MAIN_TEXT
@@ -920,8 +873,9 @@ class IdentityResolver(
                 val subjectIds = namedOwners[speaker.id].orEmpty()
                 val equalityTarget = aliasEqualTarget(bookKey, claims, contradictions,
                     subjectIds + listOfNotNull(stored), cannotPairs)
-                val target = stored?.let { characters.character(it) } ?: equalityTarget
+                val target = stored?.let { characters.character(it) }
                     ?: exactByMember.getValue(speaker.id).singleOrNull()
+                    ?: equalityTarget
                 target?.let {
                     independentTargets[speaker.id] = it.id
                     if (hasIndependentAlias(bookKey, it.id, speaker.surfaceNames + speaker.primaryName)) {
@@ -1015,7 +969,7 @@ class IdentityResolver(
                         val a = first.id
                         val b = second.id
                         val owner = targets[a]?.id
-                        if ((owner != null && owner == targets[b]?.id) ||
+                        if (independent || (owner != null && owner == targets[b]?.id) ||
                             names.getValue(a).any { it in names.getValue(b) }
                         ) continue
                         if (verifiedByMember.getValue(a).any { it.type == RaEvidenceType.SPEAKER_ATTRIBUTION } &&
@@ -1065,7 +1019,7 @@ class IdentityResolver(
                     }
                 }
             }
-            if (!conflict) {
+            if (!conflict && !independent) {
                 groups[key] = members
                 if (members.size > 1) weakGroups.add(key)
             } else {
@@ -1138,6 +1092,7 @@ class IdentityResolver(
                     else -> "ai"
                 })
                 proofs.forEach { recordProof(speaker, it.toList(), revision != null) }
+                if (!result.created) characters.recordAttachment(bookKey, speaker.id, result.characterId, proofs.flatten())
                 out[speaker.id] = result.copy(resolution = resolution)
             }
             if (result.resolution != RaResolution.RESOLVED) return
@@ -1256,20 +1211,25 @@ class IdentityResolver(
             assign(key, members, resolution, seed = members.first().second.id.takeIf { resolution.created },
                 proofHint = key in result.proofHintGroups)
         }
-        if (collect == null && evidenceBySpeaker.values.any { evidence -> evidence.any { it.type == RaEvidenceType.ALIAS_EQUAL } }) {
-            val proofOwners = recorded.mapTo(HashSet()) { it.first }
-            val knownMentions = resolveTextMentions(bookKey, mentions, evidenceBySpeaker) +
-                anchoredMentions.filterKeys { it in proofOwners }
-            val subjects = speakersByChapter + mentionSubjects.filter { it.second.id in knownMentions }
-            out.putAll(knownMentions)
-            val hintAnchored = result.proofHintGroups.flatMapTo(HashSet()) { key ->
-                hintMembers[key].orEmpty().map { it.speaker.id }
+        if (collect == null) {
+            // 仅提及人也要建档：没有 ALIAS_EQUAL 的章节同样要走具名提及解析。
+            val mentionResolutions = resolveTextMentions(bookKey, mentions, evidenceBySpeaker, chapterLabels)
+            out.putAll(mentionResolutions)
+            if (evidenceBySpeaker.values.any { evidence -> evidence.any { it.type == RaEvidenceType.ALIAS_EQUAL } }) {
+                val proofOwners = recorded.mapTo(HashSet()) { it.first }
+                val knownMentions = mentionResolutions +
+                    anchoredMentions.filterKeys { it in proofOwners }
+                out.putAll(anchoredMentions.filterKeys { it in proofOwners })
+                val subjects = speakersByChapter + mentionSubjects.filter { it.second.id in knownMentions }
+                val hintAnchored = result.proofHintGroups.flatMapTo(HashSet()) { key ->
+                    hintMembers[key].orEmpty().map { it.speaker.id }
+                }
+                registerTextAliases(bookKey, subjects, evidenceBySpeaker, out, cannotPairs,
+                    eligible = subjects.filter { (chapter, speaker) ->
+                        chapter in publishChapters || speaker.characterId != null
+                    }.mapTo(HashSet()) { it.second.id },
+                    revisions = revisions.keys, recorded = recorded, hintAnchored = hintAnchored)
             }
-            registerTextAliases(bookKey, subjects, evidenceBySpeaker, out, cannotPairs,
-                eligible = subjects.filter { (chapter, speaker) ->
-                    chapter in publishChapters || speaker.characterId != null
-                }.mapTo(HashSet()) { it.second.id },
-                revisions = revisions.keys, recorded = recorded, hintAnchored = hintAnchored)
         }
         return out
     }
@@ -1434,6 +1394,10 @@ class IdentityResolver(
         val arbiter = arbiter ?: return emptyMap()
         if (pending.isEmpty()) return emptyMap()
         val out = LinkedHashMap<ArbitrationKey, IdentityAnswer>()
+        val archive = characters.recallIndex(bookKey)
+        val projector = cards ?: return emptyMap()
+        val aliases = archive.names.filterNot { it.isGeneric || it.source == RaCharacterAlias.BATCH_LINK_SOURCE }
+            .groupBy({ it.characterId }, { it.normalized }).mapValues { it.value.toSet() }
         pending.chunked(8).forEach { chunk ->
             val questions = chunk.mapIndexed { index, item ->
                 IdentityQuestion(
@@ -1442,7 +1406,16 @@ class IdentityResolver(
                     speaker = item.speaker,
                     evidence = item.evidence,
                     contextText = item.contextText,
-                    candidates = buildCards(item.candidates),
+                    candidates = item.candidates.map { projector.build(it.character, archive) },
+                    independentNames = aliases,
+                    candidateEvidence = item.candidates.associate { candidate ->
+                        val name = candidate.character.id
+                        val words = aliases[name].orEmpty()
+                        val rows = archive.evidence[name].orEmpty()
+                        name to (rows.filter { it.type == RaEvidenceType.CONTRADICTION ||
+                            it.type == RaEvidenceType.ALIAS_EQUAL || words.any { word -> word in RaNameUtils.normalize(it.excerpt) } } +
+                            rows.take(2)).distinctBy { it.id }
+                    },
                 )
             }
             val answers = try {
@@ -1463,16 +1436,13 @@ class IdentityResolver(
         return out
     }
 
-    private suspend fun buildCards(candidates: List<Candidate>): List<RaCharacterCard> {
-        val projector = cards ?: return emptyList()
-        return candidates.mapNotNull { candidate ->
-            runCatching { projector.build(candidate.character.id) }.getOrNull()
-        }
-    }
-
     private suspend fun cannotPairs(bookKey: String): Set<Pair<String, String>> =
         characters.linksOfBook(bookKey).filter { it.kind == RaLinkKind.CANNOT }
-            .mapTo(HashSet()) { pairOf(it.aCharacterId, it.bCharacterId) }
+            .mapTo(HashSet()) { pairOf(characters.finalCharacterId(it.aCharacterId), characters.finalCharacterId(it.bCharacterId)) }
+
+    private fun retracted(bookKey: String, actor: String, proof: RaEvidence,
+        authority: Map<Pair<String, String>, io.legado.app.domain.model.readaloud.v4.RaArchiveOverride>): Boolean =
+        proof.bookKey != bookKey || authority[actor to "retract:${RaPlanKey.of(proof)}"]?.deleted == true
 
     private fun pairOf(a: String, b: String) = if (a <= b) a to b else b to a
 
@@ -1491,6 +1461,46 @@ class IdentityResolver(
     private fun RaLocalSpeaker.textEqualities(evidence: List<RaEvidence>): List<RaEvidence> =
         evidence.filter { it.type == RaEvidenceType.ALIAS_EQUAL &&
             it.quotedSubjects(surfaceNames + primaryName).isNotEmpty() }
+
+    /**
+     * 正文已核验等价证据（A 就是 B）把发言锚定人物与另一名在册人物指向同一人：
+     * 保留本次发言锚定的人物与声线，把证明客体一方按 AI 合并迁入。用户 CANNOT 与字段锁
+     * 由仓库层合并事务再次校验；这里只做“唯一客体、非泛称、非匿名”的窄条件。
+     */
+    private suspend fun mergeProofCharacters(
+        bookKey: String,
+        speaker: RaLocalSpeaker,
+        target: RaCharacter,
+        proofs: List<RaEvidence>,
+        contradictions: List<String>,
+        cannotPairs: Set<Pair<String, String>>,
+        chapterIndex: Int,
+    ) {
+        val targetId = runCatching { characters.finalCharacterId(target.id) }.getOrDefault(target.id)
+        val targetCharacter = characters.character(targetId) ?: return
+        if (targetCharacter.status != RaCharacterStatus.ACTIVE) return
+        for (proof in proofs.distinctBy { it.id }) {
+            val name = proof.objectText.trim()
+            if (name.isEmpty() || isGeneric(name) || RaNameUtils.looksAnonymous(name)) continue
+            val owner = runCatching { uniqueAliasTarget(bookKey, listOf(name), contradictions) }.getOrNull() ?: continue
+            val ownerId = runCatching { characters.finalCharacterId(owner.id) }.getOrDefault(owner.id)
+            if (ownerId == targetId || owner.status != RaCharacterStatus.ACTIVE) continue
+            if (pairOf(ownerId, targetId) in cannotPairs) continue
+            runCatching {
+                characters.mergeCharactersAsAi(
+                    ownerId, targetId, "正文等价证据确认同人",
+                    listOf(proof.id), "proof_${proof.id}",
+                )
+            }
+            // 合并迁移过来的别名保留原来源；这条正文证明本身就是它的提升依据。
+            if (runCatching { characters.finalCharacterId(ownerId) }.getOrDefault(ownerId) == targetId) {
+                runCatching {
+                    characters.attachAliases(bookKey, targetId, listOf(name), chapterIndex,
+                        RaCharacterAlias.BATCH_PROOF_SOURCE)
+                }
+            }
+        }
+    }
 
     private suspend fun aliasEqualTarget(
         bookKey: String,
@@ -1564,92 +1574,107 @@ class IdentityResolver(
         return filterNot { target -> target.id in excluded || contradictions.any { matchesText(target, it) } }
     }
 
-    private suspend fun candidateMatchesRelation(
-        candidateId: String,
-        relationTargets: List<String>,
-        relationTargetIds: Set<String>,
-    ): Boolean {
-        val relations = runCatching { characters.relationsOf(candidateId) }.getOrDefault(emptyList())
-        return relations.any { relation ->
-            (relation.targetCharacterId != null && relation.targetCharacterId in relationTargetIds) ||
-                relationTargets.any { target ->
-                    relation.targetText.isNotBlank() &&
-                        (relation.targetText == target ||
-                            relation.targetText.contains(target) ||
-                            target.contains(relation.targetText))
-                }
-        }
-    }
-
     private suspend fun recallCandidates(
-        bookKey: String,
+        index: RaCharacterRecall,
         speaker: RaLocalSpeaker,
         evidence: List<RaEvidence>,
-        exclude: Set<String>,
+        chapter: Int,
+        exclude: Collection<String>,
     ): List<Candidate> {
-        val names = (speaker.surfaceNames + speaker.primaryName)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        val nonGeneric = names.filterNot { isGeneric(it) }.map(RaNameUtils::normalize).filter { it.isNotEmpty() }
-        val generic = names.filter { isGeneric(it) }.map(RaNameUtils::normalize).filter { it.isNotEmpty() }
-        val relationTargets = evidence
-            .filter { it.type == RaEvidenceType.RELATION }
-            .mapNotNull {
-                it.objectText.substringBefore('|').trim().takeIf(String::isNotEmpty)
+        val names = RaNameUtils.normalizeAll((speaker.surfaceNames + speaker.primaryName).filterNot { isGeneric(it) }).toSet()
+        val relations = evidence.filter { it.type == RaEvidenceType.RELATION && it.assertion == "AFFIRM" }
+            .map { it.relationParts() }.filter { (target, relation) -> target.isNotBlank() && relation.isNotBlank() }
+        val features = evidence.filter { it.assertion == "AFFIRM" }.mapNotNull {
+            feature(it.observationKind.attributeKey(), it.objectText)
+        }.toSet()
+        val aliasByActor = index.names.groupBy { it.characterId }
+        val targetAliases = index.names.filterNot { it.isGeneric || it.source == RaCharacterAlias.BATCH_LINK_SOURCE }
+            .groupBy({ it.normalized }, { it.characterId }).mapValues { it.value.distinct().singleOrNull() }
+        val relationActors = index.relations.filter { row ->
+            relations.any { (text, verb) ->
+                RaNameUtils.normalize(verb) == RaNameUtils.normalize(row.relation) &&
+                    (RaNameUtils.normalize(text) == RaNameUtils.normalize(row.targetText) ||
+                        targetAliases[RaNameUtils.normalize(text)]?.let { it == row.targetCharacterId } == true)
             }
-        val relationTargetIds = if (relationTargets.isEmpty()) {
-            emptySet()
-        } else {
-            runCatching {
-                characters.charactersByAliases(
-                    bookKey,
-                    relationTargets.map(RaNameUtils::normalize).filter { it.isNotEmpty() }.distinct(),
-                )
-            }.getOrDefault(emptyList()).map { it.characterId }.toSet()
+        }.mapTo(HashSet()) { it.characterId }
+        val indexFeatures = index.attributes.mapNotNull { attr ->
+            feature(attr.key, attr.value)?.let { it to attr.characterId }
+        }.distinct().groupBy({ it.first }, { it.second })
+        val featureHits = HashMap<String, MutableSet<String>>()
+        for (key in features) {
+            val hits = indexFeatures[key].orEmpty()
+            if (hits.size > maxOf(4, index.people.size / 8)) continue
+            hits.forEach { featureHits.getOrPut(it) { HashSet() }.add(key.first) }
         }
+        val excluded = exclude.toSet()
+        return index.people.asSequence().filter { it.status != RaCharacterStatus.MERGED && it.id !in excluded }
+            .mapNotNull { actor ->
+                val nameScore = aliasByActor[actor.id].orEmpty().filter { !it.isGeneric && it.normalized in names }
+                    .maxOfOrNull { if (actor.status == RaCharacterStatus.ACTIVE && it.source != RaCharacterAlias.BATCH_LINK_SOURCE) 8 else 2 }
+                    ?: if (actor.status == RaCharacterStatus.PROVISIONAL && RaNameUtils.normalize(actor.displayName) in names) 2 else 0
+                val relation = if (actor.id in relationActors) 4 else 0
+                val attrs = (featureHits[actor.id]?.size ?: 0).coerceAtMost(2) * 2
+                if (nameScore + relation + attrs == 0) null else Candidate(actor, nameScore, relation, attrs,
+                    if (chapter - actor.lastChapter in 1..5) 1 else 0)
+            }.sortedWith(compareByDescending<Candidate> { it.score }.thenByDescending { it.character.lastChapter }
+                .thenBy { it.character.id }).take(5).toList()
+    }
 
-        val scores = LinkedHashMap<String, Float>()
-        val hitRows: List<RaCharacterAlias> = runCatching {
-            characters.charactersByAliases(bookKey, (nonGeneric + generic).distinct())
-        }.getOrDefault(emptyList())
-        hitRows.forEach { row ->
-            if (row.isGeneric) {
-                // 泛称不因“同名”进入候选；只有候选已有与该关系对象重合的关系事实才作为弱候选
-                if (relationTargets.isNotEmpty() &&
-                    candidateMatchesRelation(row.characterId, relationTargets, relationTargetIds)
-                ) {
-                    scores[row.characterId] = maxOf(scores[row.characterId] ?: 0f, 0.4f)
+    private fun feature(key: String, value: String): Pair<String, String>? {
+        val text = RaNameUtils.normalize(value)
+        return (key to text).takeIf { key in setOf("occupation", "appearance", "role", "event") &&
+            text.length >= 2 && text !in setOf("男人", "女人", "青年", "白衣", "黑衣", "一人", "路人") }
+    }
+
+    private suspend fun applyUpdates(
+        bookKey: String, item: Pending, actor: RaCharacter, updates: List<IdentityUpdate>, decisionId: String,
+        authority: Map<Pair<String, String>, io.legado.app.domain.model.readaloud.v4.RaArchiveOverride>,
+    ) {
+        val evidence = item.evidence.associateBy { it.id }
+        for (update in updates.distinct()) {
+            val rows = update.evidenceIds.mapNotNull(evidence::get)
+            if (rows.isEmpty() || rows.size != update.evidenceIds.size || rows.any {
+                    it.bookKey != bookKey || it.subjectLocalId != item.speaker.id ||
+                        it.scope != RaEvidenceScope.MAIN_TEXT || it.assertion != "AFFIRM" || it.support != "DIRECT"
+                }) continue
+            val value = RaNameUtils.normalize(update.value)
+            when (update.op) {
+                IdentityUpdateOp.ADD_ALIAS, IdentityUpdateOp.PROMOTE_NAME -> {
+                    if (isGeneric(update.value) || rows.none { it.type == RaEvidenceType.ALIAS_EQUAL && it.verified &&
+                            RaNameUtils.normalize(it.objectText) == value && !retracted(bookKey, actor.id, it, authority) }) continue
+                    if (authority[actor.id to "alias:$value"]?.let { it.deleted || it.locked } == true) continue
+                    if (namedCharacters(bookKey, listOf(update.value)).any { it.id != actor.id }) continue
+                    if (update.op == IdentityUpdateOp.PROMOTE_NAME) {
+                        characters.promoteNameFromEvidence(bookKey, actor.id, update.value, decisionId, update.evidenceIds)
+                    }
+                    // Use the same proof graph as deterministic aliases so deleting the last proof revokes it.
+                    val proof = rows.first { it.type == RaEvidenceType.ALIAS_EQUAL && it.verified && RaNameUtils.normalize(it.objectText) == value }
+                    val root = proof.quotedSubjects(item.speaker.surfaceNames + item.speaker.primaryName).singleOrNull() ?: continue
+                    if (!hasIndependentAlias(bookKey, actor.id, listOf(root))) continue
+                    characters.saveDecision(bookKey, item.speaker, listOf(actor.id), RaVerdict.SAME.storageValue,
+                        actor.id, 1f, RaTextAliasEdge(root, value).reason(), "", listOf(proof.id))
+                    characters.attachAliasesIfAbsent(bookKey, actor.id, listOf(update.value), item.chapterIndex, RaCharacterAlias.BATCH_PROOF_SOURCE)
                 }
-            } else {
-                val score = if (row.source == RaCharacterAlias.BATCH_LINK_SOURCE) 0.3f else 1.0f
-                scores[row.characterId] = maxOf(scores[row.characterId] ?: 0f, score)
+                IdentityUpdateOp.ADD_TIMELINE, IdentityUpdateOp.ADD_RELATION -> {
+                    // Typed observation rows are already published from 2, never created from a model-provided new value.
+                    val accepted = rows.filter { proof ->
+                        if (update.op == IdentityUpdateOp.ADD_TIMELINE) {
+                            val key = proof.observationKind.attributeKey()
+                            proof.type in setOf(RaEvidenceType.ATTRIBUTE, RaEvidenceType.APPEARANCE) &&
+                                RaNameUtils.normalize(proof.objectText) == value &&
+                                authority[actor.id to key]?.locked != true &&
+                                authority[actor.id to "fact:$key:$value"]?.deleted != true
+                        } else {
+                            val (name, verb) = proof.relationParts()
+                            proof.type == RaEvidenceType.RELATION && proof.objectLocalId.isNotBlank() &&
+                                update.value == "$verb→$name"
+                        }
+                    }
+                    if (accepted.isNotEmpty()) characters.saveDecision(bookKey, item.speaker, listOf(actor.id),
+                        RaVerdict.UNKNOWN.storageValue, actor.id, 0f, "档案提案 ${update.op}", "", accepted.map { it.id })
+                }
             }
         }
-        // PROVISIONAL 关联：称呼有交集/包含时纳入再审（最多 3 次）
-        runCatching { characters.provisionalCharacters(bookKey) }.getOrDefault(emptyList()).forEach { p ->
-            if (p.id in exclude) return@forEach
-            val related = (p.displayName in names) || names.any { n ->
-                val a = RaNameUtils.normalize(n)
-                val b = RaNameUtils.normalize(p.displayName)
-                a.isNotEmpty() && b.isNotEmpty() && (a == b || a.contains(b) || b.contains(a))
-            }
-            if (!related) return@forEach
-            val count = runCatching { characters.decisionsForCharacter(p.id).size }.getOrDefault(0)
-            if (count >= 3) return@forEach
-            scores[p.id] = maxOf(scores[p.id] ?: 0f, 0.5f)
-        }
-        return scores.entries
-            .mapNotNull { entry ->
-                characters.character(entry.key)?.let { Candidate(it, entry.value) }
-            }
-            .filter { it.character.status != RaCharacterStatus.MERGED && it.character.id !in exclude }
-            .sortedWith(
-                compareByDescending<Candidate> { it.score }
-                    .thenBy { it.character.firstChapter }
-                    .thenBy { it.character.id },
-            )
-            .take(5)
     }
 
     private suspend fun findReusableProvisional(
@@ -1726,6 +1751,7 @@ class IdentityResolver(
         val finalId = runCatching { characters.finalCharacterId(target.id) }.getOrDefault(target.id)
         val finalTarget = runCatching { characters.character(finalId) }.getOrNull() ?: target
         if (persistAliases) {
+            characters.recordAttachment(bookKey, speaker.id, finalTarget.id, emptyList())
             attachLinkedAliases(bookKey, finalTarget.id, speaker.surfaceNames + speaker.primaryName, chapterIndex)
         }
         return Resolution(
@@ -1766,8 +1792,7 @@ class IdentityResolver(
         evidenceIds: List<String>,
         modelId: String = "",
     ): String {
-        return runCatching {
-            characters.saveDecision(
+        return characters.saveDecision(
                 bookKey = bookKey,
                 localSpeaker = speaker,
                 candidateIds = candidates,
@@ -1778,7 +1803,6 @@ class IdentityResolver(
                 modelId = modelId,
                 evidenceIds = evidenceIds,
             )
-        }.getOrDefault("")
     }
 
     private fun nameOverlap(character: RaCharacter, speaker: RaLocalSpeaker): Boolean {

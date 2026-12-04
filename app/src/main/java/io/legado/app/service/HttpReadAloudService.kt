@@ -60,7 +60,6 @@ import io.legado.app.help.readaloud.audio.AudioChapterPrelude
 import io.legado.app.help.readaloud.audio.AudioLaneEngine
 import io.legado.app.help.readaloud.audio.AudioNetStore
 import io.legado.app.help.readaloud.audio.AudioPlan
-import io.legado.app.help.readaloud.audio.AudioPlanStore
 import io.legado.app.help.readaloud.audio.AudioSynthQueue
 import io.legado.app.help.readaloud.audio.SfxLoudnessNormalizer
 import io.legado.app.help.readaloud.audio.SynthLane
@@ -646,12 +645,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 ensureActive()
 
                 // M1-B 播放门：本章计划（本行声效终态查询用；null=无计划层→不设门）
-                val gatePlan = runCatching {
-                    val b = bookSession.book ?: ReadBook.book
-                    val idx = bookSession.chapterIndex.takeIf { it >= 0 }
-                        ?: readerReadAloudChapter?.chapterIndex ?: ReadBook.durChapterIndex
-                    if (b == null || idx < 0) null else AudioPlanStore.load(b.name, b.bookUrl, idx)
-                }.getOrNull()
+                val gatePlan = chapterSoundscape
 
                 // B8.6：本章合成检查计数（预合成失败条目的补合成情况可见化）
                 var chapterNew = 0
@@ -1377,7 +1371,6 @@ class HttpReadAloudService : BaseReadAloudService(),
             runCatching {
                 val book = ReadBook.book
                 val bookUrl = book?.bookUrl.orEmpty()
-                val bookName = book?.name.orEmpty()
                 val idx = readerReadAloudChapter?.chapterIndex ?: ReadBook.durChapterIndex
                 val ck = "$bookUrl|$idx"
                 currentAudioChapterKey = ck
@@ -1386,16 +1379,9 @@ class HttpReadAloudService : BaseReadAloudService(),
                     label = chapterTag(),
                     quiet = prelude?.isPreparedAhead(ck) == true,
                 )
-                prelude?.startChapter(ck, playbackQueue.cues.map { it.text }, bookName, chapterTag())
-                // B33.4b：装载本章音频计划（Ai）；就绪后交由计划层驱动（未就绪前规则层兜底）
-                lifecycleScope.launch(Dispatchers.IO) {
-                    val plan = if (bookName.isNotBlank() && idx >= 0) {
-                        runCatching { AudioPlanStore.load(bookName, bookUrl, idx) }.getOrNull()
-                    } else null
-                    withContext(Dispatchers.Main) {
-                        if (ck == currentAudioChapterKey) laneEngineOrCreate()?.onChapterPlan(plan)
-                    }
-                }
+                val frozen = chapterSoundscape
+                prelude?.startChapter(ck, playbackQueue.cues.map { it.text }, frozen, chapterTag())
+                laneEngineOrCreate()?.onChapterPlan(frozen)
             }
             laneCueStarted()
             return

@@ -67,6 +67,9 @@ interface RaPlanADao {
     @Query("select * from ra_identity_event where bookKey = :bookKey order by createdAt desc limit :limit")
     suspend fun events(bookKey: String, limit: Int): List<RaIdentityEventEntity>
 
+    @Query("select * from ra_identity_event where bookKey = :bookKey and (sourceId = :actor or targetId = :actor) order by createdAt desc, id")
+    suspend fun eventsForActor(bookKey: String, actor: String): List<RaIdentityEventEntity>
+
     @Query("select * from ra_identity_event where bookKey = :bookKey and id = :id limit 1")
     suspend fun event(bookKey: String, id: String): RaIdentityEventEntity?
 

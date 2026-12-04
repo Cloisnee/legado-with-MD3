@@ -105,9 +105,12 @@ class ReadAloudBuildCoordinator(
         val buildGeneration: Long,
         var budgetLeft: Int,
         var paused: Boolean,
+        var playbackEpoch: Long,
+        var blockOnFailure: Boolean,
+        val fence: AnalysisDispatchFence = AnalysisDispatchFence(),
     ) {
         /** 3A 可线性化阻断：非普通暂停，只有用户明确重开才解除。 */
-        var strongHold: PlaybackBlock? = null
+        var strongHold: String? = null
         var stopping = false
         /** 后台 worker 正在等模型/解析配置；恢复播放时保持 WAITING_MODELS，不改写成 RUNNING。 */
         @Volatile var awaitingModels = false
@@ -153,19 +156,11 @@ class ReadAloudBuildCoordinator(
         var chapter: Int,
         var paused: Boolean,
         val buildGeneration: Long,
+        val blockOnFailure: Boolean,
         var holdReason: String? = null,
     ) {
         var job: Job? = null
     }
-
-    private data class PlaybackBlock(
-        val owner: Any?,
-        val bookUrl: String,
-        val bookKey: String,
-        val sourceKey: String,
-        val reason: String,
-        val epoch: Long,
-    )
 
     private var pendingStart: StartIntent? = null
     private var session: Session? = null
@@ -173,37 +168,47 @@ class ReadAloudBuildCoordinator(
 
     // ---------------- 生命周期 ----------------
 
+    /** The returned epoch is required by the preparation callback; config/cache events cannot reopen it. */
     fun startSession(
         book: Book,
         chapterIndex: Int,
         paused: Boolean = false,
         owner: Any? = null,
         buildGeneration: Long = raBuild.generation(),
-    ) {
+        blockOnFailure: Boolean = false,
+        retryBlocked: Boolean = false,
+    ): Long? = synchronized(lock) {
         val snapshot = book.copy()
         val sourceKey = sourceKeyOf(snapshot)
-        synchronized(lock) {
-            if (!raBuild.canResolveBookUrl(snapshot.bookUrl, buildGeneration)) return
-            val request = ++sessionRequest
-            pendingStart?.job?.cancel()
-            pendingStart = null
-            val existing = session
-            if (existing != null && !existing.stopping && existing.owner === owner &&
-                existing.book.bookUrl == snapshot.bookUrl && existing.sourceKey == sourceKey &&
-                raBuild.canUseGeneration(existing.bookKey, chapterIndex, existing.buildGeneration)
-            ) {
-                existing.paused = paused
-                moveWindow(existing, chapterIndex)
-                // 同章非暂停重入（胶囊点播重试失败章）也要重新入队：就绪章毫秒级命中缓存，失败章立即重析。
-                if (!paused) enqueueWindow(existing, retryActive = true)
-                existing.wake.trySend(Unit)
-                setStatus(activeState(existing), existing)
-                return
-            }
-            val intent = StartIntent(request, owner, snapshot, sourceKey, chapterIndex, chapterIndex, paused, buildGeneration)
-            pendingStart = intent
-            intent.job = scope.launch { beginSession(intent) }
+        if (!raBuild.canResolveBookUrl(snapshot.bookUrl, buildGeneration)) return@synchronized null
+        val existing = session
+        val same = existing?.takeIf { !it.stopping && it.owner === owner &&
+            it.book.bookUrl == snapshot.bookUrl && it.sourceKey == sourceKey &&
+            raBuild.canUseGeneration(it.bookKey, chapterIndex, it.buildGeneration) }
+        val pending = pendingStart?.takeIf { it.owner === owner && it.book.bookUrl == snapshot.bookUrl && it.sourceKey == sourceKey }
+        if (!retryBlocked) {
+            if (pending?.holdReason != null) return@synchronized pending.id
+            if (same?.strongHold != null) return@synchronized same.playbackEpoch
         }
+        val request = ++sessionRequest
+        pendingStart?.job?.cancel()
+        pendingStart = null
+        if (same != null && same.strongHold == null) {
+            same.playbackEpoch = request
+            same.blockOnFailure = blockOnFailure
+            same.paused = paused
+            moveWindow(same, chapterIndex)
+            if (!paused) enqueueWindow(same, retryActive = true)
+            same.wake.trySend(Unit)
+            setStatus(activeState(same), same)
+            return@synchronized request
+        }
+        if (existing != null && !existing.stopping) stop(existing, if (same == null) "换书或来源" else "重新开播")
+        val intent = StartIntent(request, owner, snapshot, sourceKey, chapterIndex, chapterIndex, paused,
+            buildGeneration, blockOnFailure)
+        pendingStart = intent
+        intent.job = scope.launch { beginSession(intent) }
+        request
     }
 
     private suspend fun beginSession(intent: StartIntent) {
@@ -221,28 +226,22 @@ class ReadAloudBuildCoordinator(
             pendingStart = null
             if (!raBuild.canUseGeneration(bookKey, intent.chapter, intent.buildGeneration)) return
             val old = session
-            old?.background?.cancel()
-            old?.watcher?.cancel()
-            old?.configWatcher?.cancel()
-            if (old != null && !old.stopping) {
-                old.pendingForeground.clear()
-                old.foregroundWake.cancel()
-                old.worker?.cancel()
-            }
+            val remainingBudget = old?.takeIf { it.owner === intent.owner && it.bookKey == bookKey &&
+                it.sourceKey == intent.sourceKey && it.strongHold != null }?.budgetLeft
             val s = Session(
                 intent.id, intent.owner, intent.book, bookKey, intent.sourceKey,
                 Window(intent.anchor, intent.chapter..intent.chapter + preloadCount()),
-                intent.buildGeneration, cfg.bgSessionBudget, intent.paused,
+                intent.buildGeneration, remainingBudget ?: cfg.bgSessionBudget, intent.paused,
+                intent.id, intent.blockOnFailure,
             )
-            intent.holdReason?.let { reason ->
-                s.strongHold = PlaybackBlock(intent.owner, s.book.bookUrl, bookKey, intent.sourceKey, reason, intent.id)
-            }
+            s.strongHold = intent.holdReason
+            intent.holdReason?.let { s.fence.close(it); s.paused = true }
             session = s
             startForegroundWorker(s)
             enqueueWindow(s)
             startContentWatcher(s)
             if (s.budgetLeft > 0) startBackgroundWorker(s)
-            setStatus(BackgroundState.RUNNING, s)
+            setStatus(activeState(s), s)
             if (old != null && old.book.bookUrl != s.book.bookUrl) {
                 AppLog.putAnalysis("【V4·后台】切换书籍：${s.book.name}")
             }
@@ -296,40 +295,53 @@ class ReadAloudBuildCoordinator(
      * 3A：当前章确定不可播时，在共享协调点先立阻断栅栏，再让 worker 停止领章。
      * 不是普通暂停，也不 stop 整个服务；只有用户明确重开才解除。
      */
-    fun holdForPlaybackBlock(owner: Any?, reason: String): Boolean = synchronized(lock) {
-        val pending = pendingStart?.takeIf { it.owner === owner && it.job?.isCancelled != true }
-        if (pending != null && session == null) {
-            pending.holdReason = reason
-            pending.paused = true
+    fun holdForPlaybackBlock(owner: Any?, epoch: Long, chapter: Int, reason: String): Boolean = synchronized(lock) {
+        pendingStart?.takeIf { it.owner === owner && it.id == epoch && it.chapter == chapter }?.let {
+            it.holdReason = reason
+            it.paused = true
+            _status.value = BuildStatus(state = BackgroundState.PAUSED, bookUrl = it.book.bookUrl)
             return@synchronized true
         }
-        val s = session?.takeIf { it.owner === owner && !it.stopping } ?: return@synchronized false
-        if (s.strongHold == null) {
-            s.strongHold = PlaybackBlock(owner, s.book.bookUrl, s.bookKey, s.sourceKey, reason, s.id)
-            s.pendingForeground.clear()
-            s.activeJob?.cancel(CancellationException("开播阻断"))
-            s.background?.cancel()
-            AppLog.putAnalysis("【V4·3A】开播阻断：${s.book.name} 原因=$reason，已停止领章并取消在途")
-        }
-        s.wake.trySend(Unit)
-        s.foregroundWake.trySend(Unit)
-        setStatus(BackgroundState.PAUSED, s)
+        val s = session?.takeIf { it.owner === owner && it.playbackEpoch == epoch && !it.stopping &&
+            it.window.chapters.first == chapter } ?: return@synchronized false
+        hold(s, reason)
         true
     }
 
-    /** 用户明确重开同一胶囊/章节后，新会话 epoch 解除阻断；旧回调无法解锁新会话。 */
-    fun releasePlaybackBlock(owner: Any?): Boolean = synchronized(lock) {
-        val s = session?.takeIf { it.owner === owner && !it.stopping } ?: return@synchronized false
-        val hold = s.strongHold ?: return@synchronized false
-        if (hold.epoch != s.id) return@synchronized false
-        s.strongHold = null
-        s.awaitingModels = false
-        s.wake.trySend(Unit)
-        s.foregroundWake.trySend(Unit)
-        if (s.budgetLeft > 0 && s.background?.isActive != true) startBackgroundWorker(s)
-        setStatus(BackgroundState.RUNNING, s)
-        AppLog.putAnalysis("【V4·3A】阻断解除：${s.book.name}，按最新窗口重排 P0→P1→P2")
-        true
+    // Called under the session lock before the foreground worker can pick the next request.
+    private fun hold(s: Session, reason: String) {
+        if (s.strongHold != null) return
+        s.strongHold = reason
+        s.paused = true
+        s.fence.close("开播阻断")
+        s.pendingForeground.clear()
+        s.activeJob?.cancel(CancellationException("开播阻断"))
+        s.background?.cancel(CancellationException("开播阻断"))
+        pipeline.cancelDeferredAudio(s.bookKey, s.fence)
+        setStatus(BackgroundState.PAUSED, s)
+        AppLog.putAnalysis("【V4·3A】开播阻断：原因=$reason")
+    }
+
+    fun playbackBlockReason(owner: Any?, epoch: Long): String? = synchronized(lock) {
+        pendingStart?.takeIf { it.owner === owner && it.id == epoch }?.holdReason
+            ?: session?.takeIf { it.owner === owner && it.playbackEpoch == epoch && !it.stopping }?.strongHold
+    }
+
+    internal fun playbackContext(owner: Any?, epoch: Long): AiSchedulerContext? = synchronized(lock) {
+        val s = session?.takeIf { it.owner === owner && it.playbackEpoch == epoch && !it.stopping } ?: return@synchronized null
+        AiSchedulerContext(AiTaskKind.DIRECTOR, AiPriority.P3_BACKGROUND, s.bookKey,
+            listOf(s.window.chapters.first), preemptible = true, sourceKey = s.sourceKey, fence = s.fence)
+    }
+
+    private suspend fun blockCurrentFailure(task: ForegroundTask, failure: String) {
+        val config = analysisConfig.load()
+        if (config.fallbackDefaultVoice) return
+        val label = label(task)
+        synchronized(lock) {
+            val s = session?.takeIf { it.id == task.sessionId && !it.stopping && it.blockOnFailure &&
+                it.window.chapters.first == task.chapterIndex } ?: return
+            hold(s, "$label $failure")
+        }
     }
 
     // 等模型期间保持 WAITING_MODELS：恢复播放不能把状态误写成 RUNNING。
@@ -346,17 +358,22 @@ class ReadAloudBuildCoordinator(
             it.job?.also { job -> job.cancel() }
         }
         val current = session?.takeIf { it.owner === owner } ?: return@synchronized listOfNotNull(starting)
-        current.stopping = true
-        current.strongHold = null
-        current.background?.cancel()
-        current.watcher?.cancel()
-        current.configWatcher?.cancel()
-        current.pendingForeground.clear()
-        current.worker?.cancel()
-        current.foregroundWake.close()
-        runCatching { pipeline.cancelDeferredAudio() }
+        stop(current, "停止会话")
         setStatus(BackgroundState.STOPPED, current)
         listOfNotNull(starting, current.worker, current.background, current.watcher, current.configWatcher)
+    }
+
+    // Called under lock; cancellation closes registered sockets without waiting for their readers.
+    private fun stop(s: Session, reason: String) {
+        s.stopping = true
+        s.fence.close(reason)
+        s.background?.cancel(CancellationException(reason))
+        s.watcher?.cancel()
+        s.configWatcher?.cancel()
+        s.pendingForeground.clear()
+        s.worker?.cancel(CancellationException(reason))
+        s.foregroundWake.close()
+        pipeline.cancelDeferredAudio(s.bookKey, s.fence)
     }
 
     fun reanalyze(bookUrl: String, chapterIndex: Int) {
@@ -371,6 +388,7 @@ class ReadAloudBuildCoordinator(
             val queued = synchronized(lock) {
                 val s = session?.takeIf { !it.stopping && it.book.bookUrl == bookUrl &&
                     it.sourceKey == sourceKey && it.bookKey == bookKey } ?: return@synchronized false
+                if (s.strongHold != null) return@synchronized true
                 s.pendingForeground[chapterIndex] = task.copy(sessionId = s.id)
                 s.foregroundWake.trySend(Unit)
                 true
@@ -385,7 +403,7 @@ class ReadAloudBuildCoordinator(
         s.worker = scope.launch {
             while (isActive) {
                 val job = synchronized(lock) {
-                    if (session !== s && !s.stopping) return@synchronized null
+                    if (session !== s || s.stopping) return@synchronized null
                     if (s.strongHold != null) return@synchronized null
                     // Pick by priority when the worker is free, not when a cache event arrives.
                     val task = s.pendingForeground.values.minByOrNull { it.priority.level }
@@ -434,7 +452,7 @@ class ReadAloudBuildCoordinator(
 
     // Called under lock. Each queued task reads the latest body on acquisition.
     private fun enqueueForeground(s: Session, chapter: Int, cacheRefresh: Boolean) {
-        if (chapter in s.pendingForeground) return
+        if (session !== s || s.stopping || s.strongHold != null || chapter in s.pendingForeground) return
         s.pendingForeground[chapter] = ForegroundTask(
             s.book, s.bookKey, s.sourceKey, chapter, priorityInWindow(s.window, chapter),
             force = false, buildGeneration = s.buildGeneration, sessionId = s.id, cacheRefresh = cacheRefresh,
@@ -444,7 +462,7 @@ class ReadAloudBuildCoordinator(
 
     private fun refreshPriority(task: ForegroundTask): AiPriority? = synchronized(lock) {
         val s = session ?: return@synchronized null
-        if (s.id != task.sessionId || s.stopping || task.chapterIndex !in s.window.chapters ||
+        if (s.id != task.sessionId || s.stopping || s.strongHold != null || task.chapterIndex !in s.window.chapters ||
             !raBuild.canUseGeneration(task.bookKey, task.chapterIndex, task.buildGeneration)
         ) return@synchronized null
         priorityInWindow(s.window, task.chapterIndex)
@@ -452,12 +470,15 @@ class ReadAloudBuildCoordinator(
 
     private suspend fun processForeground(task: ForegroundTask) {
         if (!raBuild.canUseGeneration(task.bookKey, task.chapterIndex, task.buildGeneration)) return
-        if (task.cacheRefresh && refreshPriority(task) == null) return
+        if (task.sessionId != null && refreshPriority(task) == null) return
         val beforeLoad = raBuild.getBuild(task.bookKey, task.sourceKey, task.chapterIndex)
         val text = textProvider.load(task.book, task.chapterIndex, allowDownload = !task.cacheRefresh)
         if (text == null) {
             if (!task.cacheRefresh) markNoContent(task.bookUrl, task.bookKey, task.sourceKey,
                 task.chapterIndex, beforeLoad, task.buildGeneration)
+            if (!task.cacheRefresh && bookChapterDao.getChapter(task.bookUrl, task.chapterIndex)?.isVolume == false) {
+                blockCurrentFailure(task, "正文不可用")
+            }
             return
         }
         val flight = ChapterJobRegistry.Key(task.bookKey, task.sourceKey, task.chapterIndex, text.contentHash,
@@ -483,7 +504,9 @@ class ReadAloudBuildCoordinator(
         text: ChapterTextProvider.Text,
         key: ChapterJobRegistry.Key,
     ) {
-        val input = RaBuildInput(task.buildGeneration, text.matchesContent)
+        val fence = synchronized(lock) { session?.takeIf { it.id == task.sessionId }?.fence }
+        if (task.sessionId != null && fence == null) return
+        val input = RaBuildInput(task.buildGeneration, matchesContent = { fence?.reason == null && text.matchesContent() })
         repeat(3) { attempt ->
             if (task.cacheRefresh && refreshPriority(task) == null) return
             if (!raBuild.canUseGeneration(task.bookKey, task.chapterIndex, input.generation) || !input.matchesContent()) return
@@ -505,7 +528,7 @@ class ReadAloudBuildCoordinator(
                     }
                     if (build.state == RaChapterState.EXTRACTED) {
                         val local = batch.convergeExisting(task.bookKey, task.sourceKey,
-                            listOf(text.toBatchText(task.bookUrl, input)), task.priority)
+                            listOf(text.toBatchText(task.bookUrl, input)), task.priority, fence = fence)
                         if (task.chapterIndex in local.ready) {
                             emitReady(task, text, message = "已就绪", usedAi = true)
                             return
@@ -556,10 +579,12 @@ class ReadAloudBuildCoordinator(
                                 bookKey = task.bookKey,
                                 chapters = listOf(task.chapterIndex),
                                 preemptible = false,
-                                sourceKey = task.sourceKey,
+                                sourceKey = task.sourceKey, fence = fence,
                             ),
                             taskStartedAt = text.loadedAt,
                             input = input,
+                            onBlocked = { if (!task.force && input.matchesContent()) blockCurrentFailure(task, it) },
+                            cachedBody = text.cachedBody,
                         )
                         acquire.ticket.complete(when (result?.analysis?.status) {
                             null -> ChapterJobRegistry.Outcome.CANCELLED
@@ -579,7 +604,8 @@ class ReadAloudBuildCoordinator(
                         throw e
                     } catch (e: Exception) {
                         acquire.ticket.complete(ChapterJobRegistry.Outcome.FAILED)
-                        AppLog.putAnalysis("【V4·${label(task)}·前台】失败：${e.localizedMessage}", e)
+                        AppLog.putAnalysis("【V4·${label(task)}·前台】失败：${e.javaClass.simpleName}")
+                        if (!task.force && input.matchesContent()) blockCurrentFailure(task, "章节提交失败")
                     }
                     return
                 }
@@ -622,7 +648,7 @@ class ReadAloudBuildCoordinator(
     private fun emitReady(task: ForegroundTask, text: ChapterTextProvider.Text, message: String, usedAi: Boolean) {
         if (!text.matchesContent()) return
         synchronized(lock) {
-            if (task.sessionId != null && (session?.id != task.sessionId || session?.stopping == true)) return
+            if (task.sessionId != null && (session?.id != task.sessionId || session?.stopping == true || session?.strongHold != null)) return
             if (!raBuild.canUseGeneration(task.bookKey, task.chapterIndex, task.buildGeneration)) return
             if (task.cacheRefresh && refreshPriority(task) == null) return
             session?.wake?.trySend(Unit)
@@ -640,7 +666,7 @@ class ReadAloudBuildCoordinator(
             combine(AiModelRepository.changes, AnalysisConfigStore.changes) { models, analysis -> models to analysis }
                 .drop(1).collect {
                     synchronized(lock) {
-                        if (session === s && !s.stopping) {
+                        if (session === s && !s.stopping && s.strongHold == null) {
                             s.window.chapters.forEach { chapter -> enqueueForeground(s, chapter, cacheRefresh = false) }
                             s.wake.trySend(Unit)
                             s.modelWake.trySend(Unit)
@@ -725,7 +751,7 @@ class ReadAloudBuildCoordinator(
                     deferredRecovery.addAll(texts.map { it.chapterIndex }.filterNot { it in outcome.ready })
                     continue
                 }
-                if (!pipeline.hasCardModels()) {
+                if (!pipeline.hasObservationModels()) {
                     // 没有已验证的严格答题卡模型：不选批、不拉正文，也不打「批次完成」空日志。
                     s.awaitingModels = true
                     setStatus(BackgroundState.WAITING_MODELS, s, states)
@@ -785,27 +811,13 @@ class ReadAloudBuildCoordinator(
                 // 已就绪章和正文缺口都断开批次，按最新状态重新选连续章。
                 if (reselect) continue
                 if (!canStartBackground(s, window)) continue
-                val started = System.currentTimeMillis()
                 val outcome = runBatchOnce(s, window, texts)
                 if (outcome.waitingForModels) {
                     s.awaitingModels = true
                     setStatus(BackgroundState.WAITING_MODELS, s, computeStates(s))
-                    AppLog.putAnalysis(
-                        "【V4·后台·${texts.first().chapterLabel}~${texts.last().chapterLabel}】" +
-                            "模型资格失效，批次暂停（就绪 ${outcome.ready.size}、失败 ${outcome.failed.size}、" +
-                            "待收敛 ${outcome.extracted.size}），等待配置更新",
-                    )
                     awaitModelRevision(s, modelRevision, analysisRevision)
                     s.awaitingModels = false
-                    continue
-                }
-                setStatus(BackgroundState.RUNNING, s, computeStates(s))
-                AppLog.putAnalysis(
-                    "【V4·后台】批次 ${texts.first().chapterLabel}~${texts.last().chapterLabel} " +
-                        "完成：就绪 ${outcome.ready.size}、失败 ${outcome.failed.size}、" +
-                        "待收敛 ${outcome.extracted.size}，${(System.currentTimeMillis() - started) / 1000}s，" +
-                        "额度剩余 ${s.budgetLeft}",
-                )
+                } else setStatus(activeState(s), s, computeStates(s))
             }
         }
     }
@@ -833,7 +845,7 @@ class ReadAloudBuildCoordinator(
     private fun hasForegroundWork(s: Session) = s.activeJob != null || s.pendingForeground.isNotEmpty()
 
     private fun canStartBackground(s: Session, window: Window): Boolean = synchronized(lock) {
-        session === s && !s.paused && !s.stopping && s.budgetLeft > 0 && s.window == window && !hasForegroundWork(s)
+        session === s && !s.paused && !s.stopping && s.strongHold == null && s.budgetLeft > 0 && s.window == window && !hasForegroundWork(s)
     }
 
     private suspend fun runBatchOnce(
@@ -863,6 +875,10 @@ class ReadAloudBuildCoordinator(
             }
         }
         var outcome = BatchAnalysisRunner.Outcome()
+        var started = 0L
+        var label = ""
+        val batchId = "bg_${java.util.UUID.randomUUID()}"
+        var terminal: String? = null
         try {
             texts.forEach { text ->
                 val key = ChapterJobRegistry.Key(
@@ -877,21 +893,31 @@ class ReadAloudBuildCoordinator(
                 controlKeys.add(key)
                 owned[text.chapterIndex] = ticket
                 ticket.bindControl(control)
-                runnable.add(text)
+                val snapshot = requireNotNull(text.input)
+                runnable.add(text.copy(input = snapshot.copy(matchesContent = {
+                    s.fence.reason == null && snapshot.matchesContent()
+                })))
             }
             if (runnable.isEmpty() || !canStartBackground(s, window)) return BatchAnalysisRunner.Outcome()
+            if (!recovery && !batch.canStartCards(s.bookKey, s.sourceKey, runnable)) {
+                return BatchAnalysisRunner.Outcome(waitingForModels = true)
+            }
+            if (!canStartBackground(s, window)) return BatchAnalysisRunner.Outcome()
+            label = runnable.map { it.chapterLabel }.let { if (it.size == 1) it.first() else "${it.first()}~${it.last()}" }
+            started = System.nanoTime()
+            AppLog.putAnalysis("【V4·后台】开始批次 $label（${runnable.size}章） 批=$batchId")
             // 前台只取消本批子任务，背景循环可继续按最新窗口领章。
             outcome = coroutineScope {
                 async {
                     control.bind(currentCoroutineContext()[Job])
                     if (recovery) {
                         batch.convergeExisting(s.bookKey, s.sourceKey, runnable,
-                            onChapterReady = onChapterReady, control = control)
+                            onChapterReady = onChapterReady, control = control, fence = s.fence)
                     } else {
                         val revision = AiModelRepository.cardRevision.value
                         val settings = AnalysisConfigStore.changes.value
-                        val result = batch.run(s.bookKey, s.sourceKey, runnable, "bg_${System.currentTimeMillis()}",
-                            onChapterReady = onChapterReady, control = control)
+                        val result = batch.run(s.bookKey, s.sourceKey, runnable, batchId,
+                            onChapterReady = onChapterReady, control = control, fence = s.fence)
                         val charged = result.failed.filter { chapter ->
                             val text = runnable.first { it.chapterIndex == chapter }
                             val original = requireNotNull(text.input)
@@ -906,33 +932,33 @@ class ReadAloudBuildCoordinator(
                 }.await()
             }
         } catch (e: CancellationException) {
-            owned.values.forEach { ticket ->
-                if (!ticket.result.isCompleted) ticket.complete(ChapterJobRegistry.Outcome.CANCELLED)
-            }
+            terminal = "已取消 原因=${s.fence.reason ?: "前台抢占或版本失效"}"
             if (!currentCoroutineContext().isActive) throw e
-            AppLog.putAnalysis("【V4·后台】批次被前台抢占，已提交章节保留")
-            return BatchAnalysisRunner.Outcome(
-                ready = earlyReady.toList().distinct(),
-                extracted = earlyExtracted.toList().distinct().filterNot { it in earlyReady },
-            )
         } catch (e: Exception) {
-            AppLog.putAnalysis("【V4·后台】批次异常：${e.localizedMessage}", e)
-            // Infrastructure exceptions do not consume a chapter or create a tight retry loop.
+            terminal = "失败 原因=${e.javaClass.simpleName}"
             outcome = BatchAnalysisRunner.Outcome(waitingForModels = true)
         } finally {
-            controlKeys.forEach { jobs.releaseControl(it, control) }
-            owned.forEach { (chapter, ticket) ->
-                if (!ticket.result.isCompleted) {
-                    val state = when {
-                        chapter in outcome.ready || chapter in earlyReady ->
-                            ChapterJobRegistry.Outcome.SUCCESS
-                        chapter in outcome.extracted || chapter in earlyExtracted ->
-                            ChapterJobRegistry.Outcome.EXTRACTED
-                        chapter in outcome.failed -> ChapterJobRegistry.Outcome.FAILED
-                        else -> ChapterJobRegistry.Outcome.CANCELLED
+            withContext(NonCancellable) {
+                controlKeys.forEach { jobs.releaseControl(it, control) }
+                owned.forEach { (chapter, ticket) ->
+                    if (!ticket.result.isCompleted) {
+                        val state = when {
+                            chapter in outcome.ready || chapter in earlyReady -> ChapterJobRegistry.Outcome.SUCCESS
+                            chapter in outcome.extracted || chapter in earlyExtracted -> ChapterJobRegistry.Outcome.EXTRACTED
+                            chapter in outcome.failed -> ChapterJobRegistry.Outcome.FAILED
+                            else -> ChapterJobRegistry.Outcome.CANCELLED
+                        }
+                        ticket.complete(state)
                     }
-                    ticket.complete(state)
                 }
+            }
+            if (started != 0L) {
+                val ready = (outcome.ready + earlyReady).toSet()
+                val extracted = (outcome.extracted + earlyExtracted).toSet() - ready
+                val result = terminal ?: if (outcome.waitingForModels) "等待模型" else "完成"
+                AppLog.putAnalysis("【V4·后台】批=$batchId $label $result 就绪=${ready.size} " +
+                    "失败=${outcome.failed.size} 已提取=${extracted.size} 额度剩余=${s.budgetLeft} " +
+                    "耗时=${(System.nanoTime() - started) / 1_000_000}ms")
             }
         }
         return outcome.copy(
@@ -1072,6 +1098,7 @@ class ReadAloudBuildCoordinator(
         } ?: if (sameBook) previous.cachedPending else 0
         val actualState = when {
             state == BackgroundState.STOPPED || s?.stopping == true -> BackgroundState.STOPPED
+            s?.strongHold != null -> BackgroundState.PAUSED
             s != null && s.budgetLeft <= 0 -> BackgroundState.BUDGET_REACHED
             s?.paused == true -> BackgroundState.PAUSED
             else -> state

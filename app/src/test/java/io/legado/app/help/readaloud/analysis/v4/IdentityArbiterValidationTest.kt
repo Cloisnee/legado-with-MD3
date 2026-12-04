@@ -5,6 +5,7 @@ import io.legado.app.domain.model.readaloud.v4.RaEvidence
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceScope
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceType
 import io.legado.app.domain.model.readaloud.v4.RaLocalSpeaker
+import io.legado.app.domain.model.readaloud.v4.RaVerdict
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -54,6 +55,20 @@ class IdentityArbiterValidationTest {
             scope = RaEvidenceScope.MAIN_TEXT,
             verified = true,
         )
+        val candidateEvidence = RaEvidence(
+            id = "ev2",
+            bookKey = "bk",
+            analysisId = "a",
+            sourceChapter = 0,
+            paragraphIndex = 0,
+            start = 0,
+            end = 4,
+            excerpt = "沈孤鸿推开院门",
+            type = RaEvidenceType.ALIAS_EQUAL,
+            objectText = "沈孤鸿",
+            scope = RaEvidenceScope.MAIN_TEXT,
+            verified = true,
+        )
         return IdentityQuestion(
             key = "Q1",
             chapterLabel = "第2章",
@@ -61,44 +76,56 @@ class IdentityArbiterValidationTest {
             evidence = listOf(evidence),
             contextText = "沈七即沈孤鸿",
             candidates = listOf(card),
+            candidateEvidence = mapOf("chr_1" to listOf(candidateEvidence)),
+            independentNames = mapOf("chr_1" to setOf("沈孤鸿")),
         )
     }
 
-    private fun raw(quote: String, duplicate: Boolean = false): String {
+    /**
+     * 2026-12-04 验收协议升级（P0-2）：裁决输入从旧 `characterId` + 内联引文
+     * 改为 11 §5 的 `target:"K1"` + `evidence:["E1"]` 白名单。断言目标不变：
+     * 越权/伪造证物必须降级、有效证物保留置信度、重复/缺失题号不得被当作有效裁决。
+     */
+    private fun raw(evidence: String = "\"E1\",\"E2\"", duplicate: Boolean = false): String {
         val dup = if (duplicate) {
-            "{\"q\":\"Q1\",\"verdict\":\"UNKNOWN\",\"confidence\":0.2,\"reason\":\"y\",\"evidence\":[]}"
+            "{\"q\":\"Q1\",\"verdict\":\"UNKNOWN\",\"target\":\"none\",\"confidence\":0.2,\"reason\":\"y\",\"evidence\":[]}"
         } else {
             ""
         }
         val second = if (dup.isEmpty()) "" else ",$dup"
         return """
             {"decisions":[
-              {"q":"Q1","verdict":"SAME","characterId":"chr_1","confidence":0.99,"reason":"x",
-               "evidence":[{"ch":1,"p":1,"quote":"$quote"}]}$second
+              {"q":"Q1","verdict":"SAME","target":"K1","confidence":0.99,"reason":"x",
+               "evidence":[$evidence],"updates":[]}$second
             ]}
         """.trimIndent()
     }
 
     @Test
-    fun `fake quote truncates same confidence to 06`() {
-        val outcome = validateIdentityDecisions(raw("q"), listOf(question()))
-        assertEquals(0.6f, outcome.data!!.single().confidence, 0.001f)
+    fun `unknown exhibit key cannot keep same confidence`() {
+        val outcome = validateIdentityDecisions(raw("\"E9\""), listOf(question()))
+        val answer = outcome.data!!.single()
+        assertEquals(RaVerdict.UNKNOWN, answer.verdict)
+        assertEquals(0f, answer.confidence, 0.001f)
     }
 
     @Test
-    fun `quote present in context keeps confidence`() {
-        val outcome = validateIdentityDecisions(raw("沈七即沈孤鸿"), listOf(question()))
-        assertEquals(0.99f, outcome.data!!.single().confidence, 0.001f)
+    fun `valid exhibits keep same confidence`() {
+        val outcome = validateIdentityDecisions(raw(), listOf(question()))
+        val answer = outcome.data!!.single()
+        assertEquals(RaVerdict.SAME, answer.verdict)
+        assertEquals(0.99f, answer.confidence, 0.001f)
     }
 
     @Test
-    fun `duplicate q fails validation`() {
-        assertNull(validateIdentityDecisions(raw("沈七即沈孤鸿", duplicate = true), listOf(question())).data)
+    fun `duplicate q is downgraded to unknown`() {
+        val outcome = validateIdentityDecisions(raw(duplicate = true), listOf(question()))
+        assertEquals(RaVerdict.UNKNOWN, outcome.data!!.single().verdict)
     }
 
     @Test
-    fun `missing q fails validation`() {
-        val raw = """{"decisions":[]}"""
-        assertNull(validateIdentityDecisions(raw, listOf(question())).data)
+    fun `missing q is downgraded to unknown`() {
+        val outcome = validateIdentityDecisions("""{"decisions":[]}""", listOf(question()))
+        assertEquals(RaVerdict.UNKNOWN, outcome.data!!.single().verdict)
     }
 }

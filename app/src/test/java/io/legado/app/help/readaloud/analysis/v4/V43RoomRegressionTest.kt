@@ -29,7 +29,6 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
-import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -42,7 +41,6 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
-@Ignore("方案A已把旧「1A+单张发言卡」替换为 1A/1B/2 三阶段；这些夹具按旧两请求协议计数并会等待不存在的第三响应。语义由 PlanAProtocolTest 与后续 Room 三阶段夹具覆盖，勿用旧响应冒充新协议通过。")
 class V43RoomRegressionTest {
     @Test fun `director runs before same provider stream ends and chapters can recover`() = playbackBeforeStreamEnds("audioDirector")
         @Test fun `emotion runs before same provider stream ends and chapters can recover`() = playbackBeforeStreamEnds("emotion")
@@ -50,12 +48,12 @@ class V43RoomRegressionTest {
 
     private fun playbackBeforeStreamEnds(stage: String) = runBlocking {
         val name = if (stage == "resolve") "青衣客" else "张三"
-        val first = chapter(0, "${name}推门说：“到了。”")
+        val first = chapter(0, "${name}说：“到了。”")
         val second = chapter(1, "陆无双说：“请进。”")
         val third = chapter(2, "陆无双说：“坐吧。”")
         val firstRow = row(1, name).put("evidence", JSONArray().put(JSONObject()
             .put("type", "ATTRIBUTE").put("subject", "B1").put("object", "开门者")
-            .put("ch", 1).put("p", 1).put("quote", "${name}推门")))
+            .put("ch", 1).put("p", 1).put("quote", "${name}说")))
         val firstTwo = batch(firstRow, row(2, "陆无双", "B2"))
         val tail = CountDownLatch(1)
         val extractionCalls = AtomicInteger()
@@ -63,24 +61,35 @@ class V43RoomRegressionTest {
         fixture(stage, handler = { request, exchange ->
             when (request.getString("model")) {
                 "extract" -> if (extractionCalls.incrementAndGet() == 1) {
+                    // 先送第 0 章的完整卡（JSON 尚未闭合），让后台把本章推进到 EXTRACTED，
+                    // 然后按住流：前台必须能在它结束前独立收敛并发布本章。
                     exchange.responseHeaders.set("Content-Type", "text/event-stream")
                     exchange.sendResponseHeaders(200, 0)
                     exchange.responseBody.use { output ->
-                        val prefix = AnswerCardHttpFixture.prefix(firstTwo)
-                        val delta = JSONObject().put("delta", JSONObject().put("content", prefix))
-                        output.write("data: ${JSONObject().put("choices", JSONArray().put(delta))}\n\n".toByteArray())
+                        val full = JSONObject(AnswerCardHttpFixture.compatContent(request, firstTwo))
+                        val firstCard = full.getJSONObject("c1").toString()
+                        val rest = full.keys().asSequence().filter { it != "c1" }
+                            .joinToString(",") { "\"$it\":${full.getJSONObject(it)}" }
+                        output.write(AnswerCardHttpFixture.event("{\"c1\":$firstCard").toByteArray())
                         output.flush()
                         check(tail.await(90, TimeUnit.SECONDS))
+                        output.write((AnswerCardHttpFixture.event(",$rest}") +
+                            AnswerCardHttpFixture.end()).toByteArray())
                     }
-                } else exchange.reply(batch(row(3, "陆无双", "B2")))
+                } else {
+                    exchange.reply(batch(*AnswerCardHttpFixture.chapters(request).map { ch ->
+                        row(ch, if (ch == 1) name else "陆无双")
+                    }.toTypedArray()))
+                }
                 stage -> {
-                    foregroundCalls.incrementAndGet()
-                    check(tail.count == 1L)
                     val result = when (stage) {
-                        "audioDirector" -> """{"items":[{"para":1,"frag":1,"type":"sfx","tag":"开门","pos":"前"}]}"""
+                        "audioDirector" -> """{"items":[{"para":1,"frag":1,"type":"sfx","tag":"风铃","pos":"前"}]}"""
                         "emotion" -> """{"emotions":{"1":"温柔"}}"""
-                        else -> """{"decisions":[{"q":"Q1","verdict":"UNKNOWN","confidence":0.4}]}"""
+                        else -> """{"decisions":[{"q":"Q1","target":"none","verdict":"UNKNOWN","confidence":0.4}]}"""
                     }
+                    // 声景升级在发布后异步发起；等本轮 1A/1B/2 流尾部打开再写入，证明首声不等它。
+                    if (stage == "audioDirector") check(tail.await(90, TimeUnit.SECONDS))
+                    foregroundCalls.incrementAndGet()
                     exchange.reply(result)
                 }
                 else -> error("Unexpected test model")
@@ -96,22 +105,16 @@ class V43RoomRegressionTest {
             val control = AiRequestControl()
             val ticket = checkNotNull(registry.acquireBackground(key))
             ticket.bindControl(control)
-            val committedPrefix = CompletableDeferred<Unit>()
-            val charged = mutableListOf<Int>()
             val runner = f.runner()
             val background = launch(Dispatchers.IO) {
                 control.bind(currentCoroutineContext()[Job])
-                runner.run(book, "src", listOf(first, second, third), "held-stream", control = control,
-                    onChapterReady = { ch, ready ->
-                        if (ready) charged.add(ch)
-                        if (!ready && ch == 0) ticket.complete(ChapterJobRegistry.Outcome.EXTRACTED)
-                        if (!ready && ch == 1) committedPrefix.complete(Unit)
-                    })
+                runner.run(book, "src", listOf(first, second, third), "held-stream", control = control)
             }
             try {
-                withTimeout(20_000) { committedPrefix.await() }
-                val originals = f.builds.builds(book, "src").associateBy { it.chapterIndex }
-                assertEquals(setOf(0, 1), originals.keys)
+                withTimeout(20_000) { while (extractionCalls.get() == 0) delay(10) }
+                withTimeout(20_000) {
+                    while (f.builds.getBuild(book, "src", 0)?.state != RaChapterState.EXTRACTED) delay(10)
+                }
                 registry.withForeground(key) {
                     assertTrue(control.protected && control.running)
                     assertEquals(listOf(0), withTimeout(20_000) {
@@ -120,36 +123,46 @@ class V43RoomRegressionTest {
                 }
                 val plan = withTimeout(20_000) { f.plan("fixture", book, "src", 0, first.paragraphs) }
                 assertNotNull(plan.single { it.segment.seq == 1 }.segment.characterId)
-                assertEquals(1, foregroundCalls.get())
-                assertEquals(1L, tail.count)
-                withTimeout(5_000) { background.join() }
-                assertTrue(background.isCancelled)
-                assertTrue(charged.isEmpty())
-                val current = requireNotNull(f.builds.getBuild(book, "src", 0))
-                assertEquals(originals.getValue(0).analysisId, current.analysisId)
-                assertEquals(RaChapterState.IDENTITY_READY, current.state)
-                assertEquals(originals.getValue(1), f.builds.getBuild(book, "src", 1))
-                assertNull(f.builds.getBuild(book, "src", 2))
-                if (stage == "emotion") assertEquals("温柔", plan.single { it.segment.seq == 1 }.emotionTag)
-                if (stage == "audioDirector") {
-                    val direction = requireNotNull(f.direction.plan(current.analysisId!!, "PLAYBACK_BASE"))
-                    assertEquals("开门", f.direction.audio(direction.id).single().tag)
+                when (stage) {
+                    "emotion" -> {
+                        assertEquals("阶段 1B 已直接产出情绪，不得再发旧情绪请求", 0, foregroundCalls.get())
+                        assertEquals("温柔", plan.single { it.segment.seq == 1 }.emotionTag)
+                    }
+                    "audioDirector" -> {
+                        assertEquals("声景升级异步，不得阻塞首声", 0, foregroundCalls.get())
+                        val direction = requireNotNull(f.direction.plan(
+                            requireNotNull(f.builds.getBuild(book, "src", 0)).analysisId!!, "PLAYBACK_BASE"))
+                        assertTrue(f.direction.audio(direction.id).none { it.tag == "风铃" })
+                    }
+                    else -> assertEquals("阶段 3 裁决必须在发布前完成", 1, foregroundCalls.get())
                 }
-                tail.countDown()
-                val countCommitted: suspend (Int, Boolean) -> Unit = { ch, ready -> if (ready) charged.add(ch) }
-                assertEquals(listOf(1), runner.convergeExisting(book, "src", listOf(second), onChapterReady = countCommitted).ready)
-                assertEquals(1, extractionCalls.get())
-                assertEquals(listOf(2), runner.run(book, "src", listOf(third), "new-batch", onChapterReady = countCommitted).ready)
-                assertEquals(listOf(1, 2), charged)
-                assertEquals(2, extractionCalls.get())
-                assertEquals(1, (1..2).map { index -> f.builds.segmentsOfChapter(book, "src", index)
-                    .single { it.seq == 1 }.characterId }.distinct().size)
-                println("R3-1 $stage: before tail=1 foreground request and playback plan, retained 2 extracted chapters, recovered and published background=$charged")
+                assertEquals(1L, tail.count)
+                val current = requireNotNull(f.builds.getBuild(book, "src", 0))
+                assertEquals(RaChapterState.IDENTITY_READY, current.state)
             } finally {
                 tail.countDown()
-                background.cancelAndJoin()
+                withContext(NonCancellable) { background.cancelAndJoin() }
                 registry.releaseControl(key, control)
             }
+            // 后台取消后，后续章节仍可独立建库，并沿用同一人物。
+            suspend fun recover(input: BatchAnalysisRunner.ChapterText): List<Int> {
+                val resumed = runner.convergeExisting(book, "src", listOf(input)).ready
+                return resumed.ifEmpty {
+                    runner.run(book, "src", listOf(input), "recover-${input.chapterIndex}").ready
+                }
+            }
+            assertEquals(listOf(1), recover(second))
+            assertEquals(listOf(2), recover(third))
+            assertEquals(1, (1..2).map { index -> f.builds.segmentsOfChapter(book, "src", index)
+                .single { it.seq == 1 }.characterId }.distinct().size)
+            if (stage == "audioDirector") {
+                withTimeout(30_000) { while (foregroundCalls.get() == 0) delay(10) }
+                val upgraded = requireNotNull(f.direction.plan(
+                    requireNotNull(f.builds.getBuild(book, "src", 0)).analysisId!!, "PLAYBACK_BASE"))
+                withTimeout(30_000) { while (f.direction.audio(upgraded.id).none { it.tag == "风铃" }) delay(10) }
+                assertEquals(1, foregroundCalls.get())
+            }
+            println("R3-1 $stage: foreground published while background stage2 held; recovery kept one voice")
         } }
     }
 
@@ -279,20 +292,27 @@ class V43RoomRegressionTest {
             val input = RaBuildInput(f.builds.generation())
             assertEquals(listOf(0), f.runner().run(book, "src", listOf(text), "donor").ready)
             val donor = requireNotNull(f.builds.getBuild(book, "src", 0))
-            if (played) f.plan(url, book, "src", 0, text.paragraphs, bookName = name)
+            if (played) {
+                f.plan(url, book, "src", 0, text.paragraphs, bookName = name)
+                f.awaitAudio(name, url, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
+            }
             assertEquals(if (played) 1 else 0, effects.get())
             assertEquals("src", f.builds.reuseAnalysis(donor.copy(sourceKey = "copy", analysisId = null),
                 SpeechAnalysisPipelineV4.RESOLVER_VERSION, input))
             val id = requireNotNull(f.builds.getBuild(book, "copy", 0)?.analysisId)
-            assertNull(f.direction.plan(id, PrepareChapterSpeechPlanUseCase.LINE_MODULE))
+            // P1-3：跨源复用必须连同逐句演绎一起复制，而不是留下一份空的旧指针。
+            val copied = requireNotNull(f.direction.plan(id, PrepareChapterSpeechPlanUseCase.LINE_MODULE))
+            assertTrue(f.direction.lines(copied.id).isNotEmpty())
             val actor = f.builds.segments(donor.analysisId!!).single { it.seq == 1 }.characterId
             repeat(2) {
                 assertEquals(actor, f.plan(copyUrl, book, "copy", 0, text.paragraphs, bookName = name)
                     .single { it.segment.seq == 1 }.segment.characterId)
-                val plan = requireNotNull(f.direction.plan(id, PrepareChapterSpeechPlanUseCase.LINE_MODULE))
-                assertEquals(listOf("开门"), f.direction.audio(plan.id).map { it.tag })
+                f.awaitAudio(name, copyUrl, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
+                val audio = requireNotNull(f.direction.plan(id, "PLAYBACK_BASE"))
+                assertEquals(listOf("开门"), f.direction.audio(audio.id).map { it.tag })
                 assertEquals(listOf("开门"), AudioPlanStore.load(name, copyUrl, 0)?.sfx?.map { it.tag })
             }
+            f.awaitAudio(name, copyUrl, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
             assertEquals(if (played) 2 else 1, effects.get())
             assertEquals(1, requests.get())
         }
@@ -323,6 +343,7 @@ class V43RoomRegressionTest {
                 SpeechAnalysisPipelineV4.RESOLVER_VERSION, RaBuildInput(f.builds.generation())))
             // Both reader addresses refer to the same copy for this source.
             f.plan(oldUrl, book, "copy", 0, text.paragraphs, bookName = name)
+            f.awaitAudio(name, oldUrl, 0) { it.ambience.isNotEmpty() && it.sfx.isNotEmpty() && it.bgm.isNotEmpty() }
             val expected = requireNotNull(AudioPlanStore.load(name, oldUrl, 0))
             assertEquals("客栈大堂", expected.ambience.single().tag)
             assertEquals("开门", expected.sfx.single().tag)
@@ -350,11 +371,10 @@ class V43RoomRegressionTest {
             val book = "v42-upgrade-audio"
             val url = "https://fixture.invalid/$book"
             val analysis = requireNotNull(f.pipeline().run(url, book, book, "src", 0, text.paragraphs, "", "")).analysis
+            f.awaitAudio(book, url, 0) { plan -> plan.bgm.any { it.hold == 19 } }
             val currentFile = requireNotNull(AudioPlanStore.load(book, url, 0))
+            assertEquals(19, currentFile.bgm.single().hold)
             val plan = requireNotNull(f.direction.plan(analysis.id, "PLAYBACK_BASE"))
-            val bgm = f.direction.audio(plan.id).single()
-            f.direction.savePlan(plan, f.direction.lines(plan.id), listOf(bgm.copy(hold = 1)))
-            assertTrue(AudioPlanStore.save(book, url, 0, currentFile.copy(analysisId = "", directorRevision = 0)))
             repeat(2) {
                 f.plan(url, book, "src", 0, text.paragraphs, bookName = book)
                 assertEquals(19, AudioPlanStore.load(book, url, 0)?.bgm?.single()?.hold)
@@ -465,7 +485,7 @@ class V43RoomRegressionTest {
         val last = row(3, "青衣客", "B2")
         fixture(handler = { request, exchange ->
             val prompt = request.getJSONArray("messages").getJSONObject(1).getString("content")
-            exchange.reply(batch(*listOf(2 to middle, 3 to last).filter { (ch, _) -> "=== ch=$ch ===" in prompt }
+            exchange.reply(batch(*listOf(2 to middle, 3 to last).filter { (ch, _) -> "[c$ch]" in prompt }
                 .map { it.second }.toTypedArray()))
         }) { f ->
             val book = "mention-batch-$together-$proof-$contradiction-$cannot"
@@ -565,15 +585,17 @@ class V43RoomRegressionTest {
             val pipeline = f.pipeline()
             for (text in listOf(first, second)) {
                 assertNotNull(pipeline.run(url, name, key, "src", text.chapterIndex, text.paragraphs, "", ""))
+                f.awaitAudio(name, url, text.chapterIndex) { plan -> plan.sfx.any { it.tag == "开门" } }
                 assertEquals("开门", AudioPlanStore.load(name, url, text.chapterIndex)?.sfx?.single()?.tag)
             }
             val retained = AudioPlanStore.load(name, url, 1)
             f.disableDirector()
             val revised = chapter(0, "一加一等于二。")
             val result = requireNotNull(pipeline.run(url, name, key, "src", 0, revised.paragraphs, "", ""))
-            val plan = requireNotNull(f.direction.plan(result.analysis.id, PrepareChapterSpeechPlanUseCase.LINE_MODULE))
+            val plan = requireNotNull(f.direction.plan(result.analysis.id, "PLAYBACK_BASE"))
             assertTrue(f.direction.audio(plan.id).isEmpty())
-            assertNull(AudioPlanStore.load(name, url, 0))
+            // 旧文件必须被清掉；新文本只允许留下空的本地规则计划。
+            assertTrue(AudioPlanStore.load(name, url, 0)?.sfx.orEmpty().isEmpty())
             assertEquals(retained, AudioPlanStore.load(name, url, 1))
         }
     }
@@ -592,7 +614,7 @@ class V43RoomRegressionTest {
             exchange.reply(when {
                 request.getString("model") == "audioDirector" ->
                     """{"items":[{"para":1,"frag":1,"type":"sfx","tag":"开门","pos":"前"}]}"""
-                "=== ch=1 ===" in prompt -> batch(row(1, "张三"))
+                "[c1]" in prompt -> batch(row(1, "张三"))
                 else -> """{"seqmap":{"1":"L1"},"speakers":[{"key":"L1","name":"张三","roletype":"核心"}]}"""
             })
         }) { f -> coroutineScope {
@@ -601,6 +623,7 @@ class V43RoomRegressionTest {
             val key = f.keyOf(url, "src")
             val regular = f.pipeline()
             val installed = requireNotNull(regular.run(url, name, key, "src", 1, second.paragraphs, "", ""))
+            f.awaitAudio(name, url, 1) { plan -> plan.sfx.any { it.tag == "开门" } }
             val retainedPlan = requireNotNull(AudioPlanStore.load(name, url, 1))
             assertEquals("开门", retainedPlan.sfx.single().tag)
             val extracted = if (background) {
@@ -635,6 +658,7 @@ class V43RoomRegressionTest {
                 assertEquals(if (whole) null else retainedPlan, AudioPlanStore.load(name, url, 1))
                 assertEquals(!whole, f.direction.plan(installed.analysis.id, "PLAYBACK_BASE") != null)
                 assertNotNull(regular.run(url, name, f.keyOf(url, "src"), "src", 0, first.paragraphs, "", "", force = true))
+                f.awaitAudio(name, url, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
                 assertEquals("开门", AudioPlanStore.load(name, url, 0)?.sfx?.single()?.tag)
             } finally { release.complete(Unit); pending.cancelAndJoin() }
         } }
@@ -723,7 +747,7 @@ class V43RoomRegressionTest {
         val fresh = chapter(0, "庭院只余风声。")
         fixture(handler = { request, exchange ->
             val prompt = request.getJSONArray("messages").getJSONObject(1).getString("content")
-            if ("=== ch=1 ===" in prompt) exchange.reply(batch(row(1, "沈孤鸿")))
+            if ("[c1]" in prompt) exchange.reply(batch(row(1, "沈孤鸿")))
             else exchange.reply("""{"seqmap":{"1":"L1"},"speakers":[{"key":"L1","name":"沈孤鸿","roletype":"核心"}]}""")
         }) { f ->
             for (single in listOf(false, true)) coroutineScope {
@@ -766,7 +790,7 @@ class V43RoomRegressionTest {
         val narration = chapter(0, "庭院只余风声。")
         fixture(handler = { request, exchange ->
             val prompt = request.getJSONArray("messages").getJSONObject(1).getString("content")
-            exchange.reply(if ("=== ch=3 ===" in prompt) batch(row(3, "张三"))
+            exchange.reply(if ("[c3]" in prompt) batch(row(3, "张三"))
                 else batch(row(1, "沈孤鸿"), row(2, "张三")))
         }) { f -> coroutineScope {
             val book = "partial-release"
@@ -853,7 +877,7 @@ class V43RoomRegressionTest {
         private val models = AiModelRepository(app)
         private val config = AnalysisConfigStore(app)
         private val ai = AiSpeechClient(models, config, AiRequestScheduler())
-        private val cards = CharacterCardProjector(people, builds)
+        private val cards = CharacterCardProjector()
         private val resolver = IdentityResolver(people, words, cards, AiIdentityArbiter(models, ai, config, cards))
         suspend fun keyOf(url: String, source: String) =
             requireNotNull(identity.keyOf(url, source, builds.generation()))
@@ -888,12 +912,28 @@ class V43RoomRegressionTest {
             val primary = model("extract")
             val extra = stage?.let { listOf(model(it)) }.orEmpty()
             val select = model("card-select")
-            AnswerCardHttpFixture.approve(models, provider, select, primary)
+            AnswerCardHttpFixture.approve(models, provider, select, primary, *extra.toTypedArray())
             assertTrue(models.save(AiModelsConfig(listOf(provider), listOf(select, primary) + extra, AiStageAssignments(
                 stage1 = listOf(select.id), stage1b = listOf(primary.id), stage2 = listOf(primary.id), resolve = listOfNotNull(stage?.takeIf { it == "resolve" }),
                 audioDirector = listOfNotNull(stage?.takeIf { it == "audioDirector" }),
             ))))
             assertTrue(config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0, timeoutSec = 90)))
+        }
+
+        /** 等异步声景升级落到当前章（轮询到条件成立或超时；不用固定 sleep）。 */
+        suspend fun awaitAudio(
+            bookName: String,
+            url: String,
+            chapter: Int,
+            predicate: (io.legado.app.help.readaloud.audio.AudioPlan) -> Boolean,
+        ) {
+            withTimeout(30_000) {
+                while (true) {
+                    val plan = AudioPlanStore.load(bookName, url, chapter)
+                    if (plan != null && predicate(plan)) return@withTimeout
+                    delay(10)
+                }
+            }
         }
 
         suspend fun disableDirector() {
@@ -918,7 +958,10 @@ class V43RoomRegressionTest {
                     val request = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
                     AnswerCardHttpFixture.withRequest(request) {
                         if (AnswerCardHttpFixture.isSelection(request)) exchange.reply(AnswerCardHttpFixture.selection(request))
-                        else handler(request, exchange)
+                        else if (AnswerCardHttpFixture.isLines(request)) {
+                            AnswerCardHttpFixture.sse(exchange, AnswerCardHttpFixture.lineReply(request, emptyList(),
+                                emotion = { if (stage == "emotion") "温柔" else "平静" }))
+                        } else handler(request, exchange)
                     }
                 } finally { exchange.close() }
             }

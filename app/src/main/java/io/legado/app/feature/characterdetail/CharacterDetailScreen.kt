@@ -1,256 +1,332 @@
 package io.legado.app.feature.characterdetail
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
+import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import io.legado.app.data.entities.readaloud.RaIdentityEventEntity
-import io.legado.app.data.entities.readaloud.RaUserOverrideEntity
 import io.legado.app.data.repository.RaPlanARepository
 import io.legado.app.data.repository.ReadAloudCatalogRepository
+import io.legado.app.data.repository.ReadAloudVoicePoolRepository
 import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.domain.gateway.RaCharacterGateway
-import io.legado.app.domain.model.readaloud.v4.RaAttributeObservation
-import io.legado.app.domain.model.readaloud.v4.RaCharacter
-import io.legado.app.domain.model.readaloud.v4.RaCharacterAlias
-import io.legado.app.domain.model.readaloud.v4.RaEvidence
-import io.legado.app.domain.model.readaloud.v4.RaIdentityDecision
-import io.legado.app.domain.model.readaloud.v4.RaRelationObservation
-import io.legado.app.domain.model.readaloud.v4.RaVoiceProfile
+import io.legado.app.domain.model.readaloud.v4.*
+import io.legado.app.help.readaloud.analysis.ChapterTextProvider
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.adaptiveHorizontalPadding
+import io.legado.app.ui.ttssrv.VoiceTagPickRequest
+import io.legado.app.ui.ttssrv.VoiceTagPickerSheet
 import io.legado.app.ui.widget.components.AppScaffold
+import io.legado.app.ui.widget.components.AppTextField
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
 import io.legado.app.ui.widget.components.button.series.SmallPlainButton
 import io.legado.app.ui.widget.components.card.GlassCard
-import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 import io.legado.app.ui.widget.components.settingItem.TinyClickableSettingItem
 import io.legado.app.ui.widget.components.text.AppText
-import io.legado.app.ui.widget.components.AppTextField
 import io.legado.app.ui.widget.components.topbar.GlassMediumFlexibleTopAppBar
-import io.legado.app.ui.widget.components.topbar.GlassTopAppBarDefaults
 import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
 import io.legado.app.utils.toastOnUi
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import org.koin.androidx.compose.koinViewModel
-import org.koin.core.context.GlobalContext
 
-data class CharacterDetailUiState(
+@Stable
+internal data class CharacterDetailUiState(
     val bookKey: String = "",
-    val bookName: String = "",
-    val bookUrl: String = "",
-    val characterId: String = "",
-    val character: RaCharacter? = null,
-    val aliases: List<RaCharacterAlias> = emptyList(),
-    val attributes: List<RaAttributeObservation> = emptyList(),
-    val relations: List<RaRelationObservation> = emptyList(),
-    val evidence: List<RaEvidence> = emptyList(),
-    val decisions: List<RaIdentityDecision> = emptyList(),
-    val voices: List<RaVoiceProfile> = emptyList(),
-    val events: List<RaIdentityEventEntity> = emptyList(),
-    val overrides: List<RaUserOverrideEntity> = emptyList(),
+    val actor: RaCharacter? = null,
+    val fields: ImmutableList<ArchiveField> = persistentListOf(),
+    val aliases: ImmutableList<RaCharacterAlias> = persistentListOf(),
+    val attributes: ImmutableList<RaAttributeObservation> = persistentListOf(),
+    val relations: ImmutableList<RaRelationObservation> = persistentListOf(),
+    val evidence: ImmutableList<RaEvidence> = persistentListOf(),
+    val decisions: ImmutableList<RaIdentityDecision> = persistentListOf(),
+    val events: ImmutableList<RaIdentityEventEntity> = persistentListOf(),
+    val voice: RaVoiceProfile? = null,
+    val hasMore: Boolean = false,
     val loading: Boolean = true,
+    val busy: Boolean = false,
+    val source: ArchiveSource? = null,
+    val confirmation: ArchiveConfirmation? = null,
+    val speechChapters: ImmutableList<Int> = persistentListOf(),
+    val mentionOnlyChapters: ImmutableList<Int> = persistentListOf(),
 )
 
-class CharacterDetailViewModel : ViewModel() {
+@Stable
+internal data class ArchiveField(val key: String, val label: String, val value: String, val origin: String, val locked: Boolean)
+@Stable
+internal data class ArchiveSource(
+    val label: String, val paragraph: Int, val text: String, val highlight: IntRange? = null,
+    val bookUrl: String = "", val bookName: String = "", val chapter: Int = -1,
+)
+@Stable
+internal data class ArchiveConfirmation(val event: RaIdentityEventEntity, val text: String)
 
-    private val characters by lazy { GlobalContext.get().get<RaCharacterGateway>() }
-    private val builds by lazy { GlobalContext.get().get<RaBuildGateway>() }
-    private val catalog by lazy { GlobalContext.get().get<ReadAloudCatalogRepository>() }
-    private val planA by lazy { GlobalContext.get().get<RaPlanARepository>() }
+internal sealed interface ArchiveIntent {
+    data class Load(val book: String, val id: String) : ArchiveIntent
+    data object More : ArchiveIntent
+    data class OpenEvidence(val id: String) : ArchiveIntent
+    data object CloseEvidence : ArchiveIntent
+    data class Edit(val key: String, val value: String, val locked: Boolean = true) : ArchiveIntent
+    data class Suppress(val key: String, val value: String) : ArchiveIntent
+    data class AddAlias(val value: String) : ArchiveIntent
+    data class ChooseVoice(val tag: String) : ArchiveIntent
+    data class ConfirmEvent(val event: RaIdentityEventEntity) : ArchiveIntent
+    data object CancelEvent : ArchiveIntent
+    data class ApplyEvent(val different: Boolean) : ArchiveIntent
+}
+
+class CharacterDetailViewModel(
+    private val characters: RaCharacterGateway,
+    private val builds: RaBuildGateway,
+    private val catalog: ReadAloudCatalogRepository,
+    private val planA: RaPlanARepository,
+    private val texts: ChapterTextProvider,
+    internal val voicePool: ReadAloudVoicePoolRepository,
+) : ViewModel() {
     private val _state = MutableStateFlow(CharacterDetailUiState())
-    val state = _state.asStateFlow()
-    private val _effects = MutableSharedFlow<String>(extraBufferCapacity = 16)
-    val effects = _effects.asSharedFlow()
+    internal val state = _state.asStateFlow()
+    private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    internal val notices = _notices.asSharedFlow()
+    private var loadJob: Job? = null
+    private var evidenceJob: Job? = null
+    private var offset = 0
 
-    fun load(bookKey: String, characterId: String) {
-        viewModelScope.launch {
-            _state.update { it.copy(bookKey = bookKey, characterId = characterId, loading = true) }
-            val character = runCatching { characters.character(characterId) }.getOrNull()
-            if (character == null) {
+    internal fun onIntent(intent: ArchiveIntent) {
+        when (intent) {
+            is ArchiveIntent.Load -> load(intent.book, intent.id)
+            ArchiveIntent.More -> loadMore()
+            is ArchiveIntent.OpenEvidence -> openEvidence(intent.id)
+            ArchiveIntent.CloseEvidence -> { evidenceJob?.cancel(); _state.update { it.copy(source = null) } }
+            is ArchiveIntent.Edit -> mutate { book, actor ->
+                if (intent.locked) {
+                    val value = intent.value.trim()
+                    require(value.isNotEmpty() && (intent.key == "name" || value in choicesFor(intent.key)))
+                    planA.applyUserOverride(book, actor.id, intent.key, value, deleted = false, locked = true) {
+                        when (intent.key) {
+                            "name" -> characters.updateDisplayName(actor.id, value)
+                            "roleType" -> characters.updateAttributes(actor.id, value, "", "")
+                            "gender" -> characters.updateAttributes(actor.id, "", value, "")
+                            "ageBand" -> characters.updateAttributes(actor.id, "", "", value)
+                        }
+                    }
+                } else if (intent.key == "voice") {
+                    state.value.voice?.let { characters.setVoiceProfileLocked(it.id, false) }
+                } else planA.deleteOverride(book, actor.id, intent.key)
+                "已保存"
+            }
+            is ArchiveIntent.Suppress -> mutate { book, actor ->
+                planA.applyUserOverride(book, actor.id, intent.key, intent.value, deleted = true, locked = true,
+                    reason = "用户抑制错误记录")
+                "已抑制，原证物仍保留"
+            }
+            is ArchiveIntent.AddAlias -> mutate { book, actor ->
+                val name = intent.value.trim()
+                require(name.isNotEmpty())
+                planA.applyUserOverride(book, actor.id, "alias:${RaNameUtils.normalize(name)}", name,
+                    deleted = false, locked = true) {
+                    characters.attachAliases(book, actor.id, listOf(name), actor.firstChapter, "user")
+                }
+                "已添加别名"
+            }
+            is ArchiveIntent.ChooseVoice -> mutate { book, actor ->
+                val tag = intent.tag
+                val entry = voicePool.loadActivePoolTagEntries()[tag]?.first.orEmpty()
+                planA.applyUserOverride(book, actor.id, "voice", tag, deleted = false, locked = true) {
+                    characters.setDefaultVoice(actor.id, tag, entry)
+                    characters.voiceProfilesOf(actor.id).firstOrNull { it.kind == RaVoiceProfileKind.DEFAULT }
+                        ?.let { characters.setVoiceProfileLocked(it.id, true) }
+                }
+                "已保存并锁定声线"
+            }
+            is ArchiveIntent.ConfirmEvent -> openConfirmation(intent.event)
+            ArchiveIntent.CancelEvent -> _state.update { it.copy(confirmation = null) }
+            is ArchiveIntent.ApplyEvent -> {
+                val event = _state.value.confirmation?.event ?: return
+                _state.update { it.copy(confirmation = null) }
+                mutate { book, _ ->
+                    val ok = if (event.op == "MERGE") characters.unmergeCharacter(event.sourceId, intent.different, event.id)
+                    else characters.splitAttachment(book, event.id, intent.different) != null
+                    if (ok) "已恢复独立档案" else "这条记录已撤销或来源已不可用"
+                }
+            }
+        }
+    }
+
+    private fun load(book: String, id: String) {
+        loadJob?.cancel()
+        evidenceJob?.cancel()
+        loadJob = viewModelScope.launch {
+            _state.value = CharacterDetailUiState(bookKey = book)
+            try {
+                val actor = characters.character(id)?.takeIf { it.bookKey == book }
+                if (actor == null) {
+                    _state.update { it.copy(loading = false) }
+                    return@launch
+                }
+                val authority = planA.overrides(book, id).associateBy { it.fieldKey }
+                val attrs = characters.attributesOf(id).filterNot { authority[it.overrideKey()]?.deleted == true }
+                val relations = characters.relationsOf(id).filterNot { authority[it.overrideKey()]?.deleted == true }
+                fun field(key: String, label: String, fallback: String, origin: String): ArchiveField {
+                    val override = authority[key]?.takeUnless { it.deleted }
+                    val fact = attrs.filter { it.key == key && it.source in setOf("explicit", "user") }.maxByOrNull { it.fromChapter }
+                    return ArchiveField(key, label, override?.value ?: fact?.value ?: fallback,
+                        if (override != null || fact?.source == "user") "用户" else if (fact != null) "原文明示" else origin,
+                        override?.locked == true)
+                }
+                val appearances = planA.appearances(book, id)
+                val evidence = planA.evidencePage(book, id, 0, PAGE)
+                offset = evidence.size
+                _state.value = CharacterDetailUiState(bookKey = book, actor = actor,
+                    fields = listOf(field("name", "主名", actor.displayName, "现场称呼"),
+                        field("roleType", "配音分类", actor.roleType, "选音用途"),
+                        field("gender", "性别", "", "未有原文明示"), field("ageBand", "年龄", "", "未有原文明示")).toImmutableList(),
+                    aliases = characters.aliasesOf(id).toImmutableList(), attributes = attrs.toImmutableList(),
+                    relations = relations.toImmutableList(), evidence = evidence.toImmutableList(),
+                    decisions = characters.decisionsForCharacter(id).toImmutableList(), events = planA.eventsForActor(book, id).toImmutableList(),
+                    voice = characters.voiceProfilesOf(id).firstOrNull { it.kind == RaVoiceProfileKind.DEFAULT },
+                    speechChapters = appearances.first.sorted().toImmutableList(),
+                    mentionOnlyChapters = (appearances.second - appearances.first).sorted().toImmutableList(),
+                    hasMore = evidence.size == PAGE, loading = false)
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {
                 _state.update { it.copy(loading = false) }
-                _effects.tryEmit("角色不存在或已被删除")
+                _notices.tryEmit("档案读取失败")
+            }
+        }
+    }
+
+    private fun loadMore() {
+        val current = _state.value
+        val actor = current.actor ?: return
+        if (!current.hasMore || current.busy) return
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            try {
+                val page = planA.evidencePage(current.bookKey, actor.id, offset, PAGE)
+                if (_state.value.actor?.id == actor.id) {
+                    offset += page.size
+                    _state.update { it.copy(evidence = (it.evidence + page).distinctBy(RaEvidence::id).toImmutableList(),
+                        hasMore = page.size == PAGE) }
+                }
+            } finally { _state.update { it.copy(busy = false) } }
+        }
+    }
+
+    private fun mutate(change: suspend (String, RaCharacter) -> String) {
+        val current = _state.value
+        val actor = current.actor ?: return
+        if (current.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                _notices.tryEmit(change(current.bookKey, actor))
+                load(current.bookKey, actor.id)
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                _notices.tryEmit(e.localizedMessage ?: "操作未完成")
+                _state.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    private fun openEvidence(id: String) {
+        if (id.isBlank()) return
+        evidenceJob?.cancel()
+        val state = _state.value
+        evidenceJob = viewModelScope.launch {
+            val row = planA.evidenceById(state.bookKey, id)
+            if (row == null) {
+                _state.update { it.copy(source = ArchiveSource("证物已失效", -1, "原版本不可定位")) }
                 return@launch
             }
-            val book = runCatching { catalog.booksWithData().firstOrNull { it.bookKey == bookKey } }.getOrNull()
-            val data = CharacterDetailUiState(
-                bookKey = bookKey,
-                bookName = book?.name.orEmpty(),
-                bookUrl = book?.bookUrl.orEmpty(),
-                characterId = characterId,
-                character = character,
-                aliases = runCatching { characters.aliasesOf(characterId) }.getOrDefault(emptyList()),
-                attributes = runCatching { characters.attributesOf(characterId) }.getOrDefault(emptyList()),
-                relations = runCatching { characters.relationsOf(characterId) }.getOrDefault(emptyList()),
-                evidence = runCatching { builds.evidenceOfCharacter(bookKey, characterId, 500) }.getOrDefault(emptyList()),
-                decisions = runCatching { characters.decisionsForCharacter(characterId) }.getOrDefault(emptyList()),
-                voices = runCatching { characters.voiceProfilesOf(characterId) }.getOrDefault(emptyList()),
-                events = runCatching { planA.events(bookKey, 500) }
-                    .getOrDefault(emptyList())
-                    .filter { it.sourceId == characterId || it.targetId == characterId || it.localId == characterId },
-                overrides = runCatching { planA.overrides(bookKey, characterId) }.getOrDefault(emptyList()),
-                loading = false,
-            )
-            _state.value = data
-        }
-    }
-
-    fun overrideField(fieldKey: String, value: String, locked: Boolean = true) {
-        val s = _state.value
-        if (s.character == null) return
-        viewModelScope.launch {
-            planA.applyUserOverride(s.bookKey, s.characterId, fieldKey, value, deleted = false, locked = locked)
-            when (fieldKey) {
-                "name" -> characters.updateDisplayName(s.characterId, value)
-                "roleType" -> characters.updateAttributes(s.characterId, value, s.character.gender, s.character.ageBand)
-                "gender" -> characters.updateAttributes(s.characterId, s.character.roleType, value, s.character.ageBand)
-                "ageBand" -> characters.updateAttributes(s.characterId, s.character.roleType, s.character.gender, value)
+            val analysis = builds.analysisById(row.analysisId)?.takeIf { it.bookKey == state.bookKey }
+            val origin = analysis?.let {
+                val donor = runCatching { JSONObject(it.observationJson).optString("reusedFromAnalysisId") }.getOrNull().orEmpty()
+                if (donor.isNotBlank()) builds.analysisById(donor) else it
             }
-            _effects.tryEmit("已保存并加锁")
-            load(s.bookKey, s.characterId)
+            val book = origin?.let { catalog.bookBySource(state.bookKey, it.sourceKey) }
+            val chapter = row.sourceChapter - 1
+            val label = if (book != null) catalog.chapterShortLabel(book.bookUrl, chapter) else "章号 ${row.sourceChapter}"
+            val body = if (book != null) texts.load(book, chapter, allowDownload = false) else null
+            val located = archiveSourceSlice(row, origin?.contentHash, body)
+            val preview = if (located == null) ArchiveSource(label, row.paragraphIndex, "${row.excerpt}\n原版本不可定位")
+                else ArchiveSource(label, row.paragraphIndex, located.first, located.second, book!!.bookUrl, book.name, chapter)
+            _state.update { it.copy(source = preview) }
         }
     }
 
-    fun setLock(fieldKey: String, locked: Boolean, currentValue: String) {
-        val s = _state.value
+    private fun openConfirmation(event: RaIdentityEventEntity) {
+        if (event.revertedBy.isNotBlank()) return
         viewModelScope.launch {
-            if (locked) {
-                planA.applyUserOverride(s.bookKey, s.characterId, fieldKey, currentValue, deleted = false, locked = true)
-            } else {
-                planA.deleteOverride(s.bookKey, s.characterId, fieldKey)
-            }
-            _effects.tryEmit(if (locked) "字段已锁定" else "字段已解锁")
-            load(s.bookKey, s.characterId)
+            val from = characters.character(event.sourceId)?.displayName ?: "所选来源组"
+            val to = characters.character(event.targetId)?.displayName.orEmpty()
+            val ids = runCatching { JSONArray(event.evidenceIds) }.getOrNull()
+            val proof = if (ids == null || ids.length() == 0) "无留存支持证物" else (0 until ids.length()).map {
+                planA.evidenceById(event.bookKey, ids.getString(it))?.excerpt ?: "证物已失效"
+            }.joinToString("\n")
+            val scope = if (event.op == "MERGE") "恢复合并前两方的来源、台词归属和发声方案；保留后来的手动修改。"
+                else "只拆开本次挂接的来源组，其他同名记录不动。"
+            _state.update { it.copy(confirmation = ArchiveConfirmation(event, "$from → $to\n$scope\n\n支持证物：\n$proof")) }
         }
     }
 
-    fun suppressFact(key: String) {
-        val s = _state.value
-        viewModelScope.launch {
-            planA.applyUserOverride(s.bookKey, s.characterId, "fact:$key", "", deleted = true, locked = true,
-                reason = "用户抑制错误事实")
-            _effects.tryEmit("已抑制该条事实，原证物保留")
-            load(s.bookKey, s.characterId)
-        }
-    }
+    private companion object { const val PAGE = 32 }
+}
 
-    fun addAlias(alias: String) {
-        val s = _state.value
-        val name = alias.trim()
-        if (name.isEmpty() || s.character == null) return
-        viewModelScope.launch {
-            characters.attachAliases(s.bookKey, s.characterId, listOf(name),
-                s.character.firstChapter, "user")
-            _effects.tryEmit("已添加别名")
-            load(s.bookKey, s.characterId)
-        }
-    }
+internal fun archiveSourceSlice(row: RaEvidence, originalHash: String?, body: ChapterTextProvider.Text?): Pair<String, IntRange>? {
+    if (body?.contentHash != originalHash || body == null || row.locator == "UNLOCATED" ||
+        row.anchorsMetadata()?.optBoolean("ambiguous") == true) return null
+    val paragraph = body.paragraphs.firstOrNull { it.index == row.paragraphIndex }?.text ?: return null
+    if (row.start < 0 || row.end <= row.start || row.end > paragraph.length || paragraph.substring(row.start, row.end) != row.excerpt) return null
+    return paragraph to (row.start until row.end)
+}
 
-    fun removeAlias(alias: RaCharacterAlias) {
-        val s = _state.value
-        if (s.character == null) return
-        viewModelScope.launch {
-            val remain = s.aliases.filterNot { it.normalized == alias.normalized }.map { it.surface }
-            characters.replaceAliases(s.bookKey, s.characterId, remain, s.character.firstChapter, "user")
-            planA.applyUserOverride(s.bookKey, s.characterId, "alias:${alias.normalized}", alias.surface,
-                deleted = true, locked = true, reason = "用户删除错误别名")
-            _effects.tryEmit("已删除别名并留抑制记录")
-            load(s.bookKey, s.characterId)
-        }
-    }
-
-    fun undoMerge(sourceCharacterId: String) {
-        val s = _state.value
-        viewModelScope.launch {
-            val ok = runCatching { characters.unmergeCharacter(sourceCharacterId) }.getOrDefault(false)
-            if (ok) {
-                planA.appendEvent(
-                    RaIdentityEventEntity(
-                        id = "ev_${System.currentTimeMillis()}_${sourceCharacterId.takeLast(6)}",
-                        bookKey = s.bookKey,
-                        op = "REVERT",
-                        sourceId = sourceCharacterId,
-                        targetId = s.characterId,
-                        source = "USER",
-                        reason = "用户撤销误合",
-                    ),
-                )
-                _effects.tryEmit("已撤销合并并恢复双方归属")
-                load(s.bookKey, s.characterId)
-            } else {
-                _effects.tryEmit("撤销失败：没有可恢复的合并快照")
-            }
-        }
-    }
-
-    fun updateVoiceTag(voiceTag: String) {
-        val s = _state.value
-        viewModelScope.launch {
-            val profile = s.voices.firstOrNull { it.kind.storageValue == "DEFAULT" } ?: return@launch
-            characters.updateVoiceProfileVoice(profile.id, voiceTag, "", "user")
-            planA.applyUserOverride(s.bookKey, s.characterId, "voice:${profile.id}", voiceTag, deleted = false, locked = true)
-            _effects.tryEmit("声线已锁定")
-            load(s.bookKey, s.characterId)
-        }
-    }
-
-    fun displayName(): String {
-        val s = _state.value
-        val override = s.overrides.firstOrNull { it.fieldKey == "name" && !it.deleted }
-        return override?.value?.takeIf { it.isNotBlank() } ?: s.character?.displayName ?: ""
-    }
-
-    fun gender(): String = field("gender") ?: _state.value.character?.gender.orEmpty()
-
-    fun ageBand(): String = field("ageBand") ?: _state.value.character?.ageBand.orEmpty()
-
-    fun roleType(): String = field("roleType") ?: _state.value.character?.roleType.orEmpty()
-
-    private fun field(key: String): String? =
-        _state.value.overrides.firstOrNull { it.fieldKey == key && !it.deleted }?.value
-
-    fun isLocked(key: String): Boolean =
-        _state.value.overrides.any { it.fieldKey == key && it.locked }
-
-    fun isSuppressed(vararg keys: String): Boolean =
-        _state.value.overrides.any { it.deleted && it.fieldKey in keys }
+private fun choicesFor(key: String) = when (key) {
+    "roleType" -> listOf("核心", "路人", "特殊")
+    "gender" -> listOf("男", "女", "未知")
+    "ageBand" -> listOf("男童", "少年", "男青年", "男中年", "男老年", "女童", "少女", "女青年", "女中年", "女老年", "系统", "未知")
+    else -> emptyList()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -260,237 +336,164 @@ fun CharacterDetailRouteScreen(
     characterId: String,
     onBackClick: () -> Unit,
     onOpenChapter: (Int, String, String) -> Unit,
+    onOpenCharacter: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val vm: CharacterDetailViewModel = koinViewModel()
+    val vm: CharacterDetailViewModel = koinViewModel(key = "$bookKey/$characterId")
     val state by vm.state.collectAsStateWithLifecycle()
-    LaunchedEffect(bookKey, characterId) { vm.load(bookKey, characterId) }
-    LaunchedEffect(Unit) { vm.effects.collect { context.toastOnUi(it) } }
-
-    CharacterDetailScreen(
-        state = state,
-        displayName = vm.displayName(),
-        gender = vm.gender(),
-        ageBand = vm.ageBand(),
-        roleType = vm.roleType(),
-        isLocked = vm::isLocked,
-        isSuppressed = vm::isSuppressed,
-        onBack = onBackClick,
-        onOpenChapter = onOpenChapter,
-        onOverride = vm::overrideField,
-        onLock = vm::setLock,
-        onSuppress = vm::suppressFact,
-        onAddAlias = vm::addAlias,
-        onRemoveAlias = vm::removeAlias,
-        onUndoMerge = vm::undoMerge,
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun CharacterDetailScreen(
-    state: CharacterDetailUiState,
-    displayName: String,
-    gender: String,
-    ageBand: String,
-    roleType: String,
-    isLocked: (String) -> Boolean,
-    isSuppressed: (Array<out String>) -> Boolean,
-    onBack: () -> Unit,
-    onOpenChapter: (Int, String, String) -> Unit,
-    onOverride: (String, String, Boolean) -> Unit,
-    onLock: (String, Boolean, String) -> Unit,
-    onSuppress: (String) -> Unit,
-    onAddAlias: (String) -> Unit,
-    onRemoveAlias: (RaCharacterAlias) -> Unit,
-    onUndoMerge: (String) -> Unit,
-) {
-    var editKey by remember { mutableStateOf<String?>(null) }
-    var editValue by remember { mutableStateOf("") }
-    var aliasInput by remember { mutableStateOf("") }
-    var showAlias by remember { mutableStateOf(false) }
-    val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
-
-    AppScaffold(
-        topBar = {
-            GlassMediumFlexibleTopAppBar(
-                title = displayName.ifBlank { "角色档案" },
-                subtitle = buildString {
-                    append(gender.ifBlank { "未知" })
-                    append(" · ").append(ageBand.ifBlank { "未知" })
-                    append(" · ").append(roleType.ifBlank { "核心" })
-                    append(" · ").append(state.character?.status?.storageValue.orEmpty())
-                },
-                scrollBehavior = scrollBehavior,
-                navigationIcon = {
-                    TopBarNavigationButton(onClick = onBack)
-                },
-            )
-        },
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).adaptiveHorizontalPadding(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            item { SectionCard("基本档案") {
-                FieldRow("主名", displayName, "name", isLocked("name"), onEdit = {
-                    editKey = "name"; editValue = displayName
-                }, onLock = onLock)
-                FieldRow("类型", roleType, "roleType", isLocked("roleType"), onEdit = {
-                    editKey = "roleType"; editValue = roleType
-                }, onLock = onLock)
-                FieldRow("性别", gender, "gender", isLocked("gender"), onEdit = {
-                    editKey = "gender"; editValue = gender
-                }, onLock = onLock)
-                FieldRow("年龄", ageBand, "ageBand", isLocked("ageBand"), onEdit = {
-                    editKey = "ageBand"; editValue = ageBand
-                }, onLock = onLock)
-                AppText("首次/最后出现：第${(state.character?.firstChapter ?: 0) + 1}章 / 第${(state.character?.lastChapter ?: 0) + 1}章 · 出场 ${state.character?.appearanceCount ?: 0} 次",
-                    style = LegadoTheme.typography.bodySmall, color = LegadoTheme.colorScheme.onSurfaceVariant)
-                val voice = state.voices.firstOrNull { it.kind.storageValue == "DEFAULT" }
-                AppText("声线：${voice?.voiceTag?.ifBlank { "未设置" } ?: "未设置"}${if (voice?.locked == true) "（已锁）" else ""}",
-                    style = LegadoTheme.typography.bodySmall)
-            } }
-
-            item { SectionCard("别名（可逐条删除并留抑制）") {
-                if (state.aliases.isEmpty()) AppText("（无）", style = LegadoTheme.typography.bodySmall)
-                state.aliases.forEach { alias ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        AppText(alias.surface, modifier = Modifier.weight(1f), style = LegadoTheme.typography.bodyMedium)
-                        AppText(alias.source, style = LegadoTheme.typography.labelSmall,
-                            color = LegadoTheme.colorScheme.onSurfaceVariant)
-                        SmallPlainButton(onClick = { onRemoveAlias(alias) }, icon = Icons.Default.Delete,
-                            contentDescription = "删除别名")
-                    }
-                }
-                TinyClickableSettingItem(title = "＋ 新增别名", onClick = { aliasInput = ""; showAlias = true })
-            } }
-
-            item { SectionCard("按章特征 / 关系 / 经历") {
-                val attrs = state.attributes.filterNot { isSuppressed(arrayOf("fact:${it.evidenceId}", "fact:${it.id}")) }
-                if (attrs.isEmpty() && state.relations.isEmpty()) AppText("（暂无）", style = LegadoTheme.typography.bodySmall)
-                attrs.forEach { attr ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            AppText("第${attr.fromChapter + 1}章 · ${attr.key}：${attr.value}",
-                                style = LegadoTheme.typography.bodyMedium)
-                            AppText("来源 ${attr.source}${attr.evidenceId.takeIf { it.isNotBlank() }?.let { " · 证物 $it" } ?: ""}",
-                                style = LegadoTheme.typography.labelSmall,
-                                color = LegadoTheme.colorScheme.onSurfaceVariant)
+    LaunchedEffect(bookKey, characterId) { vm.onIntent(ArchiveIntent.Load(bookKey, characterId)) }
+    LaunchedEffect(vm) { vm.notices.collect { context.toastOnUi(it) } }
+    var editKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var value by rememberSaveable { mutableStateOf("") }
+    var showVoice by rememberSaveable { mutableStateOf(false) }
+    val actor = state.actor
+    val send = vm::onIntent
+    AppScaffold(topBar = {
+        GlassMediumFlexibleTopAppBar(title = actor?.displayName ?: "角色档案",
+            navigationIcon = { TopBarNavigationButton(onClick = onBackClick) })
+    }) { padding ->
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding).adaptiveHorizontalPadding(),
+            contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (actor == null) item { AppText(if (state.loading) "正在读取档案…" else "角色不存在或已被删除") }
+            else {
+                item("base") { Section("基本档案") {
+                    AppText("${actor.status.storageValue} · 发话 ${state.speechChapters.size} 章 · 仅提及 ${state.mentionOnlyChapters.size} 章")
+                    val seen = (state.speechChapters + state.mentionOnlyChapters).sorted()
+                    if (seen.isNotEmpty()) AppText("首次第${seen.first() + 1}章 / 最近第${seen.last() + 1}章")
+                    state.fields.forEach { field ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TinyClickableSettingItem(title = "${field.label}：${field.value.ifBlank { "未知" }}",
+                                description = field.origin, modifier = Modifier.weight(1f),
+                                onClick = { editKey = field.key; value = field.value })
+                            if (field.locked) SmallPlainButton(onClick = { send(ArchiveIntent.Edit(field.key, field.value, false)) },
+                                icon = Icons.Default.LockOpen, contentDescription = "解锁${field.label}")
                         }
-                        SmallPlainButton(onClick = { onSuppress(attr.evidenceId.ifBlank { attr.id }) },
-                            icon = Icons.Default.Delete, contentDescription = "抑制")
                     }
-                }
-                state.relations.forEach { relation ->
-                    AppText("第${relation.fromChapter + 1}章 · ${relation.relation}：${relation.targetText}",
-                        style = LegadoTheme.typography.bodyMedium)
-                }
-            } }
-
-            item { SectionCard("原文证物（点按跳到章节）") {
-                if (state.evidence.isEmpty()) AppText("（暂无）", style = LegadoTheme.typography.bodySmall)
-                state.evidence.forEach { evidence ->
-                    if (isSuppressed(arrayOf("fact:${evidence.id}"))) return@forEach
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { onOpenChapter(evidence.sourceChapter - 1, state.bookName, state.bookUrl) },
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            AppText("第${evidence.sourceChapter}章 · 段${evidence.paragraphIndex + 1} · ${evidence.type.storageValue}",
-                                style = LegadoTheme.typography.labelSmall, color = LegadoTheme.colorScheme.onSurfaceVariant)
-                            AppText("“${evidence.excerpt}”", style = LegadoTheme.typography.bodyMedium,
-                                maxLines = 4, overflow = TextOverflow.Ellipsis)
-                            AppText("定位 ${evidence.locator} · 分级 ${evidence.support} · 断言 ${evidence.assertion}",
-                                style = LegadoTheme.typography.labelSmall,
-                                color = LegadoTheme.colorScheme.onSurfaceVariant)
-                            SmallPlainButton(onClick = { onSuppress(evidence.id) }, icon = Icons.Default.Delete,
-                                contentDescription = "抑制该事实")
+                    TinyClickableSettingItem(title = "声线：${state.voice?.voiceTag?.ifBlank { null } ?: "未设置"}",
+                        description = if (state.voice?.locked == true) "已锁定" else "", onClick = { showVoice = true })
+                    if (state.voice?.locked == true) TinyClickableSettingItem(title = "解除声线锁", onClick = { send(ArchiveIntent.Edit("voice", "", false)) })
+                } }
+                item("alias") { Section("别名") {
+                    state.aliases.forEach { alias ->
+                        Record("${alias.surface} · ${alias.source}", delete = { send(ArchiveIntent.Suppress("alias:${alias.normalized}", alias.surface)) })
+                    }
+                    TinyClickableSettingItem(title = "新增别名", onClick = { value = ""; editKey = "alias" })
+                } }
+                item("timeline") { Section("特征与经历") {
+                    if (state.attributes.isEmpty()) AppText("暂无")
+                    state.attributes.forEach { row ->
+                        val scope = if (row.fromChapter in state.mentionOnlyChapters) "仅提及" else "现场"
+                        Record("第${row.fromChapter + 1}章 · $scope · ${row.key}：${row.value}（${row.source}）",
+                            open = row.evidenceId.takeIf(String::isNotBlank)?.let { id -> { send(ArchiveIntent.OpenEvidence(id)) } },
+                            delete = { send(ArchiveIntent.Suppress(row.overrideKey(), row.value)) })
+                    }
+                } }
+                item("relations") { Section("关系（本人物 → 对方）") {
+                    if (state.relations.isEmpty()) AppText("暂无")
+                    state.relations.forEach { row ->
+                        Record("第${row.fromChapter + 1}章 · ${row.relation} → ${row.targetText.ifBlank { "未定" }}",
+                            open = row.targetCharacterId?.let { id -> { onOpenCharacter(id) } },
+                            delete = { send(ArchiveIntent.Suppress(row.overrideKey(), row.targetText)) })
+                        if (row.evidenceId.isNotBlank()) TinyClickableSettingItem(title = "查看原文依据", onClick = { send(ArchiveIntent.OpenEvidence(row.evidenceId)) })
+                    }
+                } }
+                item("evidence-title") { AppText("原文证物", style = LegadoTheme.typography.titleSmall) }
+                items(state.evidence, key = { it.id }) { row ->
+                    GlassCard(modifier = Modifier.fillMaxWidth(), onClick = { send(ArchiveIntent.OpenEvidence(row.id)) }) {
+                        Column(Modifier.padding(12.dp)) {
+                            AppText("第${row.sourceChapter}章 · 段${row.paragraphIndex + 1} · ${row.support}/${row.assertion}")
+                            AppText(row.excerpt)
                         }
                     }
                 }
-            } }
-
-            item { SectionCard("身份裁决") {
-                if (state.decisions.isEmpty()) AppText("（暂无）", style = LegadoTheme.typography.bodySmall)
-                state.decisions.take(20).forEach { decision ->
-                    AppText("${decision.verdict.storageValue} · 置信 ${"%.2f".format(decision.confidence)} · ${decision.reason.take(80)}",
-                        style = LegadoTheme.typography.bodySmall)
-                }
-            } }
-
-            item { SectionCard("合并与撤销记录") {
-                if (state.events.isEmpty()) AppText("（暂无）", style = LegadoTheme.typography.bodySmall)
-                state.events.take(30).forEach { event ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            AppText("${event.op} · ${event.source} · ${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(event.createdAt))}",
-                                style = LegadoTheme.typography.bodySmall)
-                            if (event.reason.isNotBlank()) AppText(event.reason, style = LegadoTheme.typography.labelSmall,
-                                color = LegadoTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (event.op == "MERGE" && event.targetId == state.characterId && event.sourceId.isNotBlank()) {
-                            SmallPlainButton(onClick = { onUndoMerge(event.sourceId) },
-                                icon = Icons.Default.Close, contentDescription = "撤销合并")
+                if (state.hasMore) item("more") { TinyClickableSettingItem(title = "加载更多证物", onClick = { send(ArchiveIntent.More) }) }
+                item("decisions") { Section("身份裁决") {
+                    if (state.decisions.isEmpty()) AppText("暂无")
+                    state.decisions.forEach { decision ->
+                        AppText("${decision.verdict.storageValue} · ${decision.reason}")
+                        decision.evidenceIds.forEachIndexed { index, id ->
+                            TinyClickableSettingItem(title = "依据 ${index + 1}", onClick = { send(ArchiveIntent.OpenEvidence(id)) })
                         }
                     }
-                }
-            } }
+                } }
+                item("history") { Section("档案变更") {
+                    if (state.events.isEmpty()) AppText("暂无")
+                    state.events.forEach { event ->
+                        AppText("${event.op} · ${event.source} · ${event.reason}${if (event.revertedBy.isNotBlank()) "（已撤销）" else ""}")
+                        if (event.revertedBy.isBlank() && event.op in setOf("MERGE", "ATTACH")) {
+                            TinyClickableSettingItem(title = if (event.op == "MERGE") "撤销这次合并" else "拆开挂错来源",
+                                onClick = { send(ArchiveIntent.ConfirmEvent(event)) })
+                        }
+                    }
+                } }
+            }
         }
     }
-
-    if (editKey != null) {
-        AppAlertDialog(
-            title = "修改字段",
-            show = true,
-            onDismissRequest = { editKey = null },
+    editKey?.let { key ->
+        AppAlertDialog(show = true, title = if (key == "alias") "新增别名" else "修改并锁定字段",
+            onDismissRequest = { editKey = null }, confirmEnabled = value.isNotBlank() && !state.busy,
             onConfirm = {
-                onOverride(requireNotNull(editKey), editValue.trim(), true)
+                send(if (key == "alias") ArchiveIntent.AddAlias(value) else ArchiveIntent.Edit(key, value))
                 editKey = null
-            },
-            content = {
-                AppTextField(value = editValue, onValueChange = { editValue = it })
-            },
-        )
-    }
-    AppModalBottomSheet(show = showAlias, onDismissRequest = { showAlias = false }, title = "新增别名") {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            AppTextField(value = aliasInput, onValueChange = { aliasInput = it })
-            TinyClickableSettingItem(title = "保存", onClick = {
-                onAddAlias(aliasInput); showAlias = false
+            }, content = {
+                val choices = choicesFor(key)
+                if (choices.isEmpty()) AppTextField(value = value, onValueChange = { value = it })
+                else Column(Modifier.verticalScroll(rememberScrollState())) {
+                    choices.forEach { option -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = value == option, onClick = { value = option }); AppText(option)
+                    } }
+                }
             })
-        }
+    }
+    if (actor != null) {
+        val request = remember(actor) { VoiceTagPickRequest(actor.roleType, actor.gender, actor.ageBand, "选择并锁定声线") {
+            send(ArchiveIntent.ChooseVoice(it)); showVoice = false
+        } }
+        VoiceTagPickerSheet(showVoice, request, vm.voicePool) { showVoice = false }
+    }
+    state.source?.let { preview ->
+        val accent = LegadoTheme.colorScheme.primaryContainer
+        AppAlertDialog(show = true, title = preview.label + if (preview.paragraph >= 0) " · 段${preview.paragraph + 1}" else "",
+            onDismissRequest = { send(ArchiveIntent.CloseEvidence) },
+            confirmText = if (preview.highlight != null) "查看剧本" else "关闭",
+            onConfirm = {
+                send(ArchiveIntent.CloseEvidence)
+                if (preview.highlight != null) onOpenChapter(preview.chapter, preview.bookName, preview.bookUrl)
+            }, content = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    AppText(buildAnnotatedString {
+                        append(preview.text)
+                        preview.highlight?.let { addStyle(SpanStyle(background = accent), it.first, it.last + 1) }
+                    })
+                }
+            })
+    }
+    state.confirmation?.let { confirmation ->
+        var different by rememberSaveable(confirmation.event.id) { mutableStateOf(false) }
+        AppAlertDialog(show = true, title = "确认恢复独立档案", text = confirmation.text,
+            onDismissRequest = { send(ArchiveIntent.CancelEvent) }, confirmEnabled = !state.busy,
+            onConfirm = { send(ArchiveIntent.ApplyEvent(different)) }, content = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = different, onCheckedChange = { different = it }); AppText("确认是不同人，防止再次合并")
+                }
+            })
     }
 }
 
 @Composable
-private fun SectionCard(title: String, content: @Composable () -> Unit) {
+private fun Record(text: String, open: (() -> Unit)? = null, delete: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        AppText(text, modifier = Modifier.weight(1f).then(if (open == null) Modifier else Modifier.clickable(onClick = open)))
+        SmallPlainButton(onClick = delete, icon = Icons.Default.Delete, contentDescription = "抑制错误记录")
+    }
+}
+
+@Composable
+private fun Section(title: String, content: @Composable () -> Unit) {
     GlassCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             AppText(title, style = LegadoTheme.typography.titleSmall)
             content()
         }
-    }
-}
-
-@Composable
-private fun FieldRow(
-    title: String,
-    value: String,
-    key: String,
-    locked: Boolean,
-    onEdit: () -> Unit,
-    onLock: (String, Boolean, String) -> Unit,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(modifier = Modifier.weight(1f)) {
-            AppText(title, style = LegadoTheme.typography.bodySmall, color = LegadoTheme.colorScheme.onSurfaceVariant)
-            AppText(value.ifBlank { "未知" }, style = LegadoTheme.typography.bodyMedium)
-        }
-        SmallPlainButton(onClick = onEdit, icon = Icons.Default.Edit, contentDescription = "编辑")
-        SmallPlainButton(onClick = { onLock(key, !locked, value) },
-            icon = if (locked) Icons.Default.LockOpen else Icons.Default.Lock,
-            contentDescription = if (locked) "解锁" else "加锁")
     }
 }

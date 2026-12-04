@@ -18,7 +18,7 @@ import io.legado.app.domain.model.readaloud.v4.RaCharacterView
 import io.legado.app.domain.model.readaloud.v4.RaScriptLineRow
 import io.legado.app.help.readaloud.analysis.ReadAloudBuildCoordinator
 import io.legado.app.utils.ChapterLabels
-import io.legado.app.utils.MD5Utils
+import io.legado.app.domain.model.readaloud.spanOverrideKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -183,6 +183,7 @@ class BookManageViewModel : ViewModel() {
                 characterId = segment.characterId,
                 text = segment.text,
                 emotion = directionLines[segment.id]?.emotionTag.orEmpty(),
+                overrideKey = segment.spanOverrideKey(),
             )
         }
         _uiState.update { it.copy(lines = rows) }
@@ -219,7 +220,7 @@ class BookManageViewModel : ViewModel() {
                 bookKey = state.currentBookKey,
                 chapterIndex = ch,
                 paragraphIndex = line.paragraphIndex,
-                textHash = MD5Utils.md5Encode16(line.text),
+                textHash = line.overrideKey,
                 characterId = newCharacterId,
                 narrator = isNarrator,
             )

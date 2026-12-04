@@ -1,13 +1,14 @@
 package io.legado.app.help.readaloud.analysis.v4
 
-import io.legado.app.data.repository.RaPlanARepository
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceScope
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceType
 import io.legado.app.domain.model.readaloud.v4.RaSegment
+import io.legado.app.help.readaloud.analysis.CardRejected
 import io.legado.app.help.readaloud.analysis.CardFailure
 import io.legado.app.help.readaloud.analysis.CardShape
 import io.legado.app.help.readaloud.analysis.requireCard
+import io.legado.app.help.readaloud.analysis.QuoteSpeechRules
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,6 +44,8 @@ internal data class ObservationPayload(
     val degraded: Int,
     val discarded: Int,
     val issues: List<String>,
+    /** OK / NO_USABLE_FACTS：全坏观察包不能冒充证物全好。 */
+    val quality: String = "OK",
 )
 
 /**
@@ -52,7 +55,7 @@ internal data class ObservationPayload(
 internal class ObservationCard(
     private val chapter: BatchAnalysisRunner.ChapterText,
     private val directions: LineDirectionPayload,
-    private val segments: List<RaSegment>,
+    @Suppress("UNUSED_PARAMETER") segments: List<RaSegment>,
     private val knownNames: List<String>,
 ) {
     private val paragraphs = chapter.paragraphs
@@ -79,39 +82,35 @@ internal class ObservationCard(
         }
     }
 
-    fun shape(cardKey: String = chapterKey()): CardShape.Fields {
-        val mention = CardShape.LooseObject(mentionSchema(cardKey, keys.keys))
-        val fact = CardShape.LooseObject(factSchema(cardKey, keys.keys))
+    fun shape(): CardShape.Fields {
         return CardShape.Fields(linkedMapOf(
-            "mentions" to CardShape.Items(mention),
-            "facts" to CardShape.Items(fact),
+            "mentions" to CardShape.LooseItems { defs -> mentionSchema(defs) },
+            "facts" to CardShape.LooseItems { defs -> factSchema(defs) },
         ))
     }
 
     fun decode(card: JSONObject): ObservationPayload {
-        val mentionArray = card.optJSONArray("mentions") ?: throw io.legado.app.help.readaloud.analysis.CardRejected(
+        val mentionArray = card.optJSONArray("mentions") ?: throw CardRejected(
             CardFailure.SHAPE, "mentions",
         )
-        val factArray = card.optJSONArray("facts") ?: throw io.legado.app.help.readaloud.analysis.CardRejected(
+        val factArray = card.optJSONArray("facts") ?: throw CardRejected(
             CardFailure.SHAPE, "facts",
         )
         val issues = ArrayList<String>()
         val rawMentions = ArrayList<MentionInput>()
-        val mentionKeys = HashSet<String>()
-        val duplicateMentions = HashSet<String>()
+        val duplicateMentions = (0 until mentionArray.length()).mapNotNull {
+            (mentionArray.optJSONObject(it)?.opt("key") as? String)?.trim()
+        }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
         for (i in 0 until mentionArray.length()) {
             val obj = mentionArray.optJSONObject(i) ?: run {
                 issues.add("mention:#${i + 1}:shape"); continue
             }
             runCatching { parseMention(obj) }.onSuccess { mention ->
-                if (!mentionKeys.add(mention.key)) {
-                    duplicateMentions.add(mention.key)
-                    issues.add("mention:${mention.key}:duplicate")
-                }
-                rawMentions.add(mention)
-            }.onFailure { issues.add("mention:#${i + 1}:${(it as? io.legado.app.help.readaloud.analysis.CardRejected)?.issue ?: "bad"}") }
+                if (mention.key in duplicateMentions) issues.add("mention-duplicate") else rawMentions.add(mention)
+            }.onFailure { issues.add((it as? CardRejected)?.issue ?: "mention-invalid") }
         }
-        val mentions = rawMentions.filterNot { it.key in duplicateMentions }
+
+        val mentions = rawMentions
         val validKeys = speakers.mapTo(HashSet()) { it.localKey } + mentions.mapTo(HashSet()) { it.key }
 
         val accepted = ArrayList<FactInput>()
@@ -123,46 +122,60 @@ internal class ObservationCard(
             }
             val fact = runCatching { parseFact(obj, validKeys) }.getOrElse { error ->
                 discarded++
-                issues.add("fact:#${i + 1}:${(error as? io.legado.app.help.readaloud.analysis.CardRejected)?.issue ?: "bad"}")
+                issues.add("fact:#${i + 1}:${(error as? CardRejected)?.issue ?: "bad"}")
                 null
             } ?: continue
-            if (fact.support == "CONTESTED") degraded++
+            if (fact.support in setOf("CONTESTED", "INFERRED", "REPORTED")) degraded++
             accepted.add(fact)
         }
-        return ObservationPayload(mentions, accepted, accepted.size, degraded, discarded, issues)
+        val quality = if (accepted.isEmpty() && mentions.isEmpty() && (discarded > 0 || issues.isNotEmpty())) {
+            "NO_USABLE_FACTS"
+        } else "OK"
+        return ObservationPayload(mentions, accepted, accepted.size, degraded, discarded, issues, quality)
     }
 
+    private fun JSONObject.field(key: String): String = (opt(key) as? String)?.trim()
+        ?: throw CardRejected(CardFailure.EVIDENCE, "leaf-type")
+
+    private fun JSONObject.requireFields(vararg names: String) =
+        requireCard(keys().asSequence().toSet() == names.toSet(), CardFailure.EVIDENCE, "leaf-fields")
+
     private fun parseMention(obj: JSONObject): MentionInput {
-        val key = obj.optString("key").trim()
+        obj.requireFields("key", "surface", "at", "quote")
+        val key = obj.field("key").trim()
         requireCard(key.matches(Regex("M[1-9][0-9]*")), CardFailure.EVIDENCE, "mention-key")
-        val surface = obj.optString("surface").trim()
+        val surface = obj.field("surface").trim()
         requireCard(surface.isNotEmpty() && surface.length <= 64, CardFailure.EVIDENCE, "mention-surface")
-        val at = obj.optString("at").trim()
+        val at = obj.field("at").trim()
         requireCard(at in keys, CardFailure.EVIDENCE, "mention-at")
-        val quote = obj.optString("quote").trim()
+        val quote = obj.field("quote").trim()
         requireCard(quote.isNotEmpty(), CardFailure.EVIDENCE, "mention-quote")
         val located = EvidenceLocator.locate(paragraphs, keys.getValue(at), quote)
-            ?: throw io.legado.app.help.readaloud.analysis.CardRejected(CardFailure.EVIDENCE, "mention-locate")
+            ?: throw CardRejected(CardFailure.EVIDENCE, "mention-locate")
+        requireCard(!located.ambiguous && located.raw.contains(surface), CardFailure.EVIDENCE, "mention-subject")
         return MentionInput(key, surface, at, quote, located)
     }
 
     private fun parseFact(obj: JSONObject, validKeys: Set<String>): FactInput {
-        val sub = obj.optString("sub").trim()
+        obj.requireFields("sub", "kind", "value", "other", "mode", "polarity", "anchors")
+        val sub = obj.field("sub").trim()
         requireCard(sub in validKeys, CardFailure.EVIDENCE, "fact-sub")
-        val kind = obj.optString("kind").trim()
+        val kind = obj.field("kind").trim()
         requireCard(kind in KINDS, CardFailure.EVIDENCE, "fact-kind")
-        val value = obj.optString("value").trim()
+        val value = obj.field("value").trim()
         requireCard(value.isNotEmpty() && value.length <= 120, CardFailure.EVIDENCE, "fact-value")
-        val other = obj.optString("other").trim().ifEmpty { "none" }
+        val other = obj.field("other")
+        requireCard(other.isNotBlank() && '|' !in other && '|' !in value, CardFailure.EVIDENCE, "fact-delimiter")
         requireCard(other == "none" || other.length <= 64, CardFailure.EVIDENCE, "fact-other")
+        requireCard(kind != "RELATION" || other != "none", CardFailure.EVIDENCE, "relation-target")
         if (other.matches(Regex("[sM][1-9][0-9]*"))) {
             requireCard(other in validKeys, CardFailure.EVIDENCE, "fact-other-key")
         }
-        val mode = obj.optString("mode").trim()
+        val mode = obj.field("mode").trim()
         requireCard(mode in MODES, CardFailure.EVIDENCE, "fact-mode")
-        val polarity = obj.optString("polarity").trim()
+        val polarity = obj.field("polarity").trim()
         requireCard(polarity in POLARITIES, CardFailure.EVIDENCE, "fact-polarity")
-        val anchorsJson = obj.optJSONArray("anchors") ?: throw io.legado.app.help.readaloud.analysis.CardRejected(
+        val anchorsJson = obj.optJSONArray("anchors") ?: throw CardRejected(
             CardFailure.EVIDENCE, "fact-anchors",
         )
         requireCard(anchorsJson.length() in 1..8, CardFailure.EVIDENCE, "fact-anchor-count")
@@ -170,13 +183,14 @@ internal class ObservationCard(
         val located = ArrayList<EvidenceLocator.Located>(anchorsJson.length())
         for (i in 0 until anchorsJson.length()) {
             val anchor = anchorsJson.optJSONObject(i)
-                ?: throw io.legado.app.help.readaloud.analysis.CardRejected(CardFailure.EVIDENCE, "fact-anchor-shape")
-            val at = anchor.optString("at").trim()
+                ?: throw CardRejected(CardFailure.EVIDENCE, "fact-anchor-shape")
+            anchor.requireFields("at", "quote")
+            val at = anchor.field("at").trim()
             requireCard(at in keys, CardFailure.EVIDENCE, "fact-anchor-at")
-            val quote = anchor.optString("quote").trim()
+            val quote = anchor.field("quote").trim()
             requireCard(quote.isNotEmpty() && quote.length <= 160, CardFailure.EVIDENCE, "fact-anchor-quote")
             val hit = EvidenceLocator.locate(paragraphs, keys.getValue(at), quote)
-                ?: throw io.legado.app.help.readaloud.analysis.CardRejected(CardFailure.EVIDENCE, "fact-anchor-locate")
+                ?: throw CardRejected(CardFailure.EVIDENCE, "fact-anchor-locate")
             anchors.add(AnchorInput(at, quote))
             located.add(hit)
         }
@@ -196,14 +210,14 @@ internal class ObservationCard(
         return FactInput(sub, kind, value, other, mode, polarity, anchors, located, support, polarity, locator, ambiguous)
     }
 
-    private fun mentionSchema(cardKey: String, ats: Set<String>) = objectSchema(linkedMapOf(
+    private fun mentionSchema(defs: MutableMap<String, JSONObject>) = objectSchema(linkedMapOf(
         "key" to stringSchema(),
         "surface" to stringSchema(),
-        "at" to stringSchema(ats),
+        "at" to atSchema(defs),
         "quote" to stringSchema(),
     ))
 
-    private fun factSchema(cardKey: String, ats: Set<String>) = objectSchema(linkedMapOf(
+    private fun factSchema(defs: MutableMap<String, JSONObject>) = objectSchema(linkedMapOf(
         "sub" to stringSchema(),
         "kind" to stringSchema(KINDS),
         "value" to stringSchema(),
@@ -215,10 +229,14 @@ internal class ObservationCard(
             .put("minItems", 1)
             .put("maxItems", 8)
             .put("items", objectSchema(linkedMapOf(
-                "at" to stringSchema(ats),
+                "at" to atSchema(defs),
                 "quote" to stringSchema(),
             ))),
     ))
+
+    /** 长章 at 枚举只展开一次，两个 Loose 卡片共用同一个 $defs/$ref。 */
+    private fun atSchema(defs: MutableMap<String, JSONObject>): JSONObject =
+        CardShape.Shared("obs_at_${chapterKey()}", CardShape.Text(keys.keys)).schema(defs)
 
     private fun objectSchema(properties: Map<String, JSONObject>) = JSONObject()
         .put("type", "object")
@@ -248,14 +266,24 @@ internal class ObservationCard(
  */
 internal object ObservationProjection {
 
+    private data class SpeechSpan(val paragraph: Int, val start: Int, val end: Int)
+
     fun build(
         directions: LineDirectionPayload,
         observation: ObservationPayload,
         chapterIndex: Int,
         paragraphs: List<io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph>,
+        segments: List<RaSegment> = emptyList(),
+        bareWords: Set<String> = emptySet(),
+        specialWords: Set<String> = emptySet(),
     ): Stage2Payload {
         val seqMap = LinkedHashMap<Int, String>()
         directions.lines.forEach { line -> seqMap[line.seq] = line.localKey }
+        fun classify(name: String): String = when {
+            name in specialWords -> "特殊"
+            name in bareWords -> "路人"
+            else -> ""
+        }
         val mentionSpeakers = observation.mentions.map { mention ->
             val gender = observation.facts.firstOrNull {
                 it.sub == mention.key && it.kind == "GENDER" && it.support == "DIRECT" && it.assertion == "AFFIRM"
@@ -266,11 +294,11 @@ internal object ObservationProjection {
             Stage2Speaker(
                 key = mention.key,
                 name = mention.surface,
-                roleType = "核心",
+                roleType = classify(mention.surface).ifBlank { "核心" },
                 gender = gender,
                 ageBand = age,
-                genderSource = if (gender.isNotBlank()) "explicit" else "default",
-                ageSource = if (age.isNotBlank()) "explicit" else "default",
+                genderSource = if (gender.isNotBlank()) "explicit" else "casting_default",
+                ageSource = if (age.isNotBlank()) "explicit" else "casting_default",
             )
         }
         val directionSpeakers = directions.speakers.map { speaker ->
@@ -282,23 +310,30 @@ internal object ObservationProjection {
             }?.value.orEmpty()
             val role = observation.facts.firstOrNull {
                 it.sub == speaker.localKey && it.kind == "CAST_CLASS" && it.support == "DIRECT" && it.assertion == "AFFIRM"
-            }?.value?.takeIf { it in setOf("核心", "路人", "特殊") }.orEmpty()
+            }?.value?.takeIf { it in setOf("核心", "路人", "特殊") }
+            val classified = classify(speaker.name).ifBlank { role.orEmpty() }
             Stage2Speaker(
                 key = speaker.localKey,
                 name = speaker.name,
                 aliases = speaker.surfaces.drop(1),
-                roleType = role,
+                roleType = classified,
                 gender = gender,
                 ageBand = age,
-                genderSource = if (gender.isNotBlank()) "explicit" else "default",
-                ageSource = if (age.isNotBlank()) "explicit" else "default",
+                genderSource = if (gender.isNotBlank()) "explicit" else "casting_default",
+                ageSource = if (age.isNotBlank()) "explicit" else "casting_default",
             )
         }
         val uSpeakers = directions.lines.filter { it.localKey.startsWith("U") }.map { line ->
-            Stage2Speaker(line.localKey, "", genderSource = "default", ageSource = "default")
+            Stage2Speaker(line.localKey, "", genderSource = "casting_default", ageSource = "casting_default")
         }
         val textByParagraph = paragraphs.associate { it.index to it.text }
-        val evidence = observation.facts.mapNotNull { fact -> toEvidence(fact, chapterIndex, textByParagraph) }
+        val nameByKey = HashMap<String, String>()
+        directions.speakers.forEach { nameByKey[it.localKey] = it.name }
+        observation.mentions.forEach { nameByKey[it.key] = it.surface }
+        val spans = speechSpansBySeq(directions, paragraphs, segments)
+        val evidence = observation.facts.mapNotNull { fact ->
+            toEvidence(fact, chapterIndex, textByParagraph, nameByKey, spans)
+        }
         return Stage2Payload(seqMap, directionSpeakers + uSpeakers, mentionSpeakers, evidence)
     }
 
@@ -306,6 +341,8 @@ internal object ObservationProjection {
         fact: FactInput,
         chapterIndex: Int,
         textByParagraph: Map<Int, String>,
+        nameByKey: Map<String, String>,
+        speechSpans: Map<String, List<SpeechSpan>>,
     ): Stage2Evidence? {
         val anchor = fact.located.firstOrNull() ?: return null
         val type = when (fact.kind) {
@@ -317,18 +354,28 @@ internal object ObservationProjection {
             else -> RaEvidenceType.ATTRIBUTE
         }
         val objectKey = fact.other.takeIf { it.matches(Regex("[sM][1-9][0-9]*")) }
+        val otherText = when {
+            objectKey != null -> nameByKey[objectKey].orEmpty()
+            fact.other != "none" -> fact.other
+            else -> ""
+        }
+        // objectText 只存人类可读文本；RELATION/VOICE_STATE 的结构编码只在
+        // ObservationAssembly.buildEvidence 做一次，禁止双拼。
         val objectText = when (type) {
-            RaEvidenceType.RELATION -> "${fact.other}|${fact.value}|${objectKey.orEmpty()}"
-            RaEvidenceType.VOICE_STATE -> "${fact.other}|${fact.value}"
+            RaEvidenceType.RELATION, RaEvidenceType.VOICE_STATE -> otherText
             else -> fact.value
         }
         val verified = when (type) {
-            RaEvidenceType.ALIAS_EQUAL -> strongIdentity(fact, textByParagraph)
-            RaEvidenceType.CONTRADICTION -> fact.support == "DIRECT" && fact.assertion == "DENY"
-            else -> fact.support == "DIRECT"
+            RaEvidenceType.ALIAS_EQUAL -> strongIdentity(fact, textByParagraph, nameByKey, speechSpans)
+            RaEvidenceType.CONTRADICTION -> strongIdentity(fact, textByParagraph, nameByKey, speechSpans, denial = true)
+            else -> false
         }
+        val support = if (!verified && type in setOf(RaEvidenceType.CONTRADICTION, RaEvidenceType.ALIAS_EQUAL) &&
+            fact.support == "DIRECT") "CONTESTED" else fact.support
+
         return Stage2Evidence(
             type = type,
+            kind = fact.kind,
             subjectKey = fact.sub,
             objectKey = objectKey,
             objectText = objectText,
@@ -341,31 +388,103 @@ internal object ObservationProjection {
             scope = RaEvidenceScope.MAIN_TEXT,
             verified = verified,
             locator = fact.locator,
-            support = fact.support,
-            assertion = fact.assertion,
-            anchorsJson = JSONArray().apply {
-                fact.anchors.forEach { input ->
-                    put(JSONObject().put("at", input.at).put("quote", input.quote))
-                }
-            }.toString(),
+            support = support,
+            assertion = if (verified && fact.kind == "NOT_SAME") "DENY" else fact.assertion,
+            anchorsJson = JSONArray(fact.anchors.zip(fact.located).map { (asked, hit) ->
+                JSONObject().put("at", asked.at).put("p", hit.paragraph).put("start", hit.start)
+                    .put("end", hit.end).put("quote", hit.raw).put("method", hit.method)
+                    .put("ambiguous", hit.ambiguous).put("kind", fact.kind).put("mode", fact.mode)
+                    .put("subject", nameByKey[fact.sub].orEmpty())
+                    .put("context", contextAround(hit, textByParagraph))
+            }).toString(),
         )
     }
 
     /**
-     * 身份等同的强资格：明示肯定、非传闻/否定/模仿，且引文里有等同谓词；
-     * 或自我介绍“我叫X”且本句发话人就是主体。
+     * 身份等同的强资格：明示肯定、非传闻/否定/模仿，且引文里有等同谓词。
+     * 自述必须落在 sub 本人的 1B 发话段内；叙述等同必须在本句看到主体称呼与客体值两侧，
+     * 防止同段旁人窃取“我叫X”或把别人的引语当主体自述。
      */
-    private fun strongIdentity(fact: FactInput, textByParagraph: Map<Int, String>): Boolean {
-        if (fact.support != "DIRECT" || fact.assertion != "AFFIRM" || fact.ambiguous) return false
-        val flags = Regex("传闻|据说|听说|猜|以为|可能|难道|是否|冒充|假扮|模仿|学着|假装|不是|并非|并未|无法证实|没有证据")
-        if (fact.located.any { hit -> flags.containsMatchIn(sentenceAround(hit, textByParagraph)) }) return false
-        val text = buildString {
-            append(fact.anchors.joinToString(" ") { it.quote })
-            append(' ').append(fact.value)
-            fact.located.forEach { append(' ').append(sentenceAround(it, textByParagraph)) }
+    private val indirect = Regex("传闻|据说|听说|有人说|猜|以为|可能|难道|是否|冒充|假扮|模仿|学着|假装|无法证实|没有证据|转述|代读|重复别人的话")
+    private val equal = "就是|正是|即是?|名叫|本名(?:是)?|原名(?:是)?|也叫|又叫|又称|也称|人称|外号(?:是)?|绰号(?:是)?|化名(?:为)?|乃是|叫作|叫做|叫|是"
+    private val distinct = "绝不是|并不是|并非|不是|绝非|不等于"
+    private val address = Regex("(?:对|向|问|朝|冲|跟|给|喊)(?:着|了)?$")
+
+    private fun strongIdentity(
+        fact: FactInput,
+        text: Map<Int, String>,
+        names: Map<String, String>,
+        spans: Map<String, List<SpeechSpan>>,
+        denial: Boolean = false,
+    ): Boolean {
+        if (fact.support != "DIRECT" || fact.ambiguous || !denial && fact.assertion != "AFFIRM" ||
+            denial && fact.assertion == "UNCERTAIN") return false
+        val name = names[fact.sub]?.takeIf { it.isNotBlank() } ?: return false
+        val obj = names[fact.other] ?: fact.value
+        if (obj != fact.value || obj == name) return false
+        val objectName = Regex.escape(obj)
+        // 宾语必须在谓词后占据完整称呼位置；不能把「平树生」截成「平树」。
+        val end = "(?=$|[。！？!?、，,；;：:\\s”’」』\"）)])"
+        if (fact.located.any { indirect.containsMatchIn(sentenceAround(it, text)) }) return false
+        return fact.located.any { hit ->
+            val paragraph = text[hit.paragraph] ?: return@any false
+            val sentence = sentenceAround(hit, text)
+            if (sentence.contains('？') || sentence.contains('?')) return@any false
+            val own = spans[fact.sub].orEmpty().singleOrNull {
+                it.paragraph == hit.paragraph && hit.start >= it.start && hit.end <= it.end
+            }
+            if (!denial && (fact.mode == "SELF_REPORT" || "我叫" in sentence || "我是" in sentence)) {
+                if (own == null || Regex("不是|并非|并未|别以为").containsMatchIn(sentence)) return@any false
+                val speech = paragraph.substring(own.start, own.end)
+                val declared = Regex("我(?:叫|是)$objectName$end").find(speech) ?: return@any false
+                val from = own.start + declared.range.first
+                val until = own.start + declared.range.last + 1
+                if (hit.start >= until || hit.end <= from || quoteDepth(paragraph, from) > 1) return@any false
+                val cue = paragraph.substring(0, own.start).takeLast(100).substringAfterLast('”')
+                val prior = if (cue.isBlank()) text[hit.paragraph - 1].orEmpty().takeLast(100) else cue
+                // 1B 归属是必要而非充分条件：还需原句引导或独立主体锚，不凭单个模型自证。
+                val hitName = prior.lastIndexOf(name)
+                if (hitName < 0 || address.containsMatchIn(prior.substring(0, hitName))) return@any false
+                val between = prior.substring(hitName + name.length)
+                return@any !indirect.containsMatchIn(prior) && !Regex("[。！？!?]|(?:替|冒用|模仿)").containsMatchIn(between)
+            }
+            if (fact.mode != "NARRATION" || insideQuotes(paragraph, hit.start)) return@any false
+            val predicate = if (denial) distinct else equal
+            val exactName = Regex.escape(name)
+            // 等同关系可反向表述；仍要求两端是同一个谓词的主宾，不接受任意两处姓名。
+            val pairs = listOf(exactName to objectName, objectName to exactName)
+            val pattern = Regex(pairs.joinToString("|") { (left, right) ->
+                "$left\\s*(?:$predicate)\\s*(?:[^。！？、，,；;：:\\s”’」』]{1,12}的)?$right$end"
+            })
+            pattern.findAll(paragraph).any { match ->
+                val start = match.range.first
+                val prefix = paragraph.substring(0, start).takeLast(100).substringAfterLast('。').trimEnd()
+                hit.start <= match.range.last && hit.end > start &&
+                    !insideQuotes(paragraph, start) && !address.containsMatchIn(prefix) &&
+                    !Regex("认为|听见|说|坚称|怀疑|问|假装|把|将|误当|传言").containsMatchIn(prefix) &&
+                    (denial || !Regex("并非|不是|并未|不等于|绝不").containsMatchIn(match.value))
+            }
         }
-        val verbs = Regex("就是|正是|即是?|名叫|本名|原名|也叫|又叫|又称|也称|人称|外号|绰号|化名|乃是|我叫|我是")
-        return verbs.containsMatchIn(text)
+    }
+
+    private fun contextAround(hit: EvidenceLocator.Located, text: Map<Int, String>): String {
+        val paragraph = text[hit.paragraph] ?: return hit.raw
+        return paragraph.substring((hit.start - 48).coerceAtLeast(0), (hit.end + 48).coerceAtMost(paragraph.length))
+    }
+
+    private fun insideQuotes(text: String, offset: Int): Boolean = quoteDepth(text, offset) > 0
+
+    private fun quoteDepth(text: String, offset: Int): Int {
+        var depth = 0
+        var i = 0
+        while (i < text.length && i < offset) {
+            when (text[i]) {
+                '“', '‘', '「', '『' -> depth++
+                '”', '’', '」', '』' -> if (depth > 0) depth--
+            }
+            i++
+        }
+        return depth
     }
 
     private fun sentenceAround(hit: EvidenceLocator.Located, textByParagraph: Map<Int, String>): String {
@@ -375,5 +494,28 @@ internal object ObservationProjection {
         var end = hit.end
         while (end < paragraph.length && paragraph[end] !in "。！？!?；;\n") end++
         return paragraph.substring(start, end)
+    }
+
+    /** 1B 的 sJ → 真实台词 span；没有传 1A 段时按本章引号顺序回退（仅用于纯函数夹具）。 */
+    private fun speechSpansBySeq(
+        directions: LineDirectionPayload,
+        paragraphs: List<io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph>,
+        segments: List<RaSegment>,
+    ): Map<String, List<SpeechSpan>> {
+        val ordered = if (segments.isNotEmpty()) {
+            segments.filter { it.roleType != SpeechRoleType.Narrator }
+                .sortedWith(compareBy({ it.paragraphIndex }, { it.start }))
+                .map { SpeechSpan(it.paragraphIndex, it.start, it.end) }
+        } else {
+            val out = ArrayList<SpeechSpan>()
+            paragraphs.sortedBy { it.index }.forEach { paragraph ->
+                QuoteSpeechRules.quoteSpans(paragraph.text).forEach { span ->
+                    out.add(SpeechSpan(paragraph.index, span.first, span.last + 1))
+                }
+            }
+            out
+        }
+        return directions.lines.filter { it.localKey.startsWith('s') && it.seq - 1 in ordered.indices }
+            .groupBy({ it.localKey }, { ordered[it.seq - 1] })
     }
 }

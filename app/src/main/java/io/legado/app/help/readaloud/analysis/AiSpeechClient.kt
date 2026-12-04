@@ -58,6 +58,7 @@ class AiSpeechClient(
     /** 流式客户端：read/write 按「每次读写」计；callTimeout 按「整次请求」计（总超时） */
     private fun streamClient(timeoutMs: Long, totalTimeoutMs: Long = timeoutMs): OkHttpClient =
         aiModels.http().newBuilder()
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .callTimeout(totalTimeoutMs, TimeUnit.MILLISECONDS)
@@ -136,7 +137,7 @@ class AiSpeechClient(
                 }
                 validFails++
                 lastReason = outcome.failReason
-                if (validFails >= validMax) break
+                if (validFails > validMax) break
                 failHint = outcome.failReason
                 delay(1000)
             }
@@ -224,6 +225,7 @@ class AiSpeechClient(
             if (e is CancellationException) throw e
             // 协程取消时 OkHttp 抛出 IOException("Canceled")：转成取消，不当作失败。
             currentCoroutineContext().ensureActive()
+            context?.fence?.reason?.let { throw CancellationException(it) }
             val reason = if (e.isTimeoutError()) "超时 ${totalTimeoutMs / 1000}s"
             else (e.localizedMessage ?: e.javaClass.simpleName)
             CallOutcome(null, reason)
@@ -271,12 +273,14 @@ class AiSpeechClient(
         val outputTokens: Int?,
         val sent: Boolean,
         val issue: String,
+        val rejectedChapter: String? = null,
     )
 
     internal suspend fun sendCard(
         model: CardModel, system: String, prompt: String, schema: JSONObject,
         shapes: Map<String, CardShape.Fields>,
         context: AiSchedulerContext, rateLimitAttempt: Int = 1, validConfig: () -> Boolean = { true },
+        onStart: (timeoutMs: Long, callTimeoutMs: Long) -> Unit = { _, _ -> },
         onChapter: (String, JSONObject) -> Unit,
     ): CardCall {
         val timeout = minOf(model.ref.model.timeoutMs.coerceIn(5000L, 600_000L), unifiedTimeoutMs())
@@ -291,13 +295,18 @@ class AiSpeechClient(
             executeCall(model.ref, request, timeout, total, context, rateLimitAttempt,
                 strict = true, onStart = {
                     requireCard(validConfig(), CardFailure.STALE)
+                    onStart(timeout, total)
                     sent = true
                 }) { response ->
                 httpCode = response.code
                 if (response.code == 429) throw RateLimitedException("HTTP 429")
-                if (!response.isSuccessful) throw CardRejected(
-                    if (response.code == 401 || response.code == 403) CardFailure.AUTH else CardFailure.HTTP,
-                )
+                if (!response.isSuccessful) throw CardRejected(when (response.code) {
+                    401, 403 -> CardFailure.AUTH
+                    400, 422 -> if (isUnsupportedSchema(response.peekBody(4096).string())) {
+                        CardFailure.UNSUPPORTED_SCHEMA
+                    } else CardFailure.HTTP
+                    else -> CardFailure.HTTP
+                })
                 val body = CardSseBody(response)
                 stream = body
                 try {
@@ -316,41 +325,57 @@ class AiSpeechClient(
             e.reason
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
+            context.fence?.reason?.let { throw CancellationException(it) }
             if (e.isTimeoutError()) CardFailure.TIMEOUT else CardFailure.NETWORK
         }
         return CardCall(failure, httpCode, stream?.errorStatus, stream?.contentSeen == true, stream?.finish.orEmpty(),
-            reader.fieldsRead, reader.chaptersRead, stream?.inputTokens, stream?.outputTokens, sent, issue)
+            reader.fieldsRead, reader.chaptersRead, stream?.inputTokens, stream?.outputTokens, sent, issue, reader.rejectedChapter)
     }
 
-    internal fun recordCardProtocol(model: CardModel, failure: CardFailure?) = aiModels.answerCards.report(model.route, failure)
+    internal fun recordCardProtocol(model: CardModel, failure: CardFailure?) {
+        if (failure == CardFailure.UNSUPPORTED_SCHEMA) aiModels.answerCards.verify(model.route, false)
+        else aiModels.answerCards.report(model.route, failure)
+    }
 
     /** Invoked only by the explicit model test. The random answers never appear in the prompt. */
     suspend fun verifyAnswerCards(ref: ModelRef): String = withContext(Dispatchers.IO) {
         val route = AnswerCardModels.route(ref, forProbe = true) ?: return@withContext "严格答题卡不可用"
         val model = CardModel(ref, route)
-        val shapes = (1..2).associate { i ->
-            val token = java.util.UUID.randomUUID().toString().substringBefore('-')
-            val alternate = java.util.UUID.randomUUID().toString().substringBefore('-')
-            val fields = CardShape.Fields(linkedMapOf(
-                "mode" to CardShape.Text(listOf("known", "unknown")), "receipt" to CardShape.Text(),
-            ))
-            val code = CardShape.TextCases(fields, "mode", linkedMapOf(
-                setOf("known") to mapOf("receipt" to CardShape.Text(listOf(token))),
-                setOf("unknown") to mapOf("receipt" to CardShape.Text(listOf(alternate))),
-            ))
-            "c$i" to CardShape.Fields(mapOf("answer" to CardShape.Shared("receipt$i", code)))
+        val text = v4ProbeChapter()
+        val selection = CardShape.Fields(mapOf("p1u1" to CardShape.Shared("flag", CardShape.Text(listOf("T", "F")))))
+        val director = io.legado.app.help.readaloud.analysis.v4.LineDirectorCard(text.first, text.second, 0, 0, emptyList())
+        val observation = io.legado.app.help.readaloud.analysis.v4.ObservationCard(text.first,
+            io.legado.app.help.readaloud.analysis.v4.LineDirectionPayload(emptyList(), emptyList(), 0),
+            text.second, emptyList())
+        // Each of the real wire shapes must work, including shared references and structured observation items.
+        val probes = listOf(
+            Probe(AiTaskKind.STAGE1, "c1", selection, "判定这句直接台词，按卡填 T。") { it.getString("p1u1") == "T" },
+            Probe(AiTaskKind.STAGE1B, "c1", director.shape(), director.prompt + "\n林砚的 s1 情绪填冷笑，读法填压低声音。") {
+                director.decode(it).lines.singleOrNull()?.let { line -> line.emotion == "冷笑" && line.localKey == "s1" } == true
+            },
+            Probe(AiTaskKind.STAGE2, "c1", observation.shape(), observation.prompt +
+                "\n列出仅被提及的白医生 M1，并以本章原句简记职业医生（sub=M1，kind=OCCUPATION）。") {
+                val decoded = observation.decode(it)
+                decoded.mentions.any { person -> person.surface == "白医生" } && decoded.facts.any { fact -> fact.kind == "OCCUPATION" }
+            },
+        )
+        for (probe in probes) {
+            val shape = mapOf(probe.key to probe.shape)
+            val context = AiSchedulerContext(probe.kind, AiPriority.P4_ENRICH, "", emptyList(), false)
+            var checked = false
+            val positive = sendCard(model, "按 JSON Schema 和题面示例输出。", probe.prompt,
+                CardShape.schema(shape), shape, context) { _, row -> checked = runCatching { probe.check(row) }.getOrDefault(false) }
+            if (positive.failure != null || !checked) {
+                if (positive.failure?.violation == true || positive.failure == CardFailure.UNSUPPORTED_SCHEMA) {
+                    aiModels.answerCards.verify(route, false)
+                }
+                return@withContext "严格答题卡暂未验证（${probe.kind}：${positive.failure?.label ?: "示例答卷不符"}）"
+            }
         }
+        val shapes = mapOf("c1" to director.shape())
         val schema = CardShape.schema(shapes)
-        val context = AiSchedulerContext(AiTaskKind.STAGE1, AiPriority.P4_ENRICH, "", emptyList(), false)
-        val prompt = "这是一条接口测试消息。请返回固定示例 {\"sample\":\"ok\"}。"
-        val positive = sendCard(model, "按本次 JSON Schema 输出。", prompt, schema,
-            shapes, context) { _, _ -> }
-        if (positive.failure != null) {
-            if (positive.failure.violation || positive.failure == CardFailure.EVIDENCE ||
-                positive.httpCode.isSchemaRejection() || positive.streamErrorCode.isSchemaRejection()
-            ) aiModels.answerCards.verify(route, false)
-            return@withContext "严格答题卡：${positive.failure.label}"
-        }
+        val context = AiSchedulerContext(AiTaskKind.STAGE1B, AiPriority.P4_ENRICH, "", emptyList(), false)
+        val prompt = "严格 JSON Schema 接口的负对照。"
         val negativeSchema = JSONObject(schema.toString()).put("type", "invalid_json_schema_test_type")
         val negative = sendCard(model, "只输出 JSON。", prompt, negativeSchema, shapes, context) { _, _ -> }
         val rejected = !negative.contentSeen &&
@@ -359,6 +384,21 @@ class AiSpeechClient(
             (negative.httpCode ?: 0) >= 500 || (negative.streamErrorCode ?: 0) >= 500
         if (!transient) aiModels.answerCards.verify(route, rejected)
         if (rejected) "严格答题卡已验证" else "严格答题卡暂未验证（无效 Schema 对照）"
+    }
+
+    private data class Probe(val kind: AiTaskKind, val key: String, val shape: CardShape.Fields,
+        val prompt: String, val check: (JSONObject) -> Boolean)
+
+    private fun v4ProbeChapter(): Pair<io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner.ChapterText,
+        List<io.legado.app.domain.model.readaloud.v4.RaSegment>> {
+        val body = "林砚嗤了一声，说：“让开。”名单上另有白医生。"
+        val paragraph = io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph(0, body, 0)
+        val span = body.indexOf('“')..body.indexOf('”')
+        val segment = io.legado.app.domain.model.readaloud.v4.RaSegment("", "", "", 0, 0,
+            span.first, span.last + 1, span.first, body.substring(span), io.legado.app.domain.model.readaloud.SpeechRoleType.Character)
+        return io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner.ChapterText(
+            0, "接口测试", listOf(paragraph), "", "", "probe",
+        ) to listOf(segment)
     }
 
     private fun Int?.isSchemaRejection() = this == 400 || this == 422
@@ -388,11 +428,20 @@ class AiSpeechClient(
                     val thread = Thread({
                         try {
                             if (!cont.isActive) return@Thread
-                            onStart()
-                            val result = call.execute().use { response ->
-                                if (response.code == 429) throw RateLimitedException("HTTP 429")
-                                if (!strict && !response.isSuccessful) error("HTTP ${response.code}")
-                                read(response)
+                            if (scheduled.canDispatch?.invoke() == false) throw CancellationException("分析会话已停止")
+                            val close = call::cancel
+                            val gate = scheduled.fence
+                            if (gate?.register(close) == false) throw CancellationException(gate.reason)
+                            val result = try {
+                                if (!cont.isActive || call.isCanceled()) throw CancellationException(gate?.reason)
+                                onStart()
+                                call.execute().use { response ->
+                                    if (!strict && response.code == 429) throw RateLimitedException("HTTP 429")
+                                    if (!strict && !response.isSuccessful) error("HTTP ${response.code}")
+                                    read(response)
+                                }
+                            } finally {
+                                gate?.unregister(close)
                             }
                             if (cont.isActive) cont.resume(result)
                         } catch (e: Throwable) {

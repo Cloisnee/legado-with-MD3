@@ -1415,6 +1415,7 @@ fun MainActivity.mainEntryProvider(
             bookKey = route.bookKey,
             characterId = route.characterId,
             onBackClick = { onNavigateBack() },
+            onOpenCharacter = { id -> onNavigateToRoute(MainRouteCharacterDetail(route.bookKey, id)) },
             onOpenChapter = { chapterIndex, bookName, bookUrl ->
                 onNavigateToRoute(MainRouteScriptReview(bookName, bookUrl, chapterIndex))
             },

@@ -1,5 +1,7 @@
 package io.legado.app.domain.gateway
 
+import io.legado.app.domain.model.readaloud.v4.RaArchiveOverride
+import io.legado.app.domain.model.readaloud.v4.RaCharacterRecall
 import io.legado.app.domain.model.readaloud.v4.RaAttributeObservation
 import io.legado.app.domain.model.readaloud.v4.RaCharacter
 import io.legado.app.domain.model.readaloud.v4.RaCharacterAlias
@@ -22,6 +24,25 @@ interface RaCharacterGateway {
     suspend fun attributesOf(characterId: String): List<RaAttributeObservation>
 
     suspend fun relationsOf(characterId: String): List<RaRelationObservation>
+
+    /** 一次书级批读用于候选召回；不按每个库中人物另查证物。 */
+    suspend fun recallIndex(bookKey: String): RaCharacterRecall = RaCharacterRecall(
+        charactersRaw(bookKey), aliasesOfBook(bookKey), emptyList(), emptyList(), emptyMap(),
+    )
+
+    suspend fun archiveOverrides(bookKey: String): List<RaArchiveOverride> = emptyList()
+
+    suspend fun liveEvidence(bookKey: String, ids: Collection<String>): List<RaEvidence> = emptyList()
+
+    suspend fun promoteNameFromEvidence(bookKey: String, characterId: String, name: String, decisionId: String,
+        evidenceIds: List<String>): Boolean = false
+
+    suspend fun recordAttachment(bookKey: String, localId: String, characterId: String, evidenceIds: List<String>) {}
+
+    suspend fun unmergeCharacter(fromCharacterId: String, confirmDifferent: Boolean, eventId: String): Boolean =
+        unmergeCharacter(fromCharacterId)
+
+    suspend fun splitAttachment(bookKey: String, eventId: String, confirmDifferent: Boolean): String? = null
 
     suspend fun character(id: String): RaCharacter?
 

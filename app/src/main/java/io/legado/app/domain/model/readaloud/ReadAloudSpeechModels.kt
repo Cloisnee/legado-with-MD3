@@ -96,6 +96,7 @@ enum class SpeechResolutionSource(val storageValue: String) {
     Rule("rule"),
     Local("local"),
     Ai("ai"),
+    NarratorUnconfirmed("narrator_unconfirmed"),
     User("user"),
     Fallback("fallback");
 

@@ -2,6 +2,8 @@ package io.legado.app.help.readaloud.analysis.v4
 
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.v4.RaSegment
+import io.legado.app.domain.model.readaloud.v4.RaSegmentOverride
+import io.legado.app.domain.model.readaloud.spanOverrideKey
 import io.legado.app.help.readaloud.analysis.CardFailure
 import io.legado.app.help.readaloud.analysis.CardShape
 import io.legado.app.help.readaloud.analysis.requireCard
@@ -17,6 +19,7 @@ internal data class LineDirection(
     val instruction: String,
     val at: String,
     val narratorCorrection: Boolean = false,
+    val narratorUnconfirmed: Boolean = false,
 )
 
 internal data class LineSpeaker(
@@ -47,11 +50,13 @@ internal class LineDirectorCard(
     private val prevLimit: Int,
     private val nextLimit: Int,
     private val knownNames: List<String>,
+    overrides: List<RaSegmentOverride> = emptyList(),
 ) {
     private val paragraphs = chapter.paragraphs
     private val dialogue = segments
         .filter { it.roleType != SpeechRoleType.Narrator }
         .sortedWith(compareBy({ it.paragraphIndex }, { it.start }))
+    private val overridesBySpan = overrides.associateBy { it.paragraphIndex to it.textHash }
     val count: Int get() = dialogue.size
     private val anchors = paragraphs.associate { paraKey(it.index) to it.index }
 
@@ -103,7 +108,7 @@ internal class LineDirectorCard(
             "at" to at,
         )))
         return CardShape.Fields(linkedMapOf(
-            "lines" to CardShape.Fields((1..count).associate { "s$it" to line }),
+            "lines" to CardShape.Fields((1..count).associate { "s$it" to line }, countAnswers = true),
         ))
     }
 
@@ -117,7 +122,7 @@ internal class LineDirectorCard(
             val row = lines.getJSONObject("s$seq")
             val ref = row.getString("ref").trim()
             val name = row.getString("name").trim()
-            val emotion = row.getString("emotion")
+            val emotion = row.getString("emotion").trim()
             val instruction = row.getString("instruction").trim()
             val at = row.getString("at").trim()
             validateEmotion(seq, emotion)
@@ -126,19 +131,30 @@ internal class LineDirectorCard(
             val segment = dialogue[seq - 1]
             when {
                 ref == "N" -> {
-                    requireCard(name == "旁白", CardFailure.EVIDENCE, "s$seq:name")
-                    val supported = at != "none" && anchors[at] == segment.paragraphIndex
+                    // N 即旁白声明。模型常把旁白引导语误标 N 并附任意情绪/演绎词；硬校验 name 与
+                    // 固定「平静/自然朗读」会让单格不符连坐整章（T51 明令禁止）。旁白行固定口径输出，
+                    // 证据不支持时按既有规则降级 U，保留台词与模型词，不拒整卡。
+                    val override = overridesBySpan[segment.paragraphIndex to segment.spanOverrideKey()]
+                    val paragraph = paragraphs.firstOrNull { it.index == segment.paragraphIndex }?.text.orEmpty()
+                    val lead = paragraph.take(segment.start).trimEnd(' ', '：', ':').takeLast(120)
+                    val adjacent = lead.substringAfterLast('”').substringAfterLast('」').substringAfterLast('。').trimEnd()
+                    val supported = override?.narrator == true || (override?.characterId == null && at != "none" &&
+                        (anchors[at] == segment.paragraphIndex && STATIC_PREDICATE.containsMatchIn(adjacent) ||
+                            anchors[at] == segment.paragraphIndex - 1 && adjacent.isBlank() &&
+                            paragraphs.firstOrNull { it.index == segment.paragraphIndex - 1 }?.text
+                                ?.trimEnd(' ', '：', ':')?.let(STATIC_PREDICATE::containsMatchIn) == true))
                     if (supported) {
-                        out.add(LineDirection(seq, ref, "N", "旁白", emotion, instruction, at, true))
+                        out.add(LineDirection(seq, "N", "N", "旁白", "平静", "自然朗读", at, true))
                         narratorCorrections++
                     } else {
                         // N 被误当逃生选项时只降为 U，不删台词、不连坐整章。
-                        out.add(LineDirection(seq, "U", "U$seq", "待辨", emotion, instruction, at))
+                        out.add(LineDirection(seq, "U", "U$seq", "待辨", emotion, instruction, at,
+                            narratorUnconfirmed = true))
                     }
                 }
                 ref == "U" -> {
-                    requireCard(name == "待辨", CardFailure.EVIDENCE, "s$seq:name")
-                    out.add(LineDirection(seq, ref, "U$seq", name, emotion, instruction, at))
+                    // 模型自报待辨：name 不参与强校验，统一落「待辨」，保留其情绪/演绎词供播放回退。
+                    out.add(LineDirection(seq, "U", "U$seq", "待辨", emotion, instruction, at))
                 }
                 else -> {
                     val first = Regex("s([1-9][0-9]*)").matchEntire(ref)?.groupValues?.get(1)?.toIntOrNull()
@@ -185,4 +201,7 @@ internal class LineDirectorCard(
     }
 
     private fun chapterKey() = "c${chapter.chapterIndex + 1}"
+    private companion object {
+        val STATIC_PREDICATE = Regex("(?:刻着|刻有|镌刻|写着|写有|写道|印着|印有|记载|题着|题有|标着|标明|显示|载明)\\s*$")
+    }
 }

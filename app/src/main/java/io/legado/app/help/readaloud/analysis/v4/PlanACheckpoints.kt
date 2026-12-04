@@ -3,6 +3,9 @@ package io.legado.app.help.readaloud.analysis.v4
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.v4.RaSegment
+import io.legado.app.data.repository.RaPlanARepository.Companion.digest
+import io.legado.app.domain.model.readaloud.v4.RaSegmentOverride
+import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -10,26 +13,25 @@ import org.json.JSONObject
 internal object PlanACheckpoints {
 
     fun stage1Fingerprint(resolverVersion: String, contentHash: String, prompt: String): String =
-        io.legado.app.data.repository.RaPlanARepository.digest(
-            listOf(resolverVersion, "stage1", contentHash, prompt).joinToString("\u0000"),
-        )
+        digest(listOf(resolverVersion, "stage1", contentHash, V4Prompts.stage1(prompt))
+            .joinToString("") { "${it.length}:$it" })
 
-    fun stage1bFingerprint(
+    fun lineFingerprint(
         resolverVersion: String,
-        stage1Digest: String,
-        prompt: String,
-        prevLimit: Int,
-        nextLimit: Int,
-        names: List<String>,
-    ): String = io.legado.app.data.repository.RaPlanARepository.digest(
-        // 纯名册是版本内冻结的只读参考；书里后加人物不应让已完成的 1B 断点失效。
-        listOf(
-            resolverVersion, "stage1b", stage1Digest, prompt, prevLimit.toString(), nextLimit.toString(),
-        ).joinToString("\u0000"),
-    )
+        selectionFingerprint: String,
+        selectionDigest: String,
+        chapter: BatchAnalysisRunner.ChapterText,
+        cfg: AnalysisConfigStore.Config,
+        overrides: List<RaSegmentOverride>,
+    ): String = digest(listOf(
+        resolverVersion, "stage1b", selectionFingerprint, selectionDigest, V4Prompts.stage1b(cfg.stage1bPrompt),
+        ObservationAssembly.takeContextByParagraphs(chapter.prevText, cfg.prevLimit, fromTail = true),
+        ObservationAssembly.takeContextByParagraphs(chapter.nextText, cfg.nextLimit, fromTail = false),
+    ).joinToString("") { "${it.length}:$it" } + JSONArray(overrides.sortedWith(compareBy({ it.paragraphIndex }, { it.textHash })).map {
+        JSONArray(listOf(it.paragraphIndex, it.textHash, it.characterId, it.narrator))
+    }))
 
-    fun digestOfSegments(segments: List<RaSegment>): String =
-        io.legado.app.data.repository.RaPlanARepository.digest(encodeSegments(segments))
+    fun digestOfSegments(segments: List<RaSegment>): String = digest(encodeSegments(segments))
 
     fun encodeSegments(segments: List<RaSegment>): String = JSONArray().apply {
         segments.forEach { segment ->
@@ -48,11 +50,11 @@ internal object PlanACheckpoints {
         return buildList {
             for (i in 0 until array.length()) {
                 val row = array.getJSONObject(i)
-                val paragraph = byIndex[row.getInt("p")] ?: continue
-                val start = row.getInt("s").coerceIn(0, paragraph.text.length)
-                val end = row.getInt("e").coerceIn(start, paragraph.text.length)
+                val paragraph = byIndex.getValue(row.getInt("p"))
+                val start = row.getInt("s")
+                val end = row.getInt("e")
                 val text = paragraph.text.substring(start, end)
-                if (text.isBlank()) continue
+                require(text.isNotBlank())
                 add(
                     RaSegment(
                         id = "",
@@ -64,8 +66,7 @@ internal object PlanACheckpoints {
                         end = end,
                         chapterPosition = paragraph.chapterPosition + start,
                         text = text,
-                        roleType = runCatching { SpeechRoleType.valueOf(row.getString("r")) }
-                            .getOrDefault(SpeechRoleType.Narrator),
+                        roleType = SpeechRoleType.valueOf(row.getString("r")),
                     ),
                 )
             }
@@ -84,6 +85,7 @@ internal object PlanACheckpoints {
                     put("instruction", line.instruction)
                     put("at", line.at)
                     put("narrator", line.narratorCorrection)
+                    put("narratorUnconfirmed", line.narratorUnconfirmed)
                 })
             }
         })
@@ -118,6 +120,7 @@ internal object PlanACheckpoints {
                             instruction = row.getString("instruction"),
                             at = row.getString("at"),
                             narratorCorrection = row.optBoolean("narrator"),
+                            narratorUnconfirmed = row.optBoolean("narratorUnconfirmed"),
                         ),
                     )
                 }

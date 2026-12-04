@@ -17,6 +17,7 @@ import okio.Buffer
 import okio.Source
 import okio.Timeout
 import okio.buffer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -173,18 +174,31 @@ class AnswerCardStreamTest {
             try {
                 val request = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
                 val schema = requireNotNull(AnswerCardHttpFixture.schema(request))
-                val reply = if (schema.getString("type") == "object") {
-                    val defs = schema.getJSONObject("\$defs")
-                    val response = JSONObject()
-                    for (i in 1..2) {
-                        val def = defs.getJSONObject("receipt$i").getJSONArray("anyOf").getJSONObject(0)
-                        val receipt = def.getJSONObject("properties").getJSONObject("receipt").getJSONArray("enum").getString(0)
-                        response.put("c$i", JSONObject().put("answer", JSONObject().put("mode", "known").put("receipt", receipt)))
+                // 2026-12-04 P1-1 协议升级：资格探测改为依次提交 1A/1B/2 的真实 wire shape，
+                // 再做一次无效 Schema 负对照。这里按 shape 特征回复合规答卷。
+                val reply = when {
+                    schema.optString("type") != "object" -> {
+                        val prefix = if (partial.get()) AnswerCardHttpFixture.event("{\"c1\":{") else ""
+                        prefix + "event: error\ndata: {\"error\":{\"code\":${status.get()}}}\n\n"
                     }
-                    AnswerCardHttpFixture.event(response.toString()) + AnswerCardHttpFixture.end()
-                } else {
-                    val prefix = if (partial.get()) AnswerCardHttpFixture.event("{\"c1\":{") else ""
-                    prefix + "event: error\ndata: {\"error\":{\"code\":${status.get()}}}\n\n"
+                    AnswerCardHttpFixture.isSelection(request) ->
+                        AnswerCardHttpFixture.event(JSONObject().put("c1", JSONObject().put("p1u1", "T")).toString()) +
+                            AnswerCardHttpFixture.end()
+                    AnswerCardHttpFixture.isLines(request) ->
+                        AnswerCardHttpFixture.event(JSONObject().put("c1", JSONObject().put("lines", JSONObject().put("s1",
+                            JSONObject().put("ref", "s1").put("name", "林砚").put("emotion", "冷笑")
+                                .put("instruction", "压低声音").put("at", "p1")))).toString()) +
+                            AnswerCardHttpFixture.end()
+                    AnswerCardHttpFixture.isObservation(request) ->
+                        AnswerCardHttpFixture.event(JSONObject().put("c1", JSONObject()
+                            .put("mentions", JSONArray().put(JSONObject().put("key", "M1").put("surface", "白医生")
+                                .put("at", "p1").put("quote", "白医生")))
+                            .put("facts", JSONArray().put(JSONObject().put("sub", "M1").put("kind", "OCCUPATION")
+                                .put("value", "医生").put("other", "none").put("mode", "NARRATION")
+                                .put("polarity", "AFFIRM").put("anchors", JSONArray().put(
+                                    JSONObject().put("at", "p1").put("quote", "白医生")))))).toString()) +
+                            AnswerCardHttpFixture.end()
+                    else -> error("unexpected shape")
                 }
                 val bytes = reply.toByteArray()
                 exchange.responseHeaders.set("Content-Type", "text/event-stream")

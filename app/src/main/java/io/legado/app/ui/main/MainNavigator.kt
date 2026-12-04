@@ -257,10 +257,13 @@ object MainNavigator {
                     currentRoute is MainRouteBookInfo ||
                     currentRoute == MainRouteTtsCache ||
                     currentRoute == MainRouteBookCacheManage ||
+                    currentRoute == MainRouteRoleScriptManage ||
+                    currentRoute is MainRouteCharacterDetail ||
+                    currentRoute is MainRouteScriptReview ||
                     currentRoute is MainRouteReadBook ||
                     currentRoute is MainRouteReadManga
                 ) {
-                    backStack.add(route)
+                    if (route != currentRoute) backStack.add(route)
                 } else {
                     backStack.clear()
                     backStack.add(MainRouteHome)

@@ -266,6 +266,37 @@ data class RaEvidence(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
+/** Semantic evidence key: stable across a new analysis id of the same original span. */
+internal object RaPlanKey {
+    fun of(proof: RaEvidence) = io.legado.app.domain.model.readaloud.SpeechIdentity.cachedBodyHash(
+        listOf(proof.sourceChapter, proof.paragraphIndex, proof.start, proof.end, proof.type,
+            proof.assertion, proof.anchorsMetadata()?.optString("subject").orEmpty(), proof.objectText, proof.excerpt)
+            .joinToString("\u0000"),
+    )
+}
+
+internal fun RaEvidence.anchorsMetadata(): org.json.JSONObject? =
+    runCatching { org.json.JSONArray(anchorsJson).optJSONObject(0) }.getOrNull()
+
+internal val RaEvidence.observationKind: String
+    get() = anchorsMetadata()?.optString("kind")?.takeIf(String::isNotBlank) ?: type.storageValue
+
+internal fun String.attributeKey(): String = when (this) {
+    "GENDER" -> "gender"
+    "AGE" -> "ageBand"
+    "ATTRIBUTE" -> "identity"
+    else -> lowercase(java.util.Locale.ROOT)
+}
+
+/** The optional third field is the local target key, not part of the surface or predicate. */
+internal fun RaEvidence.relationParts(): Pair<String, String> =
+    objectText.split('|', limit = 3).let { it[0] to it.getOrElse(1) { "" } }
+
+internal fun RaAttributeObservation.overrideKey(): String = "fact:$key:${RaNameUtils.normalize(value)}"
+internal fun RaRelationObservation.overrideKey(): String =
+    "relation:${RaNameUtils.normalize(relation)}:${targetCharacterId ?: RaNameUtils.normalize(targetText)}"
+
+
 data class RaCharacter(
     val id: String,
     val bookKey: String,
@@ -345,6 +376,7 @@ data class RaScriptLineRow(
     val text: String,
     val emotion: String = "",
     val audio: String = "",
+    val overrideKey: String = "",
 )
 
 data class RaSegmentOverride(
@@ -495,4 +527,15 @@ data class RaCardEvidenceRef(
     val type: RaEvidenceType,
     val chapter: Int,
     val excerpt: String,
+)
+
+/** A lock is scoped to the stable subject; a tombstone survives new evidence ids. */
+data class RaArchiveOverride(val subjectId: String, val key: String, val value: String, val deleted: Boolean, val locked: Boolean)
+
+data class RaCharacterRecall(
+    val people: List<RaCharacter>,
+    val names: List<RaCharacterAlias>,
+    val attributes: List<RaAttributeObservation>,
+    val relations: List<RaRelationObservation>,
+    val evidence: Map<String, List<RaEvidence>>,
 )

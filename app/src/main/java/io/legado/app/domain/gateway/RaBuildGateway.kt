@@ -17,6 +17,7 @@ enum class RaBuildPublication { PUBLISHED, HISTORY_ONLY, IGNORED }
 data class RaBuildInput(
     val generation: Long,
     val matchesContent: () -> Boolean = { true },
+    val reanalysisBase: RaChapterBuild? = null,
 )
 
 data class RaIdentityCommit(

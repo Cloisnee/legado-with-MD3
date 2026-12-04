@@ -4,6 +4,9 @@ import android.app.Application
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.legado.app.data.AppDatabase
+import io.legado.app.data.entities.readaloud.RaChapterAnalysisEntity
+import io.legado.app.data.entities.readaloud.RaChapterBuildEntity
+import io.legado.app.data.entities.readaloud.RaEvidenceEntity
 import io.legado.app.data.repository.RaCharacterRepository
 import io.legado.app.data.repository.WordLibraryRepository
 import io.legado.app.domain.model.readaloud.v4.RaEvidence
@@ -118,8 +121,9 @@ class IdentityResolverTest {
         speaker: RaLocalSpeaker,
         type: RaEvidenceType,
         objectText: String,
+        assertion: String = "AFFIRM",
     ) = RaEvidence(
-        id = "ev_${type.storageValue}_${speaker.localKey}",
+        id = "ev_${type.storageValue}_${speaker.analysisId}_${speaker.localKey}",
         bookKey = bookKey,
         analysisId = speaker.analysisId,
         sourceChapter = 99,
@@ -132,7 +136,32 @@ class IdentityResolverTest {
         objectText = objectText,
         scope = RaEvidenceScope.MAIN_TEXT,
         verified = true,
+        assertion = assertion,
     )
+
+    /**
+     * 2026-12-04 验收协议升级（P0-2）：SAME 裁决现在要求两端证物——本地章内证物 + 可查活的历史档案证物
+     * （`IdentityResolver.applyChapter` 的 `live` 校验）。这里插入一条历史章的分析/发布记录与证据行，
+     * 供 `liveEvidenceByIds` 命中。断言目标不变：有效的双端证据才允许链接到既有候选人。
+     */
+    private suspend fun remoteEvidence(bookKey: String, id: String, name: String): RaEvidence {
+        db.raBuildDao.upsertAnalysis(RaChapterAnalysisEntity("hist", bookKey, "src", 0, "h", "v", "RESOLVED"))
+        db.raBuildDao.upsertBuild(RaChapterBuildEntity(bookKey, "src", 0, "h", "IDENTITY_READY", "hist"))
+        db.raBuildDao.upsertEvidence(
+            listOf(
+                RaEvidenceEntity(
+                    id = id, bookKey = bookKey, analysisId = "hist", sourceChapter = 0, paragraphIndex = 0,
+                    start = 0, end = name.length, excerpt = "${name}推开院门", type = "ALIAS_EQUAL",
+                    objectText = name, scope = "MAIN_TEXT", verified = true, assertion = "AFFIRM", support = "DIRECT",
+                ),
+            ),
+        )
+        return RaEvidence(
+            id = id, bookKey = bookKey, analysisId = "hist", sourceChapter = 0, paragraphIndex = 0,
+            start = 0, end = name.length, excerpt = "${name}推开院门", type = RaEvidenceType.ALIAS_EQUAL,
+            objectText = name, scope = RaEvidenceScope.MAIN_TEXT, verified = true,
+        )
+    }
 
     private fun fakeArbiter(answer: (String) -> IdentityAnswer) = object : IdentityArbiter {
         override suspend fun decide(
@@ -186,22 +215,25 @@ class IdentityResolverTest {
         characters.ensureCharacter(
             bookKey, "林雪儿", "核心", "女", "少女", 1, listOf("青衫客"), "ACTIVE", "ai", "inferred",
         )
+        val spk = speaker("a1", "L1", "青衫客", emptyList(), 99)
+        val localEv = evidence(bookKey, spk, RaEvidenceType.ALIAS_EQUAL, "沈孤鸿")
+        val remoteEv = remoteEvidence(bookKey, "remote_same", "沈孤鸿")
         val resolverWithArbiter = IdentityResolver(
             characters,
             WordLibraryRepository(ApplicationProvider.getApplicationContext<Application>()),
-            null,
+            CharacterCardProjector(),
             fakeArbiter { key ->
-                IdentityAnswer(key, RaVerdict.SAME, target.id, 0.9f, "证据充分", emptyList())
+                IdentityAnswer(key, RaVerdict.SAME, target.id, 0.9f, "证据充分", emptyList(),
+                    evidenceIds = listOf(localEv.id, remoteEv.id))
             },
         )
-        val speaker = speaker("a1", "L1", "青衫客", emptyList(), 99)
         val result = resolverWithArbiter.resolveChapter(
             bookKey = bookKey,
             chapterIndex = 99,
             chapterLabel = "第100章",
-            speakers = listOf(speaker),
+            speakers = listOf(spk),
             mentions = emptyList(),
-            evidence = emptyList(),
+            evidence = listOf(localEv),
         )
         assertEquals(target.id, result.resolutions["L1"]?.characterId)
     }
@@ -209,28 +241,32 @@ class IdentityResolverTest {
     @Test
     fun `different verdict creates new character and cannot links`() = runBlocking {
         val bookKey = "bk_diff"
+        // 共享别名「阿七」但主名不同；本地反证指向被否定者的主名「沈孤鸿」。
+        // 注意：不能用「青衫客」这类泛称做共享别名——词库会把它按泛称过滤，既不参与召回也不入强名集。
         val a = characters.ensureCharacter(
-            bookKey, "沈孤鸿", "核心", "男", "男青年", 0, listOf("青衫客"), "ACTIVE", "ai", "inferred",
+            bookKey, "沈孤鸿", "核心", "男", "男青年", 0, listOf("阿七"), "ACTIVE", "ai", "inferred",
         )
         characters.ensureCharacter(
-            bookKey, "林雪儿", "核心", "女", "少女", 1, listOf("青衫客"), "ACTIVE", "ai", "inferred",
+            bookKey, "林雪儿", "核心", "女", "少女", 1, listOf("林姑娘"), "ACTIVE", "ai", "inferred",
         )
+        val spk = speaker("a1", "L1", "阿七", emptyList(), 99)
+        val localEv = evidence(bookKey, spk, RaEvidenceType.CONTRADICTION, "沈孤鸿", assertion = "DENY")
         val resolverWithArbiter = IdentityResolver(
             characters,
             WordLibraryRepository(ApplicationProvider.getApplicationContext<Application>()),
-            null,
+            CharacterCardProjector(),
             fakeArbiter { key ->
-                IdentityAnswer(key, RaVerdict.DIFFERENT, null, 0.9f, "明确不是同一人", emptyList())
+                IdentityAnswer(key, RaVerdict.DIFFERENT, a.id, 0.9f, "明确不是同一人", emptyList(),
+                    evidenceIds = listOf(localEv.id))
             },
         )
-        val speaker = speaker("a1", "L1", "青衫客", emptyList(), 99)
         val result = resolverWithArbiter.resolveChapter(
             bookKey = bookKey,
             chapterIndex = 99,
             chapterLabel = "第100章",
-            speakers = listOf(speaker),
+            speakers = listOf(spk),
             mentions = emptyList(),
-            evidence = emptyList(),
+            evidence = listOf(localEv),
         )
         val created = result.resolutions["L1"]?.characterId
         assertTrue(created != null && created != a.id)
@@ -343,31 +379,44 @@ class IdentityResolverTest {
     @Test
     fun `different verdict writes cannot and stops repeated arbitration`() = runBlocking {
         val bookKey = "bk_cannot"
+        // 两人主名不同、共享称呼「阿七」：可进入仲裁且能指定被否定的 target。
         val a = characters.ensureCharacter(
-            bookKey, "老三", "核心", "男", "男青年", 0, emptyList(), "ACTIVE", "ai", "inferred",
+            bookKey, "沈孤鸿", "核心", "男", "男青年", 0, listOf("阿七"), "ACTIVE", "ai", "inferred",
         )
         characters.ensureCharacter(
-            bookKey, "老三", "核心", "男", "男青年", 1, emptyList(), "ACTIVE", "ai", "inferred",
+            bookKey, "林雪儿", "核心", "女", "少女", 1, listOf("林姑娘"), "ACTIVE", "ai", "inferred",
         )
         var asked = 0
-        val arbiter = fakeArbiter {
+        var currentEvidenceId = ""
+        val arbiter = fakeArbiter { key ->
             asked++
-            IdentityAnswer(it, RaVerdict.DIFFERENT, null, 0.9f, "不同人", emptyList())
+            IdentityAnswer(key, RaVerdict.DIFFERENT, a.id, 0.9f, "不同人", emptyList(),
+                evidenceIds = listOf(currentEvidenceId))
         }
         val withArbiter = IdentityResolver(
             characters,
             WordLibraryRepository(ApplicationProvider.getApplicationContext<Application>()),
-            null,
+            CharacterCardProjector(),
             arbiter,
         )
-        withArbiter.resolveChapter(
-            bookKey, 2, "第3章", listOf(speaker("a2", "L1", "老三", emptyList(), 2)),
-            emptyList(), emptyList(),
+        // P0-2 协议升级：DIFFERENT 需指定被否定的目标并给出本地反证（CONTRADICTION+DENY）。
+        val spk3 = speaker("a2", "L1", "阿七", emptyList(), 2)
+        val ev3 = evidence(bookKey, spk3, RaEvidenceType.CONTRADICTION, "沈孤鸿", assertion = "DENY")
+        currentEvidenceId = ev3.id
+        val first = withArbiter.resolveChapter(
+            bookKey, 2, "第3章", listOf(spk3),
+            emptyList(), listOf(ev3),
         )
-        withArbiter.resolveChapter(
-            bookKey, 3, "第4章", listOf(speaker("a3", "L1", "老三", emptyList(), 3)),
-            emptyList(), emptyList(),
+        val created = first.resolutions["L1"]!!.characterId
+        // 第二次出场：前台带上已建立的人物外键，CANNOT 约束应阻止再次把「阿七」仲裁回沈孤鸿。
+        val spk4 = speaker("a3", "L1", "阿七", emptyList(), 3).copy(characterId = created)
+        val ev4 = evidence(bookKey, spk4, RaEvidenceType.CONTRADICTION, "沈孤鸿", assertion = "DENY")
+        currentEvidenceId = ev4.id
+        val second = withArbiter.resolveChapter(
+            bookKey, 3, "第4章", listOf(spk4),
+            emptyList(), listOf(ev4),
         )
+        assertTrue(second.resolutions["L1"]?.characterId != a.id)
         assertEquals(1, asked)
         assertTrue(characters.linksOfBook(bookKey).any { it.kind == io.legado.app.domain.model.readaloud.v4.RaLinkKind.CANNOT && (it.aCharacterId == a.id || it.bCharacterId == a.id) })
     }
@@ -421,7 +470,7 @@ class IdentityResolverTest {
         val withArbiter = IdentityResolver(
             characters,
             WordLibraryRepository(ApplicationProvider.getApplicationContext<Application>()),
-            null,
+            CharacterCardProjector(),
             arbiter,
         )
         repeat(8) { chapter ->

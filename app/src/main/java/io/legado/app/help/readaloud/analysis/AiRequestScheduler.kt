@@ -80,6 +80,30 @@ class AiRequestControl(private val incremental: Boolean = true) {
     }
 }
 
+/** Session-scoped network gate. Closing it and registering a physical call share one lock. */
+class AnalysisDispatchFence {
+    private val calls = LinkedHashSet<() -> Unit>()
+    @Volatile var reason: String? = null
+        private set
+
+    @Synchronized fun register(cancel: () -> Unit): Boolean {
+        if (reason != null) return false
+        calls.add(cancel)
+        return true
+    }
+
+    @Synchronized fun unregister(cancel: () -> Unit) { calls.remove(cancel) }
+
+    fun close(why: String) {
+        val active = synchronized(this) {
+            if (reason != null) return
+            reason = why
+            calls.toList().also { calls.clear() }
+        }
+        active.forEach { it() }
+    }
+}
+
 /** 一次 AI 请求的调度上下文（阶段、优先级、书籍/章节范围、是否可被前台抢占）。 */
 data class AiSchedulerContext(
     val kind: AiTaskKind,
@@ -89,6 +113,10 @@ data class AiSchedulerContext(
     val preemptible: Boolean,
     val control: AiRequestControl? = null,
     val sourceKey: String = "",
+    val batchId: String? = null,
+    val canDispatch: (() -> Boolean)? = null,
+    val fence: AnalysisDispatchFence? = null,
+    val cancelReason: (() -> String)? = null,
 ) {
     val effectivePriority: AiPriority get() = control?.priority ?: priority
     val canPreempt: Boolean get() = preemptible && control?.protected != true
@@ -228,7 +256,7 @@ class AiRequestScheduler(
             if (running.job?.isActive == false || (context.control != null && context.control === active.control)) {
                 return@filter false
             }
-            // 同章已提交观察包时，裁决、情绪或导演可以让受保护的流尾交回许可。
+            // 同章已提交观察包时，裁决或导演可以让受保护的流尾交回许可。
             active.canPreempt || ((context.kind == AiTaskKind.RESOLVE || context.kind == AiTaskKind.DIRECTOR) &&
                 active.kind == AiTaskKind.STAGE2 && active.preemptible &&
                 active.bookKey == context.bookKey && active.sourceKey == context.sourceKey &&

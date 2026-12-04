@@ -27,10 +27,20 @@ internal enum class CardFailure(val label: String, val violation: Boolean = fals
     STREAM_ERROR("流内错误"),
     HTTP("HTTP 请求失败"),
     AUTH("鉴权失败"),
+    UNSUPPORTED_SCHEMA("接口不支持严格 JSON Schema"),
     RATE_LIMIT("429 限流"),
     NETWORK("网络中断"),
     TIMEOUT("请求超时"),
     PUBLICATION("章节提交失败"),
+}
+
+internal val nonChapterFailures = setOf(CardFailure.NO_MODEL, CardFailure.STALE, CardFailure.AUTH,
+    CardFailure.RATE_LIMIT, CardFailure.UNSUPPORTED_SCHEMA, CardFailure.PUBLICATION)
+
+internal fun isUnsupportedSchema(errorBody: String): Boolean {
+    val text = errorBody.lowercase(java.util.Locale.ROOT)
+    return ("response_format" in text || "json_schema" in text || "response format" in text) &&
+        listOf("not supported", "does not support", "unsupported", "unknown parameter", "不支持").any { it in text }
 }
 
 /** 错误码可记录，解析器异常原文和服务端错误体不能进入朗读日志。 */
@@ -100,7 +110,8 @@ internal sealed class CardShape {
             requireCard(reader.peek() == JsonToken.STRING)
             val value = reader.nextString()
             budget.use(value.toByteArray(Charsets.UTF_8).size + 2)
-            requireCard(accepts(value))
+            requireCard(if (choices.isEmpty()) value.isNotEmpty() else value in choices)
+            requireCard(accepts(value), CardFailure.EVIDENCE, "text-value")
             return value
         }
 
@@ -110,37 +121,24 @@ internal sealed class CardShape {
         override fun acceptsText(value: String): Boolean = accepts(value)
     }
 
-    /** A strict object with additional value constraints selected by one required string field. */
-    class TextCases(
-        private val fields: Fields,
-        private val selector: String,
-        cases: Map<Set<String>, Map<String, CardShape>>,
-    ) : CardShape() {
-        private val overrides = cases.flatMap { (values, constraints) -> values.map { it to constraints } }.toMap()
-        private val branches = cases.map { (values, constraints) ->
-            Fields(fields.fields + constraints + (selector to Text(values)))
+    /** The outer array is strict; complete but malformed leaves are handled by ObservationCard. */
+    class LooseItems(private val declared: (MutableMap<String, JSONObject>) -> JSONObject) : CardShape() {
+        override fun schema(defs: MutableMap<String, JSONObject>) = JSONObject()
+            .put("type", "array").put("items", declared(defs))
+
+        override fun read(reader: JsonReader, budget: CardValueBudget): JSONArray {
+            requireCard(reader.peek() == JsonToken.BEGIN_ARRAY)
+            reader.beginArray()
+            budget.use(2)
+            val result = JSONArray()
+            while (reader.hasNext()) {
+                budget.use(1)
+                val value = readLoose(reader, budget)
+                result.put(value)
+            }
+            reader.endArray()
+            return result
         }
-
-        override fun schema(defs: MutableMap<String, JSONObject>) =
-            JSONObject().put("anyOf", JSONArray(branches.map { it.schema(defs) }))
-
-        override fun read(reader: JsonReader, budget: CardValueBudget): JSONObject {
-            val row = fields.read(reader, budget)
-            val constraints = overrides[row.getString(selector)] ?: throw CardRejected(CardFailure.SHAPE)
-            requireCard(constraints.all { (key, shape) -> shape.acceptsText(row.getString(key)) },
-                CardFailure.EVIDENCE, "answer-case")
-            return row
-        }
-    }
-
-    /**
-     * 服务端 Schema 仍声明完整记录形态，但读取时先保留整条 JSON，交给业务层逐条校验。
-     * 用于观察卡：坏叶记录只隔离本记录，不连坐整章。
-     */
-    class LooseObject(private val declared: JSONObject) : CardShape() {
-        override fun schema(defs: MutableMap<String, JSONObject>) = declared
-        override fun read(reader: JsonReader, budget: CardValueBudget): JSONObject =
-            readLoose(reader, budget) as? JSONObject ?: throw CardRejected(CardFailure.SHAPE)
     }
 
     class Shared(private val name: String, private val field: CardShape) : CardShape() {
@@ -191,7 +189,10 @@ private fun readLoose(reader: JsonReader, budget: CardValueBudget): Any = when (
         reader.endArray()
     }
     JsonToken.STRING -> reader.nextString().also { budget.use(it.toByteArray(Charsets.UTF_8).size + 2) }
-    JsonToken.NUMBER -> reader.nextString()
+    JsonToken.NUMBER -> reader.nextString().let {
+        budget.use(it.length)
+        it.toLongOrNull() ?: it.toDoubleOrNull()?.takeIf(Double::isFinite) ?: JSONObject.NULL
+    }
     JsonToken.BOOLEAN -> reader.nextBoolean()
     JsonToken.NULL -> { reader.nextNull(); JSONObject.NULL }
     else -> throw CardRejected(CardFailure.SHAPE)
@@ -212,6 +213,8 @@ internal class AnswerCardStream(
         private set
     var chaptersRead = 0
         private set
+    var rejectedChapter: String? = null
+        private set
 
     fun read(body: Reader, onChapter: (String, JSONObject) -> Unit) {
         var single: Pair<String, JSONObject>? = null
@@ -224,7 +227,9 @@ internal class AnswerCardStream(
                     val key = json.nextName()
                     val shape = chapters[key] ?: throw CardRejected(CardFailure.SHAPE)
                     requireCard(seen.add(key))
+                    rejectedChapter = key
                     val chapter = shape.read(json, CardValueBudget(CHAPTER_DECODE_BYTES) { fieldsRead++ })
+                    rejectedChapter = null
                     chaptersRead++
                     if (chapters.size == 1) single = key to chapter else onChapter(key, chapter)
                 }
@@ -348,7 +353,9 @@ internal class CardSseBody(response: Response) : Reader() {
             val failure = when (errorStatus) {
                 401, 403 -> CardFailure.AUTH
                 429 -> CardFailure.RATE_LIMIT
-                else -> rateLimitOr(CardFailure.STREAM_ERROR, data.toString())
+                else -> if (errorStatus in setOf(400, 422) && isUnsupportedSchema(data.toString())) {
+                    CardFailure.UNSUPPORTED_SCHEMA
+                } else rateLimitOr(CardFailure.STREAM_ERROR, data.toString())
             }
             throw CardRejected(failure)
         }

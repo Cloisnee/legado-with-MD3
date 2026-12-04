@@ -21,6 +21,8 @@ data class Stage2Speaker(
 /** 阶段2 输出：一条原文证据。 */
 data class Stage2Evidence(
     val type: RaEvidenceType,
+    /** 阶段 2 原始 kind（GENDER/AGE/OCCUPATION/…）：写属性观察时按真实种类落 key。 */
+    val kind: String = "",
     val subjectKey: String,
     val objectKey: String?,
     val objectText: String,

@@ -69,6 +69,9 @@ interface RaDirectionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLines(entities: List<RaDirectionLineEntity>)
 
+    @Query("delete from ra_direction_line where segmentId = :segmentId and planId in (select id from ra_direction_plan where module = 'LINE_PERFORMANCE')")
+    suspend fun deleteLinePerformanceForSegment(segmentId: String)
+
     @Query("delete from ra_direction_line where planId = :planId")
     suspend fun deleteLines(planId: String)
 

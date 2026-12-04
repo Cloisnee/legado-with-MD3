@@ -8,6 +8,7 @@ import io.legado.app.data.dao.readaloud.RaCharacterDao
 import io.legado.app.data.entities.readaloud.RaAttributeObsEntity
 import io.legado.app.data.entities.readaloud.RaCharacterAliasEntity
 import io.legado.app.data.entities.readaloud.RaCharacterEntity
+import io.legado.app.data.entities.readaloud.RaEvidenceEntity
 import io.legado.app.data.entities.readaloud.RaCharacterRedirectEntity
 import io.legado.app.data.entities.readaloud.RaIdentityDecisionEntity
 import io.legado.app.data.entities.readaloud.RaIdentityEventEntity
@@ -17,6 +18,10 @@ import io.legado.app.data.entities.readaloud.RaVoiceProfileEntity
 import io.legado.app.domain.gateway.RaCharacterGateway
 import io.legado.app.domain.model.readaloud.v4.RaAttributeObservation
 import io.legado.app.domain.model.readaloud.v4.RaCharacter
+import io.legado.app.domain.model.readaloud.v4.RaArchiveOverride
+import io.legado.app.domain.model.readaloud.v4.RaCharacterRecall
+import io.legado.app.domain.model.readaloud.v4.RaPlanKey
+import io.legado.app.domain.model.readaloud.v4.overrideKey
 import io.legado.app.domain.model.readaloud.v4.RaCharacterAlias
 import io.legado.app.domain.model.readaloud.v4.RaCharacterStatus
 import io.legado.app.domain.model.readaloud.v4.RaCharacterView
@@ -92,6 +97,63 @@ class RaCharacterRepository(
             dao.relationsOf(characterId).map(RaRelationObsEntity::toDomain)
         }
 
+    override suspend fun archiveOverrides(bookKey: String): List<RaArchiveOverride> = withContext(Dispatchers.IO) {
+        database.raPlanADao.overridesOfBook(bookKey).map {
+            RaArchiveOverride(it.subjectKey, it.fieldKey, it.value, it.deleted, it.locked)
+        }
+    }
+
+    override suspend fun recallIndex(bookKey: String): RaCharacterRecall = withContext(Dispatchers.IO) {
+        val authority = archiveOverrides(bookKey).filter { it.deleted }.associateBy { it.subjectId to it.key }
+        val owners = buildDao.localSpeakersOfBook(bookKey).associate { it.id to it.characterId } +
+            buildDao.localMentionsOfBook(bookKey).associate { it.id to it.characterId }
+        val evidence = buildDao.currentEvidenceOfBook(bookKey).map(RaEvidenceEntity::toDomain)
+        val live = evidence.mapTo(HashSet()) { it.id }
+        RaCharacterRecall(
+            dao.characters(bookKey).map(RaCharacterEntity::toDomain), aliasesOfBook(bookKey),
+            dao.attributesOfBook(bookKey).map(RaAttributeObsEntity::toDomain).filter {
+                (it.evidenceId in live || it.source == "user") && (it.characterId to it.overrideKey()) !in authority
+            },
+            dao.relationsOfBook(bookKey).map(RaRelationObsEntity::toDomain).filter {
+                (it.evidenceId.isEmpty() || it.evidenceId in live) && (it.characterId to it.overrideKey()) !in authority
+            },
+            evidence.mapNotNull { row -> owners[row.subjectLocalId]?.let { it to row } }.groupBy({ it.first }, { it.second }),
+        )
+    }
+
+    override suspend fun liveEvidence(bookKey: String, ids: Collection<String>): List<RaEvidence> = withContext(Dispatchers.IO) {
+        ids.distinct().chunked(500).flatMap { buildDao.liveEvidenceByIds(bookKey, it) }.map(RaEvidenceEntity::toDomain)
+    }
+
+    override suspend fun recordAttachment(bookKey: String, localId: String, characterId: String, evidenceIds: List<String>) {
+        database.raPlanADao.upsertEvent(RaIdentityEventEntity(
+            id = "attach_" + RaPlanARepository.digest("$localId|$characterId").take(32),
+            bookKey = bookKey, op = "ATTACH", localId = localId, targetId = characterId,
+            evidenceIds = listToJsonArray(evidenceIds), reason = "本章来源挂接到已有档案",
+        ))
+    }
+
+    override suspend fun promoteNameFromEvidence(bookKey: String, characterId: String, name: String,
+        decisionId: String, evidenceIds: List<String>): Boolean = database.withTransaction {
+        val character = dao.character(characterId) ?: return@withTransaction false
+        if (character.bookKey != bookKey || character.userEdited || character.status != "ACTIVE") return@withTransaction false
+        val field = database.raPlanADao.override(bookKey, characterId, "name")
+        if (field?.locked == true || field?.deleted == true || character.displayName == name) return@withTransaction false
+        if (database.raPlanADao.override(bookKey, characterId, "alias:${RaNameUtils.normalize(name)}")?.deleted == true) {
+            return@withTransaction false
+        }
+        dao.upsertCharacter(character.copy(displayName = name, identityRevision = character.identityRevision + 1,
+            updatedAt = System.currentTimeMillis()))
+        database.raPlanADao.upsertEvent(RaIdentityEventEntity(
+            id = "promote_" + RaPlanARepository.digest("$characterId|$name|${evidenceIds.sorted()}").take(32),
+            bookKey = bookKey, op = "FIELD", localId = decisionId, targetId = characterId,
+            beforeJson = Gson().toJson(mapOf("name" to character.displayName)),
+            afterJson = Gson().toJson(mapOf("name" to name)), evidenceIds = listToJsonArray(evidenceIds),
+            reason = "有现场强证的主名提案",
+        ))
+        true
+    }
+
     override suspend fun character(id: String): RaCharacter? = withContext(Dispatchers.IO) {
         dao.character(id)?.toDomain()
     }
@@ -107,12 +169,14 @@ class RaCharacterRepository(
 
     override suspend fun aliasesOf(characterId: String): List<RaCharacterAlias> =
         withContext(Dispatchers.IO) {
-            dao.aliasesOf(characterId).map(RaCharacterAliasEntity::toDomain)
+            val book = dao.character(characterId)?.bookKey ?: return@withContext emptyList()
+            val deleted = database.raPlanADao.overrides(book, characterId).filter { it.deleted }.mapTo(HashSet()) { it.fieldKey }
+            dao.aliasesOf(characterId).filterNot { "alias:${it.normalized}" in deleted }.map(RaCharacterAliasEntity::toDomain)
         }
 
     override suspend fun aliasesOfBook(bookKey: String): List<RaCharacterAlias> =
         withContext(Dispatchers.IO) {
-            dao.aliasesOfBook(bookKey).map(RaCharacterAliasEntity::toDomain)
+            visibleAliases(bookKey, dao.aliasesOfBook(bookKey))
         }
 
     override suspend fun charactersByAliases(
@@ -121,7 +185,14 @@ class RaCharacterRepository(
     ): List<RaCharacterAlias> = withContext(Dispatchers.IO) {
         val names = normalizedNames.filter { it.isNotBlank() }.distinct()
         if (names.isEmpty()) return@withContext emptyList()
-        dao.aliasesByNormalized(bookKey, names).map(RaCharacterAliasEntity::toDomain)
+        visibleAliases(bookKey, names.chunked(500).flatMap { dao.aliasesByNormalized(bookKey, it) })
+    }
+
+    private suspend fun visibleAliases(bookKey: String, rows: List<RaCharacterAliasEntity>): List<RaCharacterAlias> {
+        if (rows.isEmpty()) return emptyList()
+        val revoked = database.raPlanADao.overridesOfBook(bookKey).filter { it.deleted }
+            .mapTo(HashSet()) { it.subjectKey to it.fieldKey }
+        return rows.filterNot { (it.characterId to "alias:${it.normalized}") in revoked }.map(RaCharacterAliasEntity::toDomain)
     }
 
     override suspend fun ensureCharacter(
@@ -247,9 +318,11 @@ class RaCharacterRepository(
         }
         if (rows.isNotEmpty()) {
             database.withTransaction {
-                dao.insertAliasesIgnore(rows)
+                val overrides = database.raPlanADao.overrides(bookKey, characterId).associateBy { it.fieldKey }
+                val allowed = rows.filterNot { overrides["alias:${it.normalized}"]?.deleted == true }
+                dao.insertAliasesIgnore(allowed)
                 if (source == RaCharacterAlias.BATCH_PROOF_SOURCE) {
-                    dao.confirmBatchAliases(characterId, rows.map { it.normalized }, source, chapterIndex, now)
+                    dao.confirmBatchAliases(characterId, allowed.filterNot { overrides["alias:${it.normalized}"]?.locked == true }.map { it.normalized }, source, chapterIndex, now)
                 }
             }
         }
@@ -281,7 +354,12 @@ class RaCharacterRepository(
                 ),
             )
         }
-        if (rows.isNotEmpty()) dao.upsertAliases(rows)
+        if (rows.isNotEmpty()) database.withTransaction {
+            val overrides = database.raPlanADao.overrides(bookKey, characterId).associateBy { it.fieldKey }
+            dao.upsertAliases(rows.filter { row ->
+                source == "user" || overrides["alias:${row.normalized}"]?.let { !it.deleted && !it.locked } != false
+            })
+        }
     }
 
     override suspend fun replaceAliases(
@@ -435,40 +513,76 @@ class RaCharacterRepository(
         decisionId,
     )
 
-    /** 撤销一次合并：按合并时快照恢复来源人物的段/别名/观察/声线/锁，不重建人物。 */
-    override suspend fun unmergeCharacter(fromCharacterId: String): Boolean = withContext(Dispatchers.IO) {
-        val redirect = dao.redirect(fromCharacterId) ?: return@withContext false
-        val reason = redirect.reason
-        val prefix = when {
-            reason.startsWith("user_merge|") -> "user_merge|"
-            reason.startsWith("ai_merge|") -> "ai_merge|"
-            else -> return@withContext false
+    override suspend fun unmergeCharacter(fromCharacterId: String): Boolean =
+        unmergeCharacter(fromCharacterId, false, "")
+
+    override suspend fun unmergeCharacter(fromCharacterId: String, confirmDifferent: Boolean, eventId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                revertCharacterMerge(database, fromCharacterId, confirmDifferent, eventId, user = true)
+            }
         }
-        val snapshot = runCatching {
-            Gson().fromJson(reason.removePrefix(prefix), MergeSnapshot::class.java)
-        }.getOrNull() ?: return@withContext false
-        database.withTransaction {
-            val now = System.currentTimeMillis()
-            restoreMergeSnapshot(redirect.fromCharacterId, redirect.toCharacterId, snapshot)
-            dao.deleteRedirect(redirect.fromCharacterId)
-            dao.updateStatus(redirect.fromCharacterId, "ACTIVE", now)
-            database.raPlanADao.upsertEvent(
-                RaIdentityEventEntity(
-                    id = "ev_revert_${redirect.fromCharacterId}_$now",
-                    bookKey = dao.character(redirect.fromCharacterId)?.bookKey.orEmpty(),
-                    op = "REVERT",
-                    sourceId = redirect.fromCharacterId,
-                    targetId = redirect.toCharacterId,
-                    beforeJson = Gson().toJson(mapOf("from" to redirect.fromCharacterId, "to" to redirect.toCharacterId)),
-                    afterJson = Gson().toJson(mapOf("from" to redirect.fromCharacterId, "status" to "ACTIVE")),
-                    source = "USER",
-                    reason = "撤销合并",
-                    createdAt = now,
-                ),
-            )
+
+    override suspend fun splitAttachment(bookKey: String, eventId: String, confirmDifferent: Boolean): String? =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val ledger = database.raPlanADao
+                val event = ledger.event(bookKey, eventId)?.takeIf { it.op == "ATTACH" && it.revertedBy.isBlank() }
+                    ?: return@withTransaction null
+                val target = dao.character(event.targetId)?.takeIf { it.bookKey == bookKey && it.status != "MERGED" }
+                    ?: return@withTransaction null
+                val speaker = buildDao.localSpeaker(event.localId)?.takeIf { it.characterId == target.id }
+                val mention = buildDao.localMention(event.localId)?.takeIf { it.characterId == target.id }
+                val analysis = (speaker?.analysisId ?: mention?.analysisId)?.let { buildDao.getAnalysisById(it) }
+                    ?.takeIf { it.bookKey == bookKey } ?: return@withTransaction null
+                val build = buildDao.getBuild(bookKey, analysis.sourceKey, analysis.chapterIndex)
+                if (build?.analysisId != analysis.id || build.state != "IDENTITY_READY") return@withTransaction null
+                val name = (speaker?.primaryName ?: mention?.primaryName).orEmpty().trim()
+                if (name.isBlank()) return@withTransaction null
+                val now = System.currentTimeMillis()
+                val created = ensureCharacter(bookKey, name, speaker?.roleType ?: mention?.roleType.orEmpty(),
+                    speaker?.gender ?: mention?.gender.orEmpty(), speaker?.ageBand ?: mention?.ageBand.orEmpty(),
+                    analysis.chapterIndex, listOf(name), "ACTIVE", "user", "default")
+                if (speaker != null) buildDao.updateLocalSpeaker(speaker.id, created.id, "RESOLVED", now)
+                if (mention != null) buildDao.upsertLocalMentions(listOf(mention.copy(characterId = created.id,
+                    resolution = "RESOLVED", updatedAt = now)))
+                val lines = buildDao.segments(analysis.id).filter {
+                    it.localSpeakerId == speaker?.id && speaker != null && it.characterId == target.id && it.source != "user"
+                }
+                if (lines.isNotEmpty()) {
+                    buildDao.upsertSegments(lines.map { it.copy(characterId = created.id, source = "user", updatedAt = now) })
+                    lines.forEach { line -> buildDao.upsertOverride(io.legado.app.data.entities.readaloud.RaSegmentOverrideEntity(
+                        bookKey, analysis.chapterIndex, line.paragraphIndex, line.spanOverrideKey(), created.id, updatedAt = now,
+                    )) }
+                }
+                val proofs = buildDao.evidence(analysis.id)
+                val outbound = proofs.filter { it.subjectLocalId == event.localId }.mapTo(HashSet()) { it.id }
+                val inbound = proofs.filter { it.objectLocalId == event.localId }.mapTo(HashSet()) { it.id }
+                dao.attributesOf(target.id).filter { it.evidenceId in outbound }.forEach {
+                    dao.updateAttributeCharacter(it.id, created.id, now)
+                }
+                dao.relationsOfBook(bookKey).filter { it.evidenceId in outbound || it.evidenceId in inbound }.forEach {
+                    dao.insertRelation(it.copy(
+                        characterId = if (it.evidenceId in outbound && it.characterId == target.id) created.id else it.characterId,
+                        targetCharacterId = if (it.evidenceId in inbound && it.targetCharacterId == target.id) created.id else it.targetCharacterId,
+                        updatedAt = now,
+                    ))
+                }
+                if (confirmDifferent) saveCannotLink(bookKey, created.id, target.id, "user")
+                for (proof in proofs.filter { it.id in outbound }) {
+                    saveRetraction(database, bookKey, target.id, proof.toDomain(), now)
+                }
+                val split = event.copy(id = "split_${event.id}", op = "SPLIT", sourceId = target.id,
+                    targetId = created.id, source = "USER", dependencyIds = listToJsonArray(listOf(event.id)),
+                    beforeJson = Gson().toJson(lines.map { it.id }), afterJson = Gson().toJson(mapOf("characterId" to created.id)),
+                    reason = if (confirmDifferent) "拆开挂错来源并确认不同人" else "拆开挂错来源", createdAt = now)
+                ledger.upsertEvent(split)
+                ledger.upsertEvent(event.copy(revertedBy = split.id))
+                recomputeAppearance(created.id)
+                recomputeAppearance(target.id)
+                created.id
+            }
         }
-        true
-    }
 
     private suspend fun mergeCharactersInternal(
         fromCharacterId: String,
@@ -478,32 +592,58 @@ class RaCharacterRepository(
         evidenceIds: List<String>,
         decisionId: String,
     ) = withContext(Dispatchers.IO) {
+        database.withTransaction {
             val from = finalCharacterId(fromCharacterId)
             val to = finalCharacterId(toCharacterId)
-            if (from == to) return@withContext
-            val fromCharacter = dao.character(from) ?: return@withContext
-            val toCharacter = dao.character(to) ?: return@withContext
+            if (from == to) return@withTransaction
+            val fromCharacter = dao.character(from) ?: return@withTransaction
+            val toCharacter = dao.character(to) ?: return@withTransaction
+            require(fromCharacter.bookKey == toCharacter.bookKey) { "不能合并不同书籍的人物" }
+            val book = toCharacter.bookKey
+            val links = dao.linksOfBook(book)
+            val incompatible = links.any { edge ->
+                if (edge.kind != "CANNOT") false else setOf(finalCharacterId(edge.aCharacterId), finalCharacterId(edge.bCharacterId)) == setOf(from, to)
+            }
+            if (incompatible) {
+                if (source == "user") error("两份档案有不同人约束，不能合并")
+                return@withTransaction
+            }
+            val authority = database.raPlanADao.overridesOfBook(book).groupBy { it.subjectKey }
+            val fromLocks = authority[from].orEmpty().filter { it.locked || it.deleted }
+            val toLocks = authority[to].orEmpty().filter { it.locked || it.deleted }.associateBy { it.fieldKey }
+            if (fromLocks.any { lock -> toLocks[lock.fieldKey]?.let { it.value != lock.value || it.deleted != lock.deleted } == true }) {
+                if (source == "user") error("双方同一字段的手动锁冲突，不能合并")
+                return@withTransaction
+            }
+            val proofs = if (evidenceIds.isEmpty()) emptyList() else buildDao.evidenceByIds(evidenceIds)
+            if (source == "ai" && proofs.any { proof ->
+                    toLocks["retract:${RaPlanKey.of(proof.toDomain())}"]?.deleted == true ||
+                        authority[from].orEmpty().any { it.deleted && it.fieldKey == "retract:${RaPlanKey.of(proof.toDomain())}" }
+                }) return@withTransaction
             val now = System.currentTimeMillis()
+            val ledger = database.raPlanADao
+            val dependencies = ledger.events(book, Int.MAX_VALUE).filter {
+                it.op == "MERGE" && it.revertedBy.isBlank() && it.targetId in setOf(from, to)
+            }.map { it.id }
             val snapshot = MergeSnapshot(
-                    localSpeakerIds = buildDao.localSpeakersOfCharacter(from).map { it.id },
-                    segmentIds = buildDao.segmentsOfCharacter(from).map { it.id },
-                    aliases = dao.aliasesOf(from),
-                    attributes = dao.attributesOf(from),
-                    relations = dao.relationsOf(from),
-                    voiceProfiles = dao.voiceProfilesOf(from),
-                    toAliases = dao.aliasesOf(to),
-                    toVoiceProfiles = dao.voiceProfilesOf(to),
-                    toFirstChapter = toCharacter.firstChapter,
-                    toLastChapter = toCharacter.lastChapter,
-                    toAppearanceCount = toCharacter.appearanceCount,
-                    toUserEdited = toCharacter.userEdited,
-                    toIdentityRevision = toCharacter.identityRevision,
-                )
+                localSpeakers = buildDao.localSpeakersOfCharacter(from),
+                localMentions = buildDao.localMentionsOfCharacter(from),
+                segments = buildDao.segmentsOfCharacter(from).map { SegmentOwnership(it.id, it.source) },
+                aliases = dao.aliasesOf(from),
+                attributes = dao.attributesOf(from),
+                relations = dao.relationsOfBook(book).filter { it.characterId == from || it.targetCharacterId == from },
+                voiceProfiles = dao.voiceProfilesOf(from),
+                toAliases = dao.aliasesOf(to),
+                toVoiceProfiles = dao.voiceProfilesOf(to),
+                overrides = buildDao.overridesOfBook(book).filter { it.characterId == from },
+                fromStatus = fromCharacter.status,
+            )
             val redirectReason = (if (source == "ai") "ai_merge|" else "user_merge|") + Gson().toJson(snapshot)
-            database.withTransaction {
                 // 1. 台词与章内说话人外键
                 buildDao.reassignSegmentCharacter(from, to, now)
                 buildDao.reassignLocalSpeakerCharacter(from, to, now, confirmBatchLink = source == "user")
+                buildDao.reassignMentions(from, to, now)
+                buildDao.reassignSegmentOverrides(from, to)
                 // 2. 别名迁移（同 normalized 已存在时删除来源行）
                 val targetNormalized = dao.aliasesOf(to).map { it.normalized }.toSet()
                 dao.aliasesOf(from).forEach { alias ->
@@ -528,21 +668,17 @@ class RaCharacterRepository(
                         createdAt = now,
                     ),
                 )
-                dao.reassignRedirects(from, to, now)
                 dao.updateStatus(from, RaCharacterStatus.MERGED.storageValue, now)
                 dao.upsertCharacter(
                     toCharacter.copy(
                         firstChapter = minOf(fromCharacter.firstChapter, toCharacter.firstChapter),
                         lastChapter = maxOf(fromCharacter.lastChapter, toCharacter.lastChapter),
-                        userEdited = fromCharacter.userEdited || toCharacter.userEdited,
                         updatedAt = now,
                     ),
                 )
                 dao.bumpIdentityRevision(to, now)
-                // 6. 先迁移 from 的其它约束，清掉迁移产生的自环，再记录本次合并的 SAME
-                dao.reassignLinksA(from, to, now)
-                dao.reassignLinksB(from, to, now)
-                dao.deleteSelfLinks(toCharacter.bookKey)
+                // Keep existing edges on their original endpoints. Resolver follows redirects;
+                // undo doesn't have to reconstruct edges that another decision may still need.
                 val a = minOf(from, to)
                 val b = maxOf(from, to)
                 dao.upsertLink(
@@ -561,13 +697,14 @@ class RaCharacterRepository(
                 )
                 database.raPlanADao.upsertEvent(
                     RaIdentityEventEntity(
-                        id = "ev_merge_${from}_${to}_$now",
+                        id = "ev_merge_${java.util.UUID.randomUUID()}",
                         bookKey = toCharacter.bookKey,
                         op = "MERGE",
                         localId = decisionId,
                         sourceId = from,
                         targetId = to,
                         evidenceIds = listToJsonArray(evidenceIds),
+                        dependencyIds = listToJsonArray(dependencies),
                         beforeJson = Gson().toJson(snapshot),
                         afterJson = Gson().toJson(mapOf("from" to from, "to" to to)),
                         source = source.uppercase(),
@@ -575,9 +712,9 @@ class RaCharacterRepository(
                         createdAt = now,
                     ),
                 )
-            }
             recomputeAppearance(to)
         }
+    }
 
     override suspend fun updateStatus(characterId: String, status: String) =
         withContext(Dispatchers.IO) {
@@ -665,6 +802,8 @@ class RaCharacterRepository(
         val b = maxOf(aCharacterId, bCharacterId)
         if (a == b) return@withContext
         val now = System.currentTimeMillis()
+        val prior = dao.linksOf(bookKey, a).firstOrNull { it.kind == "CANNOT" && it.bCharacterId == b && it.aCharacterId == a }
+        if (prior?.source == "user" && source != "user") return@withContext
         dao.upsertLink(
             RaIdentityLinkEntity(
                 id = "link_${a}_${b}_CANNOT",
@@ -673,8 +812,8 @@ class RaCharacterRepository(
                 bCharacterId = b,
                 kind = RaLinkKind.CANNOT.storageValue,
                 source = source,
-                evidenceIds = listToJsonArray(evidenceIds),
-                createdAt = now,
+                evidenceIds = listToJsonArray((evidenceIds + jsonArrayToList(prior?.evidenceIds.orEmpty())).distinct()),
+                createdAt = prior?.createdAt ?: now,
                 updatedAt = now,
             ),
         )
@@ -786,93 +925,7 @@ class RaCharacterRepository(
     }
 
 
-    private suspend fun restoreMergeSnapshot(
-        fromCharacterId: String,
-        toCharacterId: String,
-        snapshot: MergeSnapshot,
-    ) {
-        val now = System.currentTimeMillis()
-        if (snapshot.localSpeakerIds.isNotEmpty()) {
-            database.raBuildDao.updateLocalSpeakerCharacterByIds(snapshot.localSpeakerIds, fromCharacterId, now)
-        }
-        if (snapshot.segmentIds.isNotEmpty()) {
-            database.raBuildDao.updateSegmentCharacterByIds(snapshot.segmentIds, fromCharacterId, now)
-        }
-        // 只逆向本次合并实际移动的别名/方案；合并后新增的别名、声线、用户编辑全部保留
-        val toOriginalAliasKeys = snapshot.toAliases.map { it.normalized }.toSet()
-        val movedAliasKeys = snapshot.aliases
-            .map { it.normalized }
-            .filter { it !in toOriginalAliasKeys }
-            .toSet()
-        dao.aliasesOf(toCharacterId)
-            .filter { it.normalized in movedAliasKeys && it.source != "user" }
-            .forEach { dao.deleteAlias(toCharacterId, it.normalized) }
-        // from 侧始终恢复原有别名；与 to 同 normalized 不冲突（别名表按 characterId 区分）
-        val fromAliasNow = dao.aliasesOf(fromCharacterId).associateBy { it.normalized }
-        snapshot.aliases.forEach { original ->
-            val current = fromAliasNow[original.normalized]
-            if (current == null || current.source != "user") {
-                dao.upsertAliases(
-                    listOf(original.copy(characterId = fromCharacterId, updatedAt = now)),
-                )
-            }
-        }
-
-        // 合并时可能删除 to 的默认方案或把 from 的方案移到 to：只处理这些 id
-        snapshot.voiceProfiles.forEach { profile ->
-            val current = dao.voiceProfile(profile.id)
-            // 合并本身可能把 DEFAULT 改成 CUSTOM（双方均锁）；source=user 才视为用户后续修订
-            val restored = if (current != null && current.source == "user" && profile.source != "user") {
-                current.copy(characterId = fromCharacterId, updatedAt = now)
-            } else {
-                profile.copy(characterId = fromCharacterId, updatedAt = now)
-            }
-            dao.upsertVoiceProfile(restored)
-        }
-        snapshot.toVoiceProfiles.forEach { profile ->
-            if (dao.voiceProfile(profile.id) == null) {
-                dao.upsertVoiceProfile(profile.copy(characterId = toCharacterId, updatedAt = now))
-            }
-        }
-        snapshot.attributes.forEach {
-            dao.updateAttributeCharacter(it.id, fromCharacterId, now)
-        }
-        snapshot.relations.forEach {
-            dao.updateRelationCharacter(it.id, fromCharacterId, now)
-        }
-        // 目标人物被合并改写的资料字段恢复
-        dao.character(toCharacterId)?.let { target ->
-            dao.upsertCharacter(
-                target.copy(
-                    firstChapter = snapshot.toFirstChapter,
-                    lastChapter = snapshot.toLastChapter,
-                    appearanceCount = snapshot.toAppearanceCount,
-                    userEdited = snapshot.toUserEdited,
-                    identityRevision = snapshot.toIdentityRevision,
-                    updatedAt = now,
-                ),
-            )
-        }
-    }
-
 }
-
-
-data class MergeSnapshot(
-    val localSpeakerIds: List<String> = emptyList(),
-    val segmentIds: List<String> = emptyList(),
-    val aliases: List<RaCharacterAliasEntity> = emptyList(),
-    val attributes: List<RaAttributeObsEntity> = emptyList(),
-    val relations: List<RaRelationObsEntity> = emptyList(),
-    val voiceProfiles: List<RaVoiceProfileEntity> = emptyList(),
-    val toAliases: List<RaCharacterAliasEntity> = emptyList(),
-    val toVoiceProfiles: List<RaVoiceProfileEntity> = emptyList(),
-    val toFirstChapter: Int = 0,
-    val toLastChapter: Int = 0,
-    val toAppearanceCount: Int = 0,
-    val toUserEdited: Boolean = false,
-    val toIdentityRevision: Long = 0L,
-)
 
 internal fun RaCharacterEntity.toDomain() = RaCharacter(
     id = id,

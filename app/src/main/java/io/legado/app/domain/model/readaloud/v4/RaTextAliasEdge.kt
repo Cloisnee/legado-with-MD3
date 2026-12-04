@@ -21,6 +21,12 @@ internal data class RaTextAliasEdge(val subject: String, val other: String) {
 internal fun RaEvidence.quotedSubjects(names: Collection<String>): List<String> {
     val other = RaNameUtils.normalize(objectText)
     if (other.isEmpty()) return emptyList()
+    // 新观察的主体只取已由强证门核验过的端点，首锚可仅是自述或引导语。
+    val anchor = anchorsMetadata()
+    val subject = anchor?.optString("subject")?.let(RaNameUtils::normalize).orEmpty()
+    if (subject.isNotBlank() && anchor?.has("kind") == true) {
+        return listOf(subject).filter { it != other && it in RaNameUtils.normalizeAll(names) }
+    }
     val quote = RaNameUtils.normalize(excerpt)
     val first = quote.indexOf(other)
     if (first < 0) return emptyList()
