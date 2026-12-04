@@ -203,4 +203,132 @@ class PlanAProtocolTest {
         assertEquals("忐忑", decoded.lines.single().emotion)
         assertEquals("s1", decoded.speakers.single().localKey)
     }
+
+    @Test
+    fun `alias equal ignores model self reference on other`() {
+        val bodies = listOf(
+            "青衣客走到灯前，说：“别叫我过河，我还要等人。”",
+            "李四把门虚掩起来，问：“你拿的是张三的那块牌吗？”",
+            "青衣客掸去披风上的水珠，答：“是我昨天留在你那里的。”",
+            "原来张三就是青衣客。他上一次渡江时没穿这件披风。",
+        )
+        val text = chapter(bodies = bodies)
+        val directions = LineDirectionPayload(
+            lines = listOf(LineDirection(1, "s1", "s1", "青衣客", "平静", "自然朗读", "p1")),
+            speakers = listOf(LineSpeaker("s1", "青衣客", listOf("青衣客"), 1)),
+            narratorCorrections = 0,
+        )
+        val card = ObservationCard(text, directions, emptyList(), listOf("张三", "李四"))
+        // 真模型会输出 other == sub（把主体自己填进另一端）：
+        val result = card.decode(JSONObject("""
+            {"mentions":[{"key":"M1","surface":"张三","at":"p4","quote":"原来张三就是青衣客。"}],
+             "facts":[{"sub":"s1","kind":"ALIAS_EQUAL","value":"张三","other":"s1","mode":"NARRATION","polarity":"AFFIRM",
+                       "anchors":[{"at":"p4","quote":"原来张三就是青衣客。"}]}]}
+        """.trimIndent()))
+        assertEquals(1, result.facts.size)
+        assertEquals("DIRECT", result.facts.single().support)
+        val built = ObservationProjection.build(directions, result, 0, text.paragraphs)
+        val evidence = built.evidence.single()
+        assertEquals("张三", evidence.objectText)
+        assertNull(evidence.objectKey)
+        assertTrue("other == sub must not reject a genuine ALIAS_EQUAL", evidence.verified)
+    }
+
+    @Test
+    fun `alias equal resolves other endpoint when value repeats subject name`() {
+        val bodies = listOf(
+            "青衣客走到灯前，说：“别叫我过河，我还要等人。”",
+            "李四把门虚掩起来，问：“你拿的是张三的那块牌吗？”",
+            "青衣客掸去披风上的水珠，答：“是我昨天留在你那里的。”",
+            "原来张三就是青衣客。他上一次渡江时没穿这件披风。",
+        )
+        val text = chapter(bodies = bodies)
+        val directions = LineDirectionPayload(
+            lines = listOf(LineDirection(1, "s1", "s1", "青衣客", "平静", "自然朗读", "p1")),
+            speakers = listOf(LineSpeaker("s1", "青衣客", listOf("青衣客"), 1)),
+            narratorCorrections = 0,
+        )
+        val card = ObservationCard(text, directions, emptyList(), listOf("张三", "李四"))
+        // 前台真模型另一种输出：sub=M1(张三)，value 又写回主体本名，other=s1(青衣客)。
+        val result = card.decode(JSONObject("""
+            {"mentions":[{"key":"M1","surface":"张三","at":"p4","quote":"原来张三就是青衣客。"}],
+             "facts":[{"sub":"M1","kind":"ALIAS_EQUAL","value":"张三","other":"s1","mode":"NARRATION","polarity":"AFFIRM",
+                       "anchors":[{"at":"p4","quote":"原来张三就是青衣客。"}]}]}
+        """.trimIndent()))
+        assertEquals(1, result.facts.size)
+        val built = ObservationProjection.build(directions, result, 0, text.paragraphs)
+        val evidence = built.evidence.first { it.subjectKey == "M1" }
+        assertEquals("青衣客", evidence.objectText)
+        assertEquals("s1", evidence.objectKey)
+        assertTrue("value == subject name must fall back to the other endpoint", evidence.verified)
+        val mirrored = built.evidence.first { it.subjectKey == "s1" }
+        assertEquals("张三", mirrored.objectText)
+        assertTrue("发话人端点必须获得同源对称证据", mirrored.verified)
+    }
+
+    @Test
+    fun `evidence locator prefers exact paragraph over neighbouring duplicates`() {
+        val paragraphs = listOf(
+            CanonicalSpeechParagraph(0, "哭男扶住车门，说：“我叫平树。”旁边有白医生。", 0),
+            CanonicalSpeechParagraph(1, "女司机惊道：“白医生刚才还念叨‘我叫平树’呢！”", 30),
+        )
+        val unique = EvidenceLocator.locate(paragraphs, atParagraph = 0, quote = "我叫平树")
+        assertNotNull(unique)
+        assertEquals("EXACT", unique!!.method)
+        assertEquals(0, unique.paragraph)
+        assertFalse("pN 唯一精确命中不能因邻段同名短语被判歧义", unique.ambiguous)
+
+        val windowOnly = EvidenceLocator.locate(
+            listOf(
+                CanonicalSpeechParagraph(0, "门外传来一句：等我。", 0),
+                CanonicalSpeechParagraph(1, "他没有回应。", 10),
+                CanonicalSpeechParagraph(2, "巷口又响起：等我。", 17),
+            ),
+            atParagraph = 1, quote = "等我",
+        )
+        assertNotNull(windowOnly)
+        assertEquals("REALIGNED", windowOnly!!.method)
+        assertTrue("原段 0 命中时窗内双命中仍须歧义", windowOnly.ambiguous)
+
+        val sameParagraphTwice = EvidenceLocator.locate(
+            listOf(CanonicalSpeechParagraph(0, "他两次念道：“等我。”“等我。”", 0)),
+            atParagraph = 0, quote = "等我",
+        )
+        assertNotNull(sameParagraphTwice)
+        assertTrue("同段双命中仍须歧义", sameParagraphTwice!!.ambiguous)
+    }
+
+    @Test
+    fun `fortySixCellCard rejects missing keys and accepts complete shuffled card`() {
+        val bodies = (1..46).map { i ->
+            if (i % 2 == 1) "林砚说：“请核对第${i}号信封。”" else "赵虎说：“请核对第${i}号信封。”"
+        }
+        val text = chapter(bodies = bodies)
+        val segs = bodies.indices.map { i ->
+            val paragraph = text.paragraphs[i]
+            segment(text, i, paragraph.text.indexOf('“'), paragraph.text.length)
+        }
+        val card = LineDirectorCard(text, segs, 0, 0, emptyList())
+        assertEquals(46, card.count)
+
+        fun line(seq: Int) = JSONObject()
+            .put("ref", if (seq % 2 == 1) "s1" else "s2")
+            .put("name", if (seq % 2 == 1) "林砚" else "赵虎")
+            .put("emotion", "平静").put("instruction", "自然朗读").put("at", "p$seq")
+
+        val missing = JSONObject().put("lines", JSONObject().apply {
+            (46 downTo 1).filter { it !in setOf(7, 23, 38) }.forEach { put("s$it", line(it)) }
+        })
+        val rejected = runCatching { card.decode(missing) }.exceptionOrNull()
+        assertTrue("缺格回包必须整卡拒绝", rejected is CardRejected)
+        assertEquals("lines-keys", (rejected as CardRejected).issue)
+
+        val complete = JSONObject().put("lines", JSONObject().apply {
+            (46 downTo 1).forEach { put("s$it", line(it)) }
+        })
+        val decoded = card.decode(complete)
+        assertEquals(46, decoded.lines.size)
+        assertEquals("s1", decoded.lines.first().localKey)
+        assertEquals(2, decoded.speakers.size)
+    }
 }

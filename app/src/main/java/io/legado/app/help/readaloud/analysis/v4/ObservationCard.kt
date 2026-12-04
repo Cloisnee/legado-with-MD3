@@ -331,10 +331,30 @@ internal object ObservationProjection {
         directions.speakers.forEach { nameByKey[it.localKey] = it.name }
         observation.mentions.forEach { nameByKey[it.key] = it.surface }
         val spans = speechSpansBySeq(directions, paragraphs, segments)
-        val evidence = observation.facts.mapNotNull { fact ->
-            toEvidence(fact, chapterIndex, textByParagraph, nameByKey, spans)
+        val evidence = observation.facts.flatMap { fact ->
+            val rows = ArrayList<Stage2Evidence>(2)
+            toEvidence(fact, chapterIndex, textByParagraph, nameByKey, spans)?.let(rows::add)
+            mirrorToSpeaker(fact, nameByKey)
+                ?.let { mirrored -> toEvidence(mirrored, chapterIndex, textByParagraph, nameByKey, spans) }
+                ?.let(rows::add)
+            rows.distinctBy { it.subjectKey to it.objectText }
         }
         return Stage2Payload(seqMap, directionSpeakers + uSpeakers, mentionSpeakers, evidence)
+    }
+
+    /**
+     * ALIAS_EQUAL/NOT_SAME 是对称的。真模型会把主体写成仅提及人 M、把另一端写成本章发话人 s；
+     * 只给 M 记证据会让发话人另行建档，跨章别名链在前台单章路径上断成两副声线。
+     * 这里给发话人补一条同源同锚证据，让两个端点都走既有强证门；是否成立仍由原文谓词双端核验。
+     */
+    private fun mirrorToSpeaker(fact: FactInput, nameByKey: Map<String, String>): FactInput? {
+        if (fact.kind !in setOf("ALIAS_EQUAL", "NOT_SAME")) return null
+        if (!fact.sub.matches(Regex("M[1-9][0-9]*"))) return null
+        val speakerKey = fact.other.trim().takeIf { it.matches(Regex("s[1-9][0-9]*")) } ?: return null
+        val mentionName = nameByKey[fact.sub]?.trim().orEmpty()
+        val speakerName = nameByKey[speakerKey]?.trim().orEmpty()
+        if (mentionName.isEmpty() || speakerName.isEmpty() || mentionName == speakerName) return null
+        return fact.copy(sub = speakerKey, value = mentionName, other = "none")
     }
 
     private fun toEvidence(
@@ -353,9 +373,14 @@ internal object ObservationProjection {
             "APPEARANCE" -> RaEvidenceType.APPEARANCE
             else -> RaEvidenceType.ATTRIBUTE
         }
-        val objectKey = fact.other.takeIf { it.matches(Regex("[sM][1-9][0-9]*")) }
+        val endpoints = identityEndpoints(fact, nameByKey)
+        val objectKey = endpoints?.objectKey
+            ?: fact.other.trim().takeIf {
+                it.matches(Regex("[sM][1-9][0-9]*")) && it != fact.sub
+            }
         val otherText = when {
             objectKey != null -> nameByKey[objectKey].orEmpty()
+            fact.other.matches(Regex("[sM][1-9][0-9]*")) -> ""
             fact.other != "none" -> fact.other
             else -> ""
         }
@@ -363,7 +388,7 @@ internal object ObservationProjection {
         // ObservationAssembly.buildEvidence 做一次，禁止双拼。
         val objectText = when (type) {
             RaEvidenceType.RELATION, RaEvidenceType.VOICE_STATE -> otherText
-            else -> fact.value
+            else -> endpoints?.objectName ?: fact.value
         }
         val verified = when (type) {
             RaEvidenceType.ALIAS_EQUAL -> strongIdentity(fact, textByParagraph, nameByKey, speechSpans)
@@ -401,6 +426,28 @@ internal object ObservationProjection {
     }
 
     /**
+     * ALIAS_EQUAL/NOT_SAME 的两端规范化：真模型会把 `other` 填成 `sub` 自己，也会把
+     * 已知另一端写进 `value`。自指键按 none 处理；`value` 若等于主体本名，改用另一端键的现场名。
+     * 只决定比较哪两个名字，是否成立仍由原文谓词双端核验决定。
+     */
+    private data class IdentityEndpoints(val subjectName: String, val objectName: String, val objectKey: String?)
+
+    private fun identityEndpoints(fact: FactInput, names: Map<String, String>): IdentityEndpoints? {
+        val subjectName = names[fact.sub]?.trim().orEmpty()
+        if (subjectName.isEmpty()) return null
+        val other = fact.other.trim()
+        val objectKey = other.takeIf { it.matches(Regex("[sM][1-9][0-9]*")) && it != fact.sub }
+        val otherName = objectKey?.let { names[it]?.trim() }.orEmpty()
+        val value = fact.value.trim()
+        val objectName = when {
+            value.isNotEmpty() && value != subjectName -> value
+            otherName.isNotEmpty() && otherName != subjectName -> otherName
+            else -> return null
+        }
+        return IdentityEndpoints(subjectName, objectName, objectKey)
+    }
+
+    /**
      * 身份等同的强资格：明示肯定、非传闻/否定/模仿，且引文里有等同谓词。
      * 自述必须落在 sub 本人的 1B 发话段内；叙述等同必须在本句看到主体称呼与客体值两侧，
      * 防止同段旁人窃取“我叫X”或把别人的引语当主体自述。
@@ -419,9 +466,10 @@ internal object ObservationProjection {
     ): Boolean {
         if (fact.support != "DIRECT" || fact.ambiguous || !denial && fact.assertion != "AFFIRM" ||
             denial && fact.assertion == "UNCERTAIN") return false
-        val name = names[fact.sub]?.takeIf { it.isNotBlank() } ?: return false
-        val obj = names[fact.other] ?: fact.value
-        if (obj != fact.value || obj == name) return false
+        val endpoints = identityEndpoints(fact, names) ?: return false
+        val name = endpoints.subjectName
+        val obj = endpoints.objectName
+        if (obj == name) return false
         val objectName = Regex.escape(obj)
         // 宾语必须在谓词后占据完整称呼位置；不能把「平树生」截成「平树」。
         val end = "(?=$|[。！？!?、，,；;：:\\s”’」』\"）)])"

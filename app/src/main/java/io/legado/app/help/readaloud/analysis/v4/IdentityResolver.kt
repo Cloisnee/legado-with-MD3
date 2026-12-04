@@ -270,6 +270,50 @@ class IdentityResolver(
         val speakersToResolve = if (persistAliases) speakers.map {
             it.withoutProofObjects(evidenceBySubject[it.id].orEmpty())
         } else speakers
+        // 与 applyBatch 对齐：在给说话人建档之前，先让本文已核验 ALIAS_EQUAL 的仅提及人
+        // 锚定既有 ACTIVE 实体并登记正文别名，保证前台单章与后台批次在同等证据下结果一致。
+        val recorded = HashSet<Triple<String, String, String>>()
+        val anchoredMentions = if (collect == null && persistAliases) {
+            resolveTextMentions(
+                bookKey,
+                mentions.filter { mention ->
+                    evidenceBySubject[mention.id].orEmpty().any {
+                        it.verified && it.type == RaEvidenceType.ALIAS_EQUAL
+                    }
+                }.map { chapterIndex to it },
+                evidenceBySubject,
+                chapterLabels = mapOf(chapterIndex to chapterLabels[chapterIndex].orEmpty()),
+                create = false,
+            )
+        } else emptyMap()
+        if (collect == null && persistAliases && anchoredMentions.isNotEmpty()) {
+            val speakersWithOwners = speakersToResolve.mapNotNull { speaker ->
+                val previous = speaker.characterId?.let { characters.finalCharacterId(it) }
+                val proofs = evidenceBySubject[speaker.id].orEmpty().filter {
+                    it.verified && it.scope == RaEvidenceScope.MAIN_TEXT &&
+                        it.sourceChapter == chapterIndex + 1
+                }
+                val denials = proofs.objectsOf(RaEvidenceType.CONTRADICTION)
+                val names = speaker.surfaceNames + speaker.primaryName
+                val equalities = speaker.textEqualities(proofs)
+                val proofTarget = if (previous == null && equalities.isNotEmpty()) {
+                    val owners = namedCharacters(bookKey, names).mapTo(HashSet()) { it.id }
+                    aliasEqualTarget(bookKey, equalities, denials, owners, cannotPairs)?.id
+                } else null
+                val actor = previous ?: proofTarget ?: uniqueAliasTarget(bookKey, names, denials)?.id
+                actor?.let { speaker.id to Resolution(it, speaker.resolution, false) }
+            }.toMap()
+            val subjects = speakersToResolve.map { chapterIndex to it } + mentions.map { mention ->
+                chapterIndex to mention.toSpeakerForLookup()
+                    .withoutProofObjects(evidenceBySubject[mention.id].orEmpty())
+            }
+            registerTextAliases(
+                bookKey, subjects, evidenceBySubject, speakersWithOwners + anchoredMentions, cannotPairs,
+                eligible = subjects.mapTo(HashSet()) { it.second.id },
+                onlyWriters = anchoredMentions.keys,
+                recorded = recorded,
+            )
+        }
 
         suspend fun createCharacter(
             chapter: Int,
@@ -643,7 +687,7 @@ class IdentityResolver(
                 chapterIndex to it.toSpeakerForLookup().withoutProofObjects(evidenceBySubject[it.id].orEmpty())
             }
             registerTextAliases(bookKey, speakersToResolve.map { chapterIndex to it } + knownMentions,
-                verifiedBySpeaker, byId + mentionResolutions, cannotPairs)
+                verifiedBySpeaker, byId + mentionResolutions, cannotPairs, recorded = recorded)
         }
 
         if (collect == null && persistAliases) {

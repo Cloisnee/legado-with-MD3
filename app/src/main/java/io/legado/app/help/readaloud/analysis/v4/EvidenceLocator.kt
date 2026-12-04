@@ -30,33 +30,37 @@ object EvidenceLocator {
         val wanted = quote.trim()
         if (wanted.isEmpty()) return null
         val byIndex = paragraphs.associateBy { it.index }
-        val indexes = paragraphs.asSequence().map { it.index }.filter {
+        val windowIndexes = paragraphs.asSequence().map { it.index }.filter {
             kotlin.math.abs(it.toLong() - atParagraph) <= window.coerceAtLeast(0)
         }.sortedWith(compareBy({ kotlin.math.abs(it.toLong() - atParagraph) }, { it })).toList()
-        // 精确匹配：先收集全窗候选再判唯一定位。
-        val exact = ArrayList<Located>()
-        indexes.forEach { index ->
+        // 11 §4 两级：先看请求段 pN 精确命中（同段 >1 才歧义）；0 命中才退回 p±2 全窗。
+        val atParagraphHits = byIndex[atParagraph]?.let { exactHits(it, wanted) }.orEmpty()
+        if (atParagraphHits.isNotEmpty()) {
+            return atParagraphHits.first().copy(method = "EXACT",
+                ambiguous = atParagraphHits.size > 1)
+        }
+        val windowHits = ArrayList<Located>()
+        windowIndexes.filter { it != atParagraph }.forEach { index ->
             val paragraph = byIndex[index] ?: return@forEach
-            exact += exactHits(paragraph, wanted)
+            windowHits += exactHits(paragraph, wanted)
         }
-        if (exact.isNotEmpty()) {
-            val preferred = exact.filter { it.paragraph == atParagraph }
-            val chosen = preferred.firstOrNull() ?: exact.first()
-            val ambiguous = exact.size > 1
-            return chosen.copy(method = if (chosen.paragraph == atParagraph) "EXACT" else "REALIGNED",
-                ambiguous = ambiguous)
+        if (windowHits.isNotEmpty()) {
+            return windowHits.first().copy(method = "REALIGNED", ambiguous = windowHits.size > 1)
         }
-        // 归一匹配：仍限定本章 p±2；同样全窗比较。
-        val normalized = ArrayList<Located>()
-        indexes.forEach { index ->
+        // 归一匹配同样两级：先 pN，再 p±2；全窗命中 >1 才歧义。
+        val atNormalized = byIndex[atParagraph]?.let { normalizedHits(it, wanted) }.orEmpty()
+        if (atNormalized.isNotEmpty()) {
+            return atNormalized.first().copy(method = "NORMALIZED",
+                ambiguous = atNormalized.size > 1)
+        }
+        val windowNormalized = ArrayList<Located>()
+        windowIndexes.filter { it != atParagraph }.forEach { index ->
             val paragraph = byIndex[index] ?: return@forEach
-            normalized += normalizedHits(paragraph, wanted)
+            windowNormalized += normalizedHits(paragraph, wanted)
         }
-        if (normalized.isEmpty()) return null
-        val preferred = normalized.filter { it.paragraph == atParagraph }
-        val chosen = preferred.firstOrNull() ?: normalized.first()
-        return chosen.copy(method = "NORMALIZED",
-            ambiguous = normalized.size > 1 || chosen.ambiguous)
+        if (windowNormalized.isEmpty()) return null
+        return windowNormalized.first().copy(method = "NORMALIZED",
+            ambiguous = windowNormalized.size > 1)
     }
 
     private fun exactHits(paragraph: CanonicalSpeechParagraph, quote: String): List<Located> {

@@ -14,6 +14,11 @@ F：旁白、动作、心理概括、转述、引导语（如“张三说：”�
 只能使用题面中实际出现的 [sN □] 谈话行；每行都必须作答，不能少、不能多、不能改键。
 ref 填本章该人物第一次发话的 s 号（如 s1）；同一人物后续换称呼仍填同一个首格。不同人即使同名也分别使用各自的首格。ref=N 只用于把 1A 误选的静态文字改回旁白；ref=U 用于台词成立但无法确定说话人。
 name 填本句原文中的现场称呼；N 填“旁白”，U 填“待辨”。emotion 必须是两个汉字（如 平静/克制/冷笑）。instruction 是 1 到 40 个字的单行朗读指导，不写新台词。at 填支持本句归属的本章 pN；没有可靠依据填 none。
+正反例：
+① 掌柜李四对客人张三说：“张三，留步。” → 发话人是李四，ref 填李四的首格；引语里出现的“张三”是受话人，不能当说话人。
+② 门外的女子敲了敲窗，问：“屋里有人吗？” → 女子开口说话，ref 必须是她本人的 s 首格，name 写“门外的女子”；绝不能填 N，name 不能写“旁白”。N 只用于匾额、字条、书名等无生命静态文字。人物只要开口（说、问、喊、答、心想），就必须给 s 或 U。
+③ 本章同时有“穿灰衣的沈七”和“教书的沈七”：两人分别用各自的首格 s 号，name 分别写两个区分称呼，不得并成一人；同一人物换个称呼再说话仍沿用同一个首格。
+④ 旁白里的“张三说：”不是发话人，真正的 ref 是后面引语的主语。整段只有旁白描述、没有人物话语时，1A 不会给 T 行，不需要作答。
 """.trimIndent()
 
     val DEFAULT_STAGE2_PROMPT = """
@@ -21,9 +26,10 @@ name 填本句原文中的现场称呼；N 填“旁白”，U 填“待辨”�
 只输出本章 mentions 与 facts 两个数组。mentions 只列本章有身份线索、但没有在本章发话的人，用 M1、M2… 键；key 在同一章不能重复。
 facts 的 sub 只能填本章发话组的 s 键（题面已给出）或 mentions 的 M 键，不允许写 characterId、姓名或跨章键。
 kind 只能取 SURFACE/ALIAS_EQUAL/NOT_SAME/GENDER/AGE/APPEARANCE/ROLE/OCCUPATION/RELATION/EVENT/VOICE_STATE/CAST_CLASS。
-value 写原文的现场值；other 填关系/等同的另一端（s 键、M 键或 none）。mode 取 NARRATION/SELF_REPORT/OTHER_REPORT/CONJECTURE；polarity 取 AFFIRM/DENY/UNCERTAIN。
+value 写原文的现场值；other 只在 RELATION/ALIAS_EQUAL/NOT_SAME 需要指认另一端时填：优先填本章 s 键或 M 键，其次填原文里的另一个称呼，绝不能与 sub 相同，不能填时一律写 none。职业、外貌、性别、年龄、事件等非关系事实的 other 一律写 none。
+mode 取 NARRATION/SELF_REPORT/OTHER_REPORT/CONJECTURE；polarity 取 AFFIRM/DENY/UNCERTAIN。
 anchors 至少一条，每条 at 填本章 pN，quote 必须逐字摘自该段；可以多段分别举证，不把两段拼成一句。引文保留“据说/不是/似乎/冒充”等限定词。
-原文出现“A就是B/我叫B”等明示等同才写 ALIAS_EQUAL；传闻、猜测、模仿、否定不得写成肯定等同。CAST_CLASS 只填核心/路人/特殊，是配音建议，不是身份。
+原文出现“A就是B/我叫B”等明示等同才写 ALIAS_EQUAL；传闻、猜测、模仿、否定不得写成肯定等同。例：原文“原来张三就是青衣客。” → sub 填说话或在场的青衣客 s 键，value 填张三，other 填 none。CAST_CLASS 只填核心/路人/特殊，是配音建议，不是身份。
 台词归属已冻结：不要重判谁说了哪句，不要改 1B 的归属或演绎。没有可用观察就交两个空数组。
 """.trimIndent()
 

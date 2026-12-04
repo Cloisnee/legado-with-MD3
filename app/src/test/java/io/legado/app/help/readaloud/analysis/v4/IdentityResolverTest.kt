@@ -639,4 +639,48 @@ class IdentityResolverTest {
         assertTrue(characters.provisionalCharacters(bookKey).isEmpty())
     }
 
+    @Test
+    fun `chapter mention equality links the speaker before allocation`() = runBlocking {
+        val bookKey = "bk_mention_alias"
+        val zhang = characters.ensureCharacter(
+            bookKey, "张三", "核心", "男", "男青年", 0,
+            listOf("张三"), "ACTIVE", "ai", "default",
+        )
+        val mention = RaLocalMention(
+            id = "a5#M1",
+            analysisId = "a5",
+            localKey = "M1",
+            surfaceNames = listOf("张三"),
+            primaryName = "张三",
+        )
+        val evidence = listOf(
+            RaEvidence(
+                id = "e1", bookKey = bookKey, analysisId = "a5", sourceChapter = 5,
+                paragraphIndex = 3, start = 0, end = 9, excerpt = "原来张三就是青衣客。",
+                type = RaEvidenceType.ALIAS_EQUAL, subjectLocalId = "a5#M1", objectText = "青衣客",
+                verified = true, assertion = "AFFIRM", support = "DIRECT",
+                anchorsJson = """[{"at":"p4","p":3,"start":0,"end":9,"quote":"原来张三就是青衣客。","kind":"ALIAS_EQUAL","subject":"张三"}]""",
+            ),
+            // ObservationProjection 对 M→s 的对称等价会给发话人补同源同锚证据（生产路径自动生成）。
+            RaEvidence(
+                id = "e2", bookKey = bookKey, analysisId = "a5", sourceChapter = 5,
+                paragraphIndex = 3, start = 0, end = 9, excerpt = "原来张三就是青衣客。",
+                type = RaEvidenceType.ALIAS_EQUAL, subjectLocalId = "a5#L1", objectText = "张三",
+                verified = true, assertion = "AFFIRM", support = "DIRECT",
+                anchorsJson = """[{"at":"p4","p":3,"start":0,"end":9,"quote":"原来张三就是青衣客。","kind":"ALIAS_EQUAL","subject":"青衣客"}]""",
+            ),
+        )
+        resolver.resolveChapter(
+            bookKey = bookKey,
+            chapterIndex = 4,
+            chapterLabel = "第5章",
+            speakers = listOf(speaker("a5", "L1", "青衣客", emptyList(), 4)),
+            mentions = listOf(mention),
+            evidence = evidence,
+        )
+        val rows = characters.charactersRaw(bookKey).filter { it.status == io.legado.app.domain.model.readaloud.v4.RaCharacterStatus.ACTIVE }
+        assertEquals("M1 与 s1 必须收敛为同一 characterId", 1, rows.size)
+        assertEquals(zhang.id, rows.single().id)
+    }
+
 }
