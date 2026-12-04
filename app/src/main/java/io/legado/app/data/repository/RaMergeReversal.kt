@@ -105,9 +105,15 @@ internal suspend fun revertCharacterMerge(
         }
         if (live == null || live.characterId == to) people.upsertVoiceProfile(original)
     }
+    val originalToVoices = snapshot.toVoiceProfiles.mapTo(HashSet()) { it.id }
     snapshot.toVoiceProfiles.forEach { original ->
-        if (people.voiceProfile(original.id) == null &&
-            (original.kind != "DEFAULT" || people.voiceProfilesOf(to).none { it.kind == "DEFAULT" })) {
+        if (people.voiceProfile(original.id) == null) {
+            // 合并后用户新增的默认声线保留为自定义，让合并前的默认声线回到 to，避免两个 DEFAULT 并存。
+            if (original.kind == io.legado.app.domain.model.readaloud.v4.RaVoiceProfileKind.DEFAULT.storageValue) {
+                people.voiceProfilesOf(to)
+                    .filter { it.kind == original.kind && it.id !in originalToVoices }
+                    .forEach { people.upsertVoiceProfile(it.copy(kind = io.legado.app.domain.model.readaloud.v4.RaVoiceProfileKind.CUSTOM.storageValue, updatedAt = now)) }
+            }
             people.upsertVoiceProfile(original)
         }
     }

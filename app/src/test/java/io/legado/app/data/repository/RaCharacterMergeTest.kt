@@ -206,7 +206,8 @@ class RaCharacterMergeTest {
         )
         assertEquals(
             "to-tag",
-            db.raCharacterDao.voiceProfilesOf(to.id).firstOrNull { it.kind == "DEFAULT" }?.voiceTag,
+            // 回滚后 to 会同时保留原声线与合并后新增的用户声线，按 id 精确断言原声线。
+            db.raCharacterDao.voiceProfilesOf(to.id).firstOrNull { it.id == "vp_to" }?.voiceTag,
         )
         assertTrue(db.raCharacterDao.aliasesOf(to.id).any { it.surface == "合并后新别名" })
         assertTrue(db.raCharacterDao.voiceProfilesOf(to.id).any { it.id == "vp_user" })
