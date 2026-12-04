@@ -639,79 +639,79 @@ class RaCharacterRepository(
                 fromStatus = fromCharacter.status,
             )
             val redirectReason = (if (source == "ai") "ai_merge|" else "user_merge|") + Gson().toJson(snapshot)
-                // 1. 台词与章内说话人外键
-                buildDao.reassignSegmentCharacter(from, to, now)
-                buildDao.reassignLocalSpeakerCharacter(from, to, now, confirmBatchLink = source == "user")
-                buildDao.reassignMentions(from, to, now)
-                buildDao.reassignSegmentOverrides(from, to)
-                // 2. 别名迁移（同 normalized 已存在时删除来源行）
-                val targetNormalized = dao.aliasesOf(to).map { it.normalized }.toSet()
-                dao.aliasesOf(from).forEach { alias ->
-                    if (alias.normalized in targetNormalized) {
-                        dao.deleteAlias(from, alias.normalized)
-                    } else {
-                        dao.moveAlias(fromCharacter.bookKey, alias.normalized, from, to, now)
-                    }
+            // 1. 台词与章内说话人外键
+            buildDao.reassignSegmentCharacter(from, to, now)
+            buildDao.reassignLocalSpeakerCharacter(from, to, now, confirmBatchLink = source == "user")
+            buildDao.reassignMentions(from, to, now)
+            buildDao.reassignSegmentOverrides(from, to)
+            // 2. 别名迁移（同 normalized 已存在时删除来源行）
+            val targetNormalized = dao.aliasesOf(to).map { it.normalized }.toSet()
+            dao.aliasesOf(from).forEach { alias ->
+                if (alias.normalized in targetNormalized) {
+                    dao.deleteAlias(from, alias.normalized)
+                } else {
+                    dao.moveAlias(fromCharacter.bookKey, alias.normalized, from, to, now)
                 }
-                // 3. 观察迁移
-                dao.reassignAttributes(from, to, now)
-                dao.reassignRelations(from, to, now)
-                dao.reassignRelationTargets(from, to, now)
-                // 4. 发声方案冲突（01 §6.4）
-                mergeVoiceProfiles(from, to, fromCharacter.displayName, now)
-                // 5. 重定向与状态
-                dao.upsertRedirect(
-                    RaCharacterRedirectEntity(
-                        fromCharacterId = from,
-                        toCharacterId = to,
-                        reason = redirectReason,
-                        createdAt = now,
-                    ),
-                )
-                dao.updateStatus(from, RaCharacterStatus.MERGED.storageValue, now)
-                dao.upsertCharacter(
-                    toCharacter.copy(
-                        firstChapter = minOf(fromCharacter.firstChapter, toCharacter.firstChapter),
-                        lastChapter = maxOf(fromCharacter.lastChapter, toCharacter.lastChapter),
-                        updatedAt = now,
-                    ),
-                )
-                dao.bumpIdentityRevision(to, now)
-                // Keep existing edges on their original endpoints. Resolver follows redirects;
-                // undo doesn't have to reconstruct edges that another decision may still need.
-                val a = minOf(from, to)
-                val b = maxOf(from, to)
-                dao.upsertLink(
-                    RaIdentityLinkEntity(
-                        id = "link_${a}_${b}_SAME",
-                        bookKey = toCharacter.bookKey,
-                        aCharacterId = a,
-                        bCharacterId = b,
-                        kind = RaLinkKind.SAME.storageValue,
-                        source = source,
-                        evidenceIds = listToJsonArray(evidenceIds),
-                        decisionId = decisionId,
-                        createdAt = now,
-                        updatedAt = now,
-                    ),
-                )
-                database.raPlanADao.upsertEvent(
-                    RaIdentityEventEntity(
-                        id = "ev_merge_${java.util.UUID.randomUUID()}",
-                        bookKey = toCharacter.bookKey,
-                        op = "MERGE",
-                        localId = decisionId,
-                        sourceId = from,
-                        targetId = to,
-                        evidenceIds = listToJsonArray(evidenceIds),
-                        dependencyIds = listToJsonArray(dependencies),
-                        beforeJson = Gson().toJson(snapshot),
-                        afterJson = Gson().toJson(mapOf("from" to from, "to" to to)),
-                        source = source.uppercase(),
-                        reason = reason,
-                        createdAt = now,
-                    ),
-                )
+            }
+            // 3. 观察迁移
+            dao.reassignAttributes(from, to, now)
+            dao.reassignRelations(from, to, now)
+            dao.reassignRelationTargets(from, to, now)
+            // 4. 发声方案冲突（01 §6.4）
+            mergeVoiceProfiles(from, to, fromCharacter.displayName, now)
+            // 5. 重定向与状态
+            dao.upsertRedirect(
+                RaCharacterRedirectEntity(
+                    fromCharacterId = from,
+                    toCharacterId = to,
+                    reason = redirectReason,
+                    createdAt = now,
+                ),
+            )
+            dao.updateStatus(from, RaCharacterStatus.MERGED.storageValue, now)
+            dao.upsertCharacter(
+                toCharacter.copy(
+                    firstChapter = minOf(fromCharacter.firstChapter, toCharacter.firstChapter),
+                    lastChapter = maxOf(fromCharacter.lastChapter, toCharacter.lastChapter),
+                    updatedAt = now,
+                ),
+            )
+            dao.bumpIdentityRevision(to, now)
+            // Keep existing edges on their original endpoints. Resolver follows redirects;
+            // undo doesn't have to reconstruct edges that another decision may still need.
+            val a = minOf(from, to)
+            val b = maxOf(from, to)
+            dao.upsertLink(
+                RaIdentityLinkEntity(
+                    id = "link_${a}_${b}_SAME",
+                    bookKey = toCharacter.bookKey,
+                    aCharacterId = a,
+                    bCharacterId = b,
+                    kind = RaLinkKind.SAME.storageValue,
+                    source = source,
+                    evidenceIds = listToJsonArray(evidenceIds),
+                    decisionId = decisionId,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+            database.raPlanADao.upsertEvent(
+                RaIdentityEventEntity(
+                    id = "ev_merge_${java.util.UUID.randomUUID()}",
+                    bookKey = toCharacter.bookKey,
+                    op = "MERGE",
+                    localId = decisionId,
+                    sourceId = from,
+                    targetId = to,
+                    evidenceIds = listToJsonArray(evidenceIds),
+                    dependencyIds = listToJsonArray(dependencies),
+                    beforeJson = Gson().toJson(snapshot),
+                    afterJson = Gson().toJson(mapOf("from" to from, "to" to to)),
+                    source = source.uppercase(),
+                    reason = reason,
+                    createdAt = now,
+                ),
+            )
             recomputeAppearance(to)
         }
     }

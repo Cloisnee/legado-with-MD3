@@ -297,7 +297,7 @@ class RaBuildPublicationTest {
         for ((c, tag) in listOf(a to "voiceA", b to "voiceB")) characters.saveVoiceProfile(
             RaVoiceProfile(RaIds.voiceProfile(), "bk", c.id, RaVoiceProfileKind.DEFAULT, "默认", voiceTag = tag),
         )
-        val speakers = ObservationAssembly.buildLocalSpeakers("a", payload.speakers, true, "response")
+        val speakers = ObservationAssembly.buildLocalSpeakers("a", payload.speakers)
         val assembled = SpeakerBinder.bind(ObservationAssembly.applyStage2(raw, payload.seqMap), speakers,
             mapOf("B1" to a.id, "B2" to b.id), payload.seqMap)
         val resolved = analysis("a", "h", RaAnalysisStatus.RESOLVED)
