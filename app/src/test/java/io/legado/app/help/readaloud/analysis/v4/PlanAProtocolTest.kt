@@ -299,6 +299,73 @@ class PlanAProtocolTest {
     }
 
     @Test
+    fun `identity endpoints reject cross speaker mismatch and never merge`() {
+        val bodies = listOf(
+            "青衣客走到灯前，说：“别叫我过河，我还要等人。”",
+            "李四把门虚掩起来，问：“你拿的是张三的那块牌吗？”",
+            "青衣客掸去披风上的水珠，答：“是我昨天留在你那里的。”",
+            "原来张三就是青衣客。他上一次渡江时没穿这件披风。",
+        )
+        val text = chapter(bodies = bodies)
+        val directions = LineDirectionPayload(
+            lines = listOf(
+                LineDirection(1, "s1", "s1", "青衣客", "平静", "自然朗读", "p1"),
+                LineDirection(2, "s2", "s2", "李四", "平静", "自然朗读", "p2"),
+                LineDirection(3, "s1", "s1", "青衣客", "平静", "自然朗读", "p3"),
+            ),
+            speakers = listOf(
+                LineSpeaker("s1", "青衣客", listOf("青衣客"), 1),
+                LineSpeaker("s2", "李四", listOf("李四"), 2),
+            ),
+            narratorCorrections = 0,
+        )
+        val card = ObservationCard(text, directions, emptyList(), listOf("张三", "李四"))
+        // 模型自相矛盾：sub=s1(青衣客)、value=张三、other=s2(李四)，不得据此跨人合并。
+        val decoded = card.decode(JSONObject("""
+            {"mentions":[{"key":"M1","surface":"张三","at":"p4","quote":"原来张三就是青衣客。"}],
+             "facts":[{"sub":"s1","kind":"ALIAS_EQUAL","value":"张三","other":"s2","mode":"NARRATION","polarity":"AFFIRM",
+                       "anchors":[{"at":"p4","quote":"原来张三就是青衣客。"}]}]}
+        """.trimIndent()))
+        val built = ObservationProjection.build(directions, decoded, 0, text.paragraphs)
+        val evidence = built.evidence.single()
+        assertFalse("端点矛盾不得放行强证", evidence.verified)
+        assertNull("矛盾端点不得保留 objectKey", evidence.objectKey)
+        val merged = built.mergeSpeakers({ _, _ -> true })
+        assertEquals("青衣客与李四绝不能合并", 2, merged.speakers.size)
+        assertEquals(listOf("青衣客", "李四"), merged.speakers.map { it.name })
+    }
+
+    @Test
+    fun `non identity fact keeps value when other names another speaker`() {
+        val bodies = listOf(
+            "掌柜笑着迎上去，对张三说：“里面请。”",
+            "张三点点头：“好。”",
+        )
+        val text = chapter(bodies = bodies)
+        val directions = LineDirectionPayload(
+            lines = listOf(
+                LineDirection(1, "s1", "s1", "掌柜", "平静", "自然朗读", "p1"),
+                LineDirection(2, "s2", "s2", "张三", "平静", "自然朗读", "p2"),
+            ),
+            speakers = listOf(
+                LineSpeaker("s1", "掌柜", listOf("掌柜"), 1),
+                LineSpeaker("s2", "张三", listOf("张三"), 2),
+            ),
+            narratorCorrections = 0,
+        )
+        val card = ObservationCard(text, directions, emptyList(), listOf("张三"))
+        val decoded = card.decode(JSONObject("""
+            {"mentions":[],
+             "facts":[{"sub":"s1","kind":"OCCUPATION","value":"掌柜","other":"s2","mode":"NARRATION","polarity":"AFFIRM",
+                       "anchors":[{"at":"p1","quote":"掌柜笑着迎上去"}]}]}
+        """.trimIndent()))
+        val built = ObservationProjection.build(directions, decoded, 0, text.paragraphs)
+        val evidence = built.evidence.single()
+        assertEquals("OCCUPATION", evidence.kind)
+        assertEquals("职业词不得被在场他人姓名改写", "掌柜", evidence.objectText)
+    }
+
+    @Test
     fun `fortySixCellCard rejects missing keys and accepts complete shuffled card`() {
         val bodies = (1..46).map { i ->
             if (i % 2 == 1) "林砚说：“请核对第${i}号信封。”" else "赵虎说：“请核对第${i}号信封。”"

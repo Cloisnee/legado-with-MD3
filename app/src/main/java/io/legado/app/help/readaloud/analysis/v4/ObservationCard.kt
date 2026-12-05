@@ -354,6 +354,9 @@ internal object ObservationProjection {
         val mentionName = nameByKey[fact.sub]?.trim().orEmpty()
         val speakerName = nameByKey[speakerKey]?.trim().orEmpty()
         if (mentionName.isEmpty() || speakerName.isEmpty() || mentionName == speakerName) return null
+        // value 必须是两端之一；矛盾值（M1=张三、other=s1(青衣客)、value=王五）不得盲目镜像。
+        val value = fact.value.trim()
+        if (value != mentionName && value != speakerName) return null
         return fact.copy(sub = speakerKey, value = mentionName, other = "none")
     }
 
@@ -373,11 +376,18 @@ internal object ObservationProjection {
             "APPEARANCE" -> RaEvidenceType.APPEARANCE
             else -> RaEvidenceType.ATTRIBUTE
         }
-        val endpoints = identityEndpoints(fact, nameByKey)
-        val objectKey = endpoints?.objectKey
-            ?: fact.other.trim().takeIf {
+        // 端点规范化只服务身份事实：OCCUPATION 等属性事实的 value 是职业/身份词，
+        // 不能被 other 指向的在场者姓名改写。
+        val isIdentity = type == RaEvidenceType.ALIAS_EQUAL || type == RaEvidenceType.CONTRADICTION
+        val endpoints = if (isIdentity) identityEndpoints(fact, nameByKey) else null
+        // 身份事实端点矛盾（endpoints == null）时不得回退拾取 fact.other 作 objectKey：
+        // 下游 mergeSpeakers 会按 objectKey 跨人合并。
+        val objectKey = when {
+            isIdentity -> endpoints?.objectKey
+            else -> fact.other.trim().takeIf {
                 it.matches(Regex("[sM][1-9][0-9]*")) && it != fact.sub
             }
+        }
         val otherText = when {
             objectKey != null -> nameByKey[objectKey].orEmpty()
             fact.other.matches(Regex("[sM][1-9][0-9]*")) -> ""
@@ -428,6 +438,7 @@ internal object ObservationProjection {
     /**
      * ALIAS_EQUAL/NOT_SAME 的两端规范化：真模型会把 `other` 填成 `sub` 自己，也会把
      * 已知另一端写进 `value`。自指键按 none 处理；`value` 若等于主体本名，改用另一端键的现场名。
+     * 端点必须自洽：other 指向他人时 value 只能是该他人或主体本名，否则拒收强证。
      * 只决定比较哪两个名字，是否成立仍由原文谓词双端核验决定。
      */
     private data class IdentityEndpoints(val subjectName: String, val objectName: String, val objectKey: String?)
@@ -439,6 +450,10 @@ internal object ObservationProjection {
         val objectKey = other.takeIf { it.matches(Regex("[sM][1-9][0-9]*")) && it != fact.sub }
         val otherName = objectKey?.let { names[it]?.trim() }.orEmpty()
         val value = fact.value.trim()
+        // 模型自相矛盾（sub=青衣客、value=张三、other=李四）：直接拒收，矛盾 objectKey 也不得外泄。
+        if (objectKey != null && otherName.isNotEmpty() && value.isNotEmpty() &&
+            value != subjectName && value != otherName
+        ) return null
         val objectName = when {
             value.isNotEmpty() && value != subjectName -> value
             otherName.isNotEmpty() && otherName != subjectName -> otherName
