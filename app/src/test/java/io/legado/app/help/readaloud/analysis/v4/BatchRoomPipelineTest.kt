@@ -248,7 +248,7 @@ class BatchRoomPipelineTest {
                 val storedEvidence = f.builds.evidence(f.builds.getBuild(book, "src", 1)!!.analysisId!!)
                     .single { it.type.storageValue == "ALIAS_EQUAL" }
                 assertTrue(storedEvidence.verified)
-                assertEquals("蒙面客正是李四", storedEvidence.excerpt)
+                assertEquals("蒙面客正是李四。", storedEvidence.excerpt) // v1.1：摘录取整片原文，含句末标点
                 println("R3-2 path=$path: 张三/李四, distinct playback voices, aliases and user CANNOT verified")
             }
             assertEquals(4, f.requests.get())
@@ -1084,7 +1084,10 @@ class BatchRoomPipelineTest {
                             AnswerCardHttpFixture.sse(exchange, AnswerCardHttpFixture.lineReply(request, replies.drop(fixture.requests.get()),
                                 emotion = { if (emotion) "温柔" else "平静" }))
                         } else {
-                            val index = fixture.requests.getAndIncrement()
+                            // 旧口径：1B 与 2 共用同一份回包；每完成一次 S2 才前进到下一份。
+                            val index = fixture.requests.get()
+                            val observation = AnswerCardHttpFixture.isPlainObservation(request)
+                            if (observation) fixture.requests.incrementAndGet()
                             val payload = replies.getOrNull(index) ?: error("额外的模型请求 $index")
                             val length = payload.startsWith("LENGTH:")
                             val finish = when {

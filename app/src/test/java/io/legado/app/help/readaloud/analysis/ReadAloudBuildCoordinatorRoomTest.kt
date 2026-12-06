@@ -969,7 +969,9 @@ class ReadAloudBuildCoordinatorRoomTest {
                                         }
                                     }))
                                 onStage2 != null -> onStage2(exchange, body)
-                                else -> exchange.reply(batchResponse(*chapters.map { batchRow(it, "张三") }.toTypedArray()))
+                                else -> exchange.reply(batchResponse(*chapters.map { ch ->
+                                    batchRow(ch, lineName?.invoke(TEXTS.getOrNull(ch - 1).orEmpty()) ?: "张三")
+                                }.toTypedArray()))
                             }
                         }
                     } finally { exchange.close() }

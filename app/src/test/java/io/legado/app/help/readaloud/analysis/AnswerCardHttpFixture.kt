@@ -330,6 +330,8 @@ object AnswerCardHttpFixture {
         val mentions: List<Pair<String, String>>,
         val evidence: List<JSONObject>,
         val entities: Map<String, JSONObject>,
+        /** 单个无 ch/type 的旧对象：对本次请求的所有章槽生效（旧单章夹具口径）。 */
+        val broadcast: Boolean = false,
     )
 
     private class PersonDraft(val name: String) {
@@ -352,8 +354,9 @@ object AnswerCardHttpFixture {
         val legacies = legacyChapters(payload)
         val root = JSONObject()
         val out = JSONObject()
+        val broadcast = legacies.singleOrNull()?.takeIf { it.broadcast }
         slotKeys(chapters).forEachIndexed { index, slot ->
-            val legacy = legacies.getOrNull(index)
+            val legacy = broadcast ?: legacies.getOrNull(index)
             if (legacies.isNotEmpty() && legacy == null) return@forEachIndexed
             val rows = chapters.getJSONObject(slot).getJSONArray("rows")
             val lines = JSONObject()
@@ -406,8 +409,9 @@ object AnswerCardHttpFixture {
         val legacies = legacyChapters(payload)
         val root = JSONObject()
         val out = JSONObject()
+        val broadcast = legacies.singleOrNull()?.takeIf { it.broadcast }
         slotKeys(chapters).forEachIndexed { index, slot ->
-            val legacy = legacies.getOrNull(index)
+            val legacy = broadcast ?: legacies.getOrNull(index)
             if (legacies.isNotEmpty() && legacy == null) return@forEachIndexed
             val rows = chapters.getJSONObject(slot).getJSONArray("rows")
             out.put(slot, observationBody(rows, legacy))
@@ -751,10 +755,11 @@ object AnswerCardHttpFixture {
         val list = chapterObjects.ifEmpty {
             listOfNotNull(single?.takeIf { it.has("seqmap") || it.has("speakers") || it.has("people") })
         }
-        return list.map { obj -> legacyChapter(obj, entities) }
+        val broadcast = chapterObjects.isEmpty() && list.isNotEmpty()
+        return list.map { obj -> legacyChapter(obj, entities, broadcast) }
     }
 
-    private fun legacyChapter(obj: JSONObject, entities: Map<String, JSONObject>): LegacyChapterData {
+    private fun legacyChapter(obj: JSONObject, entities: Map<String, JSONObject>, broadcast: Boolean = false): LegacyChapterData {
         val names = LinkedHashMap<String, String>()
         val aliases = LinkedHashMap<String, List<String>>()
         entities.forEach { (key, entry) -> names[key] = entry.optString("name") }
@@ -798,7 +803,7 @@ object AnswerCardHttpFixture {
             }
         }
         val evidence = obj.optJSONArray("evidence")?.objects().orEmpty()
-        return LegacyChapterData(names, aliases, seqKeys, seqNames, mentions, evidence, entities)
+        return LegacyChapterData(names, aliases, seqKeys, seqNames, mentions, evidence, entities, broadcast)
     }
 
     private fun metaOf(legacy: LegacyChapterData?, name: String): JSONObject? {

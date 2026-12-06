@@ -301,7 +301,7 @@ class V43RoomRegressionTest {
             val donor = requireNotNull(f.builds.getBuild(book, "src", 0))
             if (played) {
                 f.plan(url, book, "src", 0, text.paragraphs, bookName = name)
-                f.awaitAudio(name, url, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
+                f.awaitAudio(book, url, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
             }
             assertEquals(if (played) 1 else 0, effects.get())
             assertEquals("src", f.builds.reuseAnalysis(donor.copy(sourceKey = "copy", analysisId = null),
@@ -314,12 +314,12 @@ class V43RoomRegressionTest {
             repeat(2) {
                 assertEquals(actor, f.plan(copyUrl, book, "copy", 0, text.paragraphs, bookName = name)
                     .single { it.segment.seq == 1 }.segment.characterId)
-                f.awaitAudio(name, copyUrl, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
+                f.awaitAudio(book, copyUrl, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
                 val audio = requireNotNull(f.direction.plan(id, "PLAYBACK_BASE"))
                 assertEquals(listOf("开门"), f.direction.audio(audio.id).map { it.tag })
-                assertEquals(listOf("开门"), AudioPlanStore.load(name, copyUrl, 0)?.sfx?.map { it.tag })
+                assertEquals(listOf("开门"), AudioPlanStore.load(book, copyUrl, 0)?.sfx?.map { it.tag })
             }
-            f.awaitAudio(name, copyUrl, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
+            f.awaitAudio(book, copyUrl, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
             assertEquals(if (played) 2 else 1, effects.get())
             // v1.1 两阶段：S1 剧本 + S2 观察 = 2 次请求（旧 1A/1B/2 三请求口径迁移）。
             assertEquals(2, requests.get())
@@ -351,15 +351,15 @@ class V43RoomRegressionTest {
                 SpeechAnalysisPipelineV4.RESOLVER_VERSION, RaBuildInput(f.builds.generation())))
             // Both reader addresses refer to the same copy for this source.
             f.plan(oldUrl, book, "copy", 0, text.paragraphs, bookName = name)
-            f.awaitAudio(name, oldUrl, 0) { it.ambience.isNotEmpty() && it.sfx.isNotEmpty() && it.bgm.isNotEmpty() }
-            val expected = requireNotNull(AudioPlanStore.load(name, oldUrl, 0))
+            f.awaitAudio(book, oldUrl, 0) { it.ambience.isNotEmpty() && it.sfx.isNotEmpty() && it.bgm.isNotEmpty() }
+            val expected = requireNotNull(AudioPlanStore.load(book, oldUrl, 0))
             assertEquals("客栈大堂", expected.ambience.single().tag)
             assertEquals("开门", expected.sfx.single().tag)
             assertEquals(360L, expected.sfx.single().delayMs)
             assertEquals(19, expected.bgm.single().hold)
             repeat(2) {
                 f.plan(newUrl, book, "copy", 0, text.paragraphs, bookName = name)
-                assertEquals(expected, AudioPlanStore.load(name, newUrl, 0))
+                assertEquals(expected, AudioPlanStore.load(book, newUrl, 0))
             }
             // v1.1 两阶段：S1 剧本 + S2 观察 = 2 次请求。
             assertEquals(2, references.get())
@@ -597,18 +597,18 @@ class V43RoomRegressionTest {
             val pipeline = f.pipeline()
             for (text in listOf(first, second)) {
                 assertNotNull(pipeline.run(url, name, key, "src", text.chapterIndex, text.paragraphs, "", ""))
-                f.awaitAudio(name, url, text.chapterIndex) { plan -> plan.sfx.any { it.tag == "开门" } }
-                assertEquals("开门", AudioPlanStore.load(name, url, text.chapterIndex)?.sfx?.single()?.tag)
+                f.awaitAudio(key, url, text.chapterIndex) { plan -> plan.sfx.any { it.tag == "开门" } }
+                assertEquals("开门", AudioPlanStore.load(key, url, text.chapterIndex)?.sfx?.single()?.tag)
             }
-            val retained = AudioPlanStore.load(name, url, 1)
+            val retained = AudioPlanStore.load(key, url, 1)
             f.disableDirector()
             val revised = chapter(0, "一加一等于二。")
             val result = requireNotNull(pipeline.run(url, name, key, "src", 0, revised.paragraphs, "", ""))
             val plan = requireNotNull(f.direction.plan(result.analysis.id, "PLAYBACK_BASE"))
             assertTrue(f.direction.audio(plan.id).isEmpty())
             // 旧文件必须被清掉；新文本只允许留下空的本地规则计划。
-            assertTrue(AudioPlanStore.load(name, url, 0)?.sfx.orEmpty().isEmpty())
-            assertEquals(retained, AudioPlanStore.load(name, url, 1))
+            assertTrue(AudioPlanStore.load(key, url, 0)?.sfx.orEmpty().isEmpty())
+            assertEquals(retained, AudioPlanStore.load(key, url, 1))
         }
     }
 
@@ -635,8 +635,8 @@ class V43RoomRegressionTest {
             val key = f.keyOf(url, "src")
             val regular = f.pipeline()
             val installed = requireNotNull(regular.run(url, name, key, "src", 1, second.paragraphs, "", ""))
-            f.awaitAudio(name, url, 1) { plan -> plan.sfx.any { it.tag == "开门" } }
-            val retainedPlan = requireNotNull(AudioPlanStore.load(name, url, 1))
+            f.awaitAudio(key, url, 1) { plan -> plan.sfx.any { it.tag == "开门" } }
+            val retainedPlan = requireNotNull(AudioPlanStore.load(key, url, 1))
             assertEquals("开门", retainedPlan.sfx.single().tag)
             val extracted = if (background) {
                 assertEquals(listOf(0), f.runner().run(key, "src", listOf(first), "bg").ready)
@@ -666,12 +666,12 @@ class V43RoomRegressionTest {
                 assertNull(f.direction.latestPlan(key, 0, "PLAYBACK_BASE"))
                 assertTrue(f.direction.audio("dp_${obsolete.id}_PLAYBACK_BASE").isEmpty())
                 assertTrue(f.direction.audio("dp_${extracted.id}_PLAYBACK_BASE").isEmpty())
-                assertNull(AudioPlanStore.load(name, url, 0))
-                assertEquals(if (whole) null else retainedPlan, AudioPlanStore.load(name, url, 1))
+                assertNull(AudioPlanStore.load(key, url, 0))
+                assertEquals(if (whole) null else retainedPlan, AudioPlanStore.load(key, url, 1))
                 assertEquals(!whole, f.direction.plan(installed.analysis.id, "PLAYBACK_BASE") != null)
                 assertNotNull(regular.run(url, name, f.keyOf(url, "src"), "src", 0, first.paragraphs, "", "", force = true))
-                f.awaitAudio(name, url, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
-                assertEquals("开门", AudioPlanStore.load(name, url, 0)?.sfx?.single()?.tag)
+                f.awaitAudio(key, url, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
+                assertEquals("开门", AudioPlanStore.load(key, url, 0)?.sfx?.single()?.tag)
             } finally { release.complete(Unit); pending.cancelAndJoin() }
         } }
     }
@@ -934,14 +934,14 @@ class V43RoomRegressionTest {
 
         /** 等异步声景升级落到当前章（轮询到条件成立或超时；不用固定 sleep）。 */
         suspend fun awaitAudio(
-            bookName: String,
+            bookKey: String,
             url: String,
             chapter: Int,
             predicate: (io.legado.app.help.readaloud.audio.AudioPlan) -> Boolean,
         ) {
             withTimeout(30_000) {
                 while (true) {
-                    val plan = AudioPlanStore.load(bookName, url, chapter)
+                    val plan = AudioPlanStore.load(bookKey, url, chapter)
                     if (plan != null && predicate(plan)) return@withTimeout
                     delay(10)
                 }
