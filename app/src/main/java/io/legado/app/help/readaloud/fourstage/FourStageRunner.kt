@@ -4,6 +4,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.domain.gateway.RaSliceRow
 import io.legado.app.help.readaloud.analysis.AiSchedulerContext
 import io.legado.app.help.readaloud.analysis.AiSpeechClient
+import io.legado.app.help.readaloud.analysis.CardFailure
 import io.legado.app.help.readaloud.analysis.ValidateOutcome
 import io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner
 import io.legado.app.help.readaloud.analysis.v4.Stage2Payload
@@ -23,6 +24,10 @@ import org.json.JSONObject
 internal class FourStageRunner(
     private val ai: AiSpeechClient,
 ) {
+
+    private val failures = java.util.concurrent.ConcurrentHashMap<Int, String>()
+
+    fun failureOf(chapterIndex: Int): String? = failures[chapterIndex]
 
     data class ScriptChapter(
         val text: BatchAnalysisRunner.ChapterText,
@@ -138,23 +143,23 @@ internal class FourStageRunner(
         logTag: String = "S1·剧本",
         onAccepted: suspend (ScriptChapter) -> Unit,
     ): Map<Int, ScriptChapter> = coroutineScope {
+        failures.clear()
         if (chapters.isEmpty() || refs.isEmpty()) return@coroutineScope emptyMap()
         val slicesByChapter = chapters.associate { it.chapterIndex to ChapterSlicer.slice(it.paragraphs) }
         val live = chapters.filter { slicesByChapter.getValue(it.chapterIndex).isNotEmpty() }
         val rejected = chapters.filter { slicesByChapter.getValue(it.chapterIndex).isEmpty() }
             .associateTo(LinkedHashMap()) { it.chapterIndex to "SCRIPT_EMPTY_CHAPTER" }
         val accepted = LinkedHashMap<Int, ScriptChapter>()
-        var pending = live
-        var hint = ""
-        // 第一轮全量；坏槽第二轮单独重答；仍坏则交给上层按章失败。
-        repeat(2) {
-            if (pending.isEmpty()) return@repeat
+
+        suspend fun attemptBatch(pending: List<BatchAnalysisRunner.ChapterText>, round: Int, hint: String) {
+            if (pending.isEmpty()) return
             val slots = pending.mapIndexed { index, text ->
                 Slot("c${index + 1}", text to slicesByChapter.getValue(text.chapterIndex))
             }
             val slotMap = slots.associate { it.key to it.value }
             val prompt = scriptPrompt(slots)
             var usedModel = ""
+            var lastFailure = ""
             val progress = Channel<ScriptChapter>(Channel.UNLIMITED)
             val progressJob = launch(Dispatchers.IO) {
                 for (entry in progress) {
@@ -198,18 +203,27 @@ internal class FourStageRunner(
                             progress.trySend(entry)
                         }
                     },
+                    onFailure = { reason ->
+                        lastFailure = reason
+                        pending.size > 1 && splittable(reason)
+                    },
                     validate = { raw -> decodeScripts(raw, slotMap, usedModel) },
                 )
             } finally {
                 progress.close()
                 progressJob.join()
             }
+            val remaining = pending.filter { it.chapterIndex !in accepted }
             if (decoded == null) {
-                val remaining = pending.filter { it.chapterIndex !in accepted }
+                if (remaining.size > 1 && splittable(lastFailure)) {
+                    split(remaining).forEach { part -> attemptBatch(part, round, hint) }
+                    return
+                }
                 println("S1_DEBUG_NULL ${remaining.map { it.chapterIndex }}")
-                remaining.forEach { rejected[it.chapterIndex] = hint.ifBlank { "SCRIPT_NO_RESPONSE" } }
-                pending = emptyList()
-                return@repeat
+                remaining.forEach {
+                    rejected[it.chapterIndex] = lastFailure.ifBlank { hint.ifBlank { "SCRIPT_NO_RESPONSE" } }
+                }
+                return
             }
             decoded.forEach { (chapterIndex, entry) ->
                 if (chapterIndex in accepted) return@forEach
@@ -218,15 +232,21 @@ internal class FourStageRunner(
                 TextLog.script(chapterIndex, entry)
             }
             val bad = pending.filter { it.chapterIndex !in accepted }
-            if (bad.isEmpty()) {
-                pending = emptyList()
-                return@repeat
+            if (bad.isEmpty()) return
+            if (bad.size > 1 && splittable(lastFailure)) {
+                split(bad).forEach { part -> attemptBatch(part, round, hint) }
+                return
             }
-            hint = bad.joinToString("、") { "第${it.chapterIndex + 1}章缺号/坏号" }
-            bad.forEach { rejected[it.chapterIndex] = hint }
-            pending = bad
-            AppLog.putAnalysis("【$logTag】${bad.size} 个槽不合格，单独重答：$hint")
+            if (round < 1) {
+                AppLog.putAnalysis("【$logTag】${bad.size} 个槽不合格，单独重答")
+                attemptBatch(bad, round + 1, bad.joinToString("、") { "第${it.chapterIndex + 1}章缺号/坏号" })
+            } else {
+                bad.forEach { rejected[it.chapterIndex] = hint.ifBlank { "SCRIPT_VALIDATION" } }
+            }
         }
+
+        attemptBatch(live, 0, "")
+        failures.putAll(rejected)
         if (rejected.isNotEmpty()) {
             println("S1_DEBUG_REJECT $rejected")
             rejected.keys.forEach { index -> AppLog.putAnalysis("【$logTag】第${index + 1}章失败：${rejected[index]}") }
@@ -244,19 +264,20 @@ internal class FourStageRunner(
         logTag: String = "S2·观察",
         onAccepted: suspend (ObservedChapter) -> Unit,
     ): Map<Int, ObservedChapter> = coroutineScope {
+        failures.clear()
         val live = chapters.filter { scripts.containsKey(it.chapterIndex) }
         if (live.isEmpty() || refs.isEmpty()) return@coroutineScope emptyMap()
         val accepted = LinkedHashMap<Int, ObservedChapter>()
-        var pending = live
-        var hint = ""
-        repeat(2) {
-            if (pending.isEmpty()) return@repeat
+
+        suspend fun attemptBatch(pending: List<BatchAnalysisRunner.ChapterText>, round: Int, hint: String) {
+            if (pending.isEmpty()) return
             val slots = pending.mapIndexed { index, text ->
                 Slot("c${index + 1}", text to scripts.getValue(text.chapterIndex))
             }
             val slotMap = slots.associate { it.key to it.value }
             val prompt = observationPrompt(slots, knownNames)
             var usedModel = ""
+            var lastFailure = ""
             val progress = Channel<ObservedChapter>(Channel.UNLIMITED)
             val progressJob = launch(Dispatchers.IO) {
                 for (entry in progress) runCatching { onAccepted(entry) }
@@ -299,17 +320,25 @@ internal class FourStageRunner(
                             progress.trySend(entry)
                         }
                     },
+                    onFailure = { reason ->
+                        lastFailure = reason
+                        pending.size > 1 && splittable(reason)
+                    },
                     validate = { raw -> decodeObservations(raw, slotMap, usedModel) },
                 )
             } finally {
                 progress.close()
                 progressJob.join()
             }
+            val remaining = pending.filter { it.chapterIndex !in accepted }
             if (decoded == null) {
-                val remaining = pending.filter { it.chapterIndex !in accepted }
+                if (remaining.size > 1 && splittable(lastFailure)) {
+                    split(remaining).forEach { part -> attemptBatch(part, round, hint) }
+                    return
+                }
+                remaining.forEach { failures[it.chapterIndex] = lastFailure.ifBlank { "OBS_NO_RESPONSE" } }
                 println("S2_DEBUG_NULL ${remaining.map { it.chapterIndex }}")
-                pending = emptyList()
-                return@repeat
+                return
             }
             decoded.forEach { (chapterIndex, entry) ->
                 if (chapterIndex in accepted) return@forEach
@@ -317,15 +346,37 @@ internal class FourStageRunner(
                 onAccepted(entry)
             }
             val bad = pending.filter { it.chapterIndex !in accepted }
-            if (bad.isEmpty()) {
-                pending = emptyList()
-                return@repeat
+            if (bad.isEmpty()) return
+            if (bad.size > 1 && splittable(lastFailure)) {
+                split(bad).forEach { part -> attemptBatch(part, round, hint) }
+                return
             }
-            hint = bad.size.toString()
-            pending = bad
-            AppLog.putAnalysis("【$logTag】${bad.size} 个槽不合格，单独重答")
+            if (round < 1) {
+                AppLog.putAnalysis("【$logTag】${bad.size} 个槽不合格，单独重答")
+                attemptBatch(bad, round + 1, "第${bad.first().chapterIndex + 1}章观察不合格")
+            } else {
+                bad.forEach { failures[it.chapterIndex] = lastFailure.ifBlank { "OBS_VALIDATION" } }
+                println("S2_DEBUG_REJECT ${bad.map { it.chapterIndex }}")
+            }
         }
+
+        attemptBatch(live, 0, "")
         accepted
+    }
+
+    private fun split(pending: List<BatchAnalysisRunner.ChapterText>): List<List<BatchAnalysisRunner.ChapterText>> {
+        val mid = (pending.size + 1) / 2
+        return listOf(pending.take(mid), pending.drop(mid))
+    }
+
+    private fun splittable(reason: String): Boolean {
+        val text = reason.lowercase()
+        return text.contains("超时") || text.contains("timeout") ||
+            text.contains("http 400") || text.contains("http 413") ||
+            text.contains("http 414") || text.contains("http 422") ||
+            text.contains("截断") || text.contains("incomplete") ||
+            text.contains("length") || text.contains("未正常结束") ||
+            text.contains("unexpected end of stream")
     }
 
     private fun scriptPrompt(slots: List<Slot<Pair<BatchAnalysisRunner.ChapterText, List<ChapterSlice>>>>): String {
@@ -335,7 +386,7 @@ internal class FourStageRunner(
             ChapterSlicer.rows(slot.value.second).forEach { row ->
                 rows.put(JSONArray().apply { row.forEach(::put) })
             }
-            chapters.put(slot.key, JSONObject().put("rows", rows))
+            chapters.put(slot.key, JSONObject().put("rows", rows).put("chapter", slot.value.first.chapterIndex))
         }
         return JSONObject().put("chapters", chapters).toString()
     }
@@ -362,6 +413,7 @@ internal class FourStageRunner(
             }
             chapters.put(slot.key, JSONObject().apply {
                 put("rows", rows)
+                put("chapter", text.chapterIndex)
                 put("contextBefore", tail(text.prevText, 600))
                 put("contextAfter", head(text.nextText, 600))
                 put("roster", roster)
@@ -452,5 +504,17 @@ internal class FourStageRunner(
                     "指导 ${entry.softInstruction}，多余元素 ${entry.extraDropped}",
             )
         }
+    }
+}
+
+/** 把四阶段失败原因映射到既有 CardFailure，保证阻断文案保留 HTTP/超时等原因。 */
+internal fun cardFailureOf(reason: String?): CardFailure {
+    val text = reason.orEmpty().lowercase()
+    return when {
+        text.contains("429") -> CardFailure.RATE_LIMIT
+        text.contains("鉴权") || text.contains("401") || text.contains("403") -> CardFailure.AUTH
+        text.contains("超时") || text.contains("timeout") -> CardFailure.TIMEOUT
+        text.contains("http") -> CardFailure.HTTP
+        else -> CardFailure.SHAPE
     }
 }

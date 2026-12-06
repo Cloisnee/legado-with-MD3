@@ -321,7 +321,8 @@ class V43RoomRegressionTest {
             }
             f.awaitAudio(name, copyUrl, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
             assertEquals(if (played) 2 else 1, effects.get())
-            assertEquals(1, requests.get())
+            // v1.1 两阶段：S1 剧本 + S2 观察 = 2 次请求（旧 1A/1B/2 三请求口径迁移）。
+            assertEquals(2, requests.get())
         }
     }
 
@@ -360,7 +361,8 @@ class V43RoomRegressionTest {
                 f.plan(newUrl, book, "copy", 0, text.paragraphs, bookName = name)
                 assertEquals(expected, AudioPlanStore.load(name, newUrl, 0))
             }
-            assertEquals(1, references.get())
+            // v1.1 两阶段：S1 剧本 + S2 观察 = 2 次请求。
+            assertEquals(2, references.get())
             assertEquals(1, director.get())
         }
     }
@@ -390,7 +392,8 @@ class V43RoomRegressionTest {
             f.plan(alternate, book, "src", 0, text.paragraphs, bookName = book)
             assertEquals(19, AudioPlanStore.load(book, alternate, 0)?.bgm?.single()?.hold)
             assertEquals(19, f.direction.audio(plan.id).single().hold)
-            assertEquals(2, requests.get())
+            // v1.1：S1 + S2 + 音频导演 = 3 次请求。
+            assertEquals(3, requests.get())
         }
     }
 
@@ -457,7 +460,8 @@ class V43RoomRegressionTest {
                     assertEquals(1, read.map { it.segment.characterId }.distinct().size)
                 }
             }
-            assertEquals(2, requests.get())
+            // 两个 key 各 S1+S2 = 4 次；convergeExisting 复用断点，0 次。
+            assertEquals(4, requests.get())
         }
     }
 

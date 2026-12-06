@@ -310,7 +310,9 @@ BGM 建议缺段从值集补全。
             }
             script = result[chapterIndex]
                 ?: fourStage.emptyScript(text)
-                ?: return@withContext fail(CardFailure.SHAPE)
+                ?: return@withContext fail(
+                    io.legado.app.help.readaloud.fourstage.cardFailureOf(fourStage.failureOf(chapterIndex)),
+                )
         }
         val segments = script.assembly.segments
         val directions = script.assembly.directions
@@ -366,7 +368,9 @@ BGM 建议缺段从值集补全。
                 }
             }
         }
-        if (observed.isEmpty()) return@withContext fail(CardFailure.INCOMPLETE)
+        if (observed.isEmpty()) return@withContext fail(
+            io.legado.app.help.readaloud.fourstage.cardFailureOf(fourStage.failureOf(chapterIndex)),
+        )
         val projected = stage2 ?: return@withContext fail(CardFailure.INCOMPLETE)
         if (extraction == null) return@withContext fail(CardFailure.INCOMPLETE)
         val appliedSegments = ObservationAssembly.applyStage2(segments, projected.seqMap, directions)

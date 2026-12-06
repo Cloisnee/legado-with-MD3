@@ -160,7 +160,7 @@ class AnswerCardStreamTest {
         assertEquals(enabled.key, probe.key)
     }
 
-    @Test fun `qualification uses a fixed shape and requires actual schema rejection without content`() = runBlocking {
+    @Test fun `card models no longer gate on local qualification but keep probe status`() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val models = AiModelRepository(app)
         val client = AiSpeechClient(models, AnalysisConfigStore(app), AiRequestScheduler())
@@ -208,8 +208,9 @@ class AnswerCardStreamTest {
         }
         server.start()
         try {
+            // v1.1：导入合法配置即可发请求；资格探测只记录状态，不再拦截 cardModels。
             assertTrue(client.verifyAnswerCards(ref).contains("暂未验证"))
-            assertTrue(client.cardModels(listOf(ref)).isEmpty())
+            assertEquals(1, client.cardModels(listOf(ref)).size)
             status.set(400)
             assertEquals("严格答题卡已验证", client.verifyAnswerCards(ref))
             assertEquals(1, client.cardModels(listOf(ref)).size)
@@ -219,7 +220,7 @@ class AnswerCardStreamTest {
             status.set(422)
             partial.set(true)
             assertTrue(client.verifyAnswerCards(ref).contains("暂未验证"))
-            assertTrue(client.cardModels(listOf(ref)).isEmpty())
+            assertEquals(1, client.cardModels(listOf(ref)).size)
         } finally { server.stop(0) }
     }
 

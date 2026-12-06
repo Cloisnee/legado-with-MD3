@@ -50,7 +50,10 @@ object AnswerCardHttpFixture {
             return (0 until keys.length()).map { keys.getString(it).removePrefix("c").toInt() }
         }
         val new = newChapters(request) ?: return emptyList()
-        return new.keys().asSequence().sorted().mapIndexedNotNull { index, _ -> index + 1 }.toList()
+        return new.keys().asSequence().sortedBy { it.removePrefix("c").toIntOrNull() ?: Int.MAX_VALUE }
+            .mapIndexed { index, slot ->
+                new.getJSONObject(slot).optInt("chapter", index) + 1
+            }.toList()
     }
 
     fun prompt(request: JSONObject) = request.getJSONArray("messages").getJSONObject(1).getString("content")
@@ -225,8 +228,23 @@ object AnswerCardHttpFixture {
         chapters(request).forEach { ch -> put("c$ch", JSONObject().put("mentions", JSONArray()).put("facts", JSONArray())) }
     }.toString()
 
-    fun body(request: JSONObject): String = chapters(request).joinToString("\n") { ch ->
-        "=== ch=$ch ===\n" + promptParagraphs(request, ch).values.joinToString("\n")
+    fun body(request: JSONObject): String {
+        val chapters = newChapters(request)
+        if (chapters != null) {
+            return chapters.keys().asSequence().sortedBy { it.removePrefix("c").toIntOrNull() ?: Int.MAX_VALUE }
+                .joinToString("\n") { slot ->
+                    val entry = chapters.getJSONObject(slot)
+                    val ch = entry.optInt("chapter", slot.removePrefix("c").toIntOrNull()?.minus(1) ?: 0) + 1
+                    val rows = entry.optJSONArray("rows") ?: JSONArray()
+                    val text = (0 until rows.length()).joinToString("\n") { i ->
+                        rows.optJSONArray(i)?.optString(2).orEmpty()
+                    }
+                    "=== ch=$ch ===\n$text"
+                }
+        }
+        return chapters(request).joinToString("\n") { ch ->
+            "=== ch=$ch ===\n" + promptParagraphs(request, ch).values.joinToString("\n")
+        }
     }
 
     fun changeFirstEmotion(raw: String, ch: Int, value: String): String = JSONObject(raw).apply {
@@ -308,6 +326,7 @@ object AnswerCardHttpFixture {
         val names: Map<String, String>,
         val aliases: Map<String, List<String>>,
         val seqKeys: Map<Int, String>,
+        val seqNames: Map<Int, String>,
         val mentions: List<Pair<String, String>>,
         val evidence: List<JSONObject>,
         val entities: Map<String, JSONObject>,
@@ -334,8 +353,9 @@ object AnswerCardHttpFixture {
         val root = JSONObject()
         val out = JSONObject()
         slotKeys(chapters).forEachIndexed { index, slot ->
-            val rows = chapters.getJSONObject(slot).getJSONArray("rows")
             val legacy = legacies.getOrNull(index)
+            if (legacies.isNotEmpty() && legacy == null) return@forEachIndexed
+            val rows = chapters.getJSONObject(slot).getJSONArray("rows")
             val lines = JSONObject()
             var pendingName: String? = null
             var dialogue = 0
@@ -347,13 +367,14 @@ object AnswerCardHttpFixture {
                 if (hasDialogue(text)) {
                     dialogue++
                     val key = legacy?.seqKeys?.get(dialogue)
-                    val legacyName = key?.let { legacy?.names?.get(it) }
-                    // 说话人优先由引导语判定；旧回包只负责 N/U 标记与无引导语时的名称兜底。
+                    val legacyName = legacy?.seqNames?.get(dialogue)
+                        ?: key?.let { legacy?.names?.get(it) }
+                    // 说话人优先取旧回包 answers（真实 1B 归属），其次引导语，再次 localSpeakers 名称。
                     val name = when {
                         key == "N" -> "旁白"
                         key != null && key.startsWith("U") -> "待辨"
-                        !pendingName.isNullOrBlank() -> pendingName
                         !legacyName.isNullOrBlank() -> legacyName
+                        !pendingName.isNullOrBlank() -> pendingName
                         else -> "待辨"
                     }
                     if (name == "旁白") lines.put(no, JSONArray().put("旁白"))
@@ -386,8 +407,10 @@ object AnswerCardHttpFixture {
         val root = JSONObject()
         val out = JSONObject()
         slotKeys(chapters).forEachIndexed { index, slot ->
+            val legacy = legacies.getOrNull(index)
+            if (legacies.isNotEmpty() && legacy == null) return@forEachIndexed
             val rows = chapters.getJSONObject(slot).getJSONArray("rows")
-            out.put(slot, observationBody(rows, legacies.getOrNull(index)))
+            out.put(slot, observationBody(rows, legacy))
         }
         return root.put("chapters", out).toString()
     }
@@ -533,16 +556,33 @@ object AnswerCardHttpFixture {
     }
 
     private fun observationCardBody(rows: JSONArray, card: JSONObject?): JSONObject {
-        val dialogueNames = ArrayList<String>()
         val drafts = LinkedHashMap<String, PersonDraft>()
         fun draft(name: String): PersonDraft = drafts.getOrPut(name) { PersonDraft(name) }
+        val cardPeople = LinkedHashMap<String, JSONObject>()
+        card?.optJSONArray("people")?.objects()?.forEach { person ->
+            val key = person.optString("key")
+            if (key.isNotBlank()) cardPeople[key] = person
+        }
+        val answerNames = LinkedHashMap<Int, String>()
+        card?.optJSONObject("answers")?.let { answers ->
+            answers.keys().asSequence().forEach { key ->
+                val seq = key.removePrefix("s").toIntOrNull() ?: return@forEach
+                val answer = answers.optJSONObject(key) ?: return@forEach
+                val name = answer.optString("name").ifBlank { answer.optString("surface") }
+                if (name.isNotBlank()) answerNames[seq] = name
+            }
+        }
+        val dialogueNames = ArrayList<String>()
+        var dialogue = 0
         for (i in 0 until rows.length()) {
             val row = rows.optJSONArray(i) ?: continue
             val speaker = row.optString(1)
-            if (speaker != "旁白") {
-                dialogueNames.add(speaker)
-                draft(speaker)
-            }
+            if (speaker == "旁白") continue
+            val sliceNo = row.optString(0).removePrefix("[").removeSuffix("]").toIntOrNull() ?: continue
+            dialogue++
+            val name = answerNames[dialogue]?.takeIf { it.isNotBlank() } ?: speaker.ifBlank { "待辨" }
+            draft(name).says.add(sliceNo)
+            dialogueNames.add(name)
         }
         val mentionByKey = LinkedHashMap<String, String>()
         card?.optJSONArray("mentions")?.objects()?.forEach { mention ->
@@ -553,7 +593,12 @@ object AnswerCardHttpFixture {
                 if (drafts.keys.none { it == name }) draft(name)
             }
         }
+        cardPeople.forEach { (_, person) ->
+            val name = person.optString("name")
+            if (name.isNotBlank() && drafts.keys.none { it == name }) draft(name)
+        }
         fun refName(ref: String): String? = when {
+            cardPeople[ref]?.optString("name")?.isNotBlank() == true -> cardPeople.getValue(ref).optString("name")
             mentionByKey.containsKey(ref) -> mentionByKey[ref]
             ref.matches(Regex("s[0-9]+")) -> ref.removePrefix("s").toIntOrNull()
                 ?.minus(1)?.let { dialogueNames.getOrNull(it) }
@@ -561,27 +606,21 @@ object AnswerCardHttpFixture {
         }
         val keyByName = LinkedHashMap<String, String>()
         drafts.keys.forEach { name -> keyByName[name] = "L${keyByName.size + 1}" }
-        val factsArray = card?.optJSONArray("facts")
         val facts = JSONArray()
         val edges = JSONArray()
         var factNo = 0
-        factsArray?.objects()?.forEach { fact ->
-            val subjectName = refName(fact.optString("sub")).orEmpty()
-            val subjectKey = keyByName[subjectName] ?: keyByName.values.firstOrNull() ?: return@forEach
-            val kind = fact.optString("kind").uppercase()
-            val rawOther = fact.optString("other")
-            val otherName = refName(rawOther) ?: fact.optString("value")
-            val refs = cardRefs(fact, rows)
+        fun addIdentity(kind: String, subjectName: String, otherName: String, refs: JSONArray) {
+            val subjectKey = keyByName[subjectName] ?: keyByName.values.firstOrNull() ?: return
             when (kind) {
                 "ALIAS_EQUAL" -> {
                     val objectKey = keyByName[otherName]
-                    if (objectKey == null && otherName.isNotBlank() && otherName != subjectName) {
-                        drafts[subjectName]?.aliases?.add(otherName)
-                    } else if (objectKey != null && objectKey != subjectKey) {
+                    if (objectKey != null && objectKey != subjectKey) {
                         edges.put(JSONObject().apply {
                             put("left", subjectKey); put("right", objectKey); put("kind", "SAME")
                             put("mode", "叙述"); put("polarity", "肯定"); put("grade", "A"); put("refs", refs)
                         })
+                    } else if (otherName.isNotBlank() && otherName != subjectName) {
+                        drafts[subjectName]?.aliases?.add(otherName)
                     }
                 }
                 "NOT_SAME", "CONTRADICTION" -> {
@@ -621,10 +660,33 @@ object AnswerCardHttpFixture {
                 }
             }
         }
+        val factsArray = card?.optJSONArray("facts")
+        factsArray?.objects()?.forEach { fact ->
+            val subjectName = refName(fact.optString("sub")).orEmpty()
+            val kind = fact.optString("kind").uppercase()
+            val otherName = refName(fact.optString("other")) ?: fact.optString("value")
+            addIdentity(kind, subjectName, otherName, cardRefs(fact, rows))
+        }
+        val evidenceArray = card?.optJSONArray("evidence")
+        evidenceArray?.objects()?.forEach { proof ->
+            val subjectName = refName(proof.optString("subject")).orEmpty()
+            val kind = proof.optString("type").uppercase()
+            val otherName = refName(proof.optString("object")) ?: proof.optString("object")
+            addIdentity(kind, subjectName, otherName, cardRefs(proof, rows))
+        }
+        // 旧卡可能把人物属性放在 people[] 上。
+        cardPeople.forEach { (_, info) ->
+            val name = info.optString("name")
+            val person = drafts[name] ?: return@forEach
+            val role = info.optString("roleType").ifBlank { info.optString("roletype") }
+            if (role in setOf("核心", "路人", "特殊")) person.roleType = role
+            person.gender = normalizeGender(info.optString("gender"))
+            person.age = normalizeAge(info.optString("age"))
+        }
         val peopleArr = JSONArray()
         drafts.forEach { (name, person) ->
             peopleArr.put(JSONObject().apply {
-                put("key", keyByName.getValue(name)); put("name", name); put("roleType", "核心")
+                put("key", keyByName.getValue(name)); put("name", name); put("roleType", person.roleType)
                 put("says", JSONArray(person.says)); put("mentions", JSONArray())
                 put("aliases", JSONArray().apply {
                     person.aliases.forEach { alias ->
@@ -635,22 +697,27 @@ object AnswerCardHttpFixture {
                         })
                     }
                 })
-                put("gender", JSONObject().put("value", "未知").put("state", "存疑")
-                    .put("grade", JSONObject.NULL).put("refs", JSONArray()))
-                put("age", JSONObject().put("value", "未知").put("state", "存疑")
-                    .put("grade", JSONObject.NULL).put("refs", JSONArray()))
+                put("gender", JSONObject().put("value", person.gender)
+                    .put("state", if (person.gender == "未知") "存疑" else "已确认")
+                    .put("grade", if (person.gender == "未知") JSONObject.NULL else "A").put("refs", JSONArray()))
+                put("age", JSONObject().put("value", person.age)
+                    .put("state", if (person.age == "未知") "存疑" else "已确认")
+                    .put("grade", if (person.age == "未知") JSONObject.NULL else "A").put("refs", JSONArray()))
             })
         }
         val body = JSONObject().put("people", peopleArr).put("edges", edges)
             .put("risks", JSONArray()).put("voices", JSONArray())
-        if (factsArray != null) body.put("facts", facts)
+        // 只有 mentions、既无 facts/evidence/answers 的章体按坏卡保留缺 facts。
+        if (factsArray != null || evidenceArray != null || card?.has("answers") == true) body.put("facts", facts)
         return body
     }
 
     private fun cardRefs(fact: JSONObject, rows: JSONArray): JSONArray {
         val anchor = fact.optJSONArray("anchors")?.optJSONObject(0)
-        val quote = anchor?.optString("quote").orEmpty()
-        val at = anchor?.optString("at").orEmpty()
+        val quote = anchor?.optString("quote").orEmpty().ifBlank { fact.optString("quote") }
+        val at = anchor?.optString("at").orEmpty().ifBlank {
+            fact.optString("at").ifBlank { "p${fact.optInt("p", 1).coerceAtLeast(1)}" }
+        }
         var no = 1
         for (i in 0 until rows.length()) {
             val row = rows.getJSONArray(i)
@@ -721,8 +788,17 @@ object AnswerCardHttpFixture {
             if (key.isBlank() || name.isBlank()) null else key to name
         }.orEmpty()
         mentions.forEach { (key, name) -> names.putIfAbsent(key, name) }
+        val seqNames = LinkedHashMap<Int, String>()
+        obj.optJSONObject("answers")?.let { answers ->
+            answers.keys().asSequence().forEach { key ->
+                val seq = key.removePrefix("s").toIntOrNull() ?: return@forEach
+                val answer = answers.optJSONObject(key) ?: return@forEach
+                val name = answer.optString("name").ifBlank { answer.optString("surface") }
+                if (name.isNotBlank()) seqNames[seq] = name
+            }
+        }
         val evidence = obj.optJSONArray("evidence")?.objects().orEmpty()
-        return LegacyChapterData(names, aliases, seqKeys, mentions, evidence, entities)
+        return LegacyChapterData(names, aliases, seqKeys, seqNames, mentions, evidence, entities)
     }
 
     private fun metaOf(legacy: LegacyChapterData?, name: String): JSONObject? {

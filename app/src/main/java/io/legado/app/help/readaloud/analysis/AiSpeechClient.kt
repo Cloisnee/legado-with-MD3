@@ -78,6 +78,8 @@ class AiSpeechClient(
         context: AiSchedulerContext? = null,
         onModelUsed: ((String) -> Unit)? = null,
         onProgress: ((String) -> Unit)? = null,
+        /** 返回 true 立即中止本次调用（多章溢出交给上层拆批，不消耗 R/V）。 */
+        onFailure: ((String) -> Boolean)? = null,
         validate: (String) -> ValidateOutcome<T>,
     ): T? = withContext(Dispatchers.IO) {
         val globalTimeoutMs = unifiedTimeoutMs()
@@ -109,6 +111,8 @@ class AiSpeechClient(
                 )
                 val raw = call.raw
                 if (raw == null) {
+                    val reason = if (call.rateLimited) "429 限流" else call.failReason.ifBlank { "未知原因" }
+                    if (onFailure?.invoke(reason) == true) return@withContext null
                     if (call.rateLimited) {
                         consecutive429++
                         rateLimits++
@@ -130,6 +134,9 @@ class AiSpeechClient(
                 consecutive429 = 0
                 val outcome = runCatching { validate(raw) }.getOrElse {
                     ValidateOutcome(null, "解析异常：${it.localizedMessage ?: it.javaClass.simpleName}")
+                }
+                if (outcome.data == null && onFailure?.invoke(outcome.failReason) == true) {
+                    return@withContext null
                 }
                 if (outcome.data != null) {
                     summaries.add("${ref.model.name} 通过（响应重试 $respFails、校验重试 $validFails、限流 $rateLimits）")

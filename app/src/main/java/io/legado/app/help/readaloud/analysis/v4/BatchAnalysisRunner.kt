@@ -179,7 +179,9 @@ class BatchAnalysisRunner(
         scriptsByChapter.putAll(restored)
         scriptsByChapter.putAll(generated)
         active.filter { it.chapterIndex !in scriptsByChapter }.forEach {
-            failed[it.chapterIndex] = CardFailure.SHAPE
+            failed[it.chapterIndex] = io.legado.app.help.readaloud.fourstage.cardFailureOf(
+                fourStage.failureOf(it.chapterIndex),
+            )
         }
         val segmentsByChapter = scriptsByChapter.mapValues { it.value.assembly.segments }
 
@@ -227,7 +229,9 @@ class BatchAnalysisRunner(
                 }
             }
             observable.filter { it.chapterIndex !in observed }.forEach {
-                failed[it.chapterIndex] = CardFailure.INCOMPLETE
+                failed[it.chapterIndex] = io.legado.app.help.readaloud.fourstage.cardFailureOf(
+                    fourStage.failureOf(it.chapterIndex),
+                )
             }
         }
 

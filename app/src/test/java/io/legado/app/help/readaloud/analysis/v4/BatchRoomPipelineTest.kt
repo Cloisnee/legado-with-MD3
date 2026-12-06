@@ -939,13 +939,18 @@ class BatchRoomPipelineTest {
             splitFixture(handler = { request, exchange ->
                 if (AnswerCardHttpFixture.isSelection(request)) {
                     AnswerCardHttpFixture.reply(exchange, AnswerCardHttpFixture.selection(request))
+                } else if (!AnswerCardHttpFixture.isPlainObservation(request)) {
+                    // S1：完整剧本回包；批尺寸只统计 S2（与旧 1A/1B 不计数的口径对齐）。
+                    val chapters = AnswerCardHttpFixture.chapters(request)
+                    AnswerCardHttpFixture.reply(exchange,
+                        batchResponse(*chapters.map { entry(it, "张三", "1" to "B1") }.toTypedArray()))
                 } else {
                     stage2Calls.incrementAndGet()
                     val chapters = AnswerCardHttpFixture.chapters(request)
                     batchSizes.add(chapters.size)
                     if (chapters.size > 2) {
                         if (mode == "length") {
-                            val full = AnswerCardHttpFixture.observationReply(request,
+                            val full = AnswerCardHttpFixture.compatContent(request,
                                 batchResponse(entry(chapters.first(), "张三", "1" to "B1")))
                             val partial = full.dropLast(1) + ","
                             val bytes = (AnswerCardHttpFixture.event(partial) +
