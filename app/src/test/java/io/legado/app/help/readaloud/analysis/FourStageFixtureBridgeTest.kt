@@ -46,4 +46,24 @@ class FourStageFixtureBridgeTest {
         assertEquals(1, body.getJSONArray("facts").length())
         assertEquals(0, body.getJSONArray("edges").length())
     }
+
+    @Test
+    fun `legacy mention and narration alias survive the bridge`() {
+        val req = request(
+            """{"chapters":{"c1":{"chapter":1,"rows":[["[1]","旁白","张三就是青衣客。"],["[2]","李四","“你好。”"]]}}}""",
+        )
+        val payload = """{"type":"chapter","ch":2,"seqmap":{"1":"B1"},"localSpeakers":{"B1":{"name":"李四","aliases":[]}},"mentions":[{"key":"M1","name":"张三"}],"evidence":[{"type":"ALIAS_EQUAL","subject":"M1","object":"青衣客","ch":2,"p":1,"quote":"张三就是青衣客"}]}"""
+        val out = AnswerCardHttpFixture.withRequest(req) {
+            AnswerCardHttpFixture.compatContent(req, payload)
+        }
+        val people = JSONObject(out).getJSONObject("chapters").getJSONObject("c1").getJSONArray("people")
+        var mention: JSONObject? = null
+        for (i in 0 until people.length()) {
+            val person = people.getJSONObject(i)
+            if (person.optString("name") == "张三") mention = person
+        }
+        assertTrue("仅提及人必须保留", mention != null)
+        assertEquals("仅提及人不得发话", 0, mention!!.getJSONArray("says").length())
+        assertEquals("青衣客", mention!!.getJSONArray("aliases").getJSONObject(0).getString("surface"))
+    }
 }

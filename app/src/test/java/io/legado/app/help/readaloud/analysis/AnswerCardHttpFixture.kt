@@ -332,6 +332,8 @@ object AnswerCardHttpFixture {
         val entities: Map<String, JSONObject>,
         /** 单个无 ch/type 的旧对象：对本次请求的所有章槽生效（旧单章夹具口径）。 */
         val broadcast: Boolean = false,
+        /** 旧回包章号（1-based）；-1 表示未标注。 */
+        val chapterNumber: Int = -1,
     )
 
     private class PersonDraft(val name: String) {
@@ -452,8 +454,12 @@ object AnswerCardHttpFixture {
         val edges = JSONArray()
         var factNo = 0
         legacy?.evidence?.forEach { proof ->
+            val proofChapter = proof.optInt("ch", legacy.chapterNumber)
+            if (legacy.chapterNumber > 0 && proofChapter > 0 && proofChapter != legacy.chapterNumber) {
+                return@forEach // 批边界引文：旧观察卡按 outside 拒收
+            }
             val type = proof.optString("type").uppercase()
-            val subjectName = legacy?.names?.get(proof.optString("subject")).orEmpty()
+            val subjectName = legacy.names?.get(proof.optString("subject")).orEmpty()
             val subjectKey = keyByName[subjectName] ?: keyByName.values.firstOrNull() ?: return@forEach
             val rawObject = proof.optString("object")
             val objectName = legacy?.names?.get(rawObject) ?: rawObject
@@ -803,7 +809,10 @@ object AnswerCardHttpFixture {
             }
         }
         val evidence = obj.optJSONArray("evidence")?.objects().orEmpty()
-        return LegacyChapterData(names, aliases, seqKeys, seqNames, mentions, evidence, entities, broadcast)
+        return LegacyChapterData(
+            names, aliases, seqKeys, seqNames, mentions, evidence, entities, broadcast,
+            obj.optInt("ch", -1),
+        )
     }
 
     private fun metaOf(legacy: LegacyChapterData?, name: String): JSONObject? {

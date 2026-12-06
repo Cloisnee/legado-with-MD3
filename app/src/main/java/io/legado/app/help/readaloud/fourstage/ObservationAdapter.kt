@@ -64,7 +64,8 @@ internal object ObservationAdapter {
                     start = slice.start,
                     end = slice.end,
                     quote = slice.text,
-                    verified = true,
+                    // 属性/事件观察仅为存档线索；强验证只属于身份等同/反证。
+                    verified = false,
                     support = if (fact.grade in setOf("A", "B")) "DIRECT" else "INFERRED",
                     assertion = if (fact.polarity == "否定") "DENY" else "AFFIRM",
                     anchorsJson = JSONObject().apply {

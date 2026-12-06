@@ -496,7 +496,8 @@ class V43RoomRegressionTest {
         val last = row(3, "青衣客", "B2")
         fixture(handler = { request, exchange ->
             val prompt = request.getJSONArray("messages").getJSONObject(1).getString("content")
-            exchange.reply(batch(*listOf(2 to middle, 3 to last).filter { (ch, _) -> "[c$ch]" in prompt }
+            val requested = AnswerCardHttpFixture.chapters(request)
+            exchange.reply(batch(*listOf(2 to middle, 3 to last).filter { (ch, _) -> ch in requested }
                 .map { it.second }.toTypedArray()))
         }) { f ->
             val book = "mention-batch-$together-$proof-$contradiction-$cannot"
@@ -626,7 +627,7 @@ class V43RoomRegressionTest {
             exchange.reply(when {
                 request.getString("model") == "audioDirector" ->
                     """{"items":[{"para":1,"frag":1,"type":"sfx","tag":"开门","pos":"前"}]}"""
-                "[c1]" in prompt -> batch(row(1, "张三"))
+                !AnswerCardHttpFixture.isPlainObservation(request) -> batch(row(1, "张三"))
                 else -> """{"seqmap":{"1":"L1"},"speakers":[{"key":"L1","name":"张三","roletype":"核心"}]}"""
             })
         }) { f -> coroutineScope {
@@ -758,8 +759,7 @@ class V43RoomRegressionTest {
         val old = chapter(0, "沈孤鸿说：“你好。”")
         val fresh = chapter(0, "庭院只余风声。")
         fixture(handler = { request, exchange ->
-            val prompt = request.getJSONArray("messages").getJSONObject(1).getString("content")
-            if ("[c1]" in prompt) exchange.reply(batch(row(1, "沈孤鸿")))
+            if (!AnswerCardHttpFixture.isPlainObservation(request)) exchange.reply(batch(row(1, "沈孤鸿")))
             else exchange.reply("""{"seqmap":{"1":"L1"},"speakers":[{"key":"L1","name":"沈孤鸿","roletype":"核心"}]}""")
         }) { f ->
             for (single in listOf(false, true)) coroutineScope {
@@ -801,8 +801,8 @@ class V43RoomRegressionTest {
         val current = chapter(1, "张三说：“请进。”")
         val narration = chapter(0, "庭院只余风声。")
         fixture(handler = { request, exchange ->
-            val prompt = request.getJSONArray("messages").getJSONObject(1).getString("content")
-            exchange.reply(if ("[c3]" in prompt) batch(row(3, "张三"))
+            val requested = AnswerCardHttpFixture.chapters(request)
+            exchange.reply(if (3 in requested) batch(row(3, "张三"))
                 else batch(row(1, "沈孤鸿"), row(2, "张三")))
         }) { f -> coroutineScope {
             val book = "partial-release"

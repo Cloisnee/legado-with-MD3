@@ -520,6 +520,7 @@ class AiSpeechClient(
         val plain = StringBuilder()
         val sse = StringBuilder()
         var errMsg: String? = null
+        var finishReason = ""
         while (true) {
             // callTimeout 之外的兜底：SSE keep-alive 持续来行时也要有总时限。
             if (System.currentTimeMillis() > deadline) {
@@ -534,6 +535,12 @@ class AiSpeechClient(
                     val payload = line.substring(5).trim()
                     if (payload.isEmpty() || payload == "[DONE]") continue
                     val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+                    chunk.optJSONArray("choices")?.optJSONObject(0)
+                        ?.optString("finish_reason").orEmpty().takeIf { it.isNotEmpty() }?.let { finishReason = it }
+                    chunk.optJSONObject("delta")?.optString("stop_reason").orEmpty()
+                        .takeIf { it.isNotEmpty() }?.let { finishReason = it }
+                    chunk.optJSONArray("candidates")?.optJSONObject(0)
+                        ?.optString("finishReason").orEmpty().takeIf { it.isNotEmpty() }?.let { finishReason = it }
                     if (chunk.has("error")) {
                         val detail = chunk.optJSONObject("error")
                         val errorCode = listOf(detail?.optString("code"), detail?.optString("type"),
@@ -571,6 +578,9 @@ class AiSpeechClient(
                     if (mode == 0) plain.append(line).append('\n')
                 }
             }
+        }
+        if (mode == 1 && finishReason.lowercase() in setOf("length", "max_tokens")) {
+            throw java.io.IOException("流达到长度上限（$finishReason）")
         }
         return if (mode == 1) {
             if (errMsg != null) {

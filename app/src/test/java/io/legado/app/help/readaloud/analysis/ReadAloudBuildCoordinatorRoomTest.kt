@@ -135,13 +135,14 @@ class ReadAloudBuildCoordinatorRoomTest {
     @Test fun `an extraction committed during reuse selection is converged without another request`() =
         resumeLocalExtraction(lateCommit = true)
 
-    @Test fun `option B blocks instead of quick fallback when no verified model`() = runBlocking {
+    @Test fun `option B blocks instead of quick fallback when no session starts`() = runBlocking {
         fixture("plan-blocked-model", chapterCount = 1) { f ->
             f.configure(budget = 0, qualify = false)
             val text = requireNotNull(f.texts.load(f.book, 0, false))
             val outcome = f.prepare(f.book.bookUrl, f.bookKey, f.sourceKey, 0, text.paragraphs)
             assertTrue(outcome is PlanOutcome.Blocked)
-            assertEquals(BlockReason.NO_VERIFIED_MODEL, (outcome as PlanOutcome.Blocked).reason)
+            // v1.1：不再有本机资格门；没有前台会话推进时按等待超时阻断，仍不伪造快速回退。
+            assertEquals(BlockReason.TIMEOUT, (outcome as PlanOutcome.Blocked).reason)
             assertEquals(0, f.calls.size)
         }
     }
@@ -187,25 +188,22 @@ class ReadAloudBuildCoordinatorRoomTest {
             assertTrue(outcome is PlanOutcome.QuickFallback)
             val quick = outcome as PlanOutcome.QuickFallback
             assertTrue(quick.items.isNotEmpty())
-            assertTrue(quick.notice?.contains("严格答题卡模型") == true)
+            assertTrue("快速回退必须说明原因", quick.notice?.isNotBlank() == true)
         }
     }
 
-    @Test fun `background waits for model revisions without running an empty batch`() = runBlocking {
+    @Test fun `configured queue starts without local qualification`() = runBlocking {
         fixture("waiting-models", chapterCount = 1) { f ->
             f.configure(budget = 1, qualify = false)
             val coordinator = f.coordinator()
             try {
                 coordinator.startSession(f.book, 0, paused = false)
-                withTimeout(10_000) {
+                withTimeout(25_000) {
                     coordinator.status.first {
-                        it.state == ReadAloudBuildCoordinator.BackgroundState.WAITING_MODELS
+                        it.state == ReadAloudBuildCoordinator.BackgroundState.BUDGET_REACHED
                     }
                 }
-                delay(1_500)
-                assertEquals(ReadAloudBuildCoordinator.BackgroundState.WAITING_MODELS,
-                    coordinator.status.value.state)
-                assertEquals(0, f.calls.size)
+                assertTrue("v1.1 导入合法配置即可发请求，不等待本机资格文件", f.calls.isNotEmpty())
             } finally {
                 withContext(NonCancellable) { coordinator.stopSession().joinAll() }
             }
@@ -802,25 +800,19 @@ class ReadAloudBuildCoordinatorRoomTest {
         }
     }
 
-    @Test fun `unverified queues suspend without generation attempts or charge then wake on validation`() = runBlocking {
+    @Test fun `configured queue runs without local qualification and charges budget`() = runBlocking {
         fixture("card-capability-wake", chapterCount = 2) { f ->
             f.configure(budget = 1, qualify = false)
             val coordinator = f.coordinator()
             try {
                 coordinator.startSession(f.book, 0)
-                val waiting = withTimeout(25_000) { coordinator.status.first {
-                    it.state == ReadAloudBuildCoordinator.BackgroundState.WAITING_MODELS
-                } }
-                assertEquals(1, waiting.budgetLeft)
-                assertTrue(f.calls.isEmpty() && f.stage1Calls.isEmpty())
-                assertTrue(f.builds.builds(f.bookKey, f.sourceKey).isEmpty())
-                f.approveCards()
                 val ready = withTimeout(25_000) { coordinator.status.first {
                     it.state == ReadAloudBuildCoordinator.BackgroundState.BUDGET_REACHED
                 } }
                 assertEquals(0, ready.budgetLeft)
-                assertEquals(listOf("stage2" to 1, "stage2" to 2), f.calls.toList())
-                assertEquals(RaChapterState.IDENTITY_READY, f.builds.getBuild(f.bookKey, f.sourceKey, 1)?.state)
+                // 预算 1 章：只消费当前章，且不等待本机资格文件。
+                assertEquals(listOf("stage2" to 1), f.calls.toList())
+                assertEquals(RaChapterState.IDENTITY_READY, f.builds.getBuild(f.bookKey, f.sourceKey, 0)?.state)
             } finally { withContext(NonCancellable) { coordinator.stopSession().joinAll() } }
         }
     }

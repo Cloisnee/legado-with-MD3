@@ -1069,6 +1069,7 @@ class BatchRoomPipelineTest {
     ) {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).build()
+        AnswerCardHttpFixture.defaultEmotion = if (emotion) "温柔" else "平静"
         val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
         try {
             val fixture = Fixture(app, db)

@@ -292,24 +292,25 @@ class CardR7RegressionRoomTest {
             handler = { request, exchange ->
                 if (AnswerCardHttpFixture.isSelection(request)) {
                     AnswerCardHttpFixture.reply(exchange, AnswerCardHttpFixture.selection(request))
+                } else if (!AnswerCardHttpFixture.isPlainObservation(request)) {
+                    val legacy = """{"seqmap":{"1":"L1"},"speakers":[{"key":"L1","name":"张三","roletype":"核心"}]}"""
+                    AnswerCardHttpFixture.reply(exchange, AnswerCardHttpFixture.compatContent(request, legacy))
                 } else {
-                    if (AnswerCardHttpFixture.isObservation(request)) {
-                        AnswerCardHttpFixture.sse(exchange, AnswerCardHttpFixture.emptyObservations(request))
-                    } else {
-                        val model = request.getString("model")
-                        val system = request.getJSONArray("messages").getJSONObject(0).getString("content")
-                        val chapters = AnswerCardHttpFixture.chapters(request)
-                        val normal = AnswerCardHttpFixture.lineReply(request, emptyList())
-                        val payload = when {
-                            model == "m1" && 1 in chapters -> AnswerCardHttpFixture.changeFirstEmotion(normal, 1, "三个字")
-                            model == "m2" -> {
-                                m2Requests.add(system to chapters)
-                                if (m2Calls.incrementAndGet() == 1) AnswerCardHttpFixture.changeFirstEmotion(normal, 1, "三个字") else normal
-                            }
-                            else -> normal
+                    val model = request.getString("model")
+                    val system = request.getJSONArray("messages").getJSONObject(0).getString("content")
+                    val chapters = AnswerCardHttpFixture.chapters(request)
+                    val legacy = """{"seqmap":{"1":"L1"},"speakers":[{"key":"L1","name":"张三","roletype":"核心"}]}"""
+                    val good = AnswerCardHttpFixture.compatContent(request, legacy)
+                    val payload = when {
+                        // v1.1：S2 不再校验情绪；用缺 facts 的观察壳制造结构失败。
+                        model == "m1" -> """{"c1":{"mentions":[]}}"""
+                        model == "m2" -> {
+                            m2Requests.add(system to chapters)
+                            if (m2Calls.incrementAndGet() == 1) """{"c1":{"mentions":[]}}""" else good
                         }
-                        AnswerCardHttpFixture.sse(exchange, payload)
+                        else -> good
                     }
+                    AnswerCardHttpFixture.sse(exchange, payload)
                 }
             },
         ) { env, port ->

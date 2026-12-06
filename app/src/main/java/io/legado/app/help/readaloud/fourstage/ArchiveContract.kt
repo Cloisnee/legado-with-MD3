@@ -1,13 +1,16 @@
 package io.legado.app.help.readaloud.fourstage
 
+import kotlinx.serialization.Serializable
 import org.json.JSONObject
 
+@Serializable
 data class ArchiveSentence(
     val text: String,
     val proofKeys: List<String>,
     val evidenceIds: List<String> = emptyList(),
 )
 
+@Serializable
 data class ArchivePeriod(val fromProof: String?, val toProof: String?, val value: String)
 
 data class ArchiveUpdate(

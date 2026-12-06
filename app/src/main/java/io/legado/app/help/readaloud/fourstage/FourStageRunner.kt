@@ -237,8 +237,8 @@ internal class FourStageRunner(
                 split(bad).forEach { part -> attemptBatch(part, round, hint) }
                 return
             }
-            if (round < 1) {
-                AppLog.putAnalysis("【$logTag】${bad.size} 个槽不合格，单独重答")
+            if (round < 2) {
+                AppLog.putAnalysis("【$logTag】${bad.size} 个槽不合格，重答坏槽")
                 attemptBatch(bad, round + 1, bad.joinToString("、") { "第${it.chapterIndex + 1}章缺号/坏号" })
             } else {
                 bad.forEach { rejected[it.chapterIndex] = hint.ifBlank { "SCRIPT_VALIDATION" } }
@@ -351,8 +351,8 @@ internal class FourStageRunner(
                 split(bad).forEach { part -> attemptBatch(part, round, hint) }
                 return
             }
-            if (round < 1) {
-                AppLog.putAnalysis("【$logTag】${bad.size} 个槽不合格，单独重答")
+            if (round < 2) {
+                AppLog.putAnalysis("【$logTag】${bad.size} 个槽不合格，重答坏槽")
                 attemptBatch(bad, round + 1, "第${bad.first().chapterIndex + 1}章观察不合格")
             } else {
                 bad.forEach { failures[it.chapterIndex] = lastFailure.ifBlank { "OBS_VALIDATION" } }
