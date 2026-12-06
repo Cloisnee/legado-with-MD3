@@ -1,0 +1,49 @@
+package io.legado.app.help.readaloud.analysis
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = android.app.Application::class, manifest = Config.NONE, sdk = [35])
+class FourStageFixtureBridgeTest {
+
+    private fun request(user: String): JSONObject = JSONObject().put("messages", JSONArray().apply {
+        put(JSONObject().put("role", "system").put("content", "system"))
+        put(JSONObject().put("role", "user").put("content", user))
+    })
+
+    @Test
+    fun `new S1 input converts to canonical lines`() {
+        val req = request("""{"chapters":{"c1":{"rows":[["[1]","张三说："],["[2]","“到了。”"]]}}}""")
+        val out = AnswerCardHttpFixture.withRequest(req) {
+            AnswerCardHttpFixture.compatContent(req, """{"seqmap":{"1":"B1"}}""")
+        }
+        val lines = JSONObject(out).getJSONObject("chapters").getJSONObject("c1").getJSONObject("lines")
+        assertEquals("旁白", lines.getJSONArray("1").getString(0))
+        assertEquals("张三", lines.getJSONArray("2").getString(0))
+    }
+
+    @Test
+    fun `new S2 input converts to people facts edges voices`() {
+        val req = request(
+            """{"chapters":{"c1":{"rows":[["[1]","旁白","张三说："],["[2]","张三","“到了。”"]]}}}""",
+        )
+        val payload = """{"type":"entities","entities":[{"bkey":"B1","name":"张三"}]}
+            {"type":"chapter","ch":1,"seqmap":{"1":"B1"},"evidence":[{"type":"ATTRIBUTE","subject":"B1","object":"开门者","ch":1,"p":1,"quote":"张三说"}]}
+            {"type":"end"}
+        """.trimIndent()
+        val out = AnswerCardHttpFixture.withRequest(req) {
+            AnswerCardHttpFixture.compatContent(req, payload)
+        }
+        val body = JSONObject(out).getJSONObject("chapters").getJSONObject("c1")
+        assertTrue(body.getJSONArray("people").length() >= 1)
+        assertEquals(1, body.getJSONArray("facts").length())
+        assertEquals(0, body.getJSONArray("edges").length())
+    }
+}

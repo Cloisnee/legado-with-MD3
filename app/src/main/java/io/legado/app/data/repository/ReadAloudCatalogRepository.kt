@@ -44,8 +44,9 @@ class ReadAloudCatalogRepository(
                 bookKey = bookKey,
                 bookUrl = source.bookUrl,
                 sourceKey = source.sourceKey,
-                name = book?.name ?: source.bookUrl,
-                author = book?.author.orEmpty(),
+                name = book?.name?.takeIf { it.isNotBlank() }
+                    ?: source.bookName.takeIf { it.isNotBlank() } ?: "已下架书籍",
+                author = book?.author?.takeIf { it.isNotBlank() } ?: source.author,
                 chapterCount = book?.totalChapterNum ?: 0,
             )
         }.sortedBy { it.name }
@@ -88,8 +89,26 @@ class ReadAloudCatalogRepository(
 
     /** 只有 bookKey 的人物/解析场景：一次查库返回整书章节显示名（事务外调用）。 */
     suspend fun resolvedChaptersByBookKey(bookKey: String): Map<Int, ChapterLabels.Resolved> {
-        val book = bookByKey(bookKey) ?: return emptyMap()
-        return resolvedChapters(book.bookUrl)
+        val book = bookByKey(bookKey)
+        if (book != null) {
+            val live = resolvedChapters(book.bookUrl)
+            if (live.isNotEmpty()) return live
+        }
+        // 书已下架：使用 ra_book_identity 的章名快照，绝不显示 content:// URI 或 index+1。
+        val snapshot = identityDao.identitiesOf(bookKey).firstOrNull { it.chapterLabelsJson != "{}" }
+            ?.chapterLabelsJson ?: return emptyMap()
+        return runCatching {
+            val root = org.json.JSONObject(snapshot)
+            buildMap {
+                root.keys().forEach { key ->
+                    val index = key.toIntOrNull() ?: return@forEach
+                    val row = root.optJSONObject(key) ?: return@forEach
+                    put(index, ChapterLabels.Resolved(index,
+                        row.optString("full", "第${index + 1}章"),
+                        row.optString("short", "第${index + 1}章")))
+                }
+            }
+        }.getOrDefault(emptyMap())
     }
 
     /** 收敛用的整书章号短标；必须在 Room 挂起事务之外取好，再以纯内存 Map 传入。 */

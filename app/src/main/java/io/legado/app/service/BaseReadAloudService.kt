@@ -248,6 +248,10 @@ abstract class BaseReadAloudService : BaseService(),
     /** Canonical, character-aware plan for the current chapter. Playback adoption is incremental. */
     internal var speechPlan = emptyList<SpeechPlanItem>()
     internal var playbackQueue = ReadAloudPlaybackQueue.Empty
+
+    /** ROOM114：当前章稳定 bookKey（音频缓存与声景目录唯一归属）。 */
+    @Volatile
+    internal var activeBookKey: String = ""
     protected var chapterSoundscape: io.legado.app.help.readaloud.audio.AudioPlan? = null
         private set
     internal var playbackCursor: ReadAloudPlaybackCursor? = null
@@ -665,6 +669,7 @@ abstract class BaseReadAloudService : BaseService(),
                     AppLog.putAnalysis("记录最近朗读书名失败: ${it.localizedMessage}", it)
                 }
             }.getOrNull()
+            activeBookKey = bookKey.orEmpty()
             val planOutcome = buildSpeechPlan(book, input.chapter.index,
                 preparedChapter.canonicalSpeechParagraphs(), bookKey, attemptStartedAt, onBlocked,
                 sessionEpoch?.let { coordinator.playbackContext(analysisOwner, it) },
@@ -765,7 +770,7 @@ abstract class BaseReadAloudService : BaseService(),
                 preparedContentChapterPositions = preparedPlaybackQueue.cues.map { it.chapterStart }
             }
             // Capture once with the speech queue. Null is also a frozen choice (use local rules).
-            val preparedSoundscape = io.legado.app.help.readaloud.audio.AudioPlanStore.load(book.name, book.bookUrl, input.chapter.index)
+            val preparedSoundscape = io.legado.app.help.readaloud.audio.AudioPlanStore.load(activeBookKey, book.bookUrl, input.chapter.index)
                 ?.takeIf { plan -> plan.scriptHash == io.legado.app.domain.model.readaloud.SpeechIdentity
                     .chapterContentHash(preparedChapter.canonicalSpeechParagraphs()) }
             withContext(Main.immediate) {

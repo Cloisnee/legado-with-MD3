@@ -223,6 +223,10 @@ data class RaSegment(
     val confidence: Float = 0f,
     val source: SpeechResolutionSource = SpeechResolutionSource.Rule,
     val voiceEffect: String = "",
+    val sliceNoStart: Int = 0,
+    val sliceNoEnd: Int = 0,
+    val sliceNosJson: String = "[]",
+    val voiceProfileId: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -262,6 +266,15 @@ data class RaEvidence(
     val assertion: String = "AFFIRM",
     val support: String = "DIRECT",
     val anchorsJson: String = "[]",
+    val groupKey: String = "",
+    val subKind: String = "",
+    val grade: String = "C",
+    val state: String = "推定",
+    val mode: String = "叙述",
+    val polarity: String = "肯定",
+    val storyScope: String = "现场",
+    val refsJson: String = "[]",
+    val semanticKey: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -310,6 +323,17 @@ data class RaCharacter(
     val appearanceCount: Int = 0,
     val userEdited: Boolean = false,
     val identityRevision: Long = 0L,
+    val storyStatus: String = "存续",
+    val pinyin: String = "",
+    val portraitPath: String = "",
+    val genderState: String = "存疑",
+    val genderGrade: String = "",
+    val ageState: String = "存疑",
+    val ageGrade: String = "",
+    val entityConfidence: Float = 0f,
+    val archiveWatermarkChapter: Int = -1,
+    val archiveUpdatedAt: Long = 0L,
+    val archiveUpdatedBy: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -344,8 +368,28 @@ data class RaVoiceProfile(
     val locked: Boolean = false,
     val source: String = "auto",
     val voiceRevision: Long = 0L,
+    val stateKey: String = "",
+    val evidenceIdsJson: String = "[]",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+)
+
+/** S4 档案分组综述（UI 只读投影）。 */
+data class RaArchiveEntry(
+    val id: String,
+    val groupKey: String,
+    val title: String,
+    val operation: String,
+    val summary: String,
+    val sentencesJson: String,
+    val periodsJson: String,
+    val grade: String,
+    val state: String,
+    val locked: Boolean,
+    val stale: Boolean,
+    val watermarkChapter: Int,
+    val updatedBy: String,
+    val updatedAt: Long,
 )
 
 /** UI/播放侧的最终可见人物（Room 投影；不含任何文件真源）。 */

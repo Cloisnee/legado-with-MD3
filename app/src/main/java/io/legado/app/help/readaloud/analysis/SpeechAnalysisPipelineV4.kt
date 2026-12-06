@@ -29,6 +29,9 @@ import io.legado.app.domain.model.readaloud.v4.RaPipelineResult
 import io.legado.app.domain.model.readaloud.v4.RaResolution
 import io.legado.app.domain.model.readaloud.v4.RaSegment
 import io.legado.app.help.readaloud.analysis.v4.AnswerCardAnalysis
+import io.legado.app.help.readaloud.fourstage.FourStagePrompts
+import io.legado.app.help.readaloud.fourstage.FourStageRunner
+import io.legado.app.help.readaloud.fourstage.ScriptContract
 import io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner
 import io.legado.app.help.readaloud.analysis.v4.SpeakerBinder
 import io.legado.app.help.readaloud.analysis.v4.Stage2Speaker
@@ -38,6 +41,7 @@ import io.legado.app.help.readaloud.analysis.v4.PlanACheckpoints
 import io.legado.app.help.readaloud.analysis.v4.ObservationAssembly
 import io.legado.app.help.readaloud.analysis.v4.Stage2Payload
 import io.legado.app.help.readaloud.analysis.v4.V4Prompts
+import io.legado.app.help.readaloud.analysis.v4.VoiceCastingService
 import io.legado.app.help.readaloud.analysis.v4.mergeSpeakers
 import io.legado.app.help.readaloud.audio.AudioLaneScan
 import io.legado.app.help.readaloud.audio.AudioPlan
@@ -80,9 +84,11 @@ class SpeechAnalysisPipelineV4(
     private val ai: AiSpeechClient,
     private val configStore: AnalysisConfigStore,
     private val planA: io.legado.app.data.repository.RaPlanARepository,
+    private val archiveService: io.legado.app.help.readaloud.fourstage.RaArchiveService? = null,
 ) {
 
     private val cards = AnswerCardAnalysis(ai, aiModels)
+    private val fourStage = FourStageRunner(ai)
 
     internal suspend fun hasObservationModels(): Boolean = cards.queues().observations.isNotEmpty()
 
@@ -92,19 +98,13 @@ class SpeechAnalysisPipelineV4(
     ): String? {
         val reason = queues.missingReason() ?: return null
         val generation = text.input?.generation ?: raBuild.generation()
-        val select = planA.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "SEL_OK", generation)
-            ?.takeIf { it.inputFingerprint == PlanACheckpoints.stage1Fingerprint(RESOLVER_VERSION, text.contentHash, cfg.stage1Prompt) }
+        val fingerprint = PlanACheckpoints.stage1Fingerprint(RESOLVER_VERSION, text.contentHash, cfg.stage1Prompt)
+        val script = planA.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "SCRIPT_OK", generation)
+            ?.takeIf { it.inputFingerprint == fingerprint }
             ?: return reason
-        if (queues.observations.isEmpty()) return "阶段 2·人物观察 无已验证的严格答题卡模型"
-        val segments = runCatching { PlanACheckpoints.decodeSegments(text.paragraphs, select.payloadJson) }.getOrNull()
-            ?: return reason
-        if (segments.none { it.roleType != SpeechRoleType.Narrator } || queues.directions.isNotEmpty()) return null
-        val digest = PlanACheckpoints.digestOfSegments(segments)
-        val fingerprint = PlanACheckpoints.lineFingerprint(RESOLVER_VERSION, select.inputFingerprint, digest, text, cfg,
-            raBuild.overrides(bookKey, text.chapterIndex))
-        val lines = planA.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "LINES_OK", generation)
-        return if (lines?.inputFingerprint == fingerprint && lines.parentDigest == digest) null
-        else "阶段 1B·台词导演 无已验证的严格答题卡模型"
+        if (queues.observations.isEmpty()) return "阶段 2·人物观察 未配置模型"
+        return if (FourStageRunner.ScriptCheckpoint.decode(script.payloadJson, text) != null) null
+        else "阶段 1·剧本 断点不可恢复"
     }
 
     suspend fun missingCardModelReason(
@@ -114,7 +114,8 @@ class SpeechAnalysisPipelineV4(
         BatchAnalysisRunner.ChapterText(chapter, "", paragraphs, prev, next, hash), configStore.load(), cards.queues())
 
     companion object {
-        const val RESOLVER_VERSION = AnswerCardModels.VERSION
+        /** 四阶段普通 JSON 协议版本；旧严格答题卡分析（v4.4-planA.1）不复用。 */
+        const val RESOLVER_VERSION = "v4.5-fourstage.1"
 
         /** AI 分析设置中的可编辑判断口径。返回协议不由用户提示控制。 */
         fun defaultPrompt(key: String): String = when (key) {
@@ -122,6 +123,7 @@ class SpeechAnalysisPipelineV4(
             "stage1b" -> V4Prompts.DEFAULT_STAGE1B_PROMPT
             "stage2" -> V4Prompts.DEFAULT_STAGE2_PROMPT
             "resolve" -> V4Prompts.DEFAULT_RESOLVE_PROMPT
+            "archive" -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S4
             "audioDirector" -> DEFAULT_AUDIO_DIRECTOR_PROMPT
             else -> V4Prompts.DEFAULT_STAGE1_PROMPT
         }
@@ -263,6 +265,7 @@ BGM 建议缺段从值集补全。
         )).let { it.copy(batchId = it.batchId ?: "fg_${java.util.UUID.randomUUID()}") }
         val generation = input.generation
         suspend fun fail(reason: CardFailure): Nothing? {
+            println("PIPE_DEBUG_FAIL ${reason.name} ch=$chapterIndex")
             AppLog.putAnalysis("【答题卡·$chapterLabel】${reason.label}（${reason.name}）")
             if (reason == CardFailure.STALE || !protectedInput.matchesContent()) return null
             if (reason !in nonChapterFailures && (initial?.contentHash != contentHash || initial.state !in setOf(RaChapterState.IDENTITY_READY, RaChapterState.EXTRACTED))) {
@@ -283,113 +286,89 @@ BGM 建议缺段从值集补全。
             resolverVersion = RESOLVER_VERSION,
         ) + if (force) ":user_${java.util.UUID.randomUUID()}" else ""
 
-        // ---- 1A：话语选择（只判 T/F，独立断点） ----
-        val stage1Fingerprint = PlanACheckpoints.stage1Fingerprint(RESOLVER_VERSION, contentHash, cfg.stage1Prompt)
-        val savedSelect = if (force) null else runCatching {
-            planA.checkpoint(bookKey, sourceKey, chapterIndex, contentHash, "SEL_OK", generation)
-        }.getOrNull()?.takeIf { it.inputFingerprint == stage1Fingerprint }
-        val restoredSelect = savedSelect?.let {
-            runCatching { PlanACheckpoints.decodeSegments(paragraphs, it.payloadJson) }.getOrNull()
-        }
-        if (restoredSelect == null && queues.missingReason() != null) return@withContext fail(CardFailure.NO_MODEL)
-        val segments = restoredSelect ?: runSelection(bookKey, sourceKey, chapterIndex, contentHash, generation,
-            stage1Fingerprint, text, queues, cfg, context, persist = !force, fail = ::fail) ?: return@withContext null
-        val dialogueSegments = segments.filter { it.roleType != SpeechRoleType.Narrator }
-        val stage1Digest = PlanACheckpoints.digestOfSegments(segments)
-
-        // ---- 1B：台词导演（独立队列/断点；K=0 显式空结果） ----
-        val known = cardNameHints(bookKey, listOf(text))
-        val overrides = raBuild.overrides(bookKey, chapterIndex)
-        val linesFingerprint = PlanACheckpoints.lineFingerprint(
-            RESOLVER_VERSION, stage1Fingerprint, stage1Digest, text, cfg, overrides,
-        )
-        var directionModelId = ""
-        var directions = LineDirectionPayload(emptyList(), emptyList(), 0)
-        if (dialogueSegments.isEmpty()) {
-            if (!force) {
-                planA.saveCheckpoint(bookKey, sourceKey, chapterIndex, contentHash, "LINES_OK", generation,
-                    RESOLVER_VERSION, linesFingerprint, stage1Digest,
-                    PlanACheckpoints.encodeDirections(directions), "")
-            }
-        } else {
-            val savedLines = if (force) null else runCatching {
-                planA.checkpoint(bookKey, sourceKey, chapterIndex, contentHash, "LINES_OK", generation)
-            }.getOrNull()?.takeIf { it.inputFingerprint == linesFingerprint && it.parentDigest == stage1Digest }
-            val restored = savedLines?.let {
-                runCatching { PlanACheckpoints.decodeDirections(it.payloadJson) }.getOrNull()
-            }?.takeIf { it.lines.size == dialogueSegments.size }
-            if (restored != null) {
-                directions = restored
-                directionModelId = savedLines?.modelId.orEmpty()
-            } else {
-                if (queues.directions.isEmpty()) return@withContext fail(CardFailure.NO_MODEL)
-                var loaded: LineDirectionPayload? = null
-                val failures = cards.direct(
-                    chapters = listOf(text), segments = mapOf(chapterIndex to segments), queues = queues,
-                    cfg = cfg, context = context.copy(kind = AiTaskKind.STAGE1B),
-                    knownCharacters = known, overrides = mapOf(chapterIndex to overrides),
-                ) { _, payload, receipt ->
-                    if (payload.lines.size != dialogueSegments.size) {
-                        AnswerCardAnalysis.Publication.FAILED
-                    } else {
-                        loaded = payload
-                        directionModelId = receipt.modelId
-                        withContext(NonCancellable) {
-                            // 同上：强制重析的 1B 答卷不回写共享断点。
-                            if (!force) planA.saveCheckpoint(
-                                bookKey, sourceKey, chapterIndex, contentHash, "LINES_OK", generation,
-                                RESOLVER_VERSION, linesFingerprint, stage1Digest,
-                                PlanACheckpoints.encodeDirections(payload), receipt.modelId,
-                            )
-                        }
-                        AnswerCardAnalysis.Publication.ACCEPTED
-                    }
+        // ---- 1：S1 逐号剧本（全章一次；独立断点） ----
+        val scriptFingerprint = PlanACheckpoints.stage1Fingerprint(RESOLVER_VERSION, contentHash, cfg.stage1Prompt)
+        val savedScript = if (force) null else runCatching {
+            planA.checkpoint(bookKey, sourceKey, chapterIndex, contentHash, "SCRIPT_OK", generation)
+        }.getOrNull()?.takeIf { it.inputFingerprint == scriptFingerprint }
+        var script = savedScript?.let { FourStageRunner.ScriptCheckpoint.decode(it.payloadJson, text) }
+        if (script == null) {
+            if (queues.select.isEmpty()) return@withContext fail(CardFailure.NO_MODEL)
+            val result = fourStage.scripts(
+                chapters = listOf(text),
+                refs = queues.select.map { it.ref },
+                system = cfg.stage1Prompt.ifBlank { FourStagePrompts.DEFAULT_S1 },
+                context = context.copy(kind = AiTaskKind.STAGE1),
+            ) { entry ->
+                withContext(NonCancellable) {
+                    if (!force) planA.saveCheckpoint(
+                        bookKey, sourceKey, chapterIndex, contentHash, "SCRIPT_OK", generation,
+                        RESOLVER_VERSION, scriptFingerprint, "",
+                        FourStageRunner.ScriptCheckpoint.encode(entry), entry.modelId,
+                    )
                 }
-                failures[chapterIndex]?.let { return@withContext fail(it) }
-                directions = loaded ?: return@withContext fail(CardFailure.INCOMPLETE)
             }
+            script = result[chapterIndex]
+                ?: fourStage.emptyScript(text)
+                ?: return@withContext fail(CardFailure.SHAPE)
         }
+        val segments = script.assembly.segments
+        val directions = script.assembly.directions
+        val stage1Digest = PlanACheckpoints.digestOfSegments(segments)
+        if (script.lines.size != script.slices.size ||
+            directions.lines.size != segments.count { it.roleType != SpeechRoleType.Narrator }) {
+            return@withContext fail(CardFailure.SHAPE)
+        }
+        var directionModelId = script.modelId
 
-        // ---- 2：人物观察（有正文就必做，K=0 也抽仅提及者） ----
+        // ---- 2：S2 归一观察（有正文就必做，K=0 也抽仅提及者） ----
         if (queues.observations.isEmpty()) return@withContext fail(CardFailure.NO_MODEL)
         var stage2: Stage2Payload? = null
+        var observedVoices: List<io.legado.app.help.readaloud.fourstage.VoiceObs> = emptyList()
         var observationModelId = ""
         var extraction: RaChapterBuild? = null
-        val bareWords = wordLibrary.bareWords()
-        val specialWords = wordLibrary.specialWords()
-        val observeFailures = cards.observe(
-            chapters = listOf(text), segments = mapOf(chapterIndex to segments),
-            directions = mapOf(chapterIndex to directions), queues = queues, cfg = cfg,
-            context = context.copy(kind = AiTaskKind.STAGE2), knownCharacters = known,
-        ) { _, payload, receipt ->
-            observationModelId = receipt.modelId
-            val projected = ObservationProjection.build(
-                directions, payload, chapterIndex, paragraphs,
-                segments = segments,
-                bareWords = bareWords,
-                specialWords = specialWords,
-            )
-            stage2 = projected
+        val known = cardNameHints(bookKey, listOf(text))
+        val observed = fourStage.observations(
+            chapters = listOf(text),
+            scripts = mapOf(chapterIndex to script),
+            knownNames = known,
+            refs = queues.observations.map { it.ref },
+            system = cfg.stage2Prompt.ifBlank { FourStagePrompts.DEFAULT_S2 },
+            context = context.copy(kind = AiTaskKind.STAGE2),
+        ) { entry ->
+            observationModelId = entry.modelId
+            stage2 = entry.payload
+            observedVoices = entry.result.voices
             val saved = try {
                 withContext(NonCancellable) {
                     commitExtraction(
                         analysisId, bookKey, sourceKey, chapterIndex, contentHash, text, segments,
-                        directions, projected, receipt.modelId, protectedInput, payload.quality,
+                        directions, entry.payload, entry.modelId, protectedInput,
+                        entry.result.issues.joinToString("|").take(500),
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                AppLog.putAnalysis("【答题卡·$chapterLabel】观察落库异常：${e.localizedMessage}")
+                AppLog.putAnalysis("【四阶段·$chapterLabel】观察落库异常：${e.localizedMessage}")
                 null
             }
             extraction = saved
-            if (saved == null) AnswerCardAnalysis.Publication.SUPERSEDED else AnswerCardAnalysis.Publication.ACCEPTED
+            if (saved != null) {
+                runCatching {
+                    raBuild.saveChapterSlices(
+                        analysisId, bookKey, chapterIndex, contentHash,
+                        io.legado.app.help.readaloud.fourstage.ChapterSlicer.VERSION,
+                        fourStage.sliceRows(script),
+                    )
+                }.onFailure {
+                    AppLog.putAnalysis("【S1·$chapterLabel】切片落库失败：${it.localizedMessage}")
+                }
+            }
         }
-        observeFailures[chapterIndex]?.let { return@withContext fail(it) }
+        if (observed.isEmpty()) return@withContext fail(CardFailure.INCOMPLETE)
         val projected = stage2 ?: return@withContext fail(CardFailure.INCOMPLETE)
-        // 1B 的 N 纠正与 sN 序号必须落到进入身份收敛/发布的 segments 上；
-        // 否则此后 SpeakerBinder.bind 会拿 seq=0 查 seqMap 直接崩溃，逐句演绎也写 0 行。
+        if (extraction == null) return@withContext fail(CardFailure.INCOMPLETE)
         val appliedSegments = ObservationAssembly.applyStage2(segments, projected.seqMap, directions)
 
         // ---- 3：身份收敛（程序召回 + 事务内重验） ----
@@ -461,11 +440,18 @@ BGM 建议缺段从值集补全。
                 }
                 val characters = speakerKeyToCharacter.values.distinct().mapNotNull { raCharacters.character(it) }
                 casting.ensureDefaultProfiles(bookKey, characters, chapterLabel)
+                val stateProfiles = casting.ensureStateProfiles(
+                    bookKey, chapterIndex, chapterLabel,
+                    buildVoiceSpecs(observedVoices, speakerKeyToCharacter, script.slices),
+                )
                 val (attributeObs, relationObs) = ObservationAssembly.collectObservations(
                     bookKey, chapterIndex, payload.speakers, keyToCharacter, evidence,
                     mentions = payload.mentions,
                 )
-                val boundSegments = SpeakerBinder.bind(appliedBound, localSpeakers, keyToCharacter, seqMap)
+                val boundSegments = bindVoiceStates(
+                    SpeakerBinder.bind(appliedBound, localSpeakers, keyToCharacter, seqMap),
+                    stateProfiles,
+                )
                 val publication = raBuild.saveAnalysisBundle(
                     analysis = resolvedAnalysis,
                     segments = boundSegments,
@@ -491,6 +477,14 @@ BGM 建议缺段从值集补全。
             }.also { if (it) onPublished?.invoke(analysis.status) }
         }
         if (!published) return@withContext null
+        // S4 档案更新：只登记任务并在低优先级后台消费，绝不阻塞首声。
+        if (archiveService != null) {
+            runCatching { archiveService.enqueueChapter(bookKey, chapterIndex) }
+            asyncScope.launch {
+                runCatching { archiveService.processPending() }
+                    .onFailure { if (it !is CancellationException) AppLog.putAnalysis("【四阶段·S4】后台任务失败：${it.localizedMessage}") }
+            }
+        }
         val publishedSegments = raBuild.segments(analysisId)
         val speakerCount = publishedSegments.mapNotNull { it.localSpeakerId }.distinct().size
         AppLog.putAnalysis("【V4·$chapterLabel·落库】完成：段 ${publishedSegments.size}、人物 $speakerCount、逐句演绎 ${directions.lines.size}")
@@ -622,6 +616,20 @@ BGM 建议缺段从值集补全。
         }
     }
 
+    /** S2 `voices[]` → 本章声态方案；只接受程序门槛判定合格的条目。 */
+    private fun buildVoiceSpecs(
+        voices: List<io.legado.app.help.readaloud.fourstage.VoiceObs>,
+        speakerToCharacter: Map<String, String>,
+        slices: List<io.legado.app.help.readaloud.fourstage.ChapterSlice>,
+    ): List<VoiceCastingService.VoiceStateSpec> =
+        io.legado.app.help.readaloud.fourstage.VoiceStateBinder.specs(voices, speakerToCharacter, slices)
+
+    private fun bindVoiceStates(
+        segments: List<RaSegment>,
+        profiles: Map<VoiceCastingService.VoiceStateSpec, String>,
+    ): List<RaSegment> =
+        io.legado.app.help.readaloud.fourstage.VoiceStateBinder.bind(segments, profiles)
+
     private val legacyLocks = ConcurrentHashMap<String, Mutex>()
 
     /** 按当前 URL 准备播放文件。身份就绪但没有计划时，仅后台和换源副本需要补做导演。 */
@@ -662,7 +670,7 @@ BGM 建议缺段从值集补全。
         plan: RaDirectionPlan,
     ) {
         val chapter = analysis.chapterIndex
-        val cached = AudioPlanStore.load(bookName, bookUrl, chapter)
+        val cached = AudioPlanStore.load(analysis.bookKey, bookUrl, chapter)
             ?.takeIf { it.scriptHash == analysis.contentHash }
         if (cached?.analysisId == analysis.id && cached.directorRevision == plan.directorRevision) return
 
@@ -697,12 +705,12 @@ BGM 建议缺段从值集补全。
             }
             val revision = plan.directorRevision + 1
             raDirection.savePlan(plan.copy(directorRevision = revision), raDirection.lines(plan.id), recovered)
-            AudioPlanStore.save(bookName, bookUrl, chapter,
+            AudioPlanStore.save(analysis.bookKey, bookUrl, chapter,
                 playback.copy(source = cached.source, bgm = cached.bgm, directorRevision = revision))
         } else if (playback.isEmpty) {
-            AudioPlanStore.delete(bookName, setOf(bookUrl), setOf(chapter))
+            AudioPlanStore.delete(analysis.bookKey, setOf(bookUrl), setOf(chapter))
         } else {
-            AudioPlanStore.save(bookName, bookUrl, chapter, playback)
+            AudioPlanStore.save(analysis.bookKey, bookUrl, chapter, playback)
         }
     }
 
@@ -814,9 +822,9 @@ BGM 建议缺段从值集补全。
                 audio = audio,
             )
             if (audioPlan == null) {
-                AudioPlanStore.delete(bookName, setOf(bookUrl), setOf(analysis.chapterIndex))
+                AudioPlanStore.delete(analysis.bookKey, setOf(bookUrl), setOf(analysis.chapterIndex))
             } else {
-                AudioPlanStore.save(bookName, bookUrl, analysis.chapterIndex,
+                AudioPlanStore.save(analysis.bookKey, bookUrl, analysis.chapterIndex,
                     audioPlan.copy(analysisId = analysis.id, directorRevision = revision))
             }
         }

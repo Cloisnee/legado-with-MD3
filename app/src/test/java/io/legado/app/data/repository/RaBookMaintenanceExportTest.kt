@@ -41,6 +41,7 @@ class RaBookMaintenanceExportTest {
             buildRepository,
         )
         maintenance = RaBookMaintenanceRepository(
+            context.applicationContext as android.app.Application,
             db,
             db.raBuildDao,
             db.raCharacterDao,

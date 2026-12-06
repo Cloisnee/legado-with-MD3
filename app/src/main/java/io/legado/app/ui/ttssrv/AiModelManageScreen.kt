@@ -125,10 +125,10 @@ private sealed interface TestUi {
 }
 
 private val STAGE_CARDS = listOf(
-    "stage1" to "阶段 1A·话语选择",
-    "stage1b" to "阶段 1B·台词导演",
-    "stage2" to "阶段 2·人物观察",
+    "stage1" to "阶段 1·逐号剧本",
+    "stage2" to "阶段 2·归一观察",
     "resolve" to "阶段 3·身份裁决",
+    "archive" to "阶段 4·档案更新",
 )
 
 /** B33 背景音乐与音效：分析（音频导演·判插点）+ 三路合成（音效/BGM/环境声），均可多选轮换 */
@@ -238,6 +238,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
         "stage1b" -> c.stages.stage1b
         "stage2" -> c.stages.stage2
         "resolve" -> c.stages.resolve
+        "archive" -> c.stages.archive
         "audioDirector" -> c.stages.audioDirector
         "synthSfx" -> c.stages.synthSfx
         "synthBgm" -> c.stages.synthBgm
@@ -1498,6 +1499,7 @@ private fun AllocationPage(
                 "stage1b" -> config.stages.stage1b
                 "stage2" -> config.stages.stage2
                 "resolve" -> config.stages.resolve
+                "archive" -> config.stages.archive
                 else -> emptyList()
             }
             item(key = "stage_$key") {
@@ -1702,6 +1704,7 @@ private fun AllocationPage(
                 "stage1b" -> config?.stages?.stage1b
                 "stage2" -> config?.stages?.stage2
                 "resolve" -> config?.stages?.resolve
+                "archive" -> config?.stages?.archive
                 "audioDirector" -> config?.stages?.audioDirector
                 "synthSfx" -> config?.stages?.synthSfx
                 "synthBgm" -> config?.stages?.synthBgm

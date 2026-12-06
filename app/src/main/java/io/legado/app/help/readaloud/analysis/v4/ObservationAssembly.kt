@@ -168,6 +168,9 @@ object ObservationAssembly {
         entries: List<Stage2Evidence>,
     ): List<RaEvidence> = entries.map { e ->
         val subjectLocalId = "$analysisId#${e.subjectKey}"
+        val anchor = runCatching {
+            org.json.JSONArray(e.anchorsJson).optJSONObject(0)
+        }.getOrNull()
         val objectText = when (e.type) {
             RaEvidenceType.RELATION -> "${e.objectText}|${e.detail}|${e.objectKey.orEmpty()}"
             RaEvidenceType.VOICE_STATE -> "${e.objectText}|${e.detail}"
@@ -194,6 +197,14 @@ object ObservationAssembly {
             locator = e.locator,
             assertion = e.assertion.ifBlank { if (e.type == RaEvidenceType.CONTRADICTION) "DENY" else "AFFIRM" },
             support = e.support.ifBlank { if (e.verified) "DIRECT" else "REPORTED" },
+            groupKey = anchor?.optString("group").orEmpty(),
+            subKind = anchor?.optString("kind").orEmpty(),
+            grade = anchor?.optString("grade").orEmpty().ifBlank { "C" },
+            state = anchor?.optString("state").orEmpty().ifBlank { "推定" },
+            mode = anchor?.optString("mode").orEmpty().ifBlank { "叙述" },
+            polarity = anchor?.optString("polarity").orEmpty().ifBlank { "肯定" },
+            storyScope = anchor?.optString("scope").orEmpty().ifBlank { "现场" },
+            refsJson = e.anchorsJson.takeIf(String::isNotBlank) ?: "[]",
             anchorsJson = e.anchorsJson.ifBlank {
                 org.json.JSONArray().put(org.json.JSONObject().apply {
                     put("at", "p${e.paragraphIndex + 1}")

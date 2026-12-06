@@ -3,6 +3,7 @@ package io.legado.app.data.entities.readaloud
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
+import kotlinx.serialization.Serializable
 
 @Entity(
     tableName = "ra_character",
@@ -12,6 +13,7 @@ import androidx.room.Index
         Index(value = ["bookKey", "displayName"]),
     ],
 )
+@Serializable
 data class RaCharacterEntity(
     val id: String,
     val bookKey: String,
@@ -33,6 +35,30 @@ data class RaCharacterEntity(
     val userEdited: Boolean = false,
     @ColumnInfo(defaultValue = "0")
     val identityRevision: Long = 0L,
+    /** ROOM114：故事内状态（存续/已终结/身份反转/待确认），与库状态 ACTIVE/MERGED 分列。 */
+    @ColumnInfo(defaultValue = "存续")
+    val storyStatus: String = "存续",
+    @ColumnInfo(defaultValue = "")
+    val pinyin: String = "",
+    /** 受管寸照路径 `<baseDir>/data/portraits/<bookKey>/<characterId>.webp`。 */
+    @ColumnInfo(defaultValue = "")
+    val portraitPath: String = "",
+    @ColumnInfo(defaultValue = "存疑")
+    val genderState: String = "存疑",
+    @ColumnInfo(defaultValue = "")
+    val genderGrade: String = "",
+    @ColumnInfo(defaultValue = "存疑")
+    val ageState: String = "存疑",
+    @ColumnInfo(defaultValue = "")
+    val ageGrade: String = "",
+    @ColumnInfo(defaultValue = "0")
+    val entityConfidence: Float = 0f,
+    @ColumnInfo(defaultValue = "-1")
+    val archiveWatermarkChapter: Int = -1,
+    @ColumnInfo(defaultValue = "0")
+    val archiveUpdatedAt: Long = 0L,
+    @ColumnInfo(defaultValue = "")
+    val archiveUpdatedBy: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -45,6 +71,7 @@ data class RaCharacterEntity(
         Index(value = ["bookKey", "normalized"]),
     ],
 )
+@Serializable
 data class RaCharacterAliasEntity(
     val bookKey: String,
     val normalized: String,
@@ -56,6 +83,16 @@ data class RaCharacterAliasEntity(
     val isGeneric: Boolean = false,
     @ColumnInfo(defaultValue = "0")
     val firstChapter: Int = 0,
+    /** ROOM114：昵称/排行称谓/头衔/绰号/化名/剧情身份/自称/其他。 */
+    @ColumnInfo(defaultValue = "其他")
+    val aliasType: String = "其他",
+    /** 已合并 / 存疑待裁 / 已拒绝 */
+    @ColumnInfo(defaultValue = "已合并")
+    val status: String = "已合并",
+    @ColumnInfo(defaultValue = "B")
+    val grade: String = "B",
+    @ColumnInfo(defaultValue = "[]")
+    val evidenceIdsJson: String = "[]",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -68,6 +105,7 @@ data class RaCharacterAliasEntity(
         Index(value = ["bookKey", "key"]),
     ],
 )
+@Serializable
 data class RaAttributeObsEntity(
     val id: String,
     val bookKey: String,
@@ -95,6 +133,7 @@ data class RaAttributeObsEntity(
         Index(value = ["bookKey"]),
     ],
 )
+@Serializable
 data class RaRelationObsEntity(
     val id: String,
     val bookKey: String,
@@ -107,6 +146,15 @@ data class RaRelationObsEntity(
     val fromChapter: Int = 0,
     @ColumnInfo(defaultValue = "")
     val evidenceId: String = "",
+    /** ROOM114：单向/双向。 */
+    @ColumnInfo(defaultValue = "单向")
+    val direction: String = "单向",
+    @ColumnInfo(defaultValue = "")
+    val strength: String = "",
+    @ColumnInfo(defaultValue = "-1")
+    val toChapter: Int = -1,
+    @ColumnInfo(defaultValue = "B")
+    val grade: String = "B",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -119,6 +167,7 @@ data class RaRelationObsEntity(
         Index(value = ["bookKey", "bCharacterId"]),
     ],
 )
+@Serializable
 data class RaIdentityLinkEntity(
     val id: String,
     val bookKey: String,
@@ -143,6 +192,7 @@ data class RaIdentityLinkEntity(
         Index(value = ["localSpeakerId"]),
     ],
 )
+@Serializable
 data class RaIdentityDecisionEntity(
     val id: String,
     val bookKey: String,
@@ -167,6 +217,7 @@ data class RaIdentityDecisionEntity(
     primaryKeys = ["fromCharacterId"],
     indices = [Index(value = ["toCharacterId"])],
 )
+@Serializable
 data class RaCharacterRedirectEntity(
     val fromCharacterId: String,
     val toCharacterId: String,
@@ -181,8 +232,10 @@ data class RaCharacterRedirectEntity(
     indices = [
         Index(value = ["bookKey", "characterId"]),
         Index(value = ["bookKey", "voiceTag"]),
+        Index(value = ["bookKey", "characterId", "kind", "stateKey"]),
     ],
 )
+@Serializable
 data class RaVoiceProfileEntity(
     val id: String,
     val bookKey: String,
@@ -203,6 +256,11 @@ data class RaVoiceProfileEntity(
     val source: String = "auto",
     @ColumnInfo(defaultValue = "0")
     val voiceRevision: Long = 0L,
+    /** ROOM114：`<kind>|<targetGender>|<targetAgeBand>|<normLabel>`，同人物同声态去重复用。 */
+    @ColumnInfo(defaultValue = "")
+    val stateKey: String = "",
+    @ColumnInfo(defaultValue = "[]")
+    val evidenceIdsJson: String = "[]",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

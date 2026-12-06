@@ -3,6 +3,7 @@ package io.legado.app.data.entities.readaloud
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
+import kotlinx.serialization.Serializable
 
 /**
  * 方案 A 阶段断点：1A（SEL_OK）与 1B（LINES_OK）各自独立持久化。
@@ -19,6 +20,7 @@ import androidx.room.Index
         Index(value = ["bookKey", "chapterIndex"]),
     ],
 )
+@Serializable
 data class RaStageCheckpointEntity(
     val id: String,
     val bookKey: String,
@@ -52,6 +54,7 @@ data class RaStageCheckpointEntity(
         Index(value = ["bookKey", "subjectKey"]),
     ],
 )
+@Serializable
 data class RaUserOverrideEntity(
     val id: String,
     val bookKey: String,
@@ -83,6 +86,7 @@ data class RaUserOverrideEntity(
         Index(value = ["bookKey", "targetId"]),
     ],
 )
+@Serializable
 data class RaIdentityEventEntity(
     val id: String,
     val bookKey: String,

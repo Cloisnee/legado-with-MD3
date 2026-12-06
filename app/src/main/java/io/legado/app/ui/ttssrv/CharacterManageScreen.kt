@@ -128,7 +128,7 @@ fun CharacterManageScreen(
     var searchMode by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
-    var sel by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var sel by remember { mutableStateOf<Set<String>>(emptySet()) }
     var mergeTargetPick by remember { mutableStateOf(false) }
     var showBookMenu by remember { mutableStateOf(false) }
     var showTypeMenu by remember { mutableStateOf(false) }
@@ -263,21 +263,22 @@ fun CharacterManageScreen(
         commitEdit()
     }
 
+    fun recordById(id: String) = state.records.firstOrNull { it.id == id }
+
     fun toggleSel(idx: Int) {
-        sel = if (idx in sel) sel - idx else sel + idx
+        val id = state.records.getOrNull(idx)?.id ?: return
+        sel = if (id in sel) sel - id else sel + id
     }
 
     fun performDelete() {
-        val ids = sel.mapNotNull { state.records.getOrNull(it)?.id }
-        vm.deleteCharacters(ids)
+        vm.deleteCharacters(sel.toList())
         confirmDelete = false
         sel = emptySet()
     }
 
-    fun performMerge(targetIdx: Int) {
-        val target = state.records.getOrNull(targetIdx) ?: return
-        val followers = sel.filter { it != targetIdx }.mapNotNull { state.records.getOrNull(it) }
-        vm.mergeCharacters(followers.map { it.id }, target.id)
+    fun performMerge(targetId: String) {
+        val followers = sel.filter { it != targetId }
+        vm.mergeCharacters(followers, targetId)
         sel = emptySet()
     }
 
@@ -567,7 +568,7 @@ fun CharacterManageScreen(
                 CharacterCardRow(
                     record = r,
                     selectionActive = sel.isNotEmpty(),
-                    selected = idx in sel,
+                    selected = r.id in sel,
                     onClick = { toggleSel(idx) },
                     onLongClick = null,
                     onVoiceClick = { auditionIdx = idx },
@@ -584,24 +585,23 @@ fun CharacterManageScreen(
                 exit = slideOutVertically { it } + fadeOut(),
             ) {
                 SelectionBottomBar(
-                    onSelectAll = { sel = filtered.map { it.index }.toSet() },
+                    onSelectAll = { sel = filtered.map { it.value.id }.toSet() },
                     onSelectInvert = {
-                        val all = filtered.map { it.index }.toSet()
+                        val all = filtered.map { it.value.id }.toSet()
                         sel = all - sel
                     },
                     primaryAction = ActionItem("删除", Icons.Default.Delete) {
                         confirmDelete = true
                     },
-                    secondaryActions = buildList {
-                        if (sel.size == 1) {
-                            add(ActionItem("修改人物信息", Icons.Default.Edit) {
-                                openEdit(sel.first())
-                            })
-                        } else if (sel.size == 2) {
-                            add(ActionItem("合并与跟随", Icons.Default.Share) {
-                                mergeTargetPick = true
-                            })
-                        }
+                    secondaryActions = emptyList(),
+                    directSecondaryActions = when (sel.size) {
+                        1 -> listOf(ActionItem("人物档案", Icons.Default.Person) {
+                            onOpenCharacterDetail(state.currentBookKey, sel.first())
+                        })
+                        2 -> listOf(ActionItem("合并与跟随", Icons.Default.Share) {
+                            mergeTargetPick = true
+                        })
+                        else -> emptyList()
                     },
                 )
             }
@@ -611,9 +611,9 @@ fun CharacterManageScreen(
                     items = filtered,
                     selectedIds = sel.map { "c_$it" }.toSet(),
                     onSelectionChange = { ids ->
-                        sel = ids.mapNotNull { it.removePrefix("c_").toIntOrNull() }.toSet()
+                        sel = ids.toSet()
                     },
-                    idProvider = { "c_${it.index}" },
+                    idProvider = { "c_${it.value.id}" },
                     modifier = Modifier
                         .fillMaxHeight()
                         .width(60.dp)
@@ -630,15 +630,15 @@ fun CharacterManageScreen(
         onDismissRequest = { mergeTargetPick = false },
         title = "选择跟随角色",
     ) {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            sel.sorted().forEach { idx ->
-                val r = state.records.getOrNull(idx) ?: return@forEach
+        Column {
+            sel.forEach { id ->
+                val r = recordById(id) ?: return@forEach
                 TinyClickableSettingItem(
                     title = r.name,
                     description = "其余所选角色并入 ta（剧本同步 · 可撤销）",
                     onClick = {
                         mergeTargetPick = false
-                        performMerge(idx)
+                        performMerge(id)
                     },
                 )
             }

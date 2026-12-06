@@ -24,6 +24,7 @@ enum class AiTaskKind {
     STAGE2,
     RESOLVE,
     DIRECTOR,
+    ARCHIVE,
 }
 
 /** 请求优先级（数值越小越优先）。P0~P2 视为前台，可抢占后台。 */

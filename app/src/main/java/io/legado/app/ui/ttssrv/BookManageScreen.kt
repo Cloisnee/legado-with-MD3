@@ -601,44 +601,35 @@ fun BookManageScreen(
                                 tagPanelFor = selLines.toList()
                             }
                         },
-                        secondaryActions = buildList {
-                            add(
-                                ActionItem("复制", Icons.Default.ContentCopy) {
-                                    // 多选复制：文本格式对齐剧本页显示（旁白/人物+情绪+声效一行，台词一行）
-                                    val picked = shown
-                                        .filter { it.absIndex in selLines }
-                                        .sortedBy { it.absIndex }
-                                    if (picked.isNotEmpty()) {
-                                        val text = picked.joinToString("\n\n") { row ->
-                                            val sp = (pending[row.absIndex] ?: row.speaker)
-                                                .ifBlank { "旁白" }
-                                            buildString {
-                                                append(sp)
-                                                if (row.emotion.isNotBlank()) {
-                                                    append(" ").append(row.emotion)
-                                                }
-                                                if (row.audio.isNotBlank()) {
-                                                    append(" ")
-                                                        .append(AudioTagCodec.chipsText(row.audio))
-                                                }
-                                                append('\n')
-                                                append(
-                                                    row.text.trimStart {
-                                                        it.isWhitespace() || it == '\u3000'
-                                                    }
-                                                )
+                        directSecondaryActions = listOf(
+                            ActionItem("复制", Icons.Default.ContentCopy) {
+                                // 多选复制：文本格式对齐剧本页显示（旁白/人物+情绪+声效一行，台词一行）
+                                val picked = shown
+                                    .filter { it.absIndex in selLines }
+                                    .sortedBy { it.absIndex }
+                                if (picked.isNotEmpty()) {
+                                    val text = picked.joinToString("\n\n") { row ->
+                                        val sp = (pending[row.absIndex] ?: row.speaker)
+                                            .ifBlank { "旁白" }
+                                        buildString {
+                                            append(sp)
+                                            if (row.emotion.isNotBlank()) append(" ").append(row.emotion)
+                                            if (row.audio.isNotBlank()) {
+                                                append(" ").append(AudioTagCodec.chipsText(row.audio))
                                             }
+                                            append('\n')
+                                            append(row.text.trimStart { it.isWhitespace() || it == '\u3000' })
                                         }
-                                        val cm = context.getSystemService(
-                                            android.content.ClipboardManager::class.java
-                                        )
-                                        cm?.setPrimaryClip(
-                                            android.content.ClipData.newPlainText("剧本", text)
-                                        )
-                                        context.toastOnUi("已复制 ${picked.size} 行")
                                     }
+                                    val cm = context.getSystemService(
+                                        android.content.ClipboardManager::class.java
+                                    )
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("剧本", text))
+                                    context.toastOnUi("已复制 ${picked.size} 行")
                                 }
-                            )
+                            }
+                        ),
+                        secondaryActions = buildList {
                             if (pending.isNotEmpty()) {
                                 add(
                                     ActionItem("放弃修改", Icons.Default.Close) {

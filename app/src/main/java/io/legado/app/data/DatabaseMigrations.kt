@@ -23,6 +23,7 @@ object DatabaseMigrations {
             migration_82_83, migration_98_99, migration_99_100,
             migration_102_103, migration_105_106, migration_106_107, migration_107_108,
             migration_108_109, migration_109_110, migration_110_111, migration_111_112, migration_112_113,
+            migration_113_114,
         )
     }
 
@@ -750,6 +751,116 @@ object DatabaseMigrations {
 
     // v4-B9：book_content_processes 降列（拔除 aiArtifactId / sourceContentHash；表重建式手写迁移，
     // 自动迁移需历史 schema 106.json，本仓快照止于 105）
+    /**
+     * 113 → 114：四阶段剧本与人物档案。新增切片/归档表与观察/角色/声线列；
+     * 全部新列带 SQLite DEFAULT，不重建任何上游表，不启用破坏性迁移。
+     */
+    val migration_113_114 = object : Migration(113, 114) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `ra_book_identity` ADD COLUMN `bookName` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `ra_book_identity` ADD COLUMN `author` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `ra_book_identity` ADD COLUMN `chapterLabelsJson` TEXT NOT NULL DEFAULT '{}'")
+
+            db.execSQL("ALTER TABLE `ra_segment` ADD COLUMN `sliceNoStart` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `ra_segment` ADD COLUMN `sliceNoEnd` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `ra_segment` ADD COLUMN `sliceNosJson` TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("ALTER TABLE `ra_segment` ADD COLUMN `voiceProfileId` TEXT")
+
+            db.execSQL("ALTER TABLE `ra_segment_override` ADD COLUMN `voiceProfileId` TEXT")
+
+            listOf(
+                "`groupKey` TEXT NOT NULL DEFAULT ''",
+                "`subKind` TEXT NOT NULL DEFAULT ''",
+                "`grade` TEXT NOT NULL DEFAULT 'C'",
+                "`state` TEXT NOT NULL DEFAULT '推定'",
+                "`mode` TEXT NOT NULL DEFAULT '叙述'",
+                "`polarity` TEXT NOT NULL DEFAULT '肯定'",
+                "`storyScope` TEXT NOT NULL DEFAULT '现场'",
+                "`refsJson` TEXT NOT NULL DEFAULT '[]'",
+                "`semanticKey` TEXT NOT NULL DEFAULT ''",
+            ).forEach { db.execSQL("ALTER TABLE `ra_evidence` ADD COLUMN $it") }
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_evidence_bookKey_semanticKey` ON `ra_evidence` (`bookKey`, `semanticKey`)")
+
+            listOf(
+                "`storyStatus` TEXT NOT NULL DEFAULT '存续'",
+                "`pinyin` TEXT NOT NULL DEFAULT ''",
+                "`portraitPath` TEXT NOT NULL DEFAULT ''",
+                "`genderState` TEXT NOT NULL DEFAULT '存疑'",
+                "`genderGrade` TEXT NOT NULL DEFAULT ''",
+                "`ageState` TEXT NOT NULL DEFAULT '存疑'",
+                "`ageGrade` TEXT NOT NULL DEFAULT ''",
+                "`entityConfidence` REAL NOT NULL DEFAULT 0",
+                "`archiveWatermarkChapter` INTEGER NOT NULL DEFAULT -1",
+                "`archiveUpdatedAt` INTEGER NOT NULL DEFAULT 0",
+                "`archiveUpdatedBy` TEXT NOT NULL DEFAULT ''",
+            ).forEach { db.execSQL("ALTER TABLE `ra_character` ADD COLUMN $it") }
+
+            listOf(
+                "`aliasType` TEXT NOT NULL DEFAULT '其他'",
+                "`status` TEXT NOT NULL DEFAULT '已合并'",
+                "`grade` TEXT NOT NULL DEFAULT 'B'",
+                "`evidenceIdsJson` TEXT NOT NULL DEFAULT '[]'",
+            ).forEach { db.execSQL("ALTER TABLE `ra_character_alias` ADD COLUMN $it") }
+
+            listOf(
+                "`direction` TEXT NOT NULL DEFAULT '单向'",
+                "`strength` TEXT NOT NULL DEFAULT ''",
+                "`toChapter` INTEGER NOT NULL DEFAULT -1",
+                "`grade` TEXT NOT NULL DEFAULT 'B'",
+            ).forEach { db.execSQL("ALTER TABLE `ra_relation_obs` ADD COLUMN $it") }
+
+            db.execSQL("ALTER TABLE `ra_voice_profile` ADD COLUMN `stateKey` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `ra_voice_profile` ADD COLUMN `evidenceIdsJson` TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_voice_profile_bookKey_characterId_kind_stateKey` ON `ra_voice_profile` (`bookKey`, `characterId`, `kind`, `stateKey`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_chapter_slice` (
+                    `analysisId` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `chapterIndex` INTEGER NOT NULL,
+                    `sliceNo` INTEGER NOT NULL, `paragraphIndex` INTEGER NOT NULL, `fragIndex` INTEGER NOT NULL,
+                    `start` INTEGER NOT NULL, `end` INTEGER NOT NULL, `text` TEXT NOT NULL,
+                    `splitterVersion` TEXT NOT NULL DEFAULT '', `contentHash` TEXT NOT NULL DEFAULT '',
+                    `s1Speaker` TEXT NOT NULL DEFAULT '旁白', `s1Emotion` TEXT NOT NULL DEFAULT '平静',
+                    `s1Instruction` TEXT NOT NULL DEFAULT '自然朗读', `s1SoftFixed` INTEGER NOT NULL DEFAULT 0,
+                    `createdAt` INTEGER NOT NULL, PRIMARY KEY(`analysisId`, `sliceNo`))""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_chapter_slice_bookKey_chapterIndex` ON `ra_chapter_slice` (`bookKey`, `chapterIndex`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_archive_entry` (
+                    `id` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `characterId` TEXT NOT NULL,
+                    `groupKey` TEXT NOT NULL, `title` TEXT NOT NULL DEFAULT '',
+                    `operation` TEXT NOT NULL DEFAULT 'summarize', `summary` TEXT NOT NULL DEFAULT '',
+                    `sentencesJson` TEXT NOT NULL DEFAULT '[]', `periodsJson` TEXT NOT NULL DEFAULT '[]',
+                    `grade` TEXT NOT NULL DEFAULT 'C', `state` TEXT NOT NULL DEFAULT '推定',
+                    `locked` INTEGER NOT NULL DEFAULT 0, `stale` INTEGER NOT NULL DEFAULT 0,
+                    `watermarkChapter` INTEGER NOT NULL DEFAULT -1, `baseRevision` INTEGER NOT NULL DEFAULT 0,
+                    `updatedBy` TEXT NOT NULL DEFAULT '', `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`))""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_archive_entry_bookKey_characterId_groupKey` ON `ra_archive_entry` (`bookKey`, `characterId`, `groupKey`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_archive_task` (
+                    `bookKey` TEXT NOT NULL, `characterId` TEXT NOT NULL,
+                    `targetGroupsJson` TEXT NOT NULL DEFAULT '[]', `inputDigest` TEXT NOT NULL DEFAULT '',
+                    `watermarkChapter` INTEGER NOT NULL DEFAULT -1, `status` TEXT NOT NULL DEFAULT 'PENDING',
+                    `attempts` INTEGER NOT NULL DEFAULT 0, `lastError` TEXT NOT NULL DEFAULT '',
+                    `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`bookKey`, `characterId`))""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_archive_task_status_updatedAt` ON `ra_archive_task` (`status`, `updatedAt`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_split_risk` (
+                    `id` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `characterId` TEXT NOT NULL,
+                    `candidateCharacterId` TEXT, `surface` TEXT NOT NULL DEFAULT '',
+                    `reason` TEXT NOT NULL DEFAULT '', `evidenceIdsJson` TEXT NOT NULL DEFAULT '[]',
+                    `status` TEXT NOT NULL DEFAULT 'OPEN', `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`))""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_split_risk_bookKey_characterId_status` ON `ra_split_risk` (`bookKey`, `characterId`, `status`)")
+        }
+    }
+
     private val migration_106_107 = object : Migration(106, 107) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL(

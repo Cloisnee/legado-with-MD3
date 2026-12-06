@@ -122,11 +122,12 @@ internal class LineDirectorCard(
             val row = lines.getJSONObject("s$seq")
             val ref = row.getString("ref").trim()
             val name = row.getString("name").trim()
-            val emotion = row.getString("emotion").trim()
-            val instruction = row.getString("instruction").trim()
+            val rawEmotion = row.getString("emotion").trim()
+            val rawInstruction = row.getString("instruction").trim()
             val at = row.getString("at").trim()
-            validateEmotion(seq, emotion)
-            validateInstruction(seq, instruction)
+            // v1.1：单句演绎格式异常按行软修，绝不因一句坏格连坐拒收整章（真机 ⑨）。
+            val emotion = softEmotion(rawEmotion)
+            val instruction = softInstruction(rawInstruction)
             requireCard(at == "none" || at in anchors, CardFailure.EVIDENCE, "s$seq:at")
             val segment = dialogue[seq - 1]
             when {
@@ -181,23 +182,20 @@ internal class LineDirectorCard(
         return LineDirectionPayload(out, speakers, narratorCorrections)
     }
 
-    private fun validateEmotion(seq: Int, value: String) {
+    private fun softEmotion(value: String): String {
         val points = value.codePoints().toArray()
-        requireCard(points.size == 2 &&
-            points.all { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN },
-            CardFailure.EVIDENCE, "s$seq:emotion")
+        return if (points.size == 2 &&
+            points.all { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN } &&
+            !value.any(Char::isISOControl)
+        ) value else "平静"
     }
 
-    private fun validateInstruction(seq: Int, value: String) {
-        requireCard(value.isNotEmpty() && value.none(Char::isISOControl),
-            CardFailure.EVIDENCE, "s$seq:instruction")
-        var count = 0
-        var index = 0
-        while (index < value.length) {
-            index += Character.charCount(value.codePointAt(index))
-            count++
-        }
-        requireCard(count in 1..40, CardFailure.EVIDENCE, "s$seq:instruction-length")
+    private fun softInstruction(value: String): String {
+        val cleaned = value.filter { !it.isISOControl() || it == '\n' || it == '\t' }
+            .replace('\n', ' ').replace('\t', ' ').trim()
+        if (cleaned.isEmpty()) return "自然朗读"
+        val points = cleaned.codePoints().toArray()
+        return if (points.size <= 40) cleaned else String(points, 0, 40)
     }
 
     private fun chapterKey() = "c${chapter.chapterIndex + 1}"

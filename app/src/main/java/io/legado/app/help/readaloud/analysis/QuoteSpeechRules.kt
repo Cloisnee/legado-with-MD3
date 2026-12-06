@@ -131,8 +131,10 @@ object QuoteSpeechRules {
             val close = SPLIT_PAIRS[text[i]]
             if (close != null) {
                 flush(i)
-                val j = text.indexOf(close, i + 1)
-                val end = if (j == -1) text.length else j + 1
+                // 同类嵌套深度匹配：外层引号内嵌同型引号时，必须等到真正闭合，
+                // 不能被内层第一个闭合符提前截断（v1.1 金样加固）。
+                val nestedEnd = matchEnd(text, i, text[i], close)
+                val end = if (nestedEnd == -1) text.length else nestedEnd
                 units.add(SplitUnit(i, end))
                 i = end
                 bufStart = i

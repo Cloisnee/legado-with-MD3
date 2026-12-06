@@ -25,6 +25,7 @@ import io.legado.app.data.dao.HomepageCustomSetDao
 import io.legado.app.data.dao.HomepageModuleDao
 import io.legado.app.data.dao.KeyboardAssistsDao
 import io.legado.app.data.dao.ReadAloudVoiceDao
+import io.legado.app.data.dao.readaloud.RaArchiveDao
 import io.legado.app.data.dao.readaloud.RaBuildDao
 import io.legado.app.data.dao.readaloud.RaCharacterDao
 import io.legado.app.data.dao.readaloud.RaDirectionDao
@@ -74,6 +75,10 @@ import io.legado.app.data.entities.readaloud.RaAttributeObsEntity
 import io.legado.app.data.entities.readaloud.RaBookIdentityEntity
 import io.legado.app.data.entities.readaloud.RaChapterAnalysisEntity
 import io.legado.app.data.entities.readaloud.RaChapterBuildEntity
+import io.legado.app.data.entities.readaloud.RaChapterSliceEntity
+import io.legado.app.data.entities.readaloud.RaArchiveEntryEntity
+import io.legado.app.data.entities.readaloud.RaArchiveTaskEntity
+import io.legado.app.data.entities.readaloud.RaSplitRiskEntity
 import io.legado.app.data.entities.readaloud.RaCharacterAliasEntity
 import io.legado.app.data.entities.readaloud.RaCharacterEntity
 import io.legado.app.data.entities.readaloud.RaCharacterRedirectEntity
@@ -115,7 +120,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 113,
+    version = 114,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -139,7 +144,10 @@ val appDb by lazy {
         RaVoiceProfileEntity::class, RaSegmentOverrideEntity::class, RaSceneEntity::class,
         RaDirectionPlanEntity::class, RaDirectionLineEntity::class,
         RaDirectionAudioEntity::class, RaDirectionSceneEntity::class,
-        RaStageCheckpointEntity::class, RaUserOverrideEntity::class, RaIdentityEventEntity::class],
+        RaStageCheckpointEntity::class, RaUserOverrideEntity::class, RaIdentityEventEntity::class,
+        // ROOM114 · 四阶段剧本与人物档案
+        RaChapterSliceEntity::class, RaArchiveEntryEntity::class,
+        RaArchiveTaskEntity::class, RaSplitRiskEntity::class],
     views = [BookSourcePart::class],
     autoMigrations = [
         AutoMigration(from = 43, to = 44),
@@ -224,6 +232,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract val raCharacterDao: RaCharacterDao
     abstract val raDirectionDao: RaDirectionDao
     abstract val raPlanADao: RaPlanADao
+    abstract val raArchiveDao: RaArchiveDao
     abstract val readAloudAudioDownloadDao: ReadAloudAudioDownloadDao
     abstract val replaceRuleDao: ReplaceRuleDao
     abstract val searchBookDao: SearchBookDao

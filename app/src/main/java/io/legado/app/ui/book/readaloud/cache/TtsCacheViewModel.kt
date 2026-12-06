@@ -142,7 +142,7 @@ class TtsCacheViewModel : ViewModel() {
             is TtsCacheIntent.DeleteBookAudio -> viewModelScope.launch {
                 _uiState.update { it.copy(activeDialog = null) }
                 val bookUrl = catalog.booksWithData()
-                    .firstOrNull { it.name == intent.book || it.bookKey == intent.book }
+                    .firstOrNull { it.bookKey == intent.book }
                     ?.bookUrl.orEmpty()
                 audioCache.deleteBook(intent.book)
                 if (bookUrl.isNotBlank()) {
@@ -155,7 +155,7 @@ class TtsCacheViewModel : ViewModel() {
             is TtsCacheIntent.DeleteChapterAudio -> viewModelScope.launch {
                 _uiState.update { it.copy(activeDialog = null) }
                 val bookUrl = catalog.booksWithData()
-                    .firstOrNull { it.name == intent.book || it.bookKey == intent.book }
+                    .firstOrNull { it.bookKey == intent.book }
                     ?.bookUrl.orEmpty()
                 audioCache.deleteChapter(intent.book, intent.chapterIndex)
                 if (bookUrl.isNotBlank()) {
@@ -224,12 +224,17 @@ class TtsCacheViewModel : ViewModel() {
     /** 扫描持久化缓存目录 + 本地剧本行数 + Room 章节标题/作者 → 书籍/章节两级统计 */
     private fun loadAudioCache() {
         viewModelScope.launch(Dispatchers.IO) {
-            val books = audioCache.listBooks().map { book ->
-                val summary = catalog.booksWithData().firstOrNull { it.name == book || it.bookKey == book }
-                val author = summary?.author.orEmpty()
-                val bookUrl = summary?.bookUrl.orEmpty()
-                val resolved = if (bookUrl.isBlank()) emptyMap() else catalog.resolvedChapters(bookUrl)
-                val lineCounts = if (summary == null) emptyMap() else raBuild.lineCounts(summary.bookKey, summary.sourceKey)
+            val summaries = catalog.booksWithData()
+            val books = audioCache.listBooks().map { bookKey ->
+                val summary = summaries.firstOrNull { it.bookKey == bookKey }
+                val meta = audioCache.readMeta(bookKey)
+                val displayName = summary?.name?.takeIf { it.isNotBlank() }
+                    ?: meta?.bookName?.takeIf { it.isNotBlank() } ?: "已下架书籍"
+                val author = summary?.author.orEmpty().ifBlank { meta?.author.orEmpty() }
+                val bookUrl = summary?.bookUrl.orEmpty().ifBlank { meta?.bookUrl.orEmpty() }
+                val resolved = if (summary != null) catalog.resolvedChapters(summary.bookUrl)
+                    else catalog.resolvedChaptersByBookKey(bookKey)
+                val lineCounts = if (summary == null) emptyMap() else raBuild.lineCounts(bookKey, summary.sourceKey)
                 // 听书下载区（与朗读侧同一 Store）：按 bookUrl 查已下载章集合，两处状态互通
                 val downloadedSet = if (bookUrl.isBlank()) {
                     emptySet()
@@ -240,7 +245,7 @@ class TtsCacheViewModel : ViewModel() {
                 val chapters = lineCounts.entries
                     .sortedBy { it.key }
                     .map { (chapterIndex, total) ->
-                        val stats = audioCache.chapterStats(book, chapterIndex, total)
+                        val stats = audioCache.chapterStats(bookKey, chapterIndex, total)
                         AudioChapterUi(
                             chapterIndex = chapterIndex,
                             title = resolved[chapterIndex]?.fullTitle.orEmpty(),
@@ -252,7 +257,8 @@ class TtsCacheViewModel : ViewModel() {
                         )
                     }
                 AudioBookUi(
-                    book = book,
+                    book = bookKey,
+                    displayName = displayName,
                     author = author,
                     cached = chapters.sumOf { it.cached },
                     total = chapters.sumOf { it.total },
@@ -285,7 +291,7 @@ class TtsCacheViewModel : ViewModel() {
     }
 
     private suspend fun refreshChapter(item: QueueItem) {
-        val summary = catalog.booksWithData().firstOrNull { it.name == item.book || it.bookKey == item.book }
+        val summary = catalog.booksWithData().firstOrNull { it.bookKey == item.book }
         val total = summary?.let { raBuild.lineCounts(it.bookKey, it.sourceKey)[item.chapterIndex] } ?: 0
         val stats = audioCache.chapterStats(item.book, item.chapterIndex, total)
         _uiState.update { state ->

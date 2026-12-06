@@ -102,6 +102,9 @@ interface RaCharacterGateway {
 
     suspend fun updateDisplayName(characterId: String, name: String)
 
+    /** 人物寸照受管路径；空串 = 无照。 */
+    suspend fun setPortraitPath(characterId: String, path: String) {}
+
     suspend fun updateAttributes(
         characterId: String,
         roleType: String,
@@ -167,6 +170,10 @@ interface RaCharacterGateway {
     ): String
 
     // ---- 发声方案 ----
+
+    /** S4 分组综述；默认空实现供测试假网关使用。 */
+    suspend fun archiveEntries(bookKey: String, characterId: String): List<io.legado.app.domain.model.readaloud.v4.RaArchiveEntry> =
+        emptyList()
 
     suspend fun voiceProfiles(bookKey: String): List<RaVoiceProfile>
 

@@ -77,6 +77,7 @@ class AiSpeechClient(
         logTag: String,
         context: AiSchedulerContext? = null,
         onModelUsed: ((String) -> Unit)? = null,
+        onProgress: ((String) -> Unit)? = null,
         validate: (String) -> ValidateOutcome<T>,
     ): T? = withContext(Dispatchers.IO) {
         val globalTimeoutMs = unifiedTimeoutMs()
@@ -104,6 +105,7 @@ class AiSpeechClient(
                     totalTimeoutMs = timeoutMs,
                     context = context,
                     rateLimitAttempt = consecutive429 + 1,
+                    onProgress = onProgress,
                 )
                 val raw = call.raw
                 if (raw == null) {
@@ -156,6 +158,7 @@ class AiSpeechClient(
         totalTimeoutMs: Long,
         context: AiSchedulerContext?,
         rateLimitAttempt: Int,
+        onProgress: ((String) -> Unit)? = null,
     ): CallOutcome {
         return try {
             val base = ref.provider.baseUrl.trim().trimEnd('/')
@@ -216,7 +219,7 @@ class AiSpeechClient(
                 else -> openAiRequest(ref, base, system, user)
             }
             val text = executeCall(ref, request, timeoutMs, totalTimeoutMs, context, rateLimitAttempt) { response ->
-                readStreamBody(protocol, response, totalTimeoutMs)?.takeIf(String::isNotBlank) ?: error("空响应")
+                readStreamBody(protocol, response, totalTimeoutMs, onProgress)?.takeIf(String::isNotBlank) ?: error("空响应")
             }
             CallOutcome(text)
         } catch (e: RateLimitedException) {
@@ -256,7 +259,8 @@ class AiSpeechClient(
     internal data class CardModel(val ref: ModelRef, val route: AnswerCardModels.Route)
 
     internal fun cardModels(refs: List<ModelRef>): List<CardModel> = refs.mapNotNull { ref ->
-        AnswerCardModels.route(ref)?.takeIf(aiModels.answerCards::accepts)?.let { CardModel(ref, it) }
+        // v1.1：导入有效模型配置即可直接开播，不再依赖本机「严格答题卡验证」文件。
+        AnswerCardModels.route(ref)?.let { CardModel(ref, it) }
     }.distinctBy { it.route.key }
 
     internal fun accepts(model: CardModel): Boolean = aiModels.answerCards.accepts(model.route)
@@ -501,6 +505,7 @@ class AiSpeechClient(
         protocol: String,
         resp: Response,
         totalTimeoutMs: Long,
+        onProgress: ((String) -> Unit)? = null,
     ): String? {
         val source = resp.body.source()
         val deadline = System.currentTimeMillis() + totalTimeoutMs
@@ -551,6 +556,7 @@ class AiSpeechClient(
                             appendOpenAiChunk(sse, chunk)
                         }
                     }
+                    onProgress?.let { progress -> runCatching { progress(sse.toString()) } }
                 }
                 line.startsWith("event:") -> Unit // SSE 事件名行；类型以 data JSON 内字段为准
                 else -> {
@@ -637,6 +643,7 @@ suspend fun AiModelRepository.queueRefs(key: String): List<AiSpeechClient.ModelR
         "stage1b" -> cfg.stages.stage1b
         "stage2" -> cfg.stages.stage2
         "resolve" -> cfg.stages.resolve
+        "archive" -> cfg.stages.archive
         "audioDirector" -> cfg.stages.audioDirector
         "synthSfx" -> cfg.stages.synthSfx
         "synthBgm" -> cfg.stages.synthBgm

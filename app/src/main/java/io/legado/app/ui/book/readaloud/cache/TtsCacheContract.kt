@@ -37,7 +37,10 @@ data class AudioChapterUi(
 
 @Stable
 data class AudioBookUi(
+    /** 稳定 bookKey（唯一键/内部操作）。 */
     val book: String,
+    /** 界面展示书名（优先书架真名，其次 .book_meta.json，下架书显示原书名）。 */
+    val displayName: String = "",
     val author: String,
     val cached: Int,
     val total: Int,

@@ -174,7 +174,7 @@ private fun AudioCacheBookCard(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     AppText(
-                        text = item.book,
+                        text = item.displayName.ifBlank { item.book },
                         style = LegadoTheme.typography.titleSmallEmphasized,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -225,14 +225,14 @@ private fun AudioCacheBookCard(
                                 item.book,
                             )
 
-                            else -> stringResource(R.string.start_book_download, item.book)
+                            else -> stringResource(R.string.start_book_download, item.displayName.ifBlank { item.book })
                         },
                     )
                 }
                 SmallTonalButton(
                     onClick = onDeleteBook,
                     icon = Icons.Default.Delete,
-                    contentDescription = stringResource(R.string.delete_book_cache, item.book),
+                    contentDescription = stringResource(R.string.delete_book_cache, item.displayName.ifBlank { item.book }),
                 )
             }
         }

@@ -127,6 +127,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private data class PreDownloadChapter(
         val book: String,
+        val bookKey: String,
         val chapterIndex: Int,
         val chapterTitle: String,
         val queue: ReadAloudPlaybackQueue,
@@ -300,7 +301,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             if (book.isNotEmpty() && chapterIndex >= 0) {
                 runCatching {
                     val removed = audioCache.cleanupExpired(
-                        book = book,
+                        bookKey = activeBookKey.ifBlank { runCatching { bookIdentity.bookKeyOf(ReadBook.book?.bookUrl.orEmpty()) }.getOrNull().orEmpty() },
                         keepChapterIndex = chapterIndex,
                         keepMinutes = readAloudSettings.audioCacheCleanTime,
                     )
@@ -867,14 +868,14 @@ class HttpReadAloudService : BaseReadAloudService(),
             // 多角色关闭：沿用旧的单声线预合成，不生成多角色队列。
             val contentList = listOf(displayTitle.trim()).filter { it.isNotEmpty() } +
                 readAloudChapter.readAloudParagraphs().map { it.text.replace(Regex("[袮祢꧁\\uFFFC]"), " ") }
-            return PreDownloadChapter(book.name, chapter.index, displayTitle, ReadAloudPlaybackQueue.Empty, contentList)
+            return PreDownloadChapter(book.name, bookKey, chapter.index, displayTitle, ReadAloudPlaybackQueue.Empty, contentList)
         }
         val queue = runCatching {
             ReadAloudPlaybackQueue.from(items)
                 .withChapterTitle(displayTitle, ReadAloudPlaybackQueue.narratorVoiceOf(items))
         }.getOrDefault(ReadAloudPlaybackQueue.Empty)
         val contentList = queue.cues.map { it.text }
-        return PreDownloadChapter(book.name, chapter.index, displayTitle, queue, contentList)
+        return PreDownloadChapter(book.name, bookKey, chapter.index, displayTitle, queue, contentList)
     }
 
     /** 预合成只消费所传书籍快照对应的已解析正文。 */
@@ -948,7 +949,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     audioPreludeOrCreate()?.prepareAhead(
                         chapterKey = "${book.bookUrl}|$targetIndex",
                         texts = prepared.queue.cues.map { it.text },
-                        book = book.name,
+                        book = prepared.bookKey,
                         label = chapterLabel,
                     )
                 }
@@ -1059,7 +1060,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             roleType = cue?.roleType ?: SpeechRoleType.Unknown,
         )
         val cacheFile = cacheFileFor(
-            book = prepared.book,
+            bookKey = prepared.bookKey,
             chapterIndex = prepared.chapterIndex,
             segIndex = segIndex,
             text = content,
@@ -1108,24 +1109,31 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     /** 计算某条目的缓存文件（父目录顺带建好，供合成器直接写入） */
     private fun cacheFileFor(
-        book: String,
+        bookKey: String,
         chapterIndex: Int,
         segIndex: Int,
         text: String,
         voiceKey: String,
     ): File {
         val hash = ReadAloudAudioCacheKeys.contentHash(voiceKey, speechRate, text)
+        val key = bookKey.ifBlank { activeBookKey }
         val file = if (segIndex == ReadAloudAudioCacheKeys.TITLE_SEG_INDEX) {
-            audioCache.titleFile(book, chapterIndex, hash)
+            audioCache.titleFile(key, chapterIndex, hash)
         } else {
-            audioCache.cueFile(book, chapterIndex, segIndex, hash)
+            audioCache.cueFile(key, chapterIndex, segIndex, hash)
         }
         file.parentFile?.mkdirs()
+        val live = ReadBook.book
+        if (live != null) {
+            runCatching {
+                audioCache.ensureMeta(key, live.bookUrl, live.name, live.author)
+            }
+        }
         return file
     }
 
     private fun cueCacheFile(segIndex: Int, text: String, voiceKey: String): File = cacheFileFor(
-        book = ReadBook.book?.name.orEmpty(),
+        bookKey = activeBookKey,
         chapterIndex = readerReadAloudChapter?.chapterIndex ?: ReadBook.durChapterIndex,
         segIndex = segIndex,
         text = text,

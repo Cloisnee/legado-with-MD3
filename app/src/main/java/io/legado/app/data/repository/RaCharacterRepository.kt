@@ -223,8 +223,11 @@ class RaCharacterRepository(
             bookKey = bookKey,
             displayName = effectiveName,
             roleType = roleType.ifBlank { "核心" },
-            gender = gender.ifBlank { "男" },
-            ageBand = ageBand.ifBlank { "男青年" },
+            // v1.1：原文未给出性别/年龄时留「未知」，绝不拿配音默认值污染档案。
+            gender = gender.trim().takeIf { it in setOf("男", "女") } ?: "未知",
+            ageBand = ageBand.trim().takeIf { it in setOf("幼年", "少年", "青年", "中年", "老年") } ?: "未知",
+            genderState = if (gender.isBlank() || gender == "未知") "存疑" else "推定",
+            ageState = if (ageBand.isBlank() || ageBand == "未知") "存疑" else "推定",
             status = status,
             firstChapter = chapterIndex,
             lastChapter = chapterIndex,
@@ -426,6 +429,10 @@ class RaCharacterRepository(
             if (trimmed.isEmpty()) return@withContext
             dao.updateDisplayName(characterId, trimmed, System.currentTimeMillis())
         }
+
+    override suspend fun setPortraitPath(characterId: String, path: String) = withContext(Dispatchers.IO) {
+        dao.updatePortraitPath(characterId, path, System.currentTimeMillis())
+    }
 
     override suspend fun updateAttributes(
         characterId: String,
@@ -638,7 +645,7 @@ class RaCharacterRepository(
                 overrides = buildDao.overridesOfBook(book).filter { it.characterId == from },
                 fromStatus = fromCharacter.status,
             )
-            val redirectReason = (if (source == "ai") "ai_merge|" else "user_merge|") + Gson().toJson(snapshot)
+            val redirectReason = (if (source == "ai") "ai_merge|" else "user_merge|") + RaJsonCodec.encode(snapshot)
             // 1. 台词与章内说话人外键
             buildDao.reassignSegmentCharacter(from, to, now)
             buildDao.reassignLocalSpeakerCharacter(from, to, now, confirmBatchLink = source == "user")
@@ -705,7 +712,7 @@ class RaCharacterRepository(
                     targetId = to,
                     evidenceIds = listToJsonArray(evidenceIds),
                     dependencyIds = listToJsonArray(dependencies),
-                    beforeJson = Gson().toJson(snapshot),
+                    beforeJson = RaJsonCodec.encode(snapshot),
                     afterJson = Gson().toJson(mapOf("from" to from, "to" to to)),
                     source = source.uppercase(),
                     reason = reason,
@@ -886,6 +893,30 @@ class RaCharacterRepository(
         id
     }
 
+    override suspend fun archiveEntries(
+        bookKey: String,
+        characterId: String,
+    ): List<io.legado.app.domain.model.readaloud.v4.RaArchiveEntry> = withContext(Dispatchers.IO) {
+        database.raArchiveDao.entriesOfCharacter(bookKey, characterId).map { row ->
+            io.legado.app.domain.model.readaloud.v4.RaArchiveEntry(
+                id = row.id,
+                groupKey = row.groupKey,
+                title = row.title,
+                operation = row.operation,
+                summary = row.summary,
+                sentencesJson = row.sentencesJson,
+                periodsJson = row.periodsJson,
+                grade = row.grade,
+                state = row.state,
+                locked = row.locked,
+                stale = row.stale,
+                watermarkChapter = row.watermarkChapter,
+                updatedBy = row.updatedBy,
+                updatedAt = row.updatedAt,
+            )
+        }
+    }
+
     override suspend fun voiceProfiles(bookKey: String): List<RaVoiceProfile> =
         withContext(Dispatchers.IO) {
             dao.voiceProfilesOfBook(bookKey).map(RaVoiceProfileEntity::toDomain)
@@ -940,6 +971,17 @@ internal fun RaCharacterEntity.toDomain() = RaCharacter(
     appearanceCount = appearanceCount,
     userEdited = userEdited,
     identityRevision = identityRevision,
+    storyStatus = storyStatus,
+    pinyin = pinyin,
+    portraitPath = portraitPath,
+    genderState = genderState,
+    genderGrade = genderGrade,
+    ageState = ageState,
+    ageGrade = ageGrade,
+    entityConfidence = entityConfidence,
+    archiveWatermarkChapter = archiveWatermarkChapter,
+    archiveUpdatedAt = archiveUpdatedAt,
+    archiveUpdatedBy = archiveUpdatedBy,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -969,6 +1011,8 @@ internal fun RaVoiceProfileEntity.toDomain() = RaVoiceProfile(
     locked = locked,
     source = source,
     voiceRevision = voiceRevision,
+    stateKey = stateKey,
+    evidenceIdsJson = evidenceIdsJson,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -986,6 +1030,8 @@ internal fun RaVoiceProfile.toEntity() = RaVoiceProfileEntity(
     locked = locked,
     source = source,
     voiceRevision = voiceRevision,
+    stateKey = stateKey,
+    evidenceIdsJson = evidenceIdsJson,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )

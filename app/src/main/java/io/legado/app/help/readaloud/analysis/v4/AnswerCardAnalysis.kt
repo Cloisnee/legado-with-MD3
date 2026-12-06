@@ -47,11 +47,10 @@ internal class AnswerCardAnalysis(
             input.copy(matchesContent = { current() && input.matchesContent() })
 
         fun missingReason(): String? = when {
-            select.isEmpty() && directions.isEmpty() && observations.isEmpty() ->
-                "阶段 1A、1B、2 均无已验证的严格答题卡模型"
-            select.isEmpty() -> "阶段 1A·话语选择 无已验证的严格答题卡模型"
-            directions.isEmpty() -> "阶段 1B·台词导演 无已验证的严格答题卡模型"
-            observations.isEmpty() -> "阶段 2·人物观察 无已验证的严格答题卡模型"
+            select.isEmpty() && observations.isEmpty() ->
+                "阶段 1·剧本与阶段 2·人物观察 均未配置模型"
+            select.isEmpty() -> "阶段 1·剧本 未配置模型"
+            observations.isEmpty() -> "阶段 2·人物观察 未配置模型"
             else -> null
         }
     }

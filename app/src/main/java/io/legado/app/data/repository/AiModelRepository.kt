@@ -105,6 +105,8 @@ data class AiStageAssignments(
     val stage1b: List<String> = emptyList(),
     val stage2: List<String> = emptyList(),
     val resolve: List<String> = emptyList(),
+    /** v1.1 S4 档案综述独立队列。 */
+    val archive: List<String> = emptyList(),
     // ---- B33 背景音乐与音效（2026-09-30）----
     /** 音频导演（判插点）分析模型队列（chat 模型，可多选轮换） */
     val audioDirector: List<String> = emptyList(),
@@ -286,6 +288,7 @@ class AiModelRepository(private val app: Application) {
                 stage1b = ids("stage1b"),
                 stage2 = ids("stage2"),
                 resolve = ids("resolve"),
+                archive = ids("archive"),
                 audioDirector = ids("audioDirector"),
                 synthSfx = ids("synthSfx"),
                 synthBgm = ids("synthBgm"),
@@ -328,6 +331,7 @@ class AiModelRepository(private val app: Application) {
                 put("stage1b", JSONArray(cfg.stages.stage1b))
                 put("stage2", JSONArray(cfg.stages.stage2))
                 put("resolve", JSONArray(cfg.stages.resolve))
+                put("archive", JSONArray(cfg.stages.archive))
                 put("audioDirector", JSONArray(cfg.stages.audioDirector))
                 put("synthSfx", JSONArray(cfg.stages.synthSfx))
                 put("synthBgm", JSONArray(cfg.stages.synthBgm))
@@ -391,6 +395,7 @@ class AiModelRepository(private val app: Application) {
                     stage1b = cfg.stages.stage1b.filterNot { it in modelIds },
                     stage2 = cfg.stages.stage2.filterNot { it in modelIds },
                     resolve = cfg.stages.resolve.filterNot { it in modelIds },
+                    archive = cfg.stages.archive.filterNot { it in modelIds },
                     audioDirector = cfg.stages.audioDirector.filterNot { it in modelIds },
                     synthSfx = cfg.stages.synthSfx.filterNot { it in modelIds },
                     synthBgm = cfg.stages.synthBgm.filterNot { it in modelIds },
@@ -420,6 +425,7 @@ class AiModelRepository(private val app: Application) {
                     stage1b = cfg.stages.stage1b.filterNot { it == id },
                     stage2 = cfg.stages.stage2.filterNot { it == id },
                     resolve = cfg.stages.resolve.filterNot { it == id },
+                    archive = cfg.stages.archive.filterNot { it == id },
                     audioDirector = cfg.stages.audioDirector.filterNot { it == id },
                     synthSfx = cfg.stages.synthSfx.filterNot { it == id },
                     synthBgm = cfg.stages.synthBgm.filterNot { it == id },

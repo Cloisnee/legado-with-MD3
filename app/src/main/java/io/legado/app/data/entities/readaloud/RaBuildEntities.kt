@@ -3,6 +3,7 @@ package io.legado.app.data.entities.readaloud
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
+import kotlinx.serialization.Serializable
 
 @Entity(
     tableName = "ra_book_identity",
@@ -12,10 +13,18 @@ import androidx.room.Index
         Index(value = ["bookKey", "sourceKey"]),
     ],
 )
+@Serializable
 data class RaBookIdentityEntity(
     val bookUrl: String,
     val bookKey: String,
     val sourceKey: String,
+    /** ROOM114：书名/作者/章节短名快照；下架后角色与剧本页照常展示真实名称。 */
+    @ColumnInfo(defaultValue = "")
+    val bookName: String = "",
+    @ColumnInfo(defaultValue = "")
+    val author: String = "",
+    @ColumnInfo(defaultValue = "{}")
+    val chapterLabelsJson: String = "{}",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -27,6 +36,7 @@ data class RaBookIdentityEntity(
         Index(value = ["bookKey", "state"]),
     ],
 )
+@Serializable
 data class RaChapterBuildEntity(
     val bookKey: String,
     val sourceKey: String,
@@ -54,6 +64,7 @@ data class RaChapterBuildEntity(
         Index(value = ["bookKey", "chapterIndex", "updatedAt"]),
     ],
 )
+@Serializable
 data class RaChapterAnalysisEntity(
     val id: String,
     val bookKey: String,
@@ -82,6 +93,7 @@ data class RaChapterAnalysisEntity(
         Index(value = ["characterId"]),
     ],
 )
+@Serializable
 data class RaSegmentEntity(
     val id: String,
     val analysisId: String,
@@ -105,6 +117,15 @@ data class RaSegmentEntity(
     val source: String = "rule",
     @ColumnInfo(defaultValue = "")
     val voiceEffect: String = "",
+    /** ROOM114：S1 全章切片号双向映射（合并朗读段保留组成编号）。 */
+    @ColumnInfo(defaultValue = "0")
+    val sliceNoStart: Int = 0,
+    @ColumnInfo(defaultValue = "0")
+    val sliceNoEnd: Int = 0,
+    @ColumnInfo(defaultValue = "[]")
+    val sliceNosJson: String = "[]",
+    /** 本句已决/用户覆盖的非默认声线方案 ID（可空）。 */
+    val voiceProfileId: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -118,6 +139,7 @@ data class RaSegmentEntity(
         Index(value = ["analysisId", "localKey"], unique = true),
     ],
 )
+@Serializable
 data class RaLocalSpeakerEntity(
     val id: String,
     val analysisId: String,
@@ -146,6 +168,7 @@ data class RaLocalSpeakerEntity(
         Index(value = ["characterId"]),
     ],
 )
+@Serializable
 data class RaLocalMentionEntity(
     val id: String,
     val analysisId: String,
@@ -173,8 +196,10 @@ data class RaLocalMentionEntity(
         Index(value = ["bookKey"]),
         Index(value = ["analysisId"]),
         Index(value = ["subjectLocalId"]),
+        Index(value = ["bookKey", "semanticKey"]),
     ],
 )
+@Serializable
 data class RaEvidenceEntity(
     val id: String,
     val bookKey: String,
@@ -207,6 +232,26 @@ data class RaEvidenceEntity(
     /** 多锚 JSON：[{"at":"p1","quote":"..."}]，主列保留第一锚坐标 */
     @ColumnInfo(defaultValue = "[]")
     val anchorsJson: String = "[]",
+    /** ROOM114：S2 七大类 + 中文 subKind + 单轴 A/B/C/D + 闭区间编号。 */
+    @ColumnInfo(defaultValue = "")
+    val groupKey: String = "",
+    @ColumnInfo(defaultValue = "")
+    val subKind: String = "",
+    @ColumnInfo(defaultValue = "C")
+    val grade: String = "C",
+    @ColumnInfo(defaultValue = "推定")
+    val state: String = "推定",
+    @ColumnInfo(defaultValue = "叙述")
+    val mode: String = "叙述",
+    @ColumnInfo(defaultValue = "肯定")
+    val polarity: String = "肯定",
+    @ColumnInfo(defaultValue = "现场")
+    val storyScope: String = "现场",
+    @ColumnInfo(defaultValue = "[]")
+    val refsJson: String = "[]",
+    /** 跨重析稳定抑制键（不随临时 localId/analysisId 漂移）。 */
+    @ColumnInfo(defaultValue = "")
+    val semanticKey: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -216,6 +261,7 @@ data class RaEvidenceEntity(
     primaryKeys = ["bookKey", "chapterIndex", "paragraphIndex", "textHash"],
     indices = [Index(value = ["characterId"])],
 )
+@Serializable
 data class RaSegmentOverrideEntity(
     val bookKey: String,
     val chapterIndex: Int,
@@ -224,6 +270,8 @@ data class RaSegmentOverrideEntity(
     val characterId: String? = null,
     @ColumnInfo(defaultValue = "0")
     val narrator: Boolean = false,
+    /** ROOM114：单句级声线覆盖（最高优先级，可空）。 */
+    val voiceProfileId: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

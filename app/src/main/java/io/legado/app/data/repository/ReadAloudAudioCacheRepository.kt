@@ -5,6 +5,8 @@ import com.github.jing332.compat.fs.TtsDirProvider
 import io.legado.app.help.readaloud.playback.ReadAloudAudioCacheKeys
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import java.io.File
 
 data class AudioChapterStats(
@@ -25,13 +27,26 @@ data class AudioBookStats(
     val sizeBytes: Long get() = chapters.sumOf { it.sizeBytes }
 }
 
+@Serializable
+data class AudioBookMeta(
+    @SerialName("bookKey") val bookKey: String,
+    @SerialName("bookUrl") val bookUrl: String = "",
+    @SerialName("bookName") val bookName: String = "",
+    @SerialName("author") val author: String = "",
+)
+
+data class AudioBookEntry(
+    val bookKey: String,
+    val metaName: String,
+    val metaAuthor: String,
+    val metaBookUrl: String,
+)
+
 /**
- * 朗读音频缓存仓库（持久化于 `<数据根>/data/audio/<书名>/<章序号+1>/…`）。
+ * 朗读音频缓存仓库（持久化于 `<数据根>/data/audio/<safeBookKey>/<章序号+1>/…`）。
  *
- * 设计要点：
- *  - **不写任何索引文件**：书/章/条目由目录结构与文件名表达，文本由本地剧本（chapter_cache）提供；
- *  - 条目总数 = 该章剧本行数（剧本与分句一一对应），已合成 = 目录内出现的条目序号去重计数；
- *  - 失败条目不落缓存（播放时用临时静音文件占位），因此「x/y」反映真实合成情况。
+ * ROOM114：目录归属从书名迁移到稳定 `bookKey`，目录内维护 `.book_meta.json`
+ * （bookKey/bookUrl/bookName/author），同名书与下架书不再互相污染。
  */
 class ReadAloudAudioCacheRepository(private val app: Application) {
 
@@ -39,24 +54,33 @@ class ReadAloudAudioCacheRepository(private val app: Application) {
 
     companion object {
         private const val DIR_NAME = "audio"
+        private const val META_NAME = ".book_meta.json"
+        private val SAFE_KEY = Regex("[A-Za-z0-9_-]+")
     }
 
     fun rootDir(): File = File(File(TtsDirProvider.baseDir(app), "data"), DIR_NAME)
 
-    fun bookDir(book: String): File = File(rootDir(), book)
+    private fun safeKey(bookKey: String): String {
+        require(SAFE_KEY.matches(bookKey)) { "非法 bookKey：$bookKey" }
+        return bookKey
+    }
 
-    fun chapterDir(book: String, chapterIndex: Int): File =
-        File(bookDir(book), (chapterIndex + 1).toString())
+    fun bookDir(bookKey: String): File = File(rootDir(), safeKey(bookKey))
 
-    fun cueFile(book: String, chapterIndex: Int, segIndex: Int, hash: String): File =
-        File(chapterDir(book, chapterIndex), ReadAloudAudioCacheKeys.cueFileName(segIndex, hash))
+    fun metaFile(bookKey: String): File = File(bookDir(bookKey), META_NAME)
 
-    fun titleFile(book: String, chapterIndex: Int, hash: String): File =
-        File(chapterDir(book, chapterIndex), ReadAloudAudioCacheKeys.titleFileName(hash))
+    fun chapterDir(bookKey: String, chapterIndex: Int): File =
+        File(bookDir(bookKey), (chapterIndex + 1).toString())
+
+    fun cueFile(bookKey: String, chapterIndex: Int, segIndex: Int, hash: String): File =
+        File(chapterDir(bookKey, chapterIndex), ReadAloudAudioCacheKeys.cueFileName(segIndex, hash))
+
+    fun titleFile(bookKey: String, chapterIndex: Int, hash: String): File =
+        File(chapterDir(bookKey, chapterIndex), ReadAloudAudioCacheKeys.titleFileName(hash))
 
     /** 目录内已合成条目序号（不含标题） */
-    fun cachedSegIndices(book: String, chapterIndex: Int): Set<Int> {
-        val files = chapterDir(book, chapterIndex).listFiles() ?: return emptySet()
+    fun cachedSegIndices(bookKey: String, chapterIndex: Int): Set<Int> {
+        val files = chapterDir(bookKey, chapterIndex).listFiles() ?: return emptySet()
         return files.asSequence()
             .filter { it.isFile }
             .mapNotNull { ReadAloudAudioCacheKeys.parseSegIndex(it.name) }
@@ -64,44 +88,79 @@ class ReadAloudAudioCacheRepository(private val app: Application) {
             .toSet()
     }
 
-    /** 扫描缓存根下的书名列表 */
+    /** 扫描缓存根下的 bookKey 列表 */
     fun listBooks(): List<String> =
         rootDir().listFiles()
-            ?.filter { it.isDirectory }
+            ?.filter { it.isDirectory && SAFE_KEY.matches(it.name) }
             ?.map { it.name }
             ?.sorted()
             ?: emptyList()
 
-    fun chapterSizeBytes(book: String, chapterIndex: Int): Long =
-        chapterDir(book, chapterIndex).listFiles()
-            ?.filter { it.isFile }
+    fun readMeta(bookKey: String): AudioBookMeta? = runCatching {
+        val f = metaFile(bookKey)
+        if (!f.isFile) return@runCatching null
+        RaJsonCodec.decode<AudioBookMeta>(f.readText().removePrefix("\uFEFF"))
+    }.getOrNull()
+
+    /** 写入音频时确保 `.book_meta.json` 存在且书名最新；原子替换。 */
+    fun ensureMeta(bookKey: String, bookUrl: String, bookName: String, author: String) {
+        val key = safeKey(bookKey)
+        if (bookUrl.isBlank() && bookName.isBlank()) return
+        val current = readMeta(key)
+        val next = AudioBookMeta(
+            bookKey = key,
+            bookUrl = bookUrl.ifBlank { current?.bookUrl.orEmpty() },
+            bookName = bookName.ifBlank { current?.bookName.orEmpty() },
+            author = author.ifBlank { current?.author.orEmpty() },
+        )
+        if (current == next) return
+        runCatching {
+            val dir = bookDir(key)
+            dir.mkdirs()
+            val f = metaFile(key)
+            val tmp = File(dir, META_NAME + ".tmp")
+            tmp.writeText(RaJsonCodec.encode(next))
+            if (!tmp.renameTo(f)) tmp.copyTo(f, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    fun listBookEntries(): List<AudioBookEntry> = listBooks().map { key ->
+        val meta = readMeta(key)
+        AudioBookEntry(key, meta?.bookName.orEmpty(), meta?.author.orEmpty(), meta?.bookUrl.orEmpty())
+    }
+
+    fun chapterSizeBytes(bookKey: String, chapterIndex: Int): Long =
+        chapterDir(bookKey, chapterIndex).listFiles()
+            ?.filter { it.isFile && it.name != META_NAME }
             ?.sumOf { it.length() }
             ?: 0L
 
-    fun chapterStats(book: String, chapterIndex: Int, total: Int): AudioChapterStats {
-        val cached = cachedSegIndices(book, chapterIndex).count { it in 0 until total }
+    fun chapterStats(bookKey: String, chapterIndex: Int, total: Int): AudioChapterStats {
+        val cached = cachedSegIndices(bookKey, chapterIndex).count { it in 0 until total }
         return AudioChapterStats(
             chapterIndex = chapterIndex,
             cached = cached,
             total = total,
-            sizeBytes = chapterSizeBytes(book, chapterIndex),
+            sizeBytes = chapterSizeBytes(bookKey, chapterIndex),
         )
     }
 
-    fun listChapters(book: String): List<Int> =
-        bookDir(book).listFiles()
+    fun listChapters(bookKey: String): List<Int> =
+        bookDir(bookKey).listFiles()
+            ?.filter { it.isDirectory }
             ?.mapNotNull { it.name.toIntOrNull()?.minus(1) }
             ?.sorted()
             .orEmpty()
 
-    suspend fun deleteChapter(book: String, chapterIndex: Int): Boolean =
+    suspend fun deleteChapter(bookKey: String, chapterIndex: Int): Boolean =
         withContext(Dispatchers.IO) {
-            val dir = chapterDir(book, chapterIndex)
+            val dir = chapterDir(bookKey, chapterIndex)
             if (dir.exists()) dir.deleteRecursively() else false
         }
 
-    suspend fun deleteBook(book: String): Boolean = withContext(Dispatchers.IO) {
-        val dir = bookDir(book)
+    suspend fun deleteBook(bookKey: String): Boolean = withContext(Dispatchers.IO) {
+        val dir = bookDir(bookKey)
         if (dir.exists()) dir.deleteRecursively() else false
     }
 
@@ -110,14 +169,14 @@ class ReadAloudAudioCacheRepository(private val app: Application) {
      * keepMinutes <= 0 表示不清理（持久化缓存由音频管理页负责删除）。
      */
     suspend fun cleanupExpired(
-        book: String,
+        bookKey: String,
         keepChapterIndex: Int,
         keepMinutes: Int,
     ): List<Int> = withContext(Dispatchers.IO) {
         if (keepMinutes <= 0) return@withContext emptyList()
         val deadline = System.currentTimeMillis() - keepMinutes * 60_000L
         val removed = ArrayList<Int>()
-        bookDir(book).listFiles()?.forEach { dir ->
+        bookDir(bookKey).listFiles()?.forEach { dir ->
             if (!dir.isDirectory) return@forEach
             val chapterIndex = dir.name.toIntOrNull()?.minus(1) ?: return@forEach
             if (chapterIndex == keepChapterIndex) return@forEach

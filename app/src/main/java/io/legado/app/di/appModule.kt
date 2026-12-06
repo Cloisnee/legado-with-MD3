@@ -175,6 +175,7 @@ import io.legado.app.help.readaloud.analysis.ChapterJobRegistry
 import io.legado.app.help.readaloud.analysis.ChapterTextProvider
 import io.legado.app.help.readaloud.analysis.ReadAloudBuildCoordinator
 import io.legado.app.help.readaloud.analysis.SpeechAnalysisPipelineV4
+import io.legado.app.help.readaloud.fourstage.RaArchiveService
 import io.legado.app.domain.gateway.GenericNameClassifier
 import io.legado.app.help.readaloud.analysis.v4.AiIdentityArbiter
 import io.legado.app.help.readaloud.analysis.v4.CharacterCardProjector
@@ -313,6 +314,7 @@ val appModule = module {
     single { get<AppDatabase>().rssStarDao }
     single { get<AppDatabase>().ruleSubDao }
     single { get<AppDatabase>().raPlanADao }
+    single { get<AppDatabase>().raArchiveDao }
 
     singleOf(::ReadRecordRepository)
     single<HomeDashboardGateway> { HomeDashboardRepository(get(), get()) }
@@ -437,6 +439,7 @@ val appModule = module {
     singleOf(::ChapterTextProvider)
     singleOf(::ChapterJobRegistry)
     singleOf(::SpeechAnalysisPipelineV4)
+    singleOf(::RaArchiveService)
     singleOf(::BatchAnalysisRunner)
     singleOf(::ReadAloudBuildCoordinator)
     viewModelOf(::AiAnalysisStatusViewModel)

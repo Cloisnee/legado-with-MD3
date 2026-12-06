@@ -1,0 +1,168 @@
+package io.legado.app.help.readaloud.fourstage
+
+import io.legado.app.domain.model.readaloud.v4.RaEvidenceScope
+import io.legado.app.domain.model.readaloud.v4.RaEvidenceType
+import io.legado.app.help.readaloud.analysis.v4.Stage2Evidence
+import io.legado.app.help.readaloud.analysis.v4.Stage2Payload
+import io.legado.app.help.readaloud.analysis.v4.Stage2Speaker
+import org.json.JSONObject
+
+/**
+ * 把 v1.1 S2 的 people/facts/edges/risks/voices 适配为既有身份裁决与发布层的
+ * Stage2Payload；不改变身份解析语义，也不把默认男青年写进档案。
+ */
+internal object ObservationAdapter {
+
+    fun toStage2Payload(
+        result: ObservationResult,
+        assembly: ScriptAssemblyResult,
+        slices: List<ChapterSlice>,
+        chapterIndex: Int,
+    ): Stage2Payload {
+        val sliceByNo = slices.associateBy { it.sliceNo }
+        val people = result.people
+        // 对白序号 → 人物 local key；S2 允许纠偏 S1 的拆人/待辨。
+        val seqMap = LinkedHashMap<Int, String>()
+        assembly.seqToSlice.forEach { (seq, sliceNo) ->
+            val owner = people.firstOrNull { sliceNo in it.says }
+            if (owner != null) {
+                seqMap[seq] = owner.key
+            } else {
+                val pending = people.firstOrNull { it.key == "L_PENDING" && sliceNo in it.says }
+                seqMap[seq] = pending?.key ?: "N"
+            }
+        }
+        val speakers = people.filter { it.says.isNotEmpty() }
+        val mentions = people.filter { it.says.isEmpty() }
+        val evidence = ArrayList<Stage2Evidence>()
+        for (fact in result.facts) {
+            val range = fact.refs.firstOrNull() ?: continue
+            val slice = sliceByNo[range.first] ?: continue
+            val type = when {
+                fact.group == ObsGroup.RELATION -> RaEvidenceType.RELATION
+                fact.group == ObsGroup.IDENTITY && fact.subKind == "性别" -> RaEvidenceType.ATTRIBUTE
+                fact.group == ObsGroup.IDENTITY && fact.subKind == "年龄" -> RaEvidenceType.ATTRIBUTE
+                fact.group == ObsGroup.APPEARANCE -> RaEvidenceType.APPEARANCE
+                else -> RaEvidenceType.ATTRIBUTE
+            }
+            val objectText = when (type) {
+                RaEvidenceType.RELATION -> {
+                    val target = fact.other?.let { key -> people.firstOrNull { it.key == key }?.name.orEmpty() }
+                    "$target|${fact.subKind}|${fact.other.orEmpty()}"
+                }
+                else -> fact.value
+            }
+            evidence.add(
+                Stage2Evidence(
+                    type = type,
+                    kind = if (type == RaEvidenceType.ATTRIBUTE) fact.subKind else type.storageValue,
+                    subjectKey = fact.sub,
+                    objectKey = fact.other,
+                    objectText = objectText,
+                    chapter = chapterIndex + 1,
+                    paragraphIndex = slice.paragraphIndex,
+                    start = slice.start,
+                    end = slice.end,
+                    quote = slice.text,
+                    verified = true,
+                    support = if (fact.grade in setOf("A", "B")) "DIRECT" else "INFERRED",
+                    assertion = if (fact.polarity == "否定") "DENY" else "AFFIRM",
+                    anchorsJson = JSONObject().apply {
+                        put("at", "p${slice.paragraphIndex + 1}")
+                        put("quote", slice.text)
+                        put("kind", fact.subKind)
+                        put("group", fact.group.storage)
+                        put("grade", fact.grade)
+                        put("scope", fact.scope)
+                        put("mode", fact.mode)
+                        put("polarity", fact.polarity)
+                    }.let { "[$it]" },
+                ),
+            )
+        }
+        for (edge in result.edges) {
+            val range = edge.refs.firstOrNull() ?: continue
+            val slice = sliceByNo[range.first] ?: continue
+            val rightPerson = people.firstOrNull { it.key == edge.right }
+            val target = edge.external ?: rightPerson?.name.orEmpty()
+            val objectKey = rightPerson?.key
+            when (edge.kind) {
+                "SAME" -> evidence.add(
+                    Stage2Evidence(
+                        type = RaEvidenceType.ALIAS_EQUAL, subjectKey = edge.left,
+                        objectKey = objectKey, objectText = target, chapter = chapterIndex + 1,
+                        paragraphIndex = slice.paragraphIndex, start = slice.start, end = slice.end,
+                        quote = slice.text, verified = edge.grade in setOf("A", "B"),
+                        support = "DIRECT", assertion = "AFFIRM",
+                        anchorsJson = "[${JSONObject().apply { put("at", "p${slice.paragraphIndex + 1}"); put("quote", slice.text) }}]",
+                    ),
+                )
+                "DIFFERENT" -> evidence.add(
+                    Stage2Evidence(
+                        type = RaEvidenceType.CONTRADICTION, subjectKey = edge.left,
+                        objectKey = objectKey, objectText = target, chapter = chapterIndex + 1,
+                        paragraphIndex = slice.paragraphIndex, start = slice.start, end = slice.end,
+                        quote = slice.text, verified = edge.grade in setOf("A", "B"),
+                        support = "DIRECT", assertion = "DENY",
+                        anchorsJson = "[${JSONObject().apply { put("at", "p${slice.paragraphIndex + 1}"); put("quote", slice.text) }}]",
+                    ),
+                )
+                // SHARES_BODY / IMPERSONATES 永不转 SAME；作为身份边由后续服务落 ra_identity_link。
+                else -> Unit
+            }
+        }
+        // 强别名（A/B、肯定、非传闻/推测/模仿）转为 ALIAS_EQUAL 证物：
+        // 客体未必是本槽人物（如旁白揭示“张三就是青衣客”），既有证据链接口按 objectText 处理。
+        for (person in people) {
+            for (alias in person.aliases) {
+                if (alias.grade !in setOf("A", "B") || alias.polarity != "肯定") continue
+                if (alias.mode in setOf("传闻", "推测", "模仿")) continue
+                if (people.any { it !== person && it.name == alias.surface }) continue
+                val range = alias.refs.firstOrNull() ?: continue
+                val slice = sliceByNo[range.first] ?: continue
+                evidence.add(
+                    Stage2Evidence(
+                        type = RaEvidenceType.ALIAS_EQUAL,
+                        kind = "ALIAS_EQUAL",
+                        subjectKey = person.key,
+                        objectKey = null,
+                        objectText = alias.surface,
+                        chapter = chapterIndex + 1,
+                        paragraphIndex = slice.paragraphIndex,
+                        start = slice.start,
+                        end = slice.end,
+                        quote = slice.text,
+                        detail = alias.surface,
+                        scope = RaEvidenceScope.MAIN_TEXT,
+                        verified = true,
+                        support = "DIRECT",
+                        assertion = "AFFIRM",
+                        anchorsJson = JSONObject().apply {
+                            put("at", "p${slice.paragraphIndex + 1}")
+                            put("quote", slice.text)
+                            put("subject", person.name)
+                            put("kind", "ALIAS_EQUAL")
+                        }.let { "[$it]" },
+                    ),
+                )
+            }
+        }
+        return Stage2Payload(
+            seqMap = seqMap,
+            speakers = speakers.map { it.toStage2Speaker() },
+            mentions = mentions.map { it.toStage2Speaker() },
+            evidence = evidence,
+        )
+    }
+
+    private fun PersonObs.toStage2Speaker() = Stage2Speaker(
+        key = key,
+        name = name,
+        aliases = aliases.map { it.surface }.filter { it != name },
+        roleType = if (key == "L_PENDING") "路人" else roleType,
+        gender = gender.value,
+        ageBand = age.value,
+        genderSource = if (gender.state == "已确认") "explicit" else "inferred",
+        ageSource = if (age.state == "已确认") "explicit" else "inferred",
+    )
+}

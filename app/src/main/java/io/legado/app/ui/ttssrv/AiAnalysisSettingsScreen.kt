@@ -69,10 +69,10 @@ fun AiAnalysisSettingsRouteScreen(onBackClick: () -> Unit) {
 }
 
 private enum class PromptTarget(val title: String, val key: String) {
-    Stage1("stage1 话语选择 提示词", "stage1"),
-    Stage1B("stage1b 台词导演 提示词", "stage1b"),
-    Stage2("stage2 人物观察 提示词", "stage2"),
+    Stage1("stage1 逐号剧本 提示词", "stage1"),
+    Stage2("stage2 归一观察 提示词", "stage2"),
     Resolve("裁决 同人判定 提示词", "resolve"),
+    Archive("stage4 档案综述 提示词", "archive"),
     AudioDirector("音频导演 提示词", "audioDirector"),
 }
 
@@ -82,6 +82,7 @@ private fun AnalysisConfigStore.Config.withPrompt(key: String, value: String): A
         "stage1b" -> copy(stage1bPrompt = value)
         "stage2" -> copy(stage2Prompt = value)
         "resolve" -> copy(resolvePrompt = value)
+        "archive" -> copy(archivePrompt = value)
         else -> copy(audioDirectorPrompt = value)
     }
 
@@ -195,16 +196,6 @@ fun AiAnalysisSettingsScreen(
                         },
                     )
                     TinyClickableSettingItem(
-                        title = PromptTarget.Stage1B.title,
-                        description = promptDesc(cfg.stage1bPrompt),
-                        onClick = {
-                            promptDraft = cfg.stage1bPrompt.ifBlank {
-                                SpeechAnalysisPipelineV4.defaultPrompt(PromptTarget.Stage1B.key)
-                            }
-                            promptTarget = PromptTarget.Stage1B
-                        },
-                    )
-                    TinyClickableSettingItem(
                         title = PromptTarget.Stage2.title,
                         description = promptDesc(cfg.stage2Prompt),
                         onClick = {
@@ -222,6 +213,16 @@ fun AiAnalysisSettingsScreen(
                                 SpeechAnalysisPipelineV4.defaultPrompt(PromptTarget.Resolve.key)
                             }
                             promptTarget = PromptTarget.Resolve
+                        },
+                    )
+                    TinyClickableSettingItem(
+                        title = PromptTarget.Archive.title,
+                        description = promptDesc(cfg.archivePrompt),
+                        onClick = {
+                            promptDraft = cfg.archivePrompt.ifBlank {
+                                SpeechAnalysisPipelineV4.defaultPrompt(PromptTarget.Archive.key)
+                            }
+                            promptTarget = PromptTarget.Archive
                         },
                     )
                     TinyClickableSettingItem(

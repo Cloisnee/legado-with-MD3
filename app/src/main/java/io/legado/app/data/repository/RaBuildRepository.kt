@@ -8,6 +8,7 @@ import io.legado.app.data.dao.readaloud.RaCharacterDao
 import io.legado.app.data.dao.readaloud.RaDirectionDao
 import io.legado.app.data.entities.readaloud.RaBookIdentityEntity
 import io.legado.app.data.entities.readaloud.RaChapterAnalysisEntity
+import io.legado.app.data.entities.readaloud.RaChapterSliceEntity
 import io.legado.app.data.entities.readaloud.RaChapterBuildEntity
 import io.legado.app.data.entities.readaloud.RaEvidenceEntity
 import io.legado.app.data.entities.readaloud.RaDirectionLineEntity
@@ -21,6 +22,7 @@ import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.domain.gateway.RaBuildInput
 import io.legado.app.domain.gateway.RaBuildPublication
 import io.legado.app.domain.gateway.RaIdentityCommit
+import io.legado.app.domain.gateway.RaSliceRow
 import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.spanOverrideKey
 import io.legado.app.domain.model.readaloud.v4.overrideKey
@@ -235,8 +237,11 @@ class RaBuildRepository(
                 return@withTransaction sourceKey
             }
             if (!allowCrossSource) return@withTransaction null
-            if (database.raPlanADao.checkpoint(bookKey, sourceKey, chapter, hash, "SEL_OK", input.generation)
-                    ?.semanticVersion == resolverVersion) return@withTransaction null
+            val hasStage1Checkpoint = listOf("SCRIPT_OK", "SEL_OK").any { stage ->
+                database.raPlanADao.checkpoint(bookKey, sourceKey, chapter, hash, stage, input.generation)
+                    ?.semanticVersion == resolverVersion
+            }
+            if (hasStage1Checkpoint) return@withTransaction null
             // A local observation may have been committed after the coordinator's lookup.
             if (current?.state == RaChapterState.EXTRACTED.storageValue && current.contentHash == hash) {
                 val local = current.analysisId?.let { dao.getAnalysisById(it) }
@@ -647,6 +652,40 @@ class RaBuildRepository(
         dao.segments(analysisId).map(RaSegmentEntity::toDomain)
     }
 
+    override suspend fun saveChapterSlices(
+        analysisId: String,
+        bookKey: String,
+        chapterIndex: Int,
+        contentHash: String,
+        splitterVersion: String,
+        rows: List<RaSliceRow>,
+    ) = withContext(Dispatchers.IO) {
+        database.raArchiveDao.deleteSlicesOfAnalysis(analysisId)
+        if (rows.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            database.raArchiveDao.upsertSlices(rows.map { row ->
+                RaChapterSliceEntity(
+                    analysisId = analysisId,
+                    bookKey = bookKey,
+                    chapterIndex = chapterIndex,
+                    sliceNo = row.sliceNo,
+                    paragraphIndex = row.paragraphIndex,
+                    fragIndex = row.fragIndex,
+                    start = row.start,
+                    end = row.end,
+                    text = row.text,
+                    splitterVersion = splitterVersion,
+                    contentHash = contentHash,
+                    s1Speaker = row.speaker,
+                    s1Emotion = row.emotion,
+                    s1Instruction = row.instruction,
+                    s1SoftFixed = row.softFixed,
+                    createdAt = now,
+                )
+            })
+        }
+    }
+
     override suspend fun segmentsOfChapter(
         bookKey: String,
         sourceKey: String,
@@ -757,7 +796,7 @@ class RaBuildRepository(
             if (targets.isEmpty()) return@withTransaction
             val analysisIds = dao.analysesForChapters(bookKey, targets).map { it.id }
             val urls = dao.identitiesOf(bookKey).map { it.bookUrl }.toSet()
-            if (bookName.isNotBlank()) AudioPlanStore.delete(bookName, urls, targets.toSet(), rollbackFrom)
+            if (bookName.isNotBlank()) AudioPlanStore.delete(bookKey, urls, targets.toSet(), rollbackFrom)
             val localSpeakerIds = if (analysisIds.isEmpty()) emptySet() else dao.localSpeakerIdsOf(analysisIds).toSet()
             val deletedEvidenceIds = if (analysisIds.isEmpty()) emptySet() else dao.evidenceByAnalysisIds(analysisIds)
                 .mapTo(HashSet()) { it.id }
@@ -956,7 +995,7 @@ class RaBuildRepository(
             val identities = dao.identitiesOf(bookKey)
             val urls = identities.map { it.bookUrl }.toSet()
             recordDeletion(bookKey, bookUrls = urls)
-            if (bookName.isNotBlank()) AudioPlanStore.delete(bookName, urls)
+            if (bookName.isNotBlank()) AudioPlanStore.delete(bookKey, urls)
             directionDao.deleteLinesOfBook(bookKey)
             directionDao.deleteAudioOfBook(bookKey)
             directionDao.deleteScenesOfBook(bookKey)
@@ -981,6 +1020,10 @@ class RaBuildRepository(
             database.raPlanADao.deleteBookCheckpoints(bookKey)
             database.raPlanADao.deleteOverridesOfBook(bookKey)
             database.raPlanADao.deleteEventsOfBook(bookKey)
+            database.raArchiveDao.deleteSlicesOfBook(bookKey)
+            database.raArchiveDao.deleteEntriesOfBook(bookKey)
+            database.raArchiveDao.deleteTasksOfBook(bookKey)
+            database.raArchiveDao.deleteRisksOfBook(bookKey)
             characters.forEach { characterDao.deleteCharacter(it.id) }
             dao.allBuildsOf(bookKey).forEach {
                 dao.deleteBuilds(bookKey, it.sourceKey, listOf(it.chapterIndex))
@@ -1066,6 +1109,10 @@ internal fun RaSegmentEntity.toDomain() = RaSegment(
     confidence = confidence,
     source = SpeechResolutionSource.fromStorage(source),
     voiceEffect = voiceEffect,
+    sliceNoStart = sliceNoStart,
+    sliceNoEnd = sliceNoEnd,
+    sliceNosJson = sliceNosJson,
+    voiceProfileId = voiceProfileId,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -1088,6 +1135,10 @@ internal fun RaSegment.toEntity() = RaSegmentEntity(
     confidence = confidence,
     source = source.storageValue,
     voiceEffect = voiceEffect,
+    sliceNoStart = sliceNoStart,
+    sliceNoEnd = sliceNoEnd,
+    sliceNosJson = sliceNosJson,
+    voiceProfileId = voiceProfileId,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -1175,6 +1226,15 @@ internal fun RaEvidenceEntity.toDomain() = RaEvidence(
     assertion = assertion,
     support = support,
     anchorsJson = anchorsJson,
+    groupKey = groupKey,
+    subKind = subKind,
+    grade = grade,
+    state = state,
+    mode = mode,
+    polarity = polarity,
+    storyScope = storyScope,
+    refsJson = refsJson,
+    semanticKey = semanticKey,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -1198,6 +1258,15 @@ internal fun RaEvidence.toEntity() = RaEvidenceEntity(
     assertion = assertion,
     support = support,
     anchorsJson = anchorsJson,
+    groupKey = groupKey,
+    subKind = subKind,
+    grade = grade,
+    state = state,
+    mode = mode,
+    polarity = polarity,
+    storyScope = storyScope,
+    refsJson = refsJson,
+    semanticKey = semanticKey,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )

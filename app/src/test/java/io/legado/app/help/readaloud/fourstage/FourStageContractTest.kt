@@ -1,0 +1,182 @@
+package io.legado.app.help.readaloud.fourstage
+
+import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = android.app.Application::class, manifest = Config.NONE, sdk = [35])
+class FourStageContractTest {
+
+    private fun paragraphs(vararg texts: String) = texts.mapIndexed { index, text ->
+        CanonicalSpeechParagraph(index = index, text = text, chapterPosition = 0)
+    }
+
+    @Test
+    fun `切片器保持成对符号整体成片并支持同类嵌套`() {
+        val slices = ChapterSlicer.slice(
+            paragraphs(
+                "张三举起灯：“李四！先别过来。”李四停住脚步。",
+                "“他说“你好”然后走了。”",
+            ),
+        )
+        assertEquals(3 + 1, slices.size)
+        assertEquals("“李四！先别过来。”", slices[1].text)
+        assertEquals("“他说“你好”然后走了。”", slices[3].text)
+        assertEquals(2, slices[1].fragIndex)
+    }
+
+    @Test
+    fun `金样 S1 全量 11 行通过并保持旁白显式`() {
+        val slices = ChapterSlicer.slice(
+            paragraphs(
+                "渡口的掌柜名叫柳砚。",
+                "客人停步。",
+                "掌柜接通老者声变声器：“凭票过渡。”柳砚关掉变声器：“你认出我了吗？”",
+                "他指着旧账上的签名：",
+                "“当年守青石桥的掌柜就是我。”",
+                "柳砚暗暗捏紧账簿。糟了！追兵到了。",
+            ),
+        )
+        assertEquals(11, slices.size)
+        val json = """
+            {"chapters":{"c1":{"lines":{
+              "1":["旁白"],"2":["旁白","平静","自然朗读"],"3":["旁白"],
+              "4":["掌柜","平静","用伪装的老者声音，低缓而简短"],"5":["旁白"],
+              "6":["柳砚","期待","恢复本音，轻轻上扬尾音"],"7":["旁白"],
+              "8":["柳砚","认真","稍停一下，把最后三个字说清楚"],"9":["旁白"],
+              "10":["柳砚","惊慌","内心一紧，压低语速"],"11":["柳砚","惊慌","内心一紧，压低语速"]
+            }}}}
+        """.trimIndent()
+        val result = ScriptContract.decode(json, "c1", slices.size)
+        assertEquals(11, result.lines.size)
+        assertEquals("旁白", result.lines[0].speaker)
+        assertEquals("掌柜", result.lines[3].speaker)
+        assertEquals(0, result.softEmotionCount)
+    }
+
+    @Test
+    fun `S1 单句坏情绪软修而不连坐整章`() {
+        val json = """{"chapters":{"c1":{"lines":{"1":["张三","这不是两个字","指导"],"2":["旁白"]}}}}"""
+        val result = ScriptContract.decode(json, "c1", 2)
+        assertEquals(1, result.softEmotionCount)
+        assertEquals("平静", result.lines[0].emotion)
+        assertEquals("旁白", result.lines[1].speaker)
+    }
+
+    @Test
+    fun `S1 缺号硬拒且绝不旁白填洞`() {
+        val json = """{"chapters":{"c1":{"lines":{"1":["旁白"],"3":["旁白"]}}}}"""
+        val error = runCatching { ScriptContract.decode(json, "c1", 3) }.exceptionOrNull()
+        assertTrue(error is ScriptRejected)
+        assertTrue(error!!.message!!.contains("SCRIPT_MISSING_ID"))
+    }
+
+    @Test
+    fun `S1 重复键硬拒`() {
+        val json = """{"chapters":{"c1":{"lines":{"1":["旁白"],"1":["旁白"],"2":["旁白"]}}}}"""
+        val error = runCatching { ScriptContract.decode(json, "c1", 2) }.exceptionOrNull()
+        assertTrue(error is ScriptRejected)
+        assertTrue(error!!.message!!.contains("SCRIPT_DUPLICATE_KEY"))
+    }
+
+    @Test
+    fun `S2 七大类与结构化音色解析`() {
+        val json = """
+        {"chapters":{"c1":{
+          "people":[{"key":"L1","name":"柳砚","roleType":"核心","says":[4,6],"mentions":[1],
+            "aliases":[{"surface":"掌柜","type":"头衔","refs":[[1,1]],"grade":"A","mode":"叙述","polarity":"肯定"}],
+            "gender":{"value":"男","state":"推定","grade":"C","refs":[[7,7]]},
+            "age":{"value":"未知","state":"存疑","grade":null,"refs":[]}}],
+          "facts":[{"key":"F1","sub":"L1","group":"IDENTITY","subKind":"职业","value":"渡口掌柜",
+            "other":null,"grade":"A","refs":[[1,1]]}],
+          "edges":[],"risks":[],
+          "voices":[{"sub":"L1","kind":"DISGUISE","label":"变声器老者音","targetGender":"男",
+            "targetAgeBand":"老年","targetRoleType":"核心","apply":[[4,4]],"refs":[[3,3],[5,5]],
+            "continuity":"scene","grade":"A","mode":"叙述","polarity":"肯定","scope":"现场"}]
+        }}}
+        """.trimIndent()
+        val s1 = mapOf(4 to "掌柜", 6 to "柳砚")
+        val result = ObservationContract.decode(json, "c1", 11, s1)
+        assertEquals(1, result.people.size)
+        assertEquals("男", result.people[0].gender.value)
+        assertEquals("未知", result.people[0].age.value)
+        assertEquals(ObsGroup.IDENTITY, result.facts[0].group)
+        assertTrue(result.voices[0].eligibleForCasting)
+        assertFalse(result.noUsableFacts)
+    }
+
+    @Test
+    fun `S2 性别缺失留未知且不写默认男青年`() {
+        val json = """{"chapters":{"c1":{"people":[{"key":"L1","name":"阿竹","says":[1],"mentions":[]}],
+            "facts":[],"edges":[],"risks":[],"voices":[]}}}"""
+        val result = ObservationContract.decode(json, "c1", 1, mapOf(1 to "阿竹"))
+        assertEquals("未知", result.people[0].gender.value)
+        assertEquals("未知", result.people[0].age.value)
+        assertTrue(result.issues.any { it.startsWith("OBS_GENDER_MISSING") })
+    }
+
+    @Test
+    fun `S2 关系端点缺失隔离单叶`() {
+        val json = """{"chapters":{"c1":{"people":[{"key":"L1","name":"甲","says":[1],"mentions":[]}],
+            "facts":[{"key":"F1","sub":"L1","group":"RELATION","subKind":"敌对","value":"敌对",
+              "other":"L9","grade":"A","refs":[[1,1]]}],
+            "edges":[],"risks":[],"voices":[]}}}"""
+        val result = ObservationContract.decode(json, "c1", 1, mapOf(1 to "甲"))
+        assertTrue(result.facts.isEmpty())
+        assertTrue(result.issues.any { it.startsWith("OBS_RELATION_ENDPOINT") })
+    }
+
+    @Test
+    fun `S3 低置信与用户CANNOT安全降级UNKNOWN`() {
+        val questions = mapOf(
+            "q1" to ResolveQuestion("q1", mapOf("k1" to "chr1"), mapOf("p1" to true), cannotCharacterIds = setOf("chr1")),
+            "q2" to ResolveQuestion("q2", mapOf("k1" to "chr2"), mapOf("p1" to true)),
+        )
+        val json = """{"chapters":{"c1":{"decisions":[
+            {"questionId":"q1","verdict":"SAME","candidateKey":"k1","proofKeys":["p1"],"confidence":0.95,"reason":"x"},
+            {"questionId":"q2","verdict":"SAME","candidateKey":"k1","proofKeys":["p1"],"confidence":0.4,"reason":"y"}
+        ]}}}"""
+        val decisions = ResolveContract.decode(json, "c1", questions)
+        assertEquals("UNKNOWN", decisions.first { it.questionId == "q1" }.verdict)
+        assertEquals("UNKNOWN", decisions.first { it.questionId == "q2" }.verdict)
+        assertTrue(decisions.all { it.degraded })
+    }
+
+    @Test
+    fun `S4 每句必须有白名单内proofKey`() {
+        val tasks = mapOf("t1" to ArchiveTask("t1", setOf(ObsGroup.IDENTITY), setOf("p1")))
+        val json = """{"chapters":{"c1":{"updates":[{"taskKey":"t1","group":"IDENTITY","title":"身份",
+            "operation":"summarize","summary":"x","sentences":[
+              {"text":"合法句。","proofKeys":["p1"]},
+              {"text":"越权句。","proofKeys":["p9"]}],
+            "periods":[]}]}}}"""
+        val updates = ArchiveContract.decode(json, "c1", tasks)
+        assertEquals(1, updates.size)
+        assertEquals(1, updates[0].sentences.size)
+        assertEquals("合法句。", updates[0].sentences[0].text)
+    }
+
+    @Test
+    fun `音色映射未知性别走默认对话且标记unknown`() {
+        val plan = VoiceCastingMapping.map("核心", "未知", "未知")
+        assertTrue(plan.unknownGender)
+        assertEquals("默认对话", plan.prefix)
+        assertEquals("default:duihuaA", plan.fallbackKey)
+        assertEquals("核心/女老年", VoiceCastingMapping.map("核心", "女", "老年").prefix)
+        assertEquals("特殊女", VoiceCastingMapping.map("特殊", "女", "青年").prefix)
+    }
+
+    @Test
+    fun `普通JSON拒绝尾随说明与截断`() {
+        assertTrue(runCatching { FourStageJson.extract("{\"a\":1} 说明") }.isFailure)
+        assertTrue(runCatching { FourStageJson.extract("{\"a\":1") }.isFailure)
+        assertNotNull(FourStageJson.extract("```json\n{\"a\":1}\n```"))
+    }
+}

@@ -20,6 +20,20 @@ data class RaBuildInput(
     val reanalysisBase: RaChapterBuild? = null,
 )
 
+/** S1 逐号切片落库行（域层不依赖 Room 实体）。 */
+data class RaSliceRow(
+    val sliceNo: Int,
+    val paragraphIndex: Int,
+    val fragIndex: Int,
+    val start: Int,
+    val end: Int,
+    val text: String,
+    val speaker: String,
+    val emotion: String,
+    val instruction: String,
+    val softFixed: Int,
+)
+
 data class RaIdentityCommit(
     val analysis: RaAnalysis,
     val build: RaChapterBuild,
@@ -107,6 +121,16 @@ interface RaBuildGateway {
     )
 
     suspend fun segments(analysisId: String): List<RaSegment>
+
+    /** 永久保存 S1 逐号切片；默认空实现供测试假网关使用。 */
+    suspend fun saveChapterSlices(
+        analysisId: String,
+        bookKey: String,
+        chapterIndex: Int,
+        contentHash: String,
+        splitterVersion: String,
+        rows: List<RaSliceRow>,
+    ) = Unit
 
     suspend fun segmentsOfChapter(bookKey: String, sourceKey: String, chapterIndex: Int): List<RaSegment>
 

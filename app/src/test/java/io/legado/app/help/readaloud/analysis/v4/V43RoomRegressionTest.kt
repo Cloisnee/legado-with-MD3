@@ -58,22 +58,29 @@ class V43RoomRegressionTest {
         val tail = CountDownLatch(1)
         val extractionCalls = AtomicInteger()
         val foregroundCalls = AtomicInteger()
+        val heldStream = java.util.concurrent.atomic.AtomicBoolean(false)
         fixture(stage, handler = { request, exchange ->
             when (request.getString("model")) {
-                "extract" -> if (extractionCalls.incrementAndGet() == 1) {
-                    // 先送第 0 章的完整卡（JSON 尚未闭合），让后台把本章推进到 EXTRACTED，
-                    // 然后按住流：前台必须能在它结束前独立收敛并发布本章。
+                "extract", "card-select" -> if (request.getString("model") == "extract" &&
+                    AnswerCardHttpFixture.isPlainObservation(request) &&
+                    AnswerCardHttpFixture.chapters(request).size > 1 &&
+                    heldStream.compareAndSet(false, true)
+                ) {
+                    extractionCalls.incrementAndGet()
+                    // S1 已完成；S2 先送第 0 章的闭合槽（章对象之外尚未闭合），让后台把本章推进到
+                    // EXTRACTED，然后按住流：前台必须能在它结束前独立收敛并发布本章。
                     exchange.responseHeaders.set("Content-Type", "text/event-stream")
                     exchange.sendResponseHeaders(200, 0)
                     exchange.responseBody.use { output ->
                         val full = JSONObject(AnswerCardHttpFixture.compatContent(request, firstTwo))
-                        val firstCard = full.getJSONObject("c1").toString()
-                        val rest = full.keys().asSequence().filter { it != "c1" }
-                            .joinToString(",") { "\"$it\":${full.getJSONObject(it)}" }
-                        output.write(AnswerCardHttpFixture.event("{\"c1\":$firstCard").toByteArray())
+                        val chapters = full.getJSONObject("chapters")
+                        val firstCard = chapters.getJSONObject("c1").toString()
+                        val rest = chapters.keys().asSequence().filter { it != "c1" }
+                            .joinToString(",") { "\"$it\":${chapters.getJSONObject(it)}" }
+                        output.write(AnswerCardHttpFixture.event("{\"chapters\":{\"c1\":$firstCard").toByteArray())
                         output.flush()
                         check(tail.await(90, TimeUnit.SECONDS))
-                        output.write((AnswerCardHttpFixture.event(",$rest}") +
+                        output.write((AnswerCardHttpFixture.event(",$rest}}") +
                             AnswerCardHttpFixture.end()).toByteArray())
                     }
                 } else {
@@ -556,7 +563,8 @@ class V43RoomRegressionTest {
             val url = "https://fixture.invalid/$book"
             requireNotNull(f.pipeline().run(url, book, book, "src", 0, first.paragraphs, "", ""))
             val fact = requireNotNull(f.pipeline().run(url, book, book, "src", 1, reveal.paragraphs, "", "")).analysis
-            assertEquals(mapOf("M1" to fixed.id, "M2" to null),
+            // v1.1 普通 JSON S2 的本槽人物键统一为 L*：旧答题卡 M1/M2 → L2/L3，语义不变。
+            assertEquals(mapOf("L2" to fixed.id, "L3" to null),
                 f.builds.localMentions(fact.id).associate { it.localKey to it.characterId })
             f.people.setDefaultVoice(fixed.id, "original", "fixture")
             val known = requireNotNull(f.pipeline().run(url, book, book, "src", 2, alias.paragraphs, "", ""))
@@ -873,7 +881,7 @@ class V43RoomRegressionTest {
         private val casting = VoiceCastingService(ReadAloudVoicePoolRepository(app), people)
         private val identity = RaBookIdentityRepository(db, db.raBuildDao, db.bookDao, builds)
         private val catalog = ReadAloudCatalogRepository(db.bookDao, db.bookChapterDao, db.raBuildDao, builds)
-        val maintenance = RaBookMaintenanceRepository(db, db.raBuildDao, db.raCharacterDao, ReadAloudAudioCacheRepository(app), catalog, builds, planA, db.raDirectionDao)
+        val maintenance = RaBookMaintenanceRepository(app, db, db.raBuildDao, db.raCharacterDao, ReadAloudAudioCacheRepository(app), catalog, builds, planA, db.raDirectionDao)
         private val models = AiModelRepository(app)
         private val config = AnalysisConfigStore(app)
         private val ai = AiSpeechClient(models, config, AiRequestScheduler())
@@ -951,6 +959,7 @@ class V43RoomRegressionTest {
         AudioPlanStore.remember(app)
         val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).build()
         val pool = Executors.newCachedThreadPool()
+        AnswerCardHttpFixture.defaultEmotion = if (stage == "emotion") "温柔" else "平静"
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             executor = pool
             createContext("/chat/completions") { exchange ->

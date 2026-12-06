@@ -1,7 +1,6 @@
 package io.legado.app.data.repository
 
 import androidx.room.withTransaction
-import com.google.gson.Gson
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.dao.readaloud.RaBuildDao
 import io.legado.app.data.dao.readaloud.RaCharacterDao
@@ -26,7 +25,11 @@ import io.legado.app.data.entities.readaloud.RaIdentityEventEntity
 import io.legado.app.data.entities.readaloud.RaDirectionPlanEntity
 import io.legado.app.data.entities.readaloud.RaDirectionLineEntity
 import io.legado.app.data.dao.readaloud.RaDirectionDao
+import com.github.jing332.compat.fs.TtsDirProvider
 import io.legado.app.domain.gateway.RaBuildGateway
+import io.legado.app.help.readaloud.audio.AudioPlanStore
+import io.legado.app.help.readaloud.playback.ReadAloudAudioStore
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,6 +41,7 @@ import java.io.OutputStream
  * 音频缓存与 Room 数据同一集合删除；不触碰书架中的 Book。
  */
 class RaBookMaintenanceRepository(
+    private val app: android.app.Application,
     private val database: AppDatabase,
     private val buildDao: RaBuildDao,
     private val characterDao: RaCharacterDao,
@@ -47,35 +51,6 @@ class RaBookMaintenanceRepository(
     private val planA: RaPlanARepository,
     private val directionDao: RaDirectionDao,
 ) {
-
-    data class ExportPackage(
-        val schemaVersion: Int = 4,
-        val books: List<BookData> = emptyList(),
-    )
-
-    data class BookData(
-        val bookKey: String,
-        val identities: List<RaBookIdentityEntity> = emptyList(),
-        val builds: List<RaChapterBuildEntity> = emptyList(),
-        val analyses: List<RaChapterAnalysisEntity> = emptyList(),
-        val segments: List<RaSegmentEntity> = emptyList(),
-        val localSpeakers: List<RaLocalSpeakerEntity> = emptyList(),
-        val localMentions: List<RaLocalMentionEntity> = emptyList(),
-        val evidence: List<RaEvidenceEntity> = emptyList(),
-        val characters: List<RaCharacterEntity> = emptyList(),
-        val aliases: List<RaCharacterAliasEntity> = emptyList(),
-        val attributes: List<RaAttributeObsEntity> = emptyList(),
-        val relations: List<RaRelationObsEntity> = emptyList(),
-        val links: List<RaIdentityLinkEntity> = emptyList(),
-        val decisions: List<RaIdentityDecisionEntity> = emptyList(),
-        val redirects: List<RaCharacterRedirectEntity> = emptyList(),
-        val voiceProfiles: List<RaVoiceProfileEntity> = emptyList(),
-        val overrides: List<RaSegmentOverrideEntity> = emptyList(),
-        val userOverrides: List<RaUserOverrideEntity> = emptyList(),
-        val identityEvents: List<RaIdentityEventEntity> = emptyList(),
-        val directionPlans: List<RaDirectionPlanEntity> = emptyList(),
-        val directionLines: List<RaDirectionLineEntity> = emptyList(),
-    )
 
     suspend fun deleteChapters(
         bookKey: String,
@@ -93,16 +68,31 @@ class RaBookMaintenanceRepository(
             refreshCharacters(bookKey)
         }
         val audioTargets = if (rollback) {
-            audioCache.listChapters(bookName).filter { it >= floor }
+            audioCache.listChapters(bookKey).filter { it >= floor }
         } else {
             chapterIndexes.toList()
         }
-        audioTargets.forEach { audioCache.deleteChapter(bookName, it) }
+        val bookUrls = buildDao.identitiesOf(bookKey).map { it.bookUrl }.toSet()
+        audioTargets.forEach { chapter ->
+            audioCache.deleteChapter(bookKey, chapter)
+            AudioPlanStore.delete(bookKey, bookUrls, setOf(chapter))
+            bookUrls.forEach { url ->
+                runCatching { ReadAloudAudioStore.deleteChapterMarker(url, chapter) }
+            }
+        }
     }
 
     suspend fun deleteBook(bookKey: String, bookName: String) = withContext(Dispatchers.IO) {
+        val bookUrls = buildDao.identitiesOf(bookKey).map { it.bookUrl }.toSet()
+        // 删除栅栏在 buildGateway 内递增；模块清理幂等，迟到任务不能复活已删书籍。
         buildGateway.deleteBook(bookKey, bookName)
-        if (bookName.isNotBlank()) audioCache.deleteBook(bookName)
+        audioCache.deleteBook(bookKey)
+        bookUrls.forEach { url ->
+            runCatching { ReadAloudAudioStore.deleteBookMarkers(url) }
+        }
+        runCatching {
+            File(File(TtsDirProvider.baseDir(app), "data/portraits"), bookKey).deleteRecursively()
+        }
     }
 
     suspend fun exportBooksJson(books: List<String>, out: OutputStream): Int = withContext(Dispatchers.IO) {
@@ -113,7 +103,7 @@ class RaBookMaintenanceRepository(
         if (selected.isEmpty()) return@withContext 0
         val packages = database.withTransaction { selected.map { exportBook(it.bookKey) } }
         out.bufferedWriter().use { writer ->
-            writer.write(Gson().toJson(ExportPackage(books = packages)))
+            writer.write(RaJsonCodec.encode(ExportPackageV5(books = packages)))
         }
         packages.size
     }
@@ -121,10 +111,15 @@ class RaBookMaintenanceRepository(
     suspend fun importBooksJson(input: InputStream): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         runCatching {
             val text = input.bufferedReader().use { it.readText() }
-            val packageData = Gson().fromJson(text, ExportPackage::class.java)
-                ?: return@runCatching false to "JSON 为空"
-            if (packageData.schemaVersion != 4) {
-                return@runCatching false to "不支持的 schemaVersion=${packageData.schemaVersion}"
+            val trimmed = text.removePrefix("\uFEFF").trim()
+            if (!trimmed.contains("\"format\"") || !trimmed.contains("ra-book-assets")) {
+                return@runCatching false to "旧版导出格式不兼容当前版本，请在新版重新导出"
+            }
+            val packageData = runCatching { RaJsonCodec.decode<ExportPackageV5>(trimmed) }.getOrElse {
+                return@runCatching false to "资产包解析失败：不是有效的 schemaVersion=5 资产包"
+            }
+            if (packageData.schemaVersion != 5) {
+                return@runCatching false to "旧版导出格式不兼容当前版本，请在新版重新导出"
             }
             var imported = 0
             database.withTransaction {
@@ -140,12 +135,12 @@ class RaBookMaintenanceRepository(
         }
     }
 
-    private suspend fun exportBook(bookKey: String): BookData {
+    private suspend fun exportBook(bookKey: String): ExportBookV5 {
         val characters = characterDao.allCharacters(bookKey)
         val redirects = characterDao.redirectsOfBook(bookKey)
         val plans = directionDao.plansOfBook(bookKey).filter { it.module == "LINE_PERFORMANCE" && it.status == "READY" }
         val planIds = plans.mapTo(HashSet()) { it.id }
-        return BookData(
+        return ExportBookV5(
             bookKey = bookKey,
             identities = buildDao.identitiesOf(bookKey),
             builds = buildDao.allBuildsOf(bookKey),
@@ -167,14 +162,19 @@ class RaBookMaintenanceRepository(
             identityEvents = database.raPlanADao.events(bookKey, Int.MAX_VALUE),
             directionPlans = plans,
             directionLines = directionDao.linesOfBook(bookKey).filter { it.planId in planIds },
+            slices = database.raArchiveDao.slicesOfBook(bookKey),
+            archiveEntries = database.raArchiveDao.entriesOfBook(bookKey),
+            archiveTasks = database.raArchiveDao.tasksOfBook(bookKey),
+            splitRisks = database.raArchiveDao.risksOfBook(bookKey),
         )
     }
 
-    private suspend fun importBook(book: BookData) {
+    private suspend fun importBook(book: ExportBookV5) {
         validateBook(book)
         book.identities.forEach { buildDao.upsertIdentity(it) }
         book.builds.forEach { buildDao.upsertBuild(it) }
         book.analyses.forEach { buildDao.upsertAnalysis(it) }
+        if (book.slices.isNotEmpty()) database.raArchiveDao.upsertSlices(book.slices)
         if (book.segments.isNotEmpty()) buildDao.upsertSegments(book.segments)
         if (book.localSpeakers.isNotEmpty()) buildDao.upsertLocalSpeakers(book.localSpeakers)
         if (book.localMentions.isNotEmpty()) buildDao.upsertLocalMentions(book.localMentions)
@@ -194,10 +194,13 @@ class RaBookMaintenanceRepository(
             val lines = book.directionLines.filter { it.planId == plan.id }
             directionDao.savePlan(plan, lines, emptyList(), emptyList())
         }
+        book.archiveEntries.forEach { database.raArchiveDao.upsertEntry(it) }
+        book.archiveTasks.forEach { database.raArchiveDao.upsertTask(it) }
+        book.splitRisks.forEach { database.raArchiveDao.upsertRisk(it) }
     }
 
     /** Complete validation precedes the first write, on the same Room transaction as the import. */
-    private suspend fun validateBook(data: BookData) {
+    private suspend fun validateBook(data: ExportBookV5) {
         val book = data.bookKey
         require(book.isNotBlank()) { "缺书籍标识" }
         fun checkRow(valid: Boolean, table: String) = require(valid) { "书籍 $book：$table 存在跨书、重复或悬垂引用" }
@@ -210,6 +213,12 @@ class RaBookMaintenanceRepository(
         val segments = index(data.segments, "台词", RaSegmentEntity::id)
         val evidence = index(data.evidence, "证物", RaEvidenceEntity::id)
         val decisions = index(data.decisions, "裁决", RaIdentityDecisionEntity::id)
+        val slices = data.slices.associateBy { it.analysisId to it.sliceNo }
+        checkRow(slices.size == data.slices.size && data.slices.all { it.bookKey == book && it.analysisId in analyses }, "切片")
+        val archiveChars = data.archiveEntries.mapTo(HashSet()) { it.characterId }
+        checkRow(data.archiveEntries.all { it.bookKey == book && it.characterId in characters } &&
+            data.archiveTasks.all { it.bookKey == book && it.characterId in characters } &&
+            data.splitRisks.all { it.bookKey == book && it.characterId in characters }, "档案归档")
         val events = index(data.identityEvents, "档案事件", RaIdentityEventEntity::id)
         val plans = index(data.directionPlans, "演绎计划", RaDirectionPlanEntity::id)
         fun actor(id: String?) = id == null || id in characters

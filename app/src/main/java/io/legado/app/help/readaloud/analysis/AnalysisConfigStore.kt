@@ -33,6 +33,12 @@ class AnalysisConfigStore(private val app: Application) {
         val stage2Prompt: String = "",
         val resolvePrompt: String = "",
         val audioDirectorPrompt: String = SpeechAnalysisPipelineV4.defaultPrompt("audioDirector"),
+        /** v1.1 S4 档案综述提示词（留空=内置默认）。 */
+        val archivePrompt: String = "",
+        /** S4 总开关；关闭时保留旧综述并照常展示原始观察。 */
+        val archiveEnabled: Boolean = true,
+        /** 协议版本标识；旧配置导入时自动忽略过时 stage1bPrompt/旧 V3 stage4Prompt。 */
+        val promptSchemaVersion: Int = 11,
         val prevLimit: Int = 600,
         val nextLimit: Int = 400,
         val audioDirectorJoinTimeoutMs: Long = 120_000L,
@@ -58,6 +64,9 @@ class AnalysisConfigStore(private val app: Application) {
                 stage2Prompt = o.optString("stage2Prompt"),
                 resolvePrompt = o.optString("resolvePrompt"),
                 audioDirectorPrompt = o.optString("audioDirectorPrompt"),
+                archivePrompt = o.optString("archivePrompt"),
+                archiveEnabled = o.optBoolean("archiveEnabled", true),
+                promptSchemaVersion = o.optInt("promptSchemaVersion", 11),
                 prevLimit = o.optInt("prevLimit", 600).coerceIn(0, 3000),
                 nextLimit = o.optInt("nextLimit", 400).coerceIn(0, 3000),
                 audioDirectorJoinTimeoutMs = o.optLong("audioDirectorJoinTimeoutMs", 120_000L).coerceIn(5_000L, 1_800_000L),
@@ -82,6 +91,9 @@ class AnalysisConfigStore(private val app: Application) {
                     put("stage2Prompt", cfg.stage2Prompt)
                     put("resolvePrompt", cfg.resolvePrompt)
                     put("audioDirectorPrompt", cfg.audioDirectorPrompt)
+                    put("archivePrompt", cfg.archivePrompt)
+                    put("archiveEnabled", cfg.archiveEnabled)
+                    put("promptSchemaVersion", cfg.promptSchemaVersion)
                     put("prevLimit", cfg.prevLimit)
                     put("nextLimit", cfg.nextLimit)
                     put("audioDirectorJoinTimeoutMs", cfg.audioDirectorJoinTimeoutMs)

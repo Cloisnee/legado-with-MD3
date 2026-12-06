@@ -73,6 +73,8 @@ fun SelectionBottomBar(
     primaryAction: ActionItem,
     secondaryActions: List<ActionItem>,
     confirmAction: ActionItem? = null,
+    /** 直达图标槽：默认空，旧调用方 0 改动；角色单选/双选、剧本复制使用。 */
+    directSecondaryActions: List<ActionItem> = emptyList(),
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val isMiuix = ThemeResolver.isMiuixEngine(LegadoTheme.composeEngine)
@@ -129,6 +131,16 @@ fun SelectionBottomBar(
                             imageVector = confirmAction.icon,
                             contentDescription = confirmAction.text,
                             tint = MiuixTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+
+                directSecondaryActions.forEach { action ->
+                    MiuixIconButton(onClick = action.onClick, minWidth = 56.dp) {
+                        MiuixIcon(
+                            imageVector = action.icon,
+                            contentDescription = action.text,
+                            tint = MiuixTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -197,6 +209,22 @@ fun SelectionBottomBar(
                             AppIcon(
                                 imageVector = confirmAction.icon,
                                 contentDescription = confirmAction.text
+                            )
+                        }
+                    }
+                }
+                directSecondaryActions.forEach { action ->
+                    TooltipBox(
+                        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                            TooltipAnchorPosition.Above
+                        ),
+                        tooltip = { ProvideAppDensity { PlainTooltip { AppText(action.text) } } },
+                        state = rememberTooltipState(),
+                    ) {
+                        IconButton(onClick = action.onClick) {
+                            AppIcon(
+                                imageVector = action.icon,
+                                contentDescription = action.text
                             )
                         }
                     }

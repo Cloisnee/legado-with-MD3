@@ -35,6 +35,11 @@ import io.legado.app.help.readaloud.analysis.AnalysisDispatchFence
 import io.legado.app.help.readaloud.analysis.nonChapterFailures
 import io.legado.app.help.readaloud.analysis.ChapterTextProvider
 import io.legado.app.help.readaloud.analysis.SpeechAnalysisPipelineV4
+import io.legado.app.help.readaloud.fourstage.FourStagePrompts
+import io.legado.app.help.readaloud.fourstage.ChapterSlice
+import io.legado.app.help.readaloud.fourstage.FourStageRunner
+import io.legado.app.help.readaloud.fourstage.VoiceObs
+import io.legado.app.help.readaloud.fourstage.VoiceStateBinder
 import io.legado.app.utils.ChapterLabels
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -62,6 +67,7 @@ class BatchAnalysisRunner(
 ) {
 
     private val cards = AnswerCardAnalysis(ai, aiModels)
+    private val fourStage = FourStageRunner(ai)
 
     data class ChapterText(
         val chapterIndex: Int,
@@ -99,6 +105,8 @@ class BatchAnalysisRunner(
         val batchId: String? = null,
         val build: RaChapterBuild,
         val directions: LineDirectionPayload = LineDirectionPayload(emptyList(), emptyList(), 0),
+        val voices: List<VoiceObs> = emptyList(),
+        val slices: List<ChapterSlice> = emptyList(),
     )
 
     internal suspend fun canStartCards(bookKey: String, sourceKey: String, chapters: List<ChapterText>): Boolean {
@@ -132,158 +140,94 @@ class BatchAnalysisRunner(
         )
         val failed = linkedMapOf<Int, CardFailure>()
 
-        // ---- 1A：独立断点，恢复的章不再发请求 ----
-        val restored = HashMap<Int, List<RaSegment>>()
-        val toSelect = ArrayList<ChapterText>()
+        // ---- S1：逐号剧本；断点按章恢复，坏槽按章失败 ----
+        val restored = LinkedHashMap<Int, FourStageRunner.ScriptChapter>()
+        val toScript = ArrayList<ChapterText>()
         for (text in active) {
             val fingerprint = PlanACheckpoints.stage1Fingerprint(
                 SpeechAnalysisPipelineV4.RESOLVER_VERSION, text.contentHash, cfg.stage1Prompt,
             )
             val cp = runCatching {
-                planA.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "SEL_OK",
+                planA.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "SCRIPT_OK",
                     text.input?.generation ?: 0L)
             }.getOrNull()?.takeIf { it.inputFingerprint == fingerprint }
-            val decoded = cp?.let {
-                runCatching { PlanACheckpoints.decodeSegments(text.paragraphs, it.payloadJson) }.getOrNull()
-            }
-            if (decoded != null && (decoded.isNotEmpty() || text.paragraphs.isEmpty())) {
-                restored[text.chapterIndex] = decoded
-            } else toSelect.add(text)
+            val decoded = cp?.let { FourStageRunner.ScriptCheckpoint.decode(it.payloadJson, text) }
+            if (decoded != null) restored[text.chapterIndex] = decoded else toScript.add(text)
         }
-        if (toSelect.isNotEmpty() && queues.missingReason() != null) return Outcome(waitingForModels = true)
-        // 2 是任何有正文章节的必需项；1B 只在 1A 判出对白后由下方按章检查，
-        // 已有有效 SEL_OK(K=0) 的章节不得因为 1B 队列空而整体拒绝运行。
+        if (toScript.isNotEmpty() && queues.select.isEmpty()) return Outcome(waitingForModels = true)
         if (queues.observations.isEmpty()) return Outcome(waitingForModels = true)
-        val selection = cards.select(toSelect, queues, cfg, context) { chapter, segments, receipt ->
+        val generated = fourStage.scripts(
+            chapters = toScript,
+            refs = queues.select.map { it.ref },
+            system = cfg.stage1Prompt.ifBlank { FourStagePrompts.DEFAULT_S1 },
+            context = context.copy(kind = AiTaskKind.STAGE1),
+            logTag = "S1·剧本",
+        ) { entry ->
             withContext(NonCancellable) {
                 planA.saveCheckpoint(
-                    bookKey, sourceKey, chapter.chapterIndex, chapter.contentHash, "SEL_OK",
-                    chapter.input?.generation ?: 0L, SpeechAnalysisPipelineV4.RESOLVER_VERSION,
+                    bookKey, sourceKey, entry.text.chapterIndex, entry.text.contentHash,
+                    "SCRIPT_OK", entry.text.input?.generation ?: 0L,
+                    SpeechAnalysisPipelineV4.RESOLVER_VERSION,
                     PlanACheckpoints.stage1Fingerprint(
-                        SpeechAnalysisPipelineV4.RESOLVER_VERSION, chapter.contentHash, cfg.stage1Prompt,
+                        SpeechAnalysisPipelineV4.RESOLVER_VERSION, entry.text.contentHash, cfg.stage1Prompt,
                     ),
-                    "", PlanACheckpoints.encodeSegments(segments), receipt.modelId,
+                    "", FourStageRunner.ScriptCheckpoint.encode(entry), entry.modelId,
                 )
             }
-            AnswerCardAnalysis.Publication.ACCEPTED
         }
-        failed.putAll(selection.failures)
-        val segmentsByChapter = HashMap<Int, List<RaSegment>>()
-        active.forEach { text ->
-            val segs = restored[text.chapterIndex] ?: selection.segments[text.chapterIndex]
-            if (segs != null) segmentsByChapter[text.chapterIndex] = segs
+        val scriptsByChapter = HashMap<Int, FourStageRunner.ScriptChapter>()
+        scriptsByChapter.putAll(restored)
+        scriptsByChapter.putAll(generated)
+        active.filter { it.chapterIndex !in scriptsByChapter }.forEach {
+            failed[it.chapterIndex] = CardFailure.SHAPE
         }
+        val segmentsByChapter = scriptsByChapter.mapValues { it.value.assembly.segments }
 
-        // ---- 1B：独立断点；K=0 写显式空结果 ----
-        val directions = HashMap<Int, LineDirectionPayload>()
-        val toDirect = ArrayList<ChapterText>()
-        val known = pipeline.cardNameHints(bookKey, active.filter { it.chapterIndex in segmentsByChapter })
-        val fingerprints = HashMap<Int, Pair<String, String>>()
-        val overrides = active.associate { it.chapterIndex to raBuild.overrides(bookKey, it.chapterIndex) }
-        for (text in active) {
-            if (text.chapterIndex in failed) continue
-            val segs = segmentsByChapter[text.chapterIndex] ?: run {
-                failed[text.chapterIndex] = CardFailure.INCOMPLETE
-                continue
-            }
-            val dialogue = segs.count { it.roleType != SpeechRoleType.Narrator }
-            val stage1Digest = PlanACheckpoints.digestOfSegments(segs)
-            val fingerprint = PlanACheckpoints.lineFingerprint(
-                SpeechAnalysisPipelineV4.RESOLVER_VERSION,
-                PlanACheckpoints.stage1Fingerprint(SpeechAnalysisPipelineV4.RESOLVER_VERSION, text.contentHash, cfg.stage1Prompt),
-                stage1Digest, text, cfg, overrides.getValue(text.chapterIndex),
-            )
-            fingerprints[text.chapterIndex] = fingerprint to stage1Digest
-            val cp = runCatching {
-                planA.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "LINES_OK",
-                    text.input?.generation ?: 0L)
-            }.getOrNull()?.takeIf { it.inputFingerprint == fingerprint && it.parentDigest == stage1Digest }
-            val decoded = cp?.let { runCatching { PlanACheckpoints.decodeDirections(it.payloadJson) }.getOrNull() }
-            if (decoded != null && decoded.lines.size == dialogue) {
-                directions[text.chapterIndex] = decoded
-            } else if (dialogue == 0) {
-                val empty = LineDirectionPayload(emptyList(), emptyList(), 0)
-                directions[text.chapterIndex] = empty
-                withContext(NonCancellable) {
-                    planA.saveCheckpoint(
-                        bookKey, sourceKey, text.chapterIndex, text.contentHash, "LINES_OK",
-                        text.input?.generation ?: 0L, SpeechAnalysisPipelineV4.RESOLVER_VERSION,
-                        fingerprint, stage1Digest, PlanACheckpoints.encodeDirections(empty), "",
-                    )
-                }
-            } else {
-                toDirect.add(text)
-            }
-        }
-        if (toDirect.isNotEmpty()) {
-            if (queues.directions.isEmpty()) {
-                toDirect.forEach { failed[it.chapterIndex] = CardFailure.NO_MODEL }
-            } else {
-                failed.putAll(cards.direct(
-                    chapters = toDirect, segments = segmentsByChapter, queues = queues, cfg = cfg,
-                    context = context.copy(kind = AiTaskKind.STAGE1B), knownCharacters = known, overrides = overrides,
-                ) { chapter, payload, receipt ->
-                    val dialogue = segmentsByChapter.getValue(chapter.chapterIndex)
-                        .count { it.roleType != SpeechRoleType.Narrator }
-                    if (payload.lines.size != dialogue) {
-                        AnswerCardAnalysis.Publication.FAILED
-                    } else {
-                        directions[chapter.chapterIndex] = payload
-                        withContext(NonCancellable) {
-                            val (fingerprint, stage1Digest) = fingerprints.getValue(chapter.chapterIndex)
-                            planA.saveCheckpoint(
-                                bookKey, sourceKey, chapter.chapterIndex, chapter.contentHash, "LINES_OK",
-                                chapter.input?.generation ?: 0L, SpeechAnalysisPipelineV4.RESOLVER_VERSION,
-                                fingerprint,
-                                stage1Digest, PlanACheckpoints.encodeDirections(payload), receipt.modelId,
-                            )
-                        }
-                        AnswerCardAnalysis.Publication.ACCEPTED
-                    }
-                })
-            }
-        }
-
-        // ---- 2：人物观察（所有有正文的章，含 K=0 的仅提及者） ----
-        val observable = active.filter {
-            it.chapterIndex !in failed && segmentsByChapter.containsKey(it.chapterIndex) &&
-                directions.containsKey(it.chapterIndex)
-        }
+        // ---- S2：一次请求完成归一与观察，逐章提交 EXTRACTED ----
+        val observable = active.filter { it.chapterIndex in scriptsByChapter }
         val extracted = ArrayList<Extracted>()
         if (observable.isNotEmpty()) {
-            if (queues.observations.isEmpty()) {
-                observable.forEach { failed[it.chapterIndex] = CardFailure.NO_MODEL }
-            } else {
-                val bareWords = wordLibrary.bareWords()
-                val specialWords = wordLibrary.specialWords()
-                failed.putAll(cards.observe(
-                    chapters = observable, segments = segmentsByChapter, directions = directions,
-                    queues = queues, cfg = cfg, context = context.copy(kind = AiTaskKind.STAGE2),
-                    knownCharacters = known,
-                ) { chapter, observation, receipt ->
-                    val direction = directions.getValue(chapter.chapterIndex)
-                    val projected = ObservationProjection.build(
-                        direction, observation, chapter.chapterIndex, chapter.paragraphs,
-                        segmentsByChapter.getValue(chapter.chapterIndex), bareWords, specialWords,
-                    )
-                    val saved = try {
-                        withContext(NonCancellable) {
-                            commitChapter(
-                                bookKey, sourceKey, chapter, segmentsByChapter.getValue(chapter.chapterIndex),
-                                direction, projected, receipt.scope, receipt.modelId, observation.quality,
-                            )
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
+            val known = pipeline.cardNameHints(bookKey, observable)
+            val observed = fourStage.observations(
+                chapters = observable,
+                scripts = scriptsByChapter,
+                knownNames = known,
+                refs = queues.observations.map { it.ref },
+                system = cfg.stage2Prompt.ifBlank { FourStagePrompts.DEFAULT_S2 },
+                context = context.copy(kind = AiTaskKind.STAGE2),
+                logTag = "S2·观察",
+            ) { entry ->
+                val direction = entry.assembly.directions
+                val saved = try {
+                    withContext(NonCancellable) {
+                        commitChapter(
+                            bookKey, sourceKey, entry.text, entry.assembly.segments,
+                            direction, entry.payload, batchId, entry.modelId,
+                            entry.result.issues.joinToString("|").take(500),
+                            entry.result.voices, entry.slices,
+                        )
                     }
-                    if (saved == null) AnswerCardAnalysis.Publication.SUPERSEDED else {
-                        extracted.add(saved)
-                        onChapterReady?.invoke(chapter.chapterIndex, false)
-                        AnswerCardAnalysis.Publication.ACCEPTED
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (saved != null) {
+                    runCatching {
+                        raBuild.saveChapterSlices(
+                            saved.analysisId, bookKey, entry.text.chapterIndex, entry.text.contentHash,
+                            io.legado.app.help.readaloud.fourstage.ChapterSlicer.VERSION,
+                            fourStage.sliceRows(scriptsByChapter.getValue(entry.text.chapterIndex)),
+                        )
+                    }.onFailure {
+                        AppLog.putAnalysis("【S1·第${entry.text.chapterIndex + 1}章】切片落库失败：${it.localizedMessage}")
                     }
-                })
+                    extracted.add(saved)
+                    onChapterReady?.invoke(entry.text.chapterIndex, false)
+                }
+            }
+            observable.filter { it.chapterIndex !in observed }.forEach {
+                failed[it.chapterIndex] = CardFailure.INCOMPLETE
             }
         }
 
@@ -349,6 +293,8 @@ class BatchAnalysisRunner(
                 return@mapNotNull null
             }
             val (payload, contexts, directions) = restored
+            val voices = runCatching { restoredVoices(JSONObject(analysis.observationJson)) }.getOrDefault(emptyList())
+            val slices = runCatching { restoredSlices(JSONObject(analysis.observationJson)) }.getOrDefault(emptyList())
             Extracted(
                 text = text,
                 analysisId = analysisId,
@@ -359,6 +305,8 @@ class BatchAnalysisRunner(
                 batchId = analysis.batchId,
                 build = build,
                 directions = directions,
+                voices = voices,
+                slices = slices,
             )
         }
         if (items.isEmpty()) return Outcome()
@@ -403,6 +351,8 @@ class BatchAnalysisRunner(
         batchId: String,
         modelId: String,
         quality: String,
+        voices: List<VoiceObs> = emptyList(),
+        slices: List<ChapterSlice> = emptyList(),
     ): Extracted? {
         val analysisId = SpeechIdentity.analysisId(bookKey, sourceKey, text.chapterIndex, text.contentHash,
             SpeechAnalysisPipelineV4.RESOLVER_VERSION)
@@ -425,6 +375,8 @@ class BatchAnalysisRunner(
             put("directions", JSONObject(PlanACheckpoints.encodeDirections(directions)))
             put("speakers", packEntries(payload.speakers))
             put("mentions", packEntries(payload.mentions))
+            put("voices", packVoices(voices))
+            put("slices", packSlices(slices))
             put("contexts", JSONObject(contexts))
             text.cachedBody?.let {
                 put("bodyUrl", it.bookUrl)
@@ -482,7 +434,74 @@ class BatchAnalysisRunner(
             input = text.input,
         )
         if (publication != RaBuildPublication.PUBLISHED) return null
-        return Extracted(text, analysisId, payload, mentions, evidence, contexts, batchId, extractionBuild, directions)
+        return Extracted(text, analysisId, payload, mentions, evidence, contexts, batchId, extractionBuild,
+            directions, voices, slices)
+    }
+
+    private fun packVoices(entries: List<VoiceObs>) = JSONArray().apply {
+        entries.forEach { voice ->
+            put(JSONObject().apply {
+                put("sub", voice.sub); put("kind", voice.kind); put("label", voice.label)
+                put("targetGender", voice.targetGender); put("targetAgeBand", voice.targetAgeBand)
+                put("targetRoleType", voice.targetRoleType); put("targetDesc", voice.targetDesc)
+                put("apply", packRanges(voice.apply)); put("refs", packRanges(voice.refs))
+                put("continuity", voice.continuity); put("grade", voice.grade)
+                put("mode", voice.mode); put("polarity", voice.polarity); put("scope", voice.scope)
+                put("eligibleForCasting", voice.eligibleForCasting)
+            })
+        }
+    }
+
+    private fun restoredVoices(snapshot: JSONObject): List<VoiceObs> =
+        snapshot.optJSONArray("voices")?.let { arr ->
+            (0 until arr.length()).mapNotNull { index ->
+                val o = arr.optJSONObject(index) ?: return@mapNotNull null
+                VoiceObs(
+                    sub = o.optString("sub"), kind = o.optString("kind"), label = o.optString("label"),
+                    targetGender = o.optString("targetGender"), targetAgeBand = o.optString("targetAgeBand"),
+                    targetRoleType = o.optString("targetRoleType"), targetDesc = o.optString("targetDesc"),
+                    apply = parseRanges(o.optJSONArray("apply")), refs = parseRanges(o.optJSONArray("refs")),
+                    continuity = o.optString("continuity", "scene"), grade = o.optString("grade", "C"),
+                    mode = o.optString("mode", "叙述"), polarity = o.optString("polarity", "肯定"),
+                    scope = o.optString("scope", "现场"), eligibleForCasting = o.optBoolean("eligibleForCasting"),
+                )
+            }
+        }.orEmpty()
+
+    private fun packSlices(entries: List<ChapterSlice>) = JSONArray().apply {
+        entries.forEach { slice ->
+            put(JSONObject().apply {
+                put("sliceNo", slice.sliceNo); put("paragraphIndex", slice.paragraphIndex)
+                put("fragIndex", slice.fragIndex); put("start", slice.start); put("end", slice.end)
+                put("text", slice.text)
+            })
+        }
+    }
+
+    private fun restoredSlices(snapshot: JSONObject): List<ChapterSlice> =
+        snapshot.optJSONArray("slices")?.let { arr ->
+            (0 until arr.length()).mapNotNull { index ->
+                val o = arr.optJSONObject(index) ?: return@mapNotNull null
+                ChapterSlice(
+                    sliceNo = o.optInt("sliceNo"), paragraphIndex = o.optInt("paragraphIndex"),
+                    fragIndex = o.optInt("fragIndex"), start = o.optInt("start"), end = o.optInt("end"),
+                    text = o.optString("text"),
+                )
+            }
+        }.orEmpty()
+
+    private fun packRanges(ranges: List<IntRange>) = JSONArray().apply {
+        ranges.forEach { range -> put(JSONArray().put(range.first).put(range.last)) }
+    }
+
+    private fun parseRanges(arr: JSONArray?): List<IntRange> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { index ->
+            val pair = arr.optJSONArray(index) ?: return@mapNotNull null
+            val start = pair.optInt(0, -1)
+            val end = pair.optInt(1, -1)
+            if (start < 1 || end < start) null else start..end
+        }
     }
 
     private fun packEntries(entries: List<Stage2Speaker>) = JSONArray().apply {
@@ -660,8 +679,15 @@ class BatchAnalysisRunner(
                         val item = activeById.getValue(target.analysis.id)
                         val speakers = speakersByChapter.getValue(item.text.chapterIndex)
                         val keyToCharacter = speakers.associate { it.localKey to requireNotNull(it.characterId) }
-                        val segments = SpeakerBinder.bind(raBuild.segments(item.analysisId), speakers, keyToCharacter,
-                            item.payload.seqMap)
+                        val stateProfiles = casting.ensureStateProfiles(
+                            bookKey, item.text.chapterIndex, chapterLabels[item.text.chapterIndex] ?: "后台",
+                            VoiceStateBinder.specs(item.voices, keyToCharacter, item.slices),
+                        )
+                        val segments = VoiceStateBinder.bind(
+                            SpeakerBinder.bind(raBuild.segments(item.analysisId), speakers, keyToCharacter,
+                                item.payload.seqMap),
+                            stateProfiles,
+                        )
                         check(segments.none { it.roleType != SpeechRoleType.Narrator &&
                             (it.seq <= 0 || it.localSpeakerId == null || it.characterId == null) })
                         val mentions = item.mentions.map { mention ->

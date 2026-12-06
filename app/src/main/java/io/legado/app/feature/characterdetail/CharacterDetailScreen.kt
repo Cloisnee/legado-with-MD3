@@ -1,6 +1,18 @@
 package io.legado.app.feature.characterdetail
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,8 +22,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
@@ -29,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -58,8 +69,17 @@ import io.legado.app.ui.widget.components.text.AppText
 import io.legado.app.ui.widget.components.topbar.GlassMediumFlexibleTopAppBar
 import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
 import io.legado.app.utils.toastOnUi
+import coil3.compose.AsyncImage
+import com.github.jing332.compat.fs.TtsDirProvider
+import androidx.exifinterface.media.ExifInterface
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -69,6 +89,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.koin.androidx.compose.koinViewModel
@@ -82,6 +103,7 @@ internal data class CharacterDetailUiState(
     val attributes: ImmutableList<RaAttributeObservation> = persistentListOf(),
     val relations: ImmutableList<RaRelationObservation> = persistentListOf(),
     val evidence: ImmutableList<RaEvidence> = persistentListOf(),
+    val archives: ImmutableList<RaArchiveEntry> = persistentListOf(),
     val decisions: ImmutableList<RaIdentityDecision> = persistentListOf(),
     val events: ImmutableList<RaIdentityEventEntity> = persistentListOf(),
     val voice: RaVoiceProfile? = null,
@@ -92,6 +114,8 @@ internal data class CharacterDetailUiState(
     val confirmation: ArchiveConfirmation? = null,
     val speechChapters: ImmutableList<Int> = persistentListOf(),
     val mentionOnlyChapters: ImmutableList<Int> = persistentListOf(),
+    val chapterLabels: ImmutableMap<Int, String> = persistentMapOf(),
+    val portraitPath: String = "",
 )
 
 @Stable
@@ -116,9 +140,12 @@ internal sealed interface ArchiveIntent {
     data class ConfirmEvent(val event: RaIdentityEventEntity) : ArchiveIntent
     data object CancelEvent : ArchiveIntent
     data class ApplyEvent(val different: Boolean) : ArchiveIntent
+    data class SetPortrait(val uri: Uri) : ArchiveIntent
+    data object ClearPortrait : ArchiveIntent
 }
 
 class CharacterDetailViewModel(
+    private val app: android.app.Application,
     private val characters: RaCharacterGateway,
     private val builds: RaBuildGateway,
     private val catalog: ReadAloudCatalogRepository,
@@ -181,6 +208,12 @@ class CharacterDetailViewModel(
                 }
                 "已保存并锁定声线"
             }
+            is ArchiveIntent.SetPortrait -> setPortrait(intent.uri)
+            ArchiveIntent.ClearPortrait -> mutate { book, actor ->
+                characters.setPortraitPath(actor.id, "")
+                File(portraitsDir(book), "${actor.id}.webp").delete()
+                "已移除寸照"
+            }
             is ArchiveIntent.ConfirmEvent -> openConfirmation(intent.event)
             ArchiveIntent.CancelEvent -> _state.update { it.copy(confirmation = null) }
             is ArchiveIntent.ApplyEvent -> {
@@ -218,13 +251,18 @@ class CharacterDetailViewModel(
                 }
                 val appearances = planA.appearances(book, id)
                 val evidence = planA.evidencePage(book, id, 0, PAGE)
+                val labels = catalog.resolvedChaptersByBookKey(book).mapValues { it.value.shortLabel }
                 offset = evidence.size
                 _state.value = CharacterDetailUiState(bookKey = book, actor = actor,
+                    chapterLabels = labels.toImmutableMap(),
+                    portraitPath = actor.portraitPath,
                     fields = listOf(field("name", "主名", actor.displayName, "现场称呼"),
                         field("roleType", "配音分类", actor.roleType, "选音用途"),
-                        field("gender", "性别", "", "未有原文明示"), field("ageBand", "年龄", "", "未有原文明示")).toImmutableList(),
+                        field("gender", "性别", actor.gender.takeIf { it != "未知" }.orEmpty(), "未有原文明示"),
+                        field("ageBand", "年龄段", actor.ageBand.takeIf { it != "未知" }.orEmpty(), "未有原文明示")).toImmutableList(),
                     aliases = characters.aliasesOf(id).toImmutableList(), attributes = attrs.toImmutableList(),
                     relations = relations.toImmutableList(), evidence = evidence.toImmutableList(),
+                    archives = characters.archiveEntries(book, id).toImmutableList(),
                     decisions = characters.decisionsForCharacter(id).toImmutableList(), events = planA.eventsForActor(book, id).toImmutableList(),
                     voice = characters.voiceProfilesOf(id).firstOrNull { it.kind == RaVoiceProfileKind.DEFAULT },
                     speechChapters = appearances.first.sorted().toImmutableList(),
@@ -251,6 +289,72 @@ class CharacterDetailViewModel(
                         hasMore = page.size == PAGE) }
                 }
             } finally { _state.update { it.copy(busy = false) } }
+        }
+    }
+
+    private fun portraitsDir(bookKey: String): File =
+        File(File(TtsDirProvider.baseDir(app), "data/portraits"), bookKey)
+
+    private fun setPortrait(uri: Uri) {
+        val current = _state.value
+        val actor = current.actor ?: return
+        if (current.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("无法读取图片")
+                }
+                if (bytes.size > 20 * 1024 * 1024) error("图片过大")
+                val orientation = runCatching {
+                    ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL,
+                    )
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) sample *= 2
+                val decoded = BitmapFactory.decodeByteArray(
+                    bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample },
+                ) ?: error("图片解码失败")
+                val matrix = Matrix()
+                when (orientation) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                    ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                    ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+                    ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+                }
+                val bitmap = if (matrix.isIdentity) decoded else
+                    Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val dir = portraitsDir(current.bookKey)
+                    dir.mkdirs()
+                    val target = File(dir, "${actor.id}.webp")
+                    var quality = 88
+                    var payload: ByteArray?
+                    do {
+                        val out = ByteArrayOutputStream()
+                        bitmap.compress(Bitmap.CompressFormat.WEBP, quality, out)
+                        payload = out.toByteArray()
+                        quality -= 10
+                    } while (payload.size > 2 * 1024 * 1024 && quality >= 40)
+                    val tmp = File(dir, "${actor.id}.webp.tmp")
+                    tmp.writeBytes(payload)
+                    if (!tmp.renameTo(target)) tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                    characters.setPortraitPath(actor.id, target.absolutePath)
+                }
+                _notices.tryEmit("寸照已更新")
+                load(current.bookKey, actor.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _notices.tryEmit(e.localizedMessage ?: "寸照更新失败")
+                _state.update { it.copy(busy = false) }
+            }
         }
     }
 
@@ -325,7 +429,7 @@ internal fun archiveSourceSlice(row: RaEvidence, originalHash: String?, body: Ch
 private fun choicesFor(key: String) = when (key) {
     "roleType" -> listOf("核心", "路人", "特殊")
     "gender" -> listOf("男", "女", "未知")
-    "ageBand" -> listOf("男童", "少年", "男青年", "男中年", "男老年", "女童", "少女", "女青年", "女中年", "女老年", "系统", "未知")
+    "ageBand" -> listOf("幼年", "少年", "青年", "中年", "老年", "未知")
     else -> emptyList()
 }
 
@@ -346,8 +450,13 @@ fun CharacterDetailRouteScreen(
     var editKey by rememberSaveable { mutableStateOf<String?>(null) }
     var value by rememberSaveable { mutableStateOf("") }
     var showVoice by rememberSaveable { mutableStateOf(false) }
-    val actor = state.actor
     val send = vm::onIntent
+    var showPortraitMenu by rememberSaveable { mutableStateOf(false) }
+    var showPortraitPlaceholder by rememberSaveable { mutableStateOf(false) }
+    val portraitPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) send(ArchiveIntent.SetPortrait(uri))
+    }
+    val actor = state.actor
     AppScaffold(topBar = {
         GlassMediumFlexibleTopAppBar(title = actor?.displayName ?: "角色档案",
             navigationIcon = { TopBarNavigationButton(onClick = onBackClick) })
@@ -356,22 +465,87 @@ fun CharacterDetailRouteScreen(
             contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (actor == null) item { AppText(if (state.loading) "正在读取档案…" else "角色不存在或已被删除") }
             else {
-                item("base") { Section("基本档案") {
-                    AppText("${actor.status.storageValue} · 发话 ${state.speechChapters.size} 章 · 仅提及 ${state.mentionOnlyChapters.size} 章")
-                    val seen = (state.speechChapters + state.mentionOnlyChapters).sorted()
-                    if (seen.isNotEmpty()) AppText("首次第${seen.first() + 1}章 / 最近第${seen.last() + 1}章")
-                    state.fields.forEach { field ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TinyClickableSettingItem(title = "${field.label}：${field.value.ifBlank { "未知" }}",
-                                description = field.origin, modifier = Modifier.weight(1f),
-                                onClick = { editKey = field.key; value = field.value })
-                            if (field.locked) SmallPlainButton(onClick = { send(ArchiveIntent.Edit(field.key, field.value, false)) },
-                                icon = Icons.Default.LockOpen, contentDescription = "解锁${field.label}")
+                item("base") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GlassCard(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                state.fields.forEach { field ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        AppText("${field.label}：${field.value.ifBlank { "未知" }}",
+                                            modifier = Modifier.weight(1f).clickable {
+                                                editKey = field.key; value = field.value
+                                            })
+                                        if (field.locked) SmallPlainButton(
+                                            onClick = { send(ArchiveIntent.Edit(field.key, field.value, false)) },
+                                            icon = Icons.Default.LockOpen,
+                                            contentDescription = "解锁${field.label}",
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        GlassCard(modifier = Modifier.width(112.dp).fillMaxHeight()) {
+                            Box(Modifier.fillMaxSize().clickable { showPortraitMenu = true }) {
+                                if (state.portraitPath.isNotBlank()) {
+                                    AsyncImage(
+                                        model = File(state.portraitPath),
+                                        contentDescription = "人物寸照设置",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    AppText("人物寸照设置", modifier = Modifier.padding(8.dp))
+                                }
+                            }
                         }
                     }
-                    TinyClickableSettingItem(title = "声线：${state.voice?.voiceTag?.ifBlank { null } ?: "未设置"}",
-                        description = if (state.voice?.locked == true) "已锁定" else "", onClick = { showVoice = true })
-                    if (state.voice?.locked == true) TinyClickableSettingItem(title = "解除声线锁", onClick = { send(ArchiveIntent.Edit("voice", "", false)) })
+                    val seen = (state.speechChapters + state.mentionOnlyChapters).sorted()
+                    fun labelOf(index: Int) = state.chapterLabels[index] ?: "第${index + 1}章"
+                    val meta = buildString {
+                        append("${actor.storyStatus} · 发话 ${state.speechChapters.size} 章 · 仅提及 ${state.mentionOnlyChapters.size} 章")
+                        if (seen.isNotEmpty()) append(" · 首次${labelOf(seen.first())} / 最近${labelOf(seen.last())}")
+                        append(" · 更新由 ${actor.archiveUpdatedBy.ifBlank { "未整理" }}")
+                    }
+                    AppText(meta)
+                    TinyClickableSettingItem(
+                        title = "声线：${state.voice?.voiceTag?.ifBlank { null } ?: "未设置"}",
+                        description = if (state.voice?.locked == true) "已锁定" else "",
+                        onClick = { showVoice = true },
+                    )
+                    if (state.voice?.locked == true) TinyClickableSettingItem(
+                        title = "解除声线锁",
+                        onClick = { send(ArchiveIntent.Edit("voice", "", false)) },
+                    )
+                }
+                if (state.archives.isNotEmpty()) item("archive-summary") { Section("档案综述") {
+                    state.archives.forEach { entry ->
+                        AppText(entry.title.ifBlank { entry.groupKey }, style = LegadoTheme.typography.titleSmall)
+                        val sentences = runCatching { JSONArray(entry.sentencesJson) }.getOrNull()
+                        if (sentences != null) {
+                            for (i in 0 until sentences.length()) {
+                                val row = sentences.optJSONObject(i) ?: continue
+                                val text = row.optString("text").trim()
+                                if (text.isEmpty()) continue
+                                val ids = row.optJSONArray("evidenceIds")
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    AppText(text, modifier = Modifier.weight(1f))
+                                    if (ids != null) {
+                                        for (j in 0 until ids.length()) {
+                                            val evidenceId = ids.optString(j).trim()
+                                            if (evidenceId.isEmpty()) continue
+                                            SmallPlainButton(
+                                                onClick = { send(ArchiveIntent.OpenEvidence(evidenceId)) },
+                                                text = "依据${j + 1}",
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } }
                 item("alias") { Section("别名") {
                     state.aliases.forEach { alias ->
@@ -383,7 +557,8 @@ fun CharacterDetailRouteScreen(
                     if (state.attributes.isEmpty()) AppText("暂无")
                     state.attributes.forEach { row ->
                         val scope = if (row.fromChapter in state.mentionOnlyChapters) "仅提及" else "现场"
-                        Record("第${row.fromChapter + 1}章 · $scope · ${row.key}：${row.value}（${row.source}）",
+                        val rowLabel = state.chapterLabels[row.fromChapter] ?: "第${row.fromChapter + 1}章"
+                        Record("$rowLabel · $scope · ${row.key}：${row.value}（${row.source}）",
                             open = row.evidenceId.takeIf(String::isNotBlank)?.let { id -> { send(ArchiveIntent.OpenEvidence(id)) } },
                             delete = { send(ArchiveIntent.Suppress(row.overrideKey(), row.value)) })
                     }
@@ -391,7 +566,8 @@ fun CharacterDetailRouteScreen(
                 item("relations") { Section("关系（本人物 → 对方）") {
                     if (state.relations.isEmpty()) AppText("暂无")
                     state.relations.forEach { row ->
-                        Record("第${row.fromChapter + 1}章 · ${row.relation} → ${row.targetText.ifBlank { "未定" }}",
+                        val relLabel = state.chapterLabels[row.fromChapter] ?: "第${row.fromChapter + 1}章"
+                        Record("$relLabel · ${row.relation} → ${row.targetText.ifBlank { "未定" }}",
                             open = row.targetCharacterId?.let { id -> { onOpenCharacter(id) } },
                             delete = { send(ArchiveIntent.Suppress(row.overrideKey(), row.targetText)) })
                         if (row.evidenceId.isNotBlank()) TinyClickableSettingItem(title = "查看原文依据", onClick = { send(ArchiveIntent.OpenEvidence(row.evidenceId)) })
@@ -401,7 +577,8 @@ fun CharacterDetailRouteScreen(
                 items(state.evidence, key = { it.id }) { row ->
                     GlassCard(modifier = Modifier.fillMaxWidth(), onClick = { send(ArchiveIntent.OpenEvidence(row.id)) }) {
                         Column(Modifier.padding(12.dp)) {
-                            AppText("第${row.sourceChapter}章 · 段${row.paragraphIndex + 1} · ${row.support}/${row.assertion}")
+                            val evLabel = state.chapterLabels[row.sourceChapter - 1] ?: "第${row.sourceChapter}章"
+                            AppText("$evLabel · 段${row.paragraphIndex + 1} · ${row.support}/${row.assertion}")
                             AppText(row.excerpt)
                         }
                     }
@@ -429,6 +606,31 @@ fun CharacterDetailRouteScreen(
             }
         }
     }
+    if (showPortraitMenu) {
+        AppAlertDialog(show = true, title = "人物寸照", onDismissRequest = { showPortraitMenu = false },
+            confirmText = "关闭", onConfirm = { showPortraitMenu = false }, content = {
+                Column {
+                    TinyClickableSettingItem(title = "从本地图库导入", onClick = {
+                        showPortraitMenu = false
+                        portraitPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    })
+                    TinyClickableSettingItem(title = "AI 文生图（预留）", onClick = {
+                        showPortraitMenu = false
+                        showPortraitPlaceholder = true
+                    })
+                    if (state.portraitPath.isNotBlank()) TinyClickableSettingItem(
+                        title = "移除当前寸照",
+                        onClick = { showPortraitMenu = false; send(ArchiveIntent.ClearPortrait) },
+                    )
+                }
+            })
+    }
+    if (showPortraitPlaceholder) {
+        AppAlertDialog(show = true, title = "AI 文生图（预留）",
+            text = "生图模型接口预留中；当前版本不会发网，也不会伪造生成成功。",
+            onDismissRequest = { showPortraitPlaceholder = false },
+            confirmText = "知道了", onConfirm = { showPortraitPlaceholder = false }, content = {})
+    }
     editKey?.let { key ->
         AppAlertDialog(show = true, title = if (key == "alias") "新增别名" else "修改并锁定字段",
             onDismissRequest = { editKey = null }, confirmEnabled = value.isNotBlank() && !state.busy,
@@ -438,7 +640,7 @@ fun CharacterDetailRouteScreen(
             }, content = {
                 val choices = choicesFor(key)
                 if (choices.isEmpty()) AppTextField(value = value, onValueChange = { value = it })
-                else Column(Modifier.verticalScroll(rememberScrollState())) {
+                else Column {
                     choices.forEach { option -> Row(verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected = value == option, onClick = { value = option }); AppText(option)
                     } }
@@ -460,7 +662,7 @@ fun CharacterDetailRouteScreen(
                 send(ArchiveIntent.CloseEvidence)
                 if (preview.highlight != null) onOpenChapter(preview.chapter, preview.bookName, preview.bookUrl)
             }, content = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column {
                     AppText(buildAnnotatedString {
                         append(preview.text)
                         preview.highlight?.let { addStyle(SpanStyle(background = accent), it.first, it.last + 1) }

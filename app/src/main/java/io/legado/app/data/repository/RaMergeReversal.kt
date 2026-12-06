@@ -1,14 +1,16 @@
 package io.legado.app.data.repository
 
-import com.google.gson.Gson
+import kotlinx.serialization.Serializable
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.entities.readaloud.*
 import io.legado.app.domain.model.readaloud.v4.RaEvidence
 import io.legado.app.domain.model.readaloud.v4.RaPlanKey
 
+@Serializable
 internal data class SegmentOwnership(val id: String, val source: String)
 
 /** Ownership before one merge, not a snapshot of the whole book. */
+@Serializable
 internal data class MergeSnapshot(
     val localSpeakers: List<RaLocalSpeakerEntity>,
     val localMentions: List<RaLocalMentionEntity>,
@@ -42,7 +44,7 @@ internal suspend fun revertCharacterMerge(
         it.op == "MERGE" && it.sourceId == from && it.revertedBy.isBlank() && (eventId.isBlank() || eventId == it.id)
     } ?: return false
     val to = redirect.toCharacterId
-    val snapshot = Gson().fromJson(event.beforeJson, MergeSnapshot::class.java)
+    val snapshot = RaJsonCodec.decode<MergeSnapshot>(event.beforeJson)
     // Undo later merges that consumed the chosen edge, newest first. No unrelated merges are touched.
     val dependents = ledger.events(book, Int.MAX_VALUE).filter {
         it.op == "MERGE" && it.revertedBy.isBlank() && event.id in jsonArrayToList(it.dependencyIds)

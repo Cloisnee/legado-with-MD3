@@ -53,11 +53,12 @@ class BuildSpeechPlanUseCase(
             val character = finalCharacterId?.let(rawCharacters::get)
             val characterProfiles = profilesByCharacter[finalCharacterId].orEmpty()
             val profile = if (useMultiSpeaker && role != SpeechRoleType.Narrator) {
-                VoiceProfileSelector.select(
-                    characterProfiles,
-                    segment.chapterIndex,
-                    segment.paragraphIndex,
-                )
+                segment.voiceProfileId?.let { id -> characterProfiles.firstOrNull { it.id == id } }
+                    ?: VoiceProfileSelector.select(
+                        characterProfiles,
+                        segment.chapterIndex,
+                        segment.paragraphIndex,
+                    )
             } else null
             val characterVoice = profile?.voiceTag?.let { voiceOfTag(it) }
             val fallbackDialog = if (useMultiSpeaker) {

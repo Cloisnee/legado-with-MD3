@@ -1,0 +1,57 @@
+package io.legado.app.help.readaloud.fourstage
+
+import io.legado.app.domain.model.readaloud.v4.RaSegment
+import io.legado.app.help.readaloud.analysis.v4.VoiceCastingService
+import org.json.JSONArray
+
+/** S2 `voices[]` → 逐句声线方案；前后台共用同一映射与段级绑定。 */
+internal object VoiceStateBinder {
+
+    fun specs(
+        voices: List<VoiceObs>,
+        speakerToCharacter: Map<String, String>,
+        slices: List<ChapterSlice>,
+    ): List<VoiceCastingService.VoiceStateSpec> {
+        if (voices.isEmpty()) return emptyList()
+        val paragraphBySlice = slices.associate { it.sliceNo to it.paragraphIndex }
+        return voices.mapNotNull { voice ->
+            if (!voice.eligibleForCasting || voice.apply.isEmpty()) return@mapNotNull null
+            val characterId = speakerToCharacter[voice.sub] ?: return@mapNotNull null
+            val paragraphs = voice.apply.flatMap { range -> range.mapNotNull(paragraphBySlice::get) }
+            if (paragraphs.isEmpty()) return@mapNotNull null
+            VoiceCastingService.VoiceStateSpec(
+                characterId = characterId,
+                kind = voice.kind,
+                label = voice.label,
+                targetGender = voice.targetGender,
+                targetAgeBand = voice.targetAgeBand,
+                targetRoleType = voice.targetRoleType,
+                applyParagraphFrom = paragraphs.min(),
+                applyParagraphTo = paragraphs.max(),
+                applySlices = voice.apply,
+            )
+        }
+    }
+
+    fun bind(
+        segments: List<RaSegment>,
+        profiles: Map<VoiceCastingService.VoiceStateSpec, String>,
+    ): List<RaSegment> {
+        if (profiles.isEmpty()) return segments
+        val ranges = profiles.entries.map { it.key to it.value }
+        return segments.map { segment ->
+            val characterId = segment.characterId ?: return@map segment
+            val sliceNos = runCatching {
+                val arr = JSONArray(segment.sliceNosJson)
+                buildList { for (i in 0 until arr.length()) add(arr.optInt(i)) }
+            }.getOrDefault(
+                if (segment.sliceNoStart > 0) (segment.sliceNoStart..segment.sliceNoEnd).toList() else emptyList(),
+            )
+            if (sliceNos.isEmpty()) return@map segment
+            val match = ranges.firstOrNull { (spec, _) ->
+                spec.characterId == characterId && sliceNos.any { no -> spec.applies(no) }
+            } ?: return@map segment
+            segment.copy(voiceProfileId = match.second)
+        }
+    }
+}

@@ -80,8 +80,12 @@ object AudioPlanStore {
     private fun contextOrNull(): Context? =
         appCtx ?: runCatching { splitties.init.appCtx }.getOrNull()
 
-    private fun file(context: Context, book: String): File =
-        File(TtsDirProvider.baseDir(context), "data/books/$book/audio_plan.$book.json")
+    private val SAFE_KEY = Regex("[A-Za-z0-9_-]+")
+
+    private fun file(context: Context, book: String): File {
+        require(SAFE_KEY.matches(book)) { "非法 bookKey：$book" }
+        return File(TtsDirProvider.baseDir(context), "data/books/$book/audio_plan.json")
+    }
 
     private fun key(bookUrl: String, chapterIndex: Int): String = "$bookUrl|$chapterIndex"
 

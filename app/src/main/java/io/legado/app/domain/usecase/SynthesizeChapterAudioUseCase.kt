@@ -86,6 +86,7 @@ class SynthesizeChapterAudioUseCase(
             followSys = settings.ttsFollowSys,
             ttsSpeechRate = settings.ttsSpeechRate,
         )
+        audioCache.ensureMeta(summary.bookKey, summary.bookUrl, summary.name, summary.author)
         val synthesizer = TtsServerSynthesizer(audioCache.appContext())
         var done = 0
         var failed = 0
@@ -122,7 +123,7 @@ class SynthesizeChapterAudioUseCase(
                 roleType = item.segment.roleType,
             )
             val hash = ReadAloudAudioCacheKeys.contentHash(voiceKey, speechRate, text)
-            val file = audioCache.cueFile(book, chapterIndex, index, hash)
+            val file = audioCache.cueFile(summary.bookKey, chapterIndex, index, hash)
             if (file.isUsableCacheFile()) {
                 done++
                 files.add(file)

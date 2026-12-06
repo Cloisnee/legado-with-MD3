@@ -3,12 +3,14 @@ package io.legado.app.data.entities.readaloud
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
+import kotlinx.serialization.Serializable
 
 @Entity(
     tableName = "ra_scene",
     primaryKeys = ["id"],
     indices = [Index(value = ["bookKey", "name"])],
 )
+@Serializable
 data class RaSceneEntity(
     val id: String,
     val bookKey: String,
@@ -31,6 +33,7 @@ data class RaSceneEntity(
         Index(value = ["bookKey", "chapterIndex"]),
     ],
 )
+@Serializable
 data class RaDirectionPlanEntity(
     val id: String,
     val analysisId: String,
@@ -55,6 +58,7 @@ data class RaDirectionPlanEntity(
     primaryKeys = ["planId", "segmentId"],
     indices = [Index(value = ["planId"])],
 )
+@Serializable
 data class RaDirectionLineEntity(
     val planId: String,
     val segmentId: String,
@@ -73,6 +77,7 @@ data class RaDirectionLineEntity(
     primaryKeys = ["planId", "idx"],
     indices = [Index(value = ["planId"])],
 )
+@Serializable
 data class RaDirectionAudioEntity(
     val planId: String,
     val idx: Int,
@@ -112,6 +117,7 @@ data class RaDirectionAudioEntity(
     primaryKeys = ["planId", "sceneKey"],
     indices = [Index(value = ["planId"])],
 )
+@Serializable
 data class RaDirectionSceneEntity(
     val planId: String,
     val sceneKey: String,
