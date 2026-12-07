@@ -158,7 +158,8 @@ internal class FourStageRunner(
             }
             val slotMap = slots.associate { it.key to it.value }
             val prompt = scriptPrompt(slots)
-            var usedModel = ""
+            // 流式闭合槽可能在 completeValidated 返回前提交，先按首选模型记名；成功回调会覆盖为实际模型。
+            var usedModel = refs.firstOrNull()?.model?.name.orEmpty()
             var lastFailure = ""
             val progress = Channel<ScriptChapter>(Channel.UNLIMITED)
             val progressJob = launch(Dispatchers.IO) {
@@ -276,7 +277,7 @@ internal class FourStageRunner(
             }
             val slotMap = slots.associate { it.key to it.value }
             val prompt = observationPrompt(slots, knownNames)
-            var usedModel = ""
+            var usedModel = refs.firstOrNull()?.model?.name.orEmpty()
             var lastFailure = ""
             val progress = Channel<ObservedChapter>(Channel.UNLIMITED)
             val progressJob = launch(Dispatchers.IO) {

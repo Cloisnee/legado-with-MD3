@@ -244,7 +244,7 @@ class CardR7RegressionRoomTest {
                             out.remove("c3")
                             out.put("c3", JSONObject().put("mentions", JSONArray()))
                         }
-                        AnswerCardHttpFixture.sse(exchange, out.toString())
+                        AnswerCardHttpFixture.reply(exchange, out.toString())
                     }
                 }
             },
@@ -532,7 +532,7 @@ class CardR7RegressionRoomTest {
             val s2 = AiModelEntry("s2", provider.id, "s2", "s2", requestAttempts = 1, validateRetries = 1)
             assertTrue(env.models.save(AiModelsConfig(
                 listOf(provider), listOf(s1, s2),
-                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("s2"), stage2 = listOf("s2")),
+                AiStageAssignments(stage1 = listOf("s1")),
             )))
             assertTrue(env.config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0, bgSessionBudget = 1)))
 

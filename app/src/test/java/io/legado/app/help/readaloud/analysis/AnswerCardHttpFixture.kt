@@ -105,6 +105,11 @@ object AnswerCardHttpFixture {
                 it.printStackTrace()
             }
                 .getOrNull() ?: payload
+            if (finish != "stop") {
+                // 需要模拟 length 截断等流终止原因时走 SSE，普通 JSON 分支无 finish_reason 字段。
+                sse(exchange, content, finish)
+                return
+            }
             val bytes = JSONObject().put("choices", JSONArray().put(JSONObject().put("message",
                 JSONObject().put("content", content)))).toString().toByteArray()
             exchange.sendResponseHeaders(200, bytes.size.toLong())
@@ -227,6 +232,26 @@ object AnswerCardHttpFixture {
     fun emptyObservations(request: JSONObject): String = JSONObject().apply {
         chapters(request).forEach { ch -> put("c$ch", JSONObject().put("mentions", JSONArray()).put("facts", JSONArray())) }
     }.toString()
+
+    /** 每个章槽（展示章号 1-based）对应的正文文本；剧本槽取第 2 列，观察槽取第 3 列。 */
+    fun chapterTexts(request: JSONObject): Map<Int, String> {
+        val chapters = newChapters(request) ?: return emptyMap()
+        return chapters.keys().asSequence().sortedBy { it.removePrefix("c").toIntOrNull() ?: Int.MAX_VALUE }
+            .associate { slot ->
+                val entry = chapters.getJSONObject(slot)
+                val ch = entry.optInt("chapter", slot.removePrefix("c").toIntOrNull()?.minus(1) ?: 0) + 1
+                val rows = entry.optJSONArray("rows") ?: JSONArray()
+                val text = (0 until rows.length()).joinToString("\n") { i ->
+                    val row = rows.optJSONArray(i) ?: return@joinToString ""
+                    if (row.length() >= 3) row.optString(2) else row.optString(1)
+                }
+                ch to text
+            }
+    }
+
+    /** 从正文提取第一个「某某说」引导名；夹具用来替代旧 1B 的显式 selectName。 */
+    fun cueSpeaker(text: String): String? =
+        Regex("([\\u4e00-\\u9fa5]{1,4})说").find(text)?.groupValues?.get(1)
 
     fun body(request: JSONObject): String {
         val chapters = newChapters(request)

@@ -132,6 +132,8 @@ class AiSpeechClient(
                     continue
                 }
                 consecutive429 = 0
+                // 先记录实际产出响应的模型：流式闭合槽在 validate/返回前就会提交，不能等成功回调。
+                onModelUsed?.invoke(ref.model.name)
                 val outcome = runCatching { validate(raw) }.getOrElse {
                     ValidateOutcome(null, "解析异常：${it.localizedMessage ?: it.javaClass.simpleName}")
                 }
@@ -141,7 +143,6 @@ class AiSpeechClient(
                 if (outcome.data != null) {
                     summaries.add("${ref.model.name} 通过（响应重试 $respFails、校验重试 $validFails、限流 $rateLimits）")
                     AppLog.putAnalysis("【AI·$logTag】${summaries.joinToString(" → ")}")
-                    onModelUsed?.invoke(ref.model.name)
                     return@withContext outcome.data
                 }
                 validFails++

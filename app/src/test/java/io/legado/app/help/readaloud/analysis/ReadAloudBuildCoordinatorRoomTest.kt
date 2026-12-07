@@ -943,6 +943,7 @@ class ReadAloudBuildCoordinatorRoomTest {
                         val model = request.getString("model")
                         val body = AnswerCardHttpFixture.body(request)
                         val chapters = AnswerCardHttpFixture.chapters(request)
+                        val texts = AnswerCardHttpFixture.chapterTexts(request)
                         val chapter = chapters.first()
                         if (model == "stage1") fixture.stage1Calls.add(chapters)
                         if (!AnswerCardHttpFixture.isLines(request) && (model != "stage1" || fixture.recordStage1)) calls.add(model to chapter)
@@ -951,18 +952,13 @@ class ReadAloudBuildCoordinatorRoomTest {
                                 AnswerCardHttpFixture.isSelection(request) -> exchange.reply(AnswerCardHttpFixture.selection(request))
                                 AnswerCardHttpFixture.isLines(request) -> AnswerCardHttpFixture.sse(exchange,
                                     AnswerCardHttpFixture.lineReply(request, emptyList(), selectName = lineName ?: { text ->
-                                        when {
-                                            "第二章改稿" in text -> "周七"
-                                            "新版" in text || "新句" in text || "一切顺利" in text -> "李四"
-                                            "王五" in text -> "王五"
-                                            "赵六" in text -> "赵六"
-                                            "李四" in text -> "李四"
-                                            else -> "张三"
-                                        }
+                                        AnswerCardHttpFixture.cueSpeaker(text) ?: "张三"
                                     }))
-                                onStage2 != null -> onStage2(exchange, body)
+                                AnswerCardHttpFixture.isPlainObservation(request) && onStage2 != null ->
+                                    onStage2(exchange, body)
                                 else -> exchange.reply(batchResponse(*chapters.map { ch ->
-                                    batchRow(ch, lineName?.invoke(TEXTS.getOrNull(ch - 1).orEmpty()) ?: "张三")
+                                    val text = texts[ch].orEmpty()
+                                    batchRow(ch, lineName?.invoke(text) ?: AnswerCardHttpFixture.cueSpeaker(text) ?: "张三")
                                 }.toTypedArray()))
                             }
                         }

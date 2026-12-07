@@ -34,6 +34,7 @@ import org.robolectric.annotation.Config
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -542,7 +543,7 @@ class BatchRoomPipelineTest {
             assertEquals(List(4) { actor }, linesBeforeDelete.map { it.characterId })
             assertEquals(List(4) { "original" }, BuildSpeechPlanUseCase(f.characters, voices)(book, linesBeforeDelete).map { it.voice?.id })
             f.builds.deleteChapters(book, "src", listOf(1))
-            assertEquals(listOf(second), f.builds.evidence(linesBeforeDelete[2].analysisId).filter { it.type.storageValue == "ALIAS_EQUAL" }.map { it.excerpt })
+            assertEquals(listOf(second + "。"), f.builds.evidence(linesBeforeDelete[2].analysisId).filter { it.type.storageValue == "ALIAS_EQUAL" }.map { it.excerpt })
             assertEquals(actor, f.line(book, 3).characterId)
             val aliases = f.characters.aliasesOf(actor).associate { it.surface to it.source }
             assertEquals(RaCharacterAlias.BATCH_LINK_SOURCE, aliases[names[2]])
@@ -639,8 +640,12 @@ class BatchRoomPipelineTest {
                     else -> runner.run(book, "src", texts, "together").ready
                 }
                 assertEquals(path, indices, ready)
-                assertEquals(indices.map { listOf(it + 1) }, f.captured.drop(firstRequest)
-                    .filter(AnswerCardHttpFixture::isObservation).map(AnswerCardHttpFixture::chapters))
+                val expectedObservationChapters = when (path) {
+                    "separate" -> listOf(listOf(2), listOf(4), listOf(6))
+                    else -> listOf(listOf(2, 4, 6), listOf(4, 6), listOf(6))
+                }
+                assertEquals(path, expectedObservationChapters, f.captured.drop(firstRequest)
+                    .filter(AnswerCardHttpFixture::isPlainObservation).map(AnswerCardHttpFixture::chapters))
                 val segments = indices.flatMap { ch -> f.builds.segmentsOfChapter(book, "src", ch).filter { it.seq > 0 } }
                 assertEquals(4, segments.size)
                 assertEquals(path, List(4) { actor.id }, segments.map { it.characterId })
@@ -860,7 +865,7 @@ class BatchRoomPipelineTest {
         fixture(listOf(response)) { f ->
             val result = f.runner().run("clean", "src", listOf(first, middle, last), "good")
             assertEquals(listOf(1, 2, 3), result.ready)
-            val requests = f.captured.filter(AnswerCardHttpFixture::isObservation)
+            val requests = f.captured.filter(AnswerCardHttpFixture::isPlainObservation)
             assertEquals(1, requests.size)
             assertFalse(AnswerCardHttpFixture.prompt(requests.single()).contains("前情的甲"))
             assertFalse(AnswerCardHttpFixture.prompt(requests.single()).contains("未发送的乙"))
@@ -901,7 +906,7 @@ class BatchRoomPipelineTest {
             assertEquals(listOf(0, 1, 2), result.ready)
             assertTrue(result.failed.isEmpty())
             assertEquals(listOf(listOf(1, 2, 3), listOf(2, 3)),
-                f.captured.filter(AnswerCardHttpFixture::isObservation).map(AnswerCardHttpFixture::chapters))
+                f.captured.filter(AnswerCardHttpFixture::isPlainObservation).map(AnswerCardHttpFixture::chapters))
             assertEquals(setOf("张三", "李四", "周七"), f.characters.charactersRaw("strict-prefix").map { it.displayName }.toSet())
         }
     }
@@ -919,15 +924,17 @@ class BatchRoomPipelineTest {
             assertEquals(listOf(character.id), f.characters.charactersRaw(book).map { it.id })
             assertEquals(0, f.builds.getBuild(book, "src", 0)?.attempts)
             val calls = f.captured.toList()
-            assertEquals(4, calls.size)
-            assertTrue(AnswerCardHttpFixture.isSelection(calls[0]))
-            assertTrue(AnswerCardHttpFixture.isLines(calls[1]))
-            val (first, retry) = calls.drop(2)
+            // v1.1：无选段/行归属前置；首个 S1 被 length 截断后按响应失败重试同一提示词，再进入 S2。
+            assertEquals(3, calls.size)
+            assertFalse(AnswerCardHttpFixture.isPlainObservation(calls[0]))
+            assertFalse(AnswerCardHttpFixture.isPlainObservation(calls[1]))
+            assertTrue(AnswerCardHttpFixture.isPlainObservation(calls[2]))
+            val (first, retry) = calls.take(2)
             assertEquals(AnswerCardHttpFixture.schema(first).toString(), AnswerCardHttpFixture.schema(retry).toString())
             val prompt = AnswerCardHttpFixture.prompt(first)
             assertEquals(prompt, AnswerCardHttpFixture.prompt(retry))
-            assertTrue(prompt.contains("[\"蒙面客\"]"))
-            assertFalse(prompt.contains("旧名甲"))
+            assertTrue("S1 提示词必须带原文", prompt.contains("蒙面客说"))
+            assertFalse("不得把角色主名泄露给 S1", prompt.contains("旧名甲"))
             assertFalse(retry.getJSONArray("messages").getJSONObject(0).getString("content").contains("上一次本章本阶段失败"))
         }
     }
@@ -1005,6 +1012,8 @@ class BatchRoomPipelineTest {
     private class Fixture(app: Application, db: AppDatabase) {
         val captured = CopyOnWriteArrayList<JSONObject>()
         val requests = AtomicInteger()
+        /** 首个 S1 请求专用：用于模拟首个回包被 length 截断。 */
+        val firstScriptServed = AtomicBoolean(false)
         val planA = io.legado.app.data.repository.RaPlanARepository(db, db.raPlanADao)
         val builds = RaBuildRepository(db, db.raBuildDao, db.raCharacterDao, db.raDirectionDao)
         private val words = WordLibraryRepository(app)
@@ -1091,9 +1100,10 @@ class BatchRoomPipelineTest {
                             if (observation) fixture.requests.incrementAndGet()
                             val payload = replies.getOrNull(index) ?: error("额外的模型请求 $index")
                             val length = payload.startsWith("LENGTH:")
+                            val firstScript = !observation && fixture.firstScriptServed.compareAndSet(false, true)
                             val finish = when {
                                 length -> "length"
-                                index == 0 -> firstReplyFinish
+                                firstScript -> firstReplyFinish
                                 else -> "stop"
                             }
                             AnswerCardHttpFixture.reply(exchange, payload.removePrefix("LENGTH:"), finish)
