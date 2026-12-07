@@ -3,6 +3,9 @@ package io.legado.app.help.readaloud.fourstage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * 06_观察字段表 61 项的可执行矩阵（属性类 41 项逐项过 S2 合同解析）。
@@ -10,6 +13,8 @@ import org.junit.Test
  * 其余 20 项为结构字段（实体/别名/性别年龄/关系端点与方向/计数与证据链），
  * 由 FourStageContractTest 的 S2 结构化用例与审核对抗套件 p02/p03/p18/s04/d01 覆盖。
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = android.app.Application::class, manifest = Config.NONE, sdk = [35])
 class ObservationFieldMatrixTest {
 
     private val attributeFields = linkedMapOf(
