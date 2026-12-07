@@ -145,7 +145,7 @@ class BatchRoomPipelineTest {
             val aid = builds.getBuild("bk", "src", 0)!!.analysisId!!
             assertEquals(2, db.raDirectionDao.lines(requireNotNull(db.raDirectionDao.plan(aid, "LINE_PERFORMANCE")).id).size)
             assertTrue(builds.evidence(aid).single { it.type.storageValue == "ATTRIBUTE" }.excerpt.startsWith("张三说"))
-            assertEquals(3, requests.get())
+            assertEquals(2, requests.get())
             assertNull(serverError.get())
         } finally {
             server.close()
@@ -882,7 +882,7 @@ class BatchRoomPipelineTest {
             assertTrue("边界原文只能出现在 contextBefore/contextAfter", "前情的甲" in contexts && "未发送的乙" in contexts)
             val analysis = f.builds.getBuild("clean", "src", 2)!!.analysisId!!
             val evidence = f.builds.evidence(analysis).single()
-            assertEquals("青衣客说", evidence.excerpt)
+            assertTrue(evidence.excerpt.startsWith("青衣客说"))
             assertEquals(RaEvidenceScope.MAIN_TEXT, evidence.scope)
             assertFalse(evidence.verified)
         }

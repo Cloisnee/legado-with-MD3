@@ -270,6 +270,12 @@ class IdentityResolver(
         val speakersToResolve = if (persistAliases) speakers.map {
             it.withoutProofObjects(evidenceBySubject[it.id].orEmpty())
         } else speakers
+        // withoutProofObjects 会摘掉 ALIAS_EQUAL 客体称呼；记录合并前的本槽称呼，
+        // 供“两个本章说话人经 SAME 合并成一人”时把被并入的名字按正文证明登记为强别名。
+        val originalNamesBySpeaker = speakers.associate { speaker ->
+            speaker.id to (speaker.surfaceNames + speaker.primaryName)
+                .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        }
         // 与 applyBatch 对齐：在给说话人建档之前，先让本文已核验 ALIAS_EQUAL 的仅提及人
         // 锚定既有 ACTIVE 实体并登记正文别名，保证前台单章与后台批次在同等证据下结果一致。
         val recorded = HashSet<Triple<String, String, String>>()
@@ -493,6 +499,18 @@ class IdentityResolver(
                 val target = exactTargets.first()
                 if (collect == null && equalities.isNotEmpty()) {
                     mergeProofCharacters(bookKey, speaker, target, equalities, contradictions, cannotPairs, currentChapter)
+                    // 合并掉的本章说话人名不在任何人物档案里；正文等价证据已把它摘出 surfaceNames，
+                    // 这里按证明补登，避免章内“青衣客/蒙面客”只剩一个 BATCH_PROOF 别名。
+                    val proofNames = equalities.map { it.objectText.trim() }
+                        .filter { it.isNotEmpty() && it in originalNamesBySpeaker[speaker.id].orEmpty() }
+                        .distinct()
+                    for (name in proofNames) {
+                        val owner = uniqueAliasTarget(bookKey, listOf(name), contradictions)
+                        if (owner == null || owner.id == target.id) {
+                            characters.attachAliases(bookKey, target.id, listOf(name), currentChapter,
+                                RaCharacterAlias.BATCH_PROOF_SOURCE)
+                        }
+                    }
                 }
                 claim(speaker, target.id)
                 if (collect != null) return@forEach

@@ -179,15 +179,12 @@ class CharacterDualEngineUiTest {
         compose.onAllNodesWithText("从本地图库导入").assertCountEquals(0)
         compose.onAllNodesWithText("AI 文生图（预留）").assertCountEquals(0)
         compose.onAllNodesWithText("编辑主名").assertCountEquals(0)
-        // Material3 的输入控件在 Robolectric 下带持续光标/标签动画，waitForIdle 会一直等。
-        // 手动推进时钟只验证对话框内容与取消路径，结束后恢复自动时钟。
-        compose.mainClock.autoAdvance = false
-        compose.onAllNodesWithText("主名：张三").onFirst().performClick()
-        compose.mainClock.advanceTimeBy(500)
+        // 点击有固定选项的字段：Material3 文本输入框在 Robolectric 下光标闪烁会被
+        // 空闲检查当成永不 idle；选项弹窗同样覆盖“修改并锁定字段 / 取消”路径。
+        compose.onAllNodesWithText("性别：男").onFirst().performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("修改并锁定字段").fetchSemanticsNode()
         compose.onNodeWithText("取消").performClick()
-        compose.mainClock.advanceTimeBy(500)
-        compose.mainClock.autoAdvance = true
         compose.waitForIdle()
         compose.onNodeWithText("人物寸照设置").performClick()
         compose.waitForIdle()
@@ -211,7 +208,7 @@ class CharacterDualEngineUiTest {
             compose.onAllNodesWithText("张三", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         compose.waitForIdle()
-        compose.onNodeWithText("角色管理").fetchSemanticsNode()
+        compose.onAllNodesWithText("角色管理").onFirst().fetchSemanticsNode()
         compose.onAllNodesWithText("修改主名").assertCountEquals(0)
         compose.onAllNodesWithText("角色信息").assertCountEquals(0)
         compose.onAllNodesWithText("张三", substring = true).onFirst().fetchSemanticsNode()
