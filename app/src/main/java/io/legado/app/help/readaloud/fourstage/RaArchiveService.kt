@@ -1,5 +1,6 @@
 package io.legado.app.help.readaloud.fourstage
 
+import androidx.room.withTransaction
 import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.entities.readaloud.RaArchiveEntryEntity
@@ -13,6 +14,7 @@ import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.v4.RaEvidence
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceScope
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceType
+import io.legado.app.domain.model.readaloud.v4.semanticOverrideKeys
 import io.legado.app.help.readaloud.analysis.AiPriority
 import io.legado.app.help.readaloud.analysis.AiSchedulerContext
 import io.legado.app.help.readaloud.analysis.AiSpeechClient
@@ -41,11 +43,11 @@ class RaArchiveService(
 
     private val dao get() = database.raArchiveDao
 
-    /** S3 事务提交后调用：登记本章 dirty 任务；关闭/缺模型时静默不登记。 */
+    /**
+     * S3 事务提交后调用：登记本章 dirty 任务。
+     * 关闭 archiveEnabled 或暂缺模型也必须保留有效 dirty（03 §4）；开关只影响消费，不影响登记。
+     */
     suspend fun enqueueChapter(bookKey: String, chapterIndex: Int) = withContext(Dispatchers.IO) {
-        val cfg = configStore.load()
-        if (!cfg.archiveEnabled) return@withContext
-        if (models.queueRefs("archive").isEmpty()) return@withContext
         val now = System.currentTimeMillis()
         for (actor in characters.charactersRaw(bookKey)) {
             if (actor.status.storageValue == "MERGED") continue
@@ -57,16 +59,30 @@ class RaArchiveService(
             if (evidence.isEmpty()) continue
             val groups = evidence.mapNotNull(::groupOf).distinct()
             if (groups.isEmpty()) continue
+            // 用户覆盖 revision 参与 dirty 摘要：撤证/改字段后，在途 S4 的旧摘要必然失配。
+            // 身份 revision 同理：合并/拆分后旧任务不得再写综述。
+            val overrideRevision = runCatching {
+                database.raPlanADao.overrides(bookKey, actor.id).maxOfOrNull { it.revision } ?: 0L
+            }.getOrDefault(0L)
+            val identityRevision = runCatching {
+                database.raCharacterDao.character(actor.id)?.identityRevision ?: 0L
+            }.getOrDefault(0L)
             val digest = SpeechIdentity.cachedBodyHash(
-                (evidence.map { it.id }.sorted() + groups.map { it.storage }.sorted()).joinToString("\u0000"),
+                (evidence.map { it.id }.sorted() + groups.map { it.storage }.sorted() +
+                    "user:$overrideRevision" + "identity:$identityRevision").joinToString("\u0000"),
             )
             val existing = dao.task(bookKey, actor.id)
             if (existing?.status == "RUNNING") continue
+            val previousGroups = runCatching {
+                val arr = JSONArray(existing?.targetGroupsJson.orEmpty())
+                buildList { for (i in 0 until arr.length()) ObsGroup.of(arr.optString(i))?.let(::add) }
+            }.getOrDefault(emptyList())
+            val mergedGroups = (previousGroups + groups).distinct()
             dao.upsertTask(
                 RaArchiveTaskEntity(
                     bookKey = bookKey,
                     characterId = actor.id,
-                    targetGroupsJson = JSONArray(groups.map { it.storage }).toString(),
+                    targetGroupsJson = JSONArray(mergedGroups.map { it.storage }).toString(),
                     inputDigest = digest,
                     watermarkChapter = maxOf(existing?.watermarkChapter ?: -1, chapterIndex),
                     status = "PENDING",
@@ -102,14 +118,48 @@ class RaArchiveService(
         )
     }
 
-    /** 低优先级消费：每批最多 6 个人物任务。 */
-    suspend fun processPending(): Boolean = withContext(Dispatchers.IO) {
+    private val inFlight = java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.Job?>(null)
+
+    /** 关闭开关/删书立即取消在途 S4，不等末尾不写；保留历史综述。 */
+    suspend fun cancelInFlight() {
+        inFlight.getAndSet(null)?.cancel(kotlinx.coroutines.CancellationException("档案整理已关闭"))
+    }
+
+    /** 兼容旧二进制调用：无上下文版本。 */
+    suspend fun processPending(): Boolean = processPending(null)
+
+    companion object {
+        /** 进程崩溃留下的 RUNNING 租约：超过该时长回收重排，避免永久卡死。 */
+        private const val RUNNING_LEASE_MS = 10 * 60_000L
+
+        /** 设置重开/补模型/启动后的显式唤醒；无模型或开关关闭时静默返回。 */
+        suspend fun wake() {
+            val service = runCatching {
+                org.koin.core.context.GlobalContext.get().get<RaArchiveService>()
+            }.getOrNull() ?: return
+            runCatching { service.processPending() }
+        }
+
+        /** 设置关闭/删书时取消在途 S4；没有实例时静默。 */
+        suspend fun cancelInFlightGlobal() {
+            val service = runCatching {
+                org.koin.core.context.GlobalContext.get().get<RaArchiveService>()
+            }.getOrNull() ?: return
+            runCatching { service.cancelInFlight() }
+        }
+    }
+
+    /** 低优先级消费：每批最多 6 个人物任务；[contextOverride] 让 S4 继承父会话 fence/控制链。 */
+    suspend fun processPending(contextOverride: AiSchedulerContext? = null): Boolean = withContext(Dispatchers.IO) {
         val cfg = configStore.load()
         if (!cfg.archiveEnabled) return@withContext false
         val refs = models.queueRefs("archive")
         if (refs.isEmpty()) return@withContext false
-        val due = dao.dueTasks(6)
+        val wakeNow = System.currentTimeMillis()
+        dao.reclaimStale(wakeNow, wakeNow - RUNNING_LEASE_MS, "租约过期，重新入队")
+        val due = dao.dueTasks(6, wakeNow)
         if (due.isEmpty()) return@withContext false
+        val claimNow = System.currentTimeMillis()
         val tasks = due.mapNotNull { task ->
             val actor = characters.character(task.characterId) ?: return@mapNotNull null
             val groups = runCatching {
@@ -127,11 +177,13 @@ class RaArchiveService(
                 .filter { it.scope == RaEvidenceScope.MAIN_TEXT }
             val proofs = ArrayList<Proof>()
             val suppressedKeys = ArrayList<String>()
+            var proofSeq = 0
             evidence.forEach { e ->
                 val group = groupOf(e) ?: return@forEach
                 if (group !in groups) return@forEach
-                val pKey = "p${proofs.size + 1}"
-                val isSuppressed = "retract:${io.legado.app.domain.model.readaloud.v4.RaPlanKey.of(e)}" in suppressed
+                // 句柄命名空间与 suppressedProofKeys 共用：抑制叶也占用独立编号，绝不与有效句柄碰撞。
+                val pKey = "p${++proofSeq}"
+                val isSuppressed = e.semanticOverrideKeys().any { it in suppressed }
                 if (isSuppressed) {
                     suppressedKeys.add(pKey)
                 } else {
@@ -142,6 +194,8 @@ class RaArchiveService(
             val entries = dao.entriesOfCharacter(task.bookKey, actor.id)
             val locked = cfgArchiveLockedKeys(entries)
             val baseRevisions = entries.associate { it.id to it.baseRevision }
+            // 原子领取：并发发布入口只能有一个把 PENDING/FAILED 改成 RUNNING。
+            if (dao.claimTask(task.bookKey, task.characterId, claimNow) == 0) return@mapNotNull null
             TaskBundle(task, actor.displayName, groups, proofs, entries, locked, suppressedKeys, baseRevisions)
         }
         if (tasks.isEmpty()) return@withContext false
@@ -149,30 +203,45 @@ class RaArchiveService(
         val system = cfg.archivePrompt.ifBlank { FourStagePrompts.DEFAULT_S4 }
         val prompt = buildPrompt(slot, tasks)
         var failure = ""
-        val context = AiSchedulerContext(
+        val context = contextOverride?.copy(
+            kind = AiTaskKind.ARCHIVE,
+            priority = AiPriority.P4_ENRICH,
+            bookKey = tasks.first().task.bookKey,
+            chapters = tasks.map { it.task.watermarkChapter },
+            preemptible = true,
+        ) ?: AiSchedulerContext(
             AiTaskKind.ARCHIVE, AiPriority.P4_ENRICH, tasks.first().task.bookKey,
             tasks.map { it.task.watermarkChapter }, preemptible = true,
         )
-        val decoded = ai.completeValidated(
-            refs = refs,
-            system = system,
-            promptFactory = { prompt },
-            logTag = "S4·档案更新",
-            context = context,
-            validate = { raw ->
-                runCatching {
-                    ArchiveContract.decode(raw, slot, tasks.associate { it.taskKey to ArchiveTask(
-                        it.taskKey, it.groups.toSet(), it.proofs.mapTo(HashSet()) { p -> p.key },
-                    ) })
-                }.fold(
-                    onSuccess = { ValidateOutcome(it) },
-                    onFailure = { failure = it.localizedMessage ?: it.javaClass.simpleName; ValidateOutcome(null, failure) },
+        val decoded = kotlinx.coroutines.coroutineScope {
+            val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+            inFlight.set(job)
+            try {
+                ai.completeValidated(
+                    refs = refs,
+                    system = system,
+                    promptFactory = { prompt },
+                    logTag = "S4·档案更新",
+                    context = context,
+                    validate = { raw ->
+                        runCatching {
+                            ArchiveContract.decode(raw, slot, tasks.associate { it.taskKey to ArchiveTask(
+                                it.taskKey, it.groups.toSet(), it.proofs.mapTo(HashSet()) { p -> p.key },
+                            ) })
+                        }.fold(
+                            onSuccess = { ValidateOutcome(it) },
+                            onFailure = { failure = it.localizedMessage ?: it.javaClass.simpleName; ValidateOutcome(null, failure) },
+                        )
+                    },
                 )
-            },
-        )
+            } finally {
+                inFlight.compareAndSet(job, null)
+            }
+        }
         val now = System.currentTimeMillis()
         // 03 §4：关闭 archiveEnabled 时中止在途 S4 写入，保留历史综述。
         if (!configStore.load().archiveEnabled) return@withContext false
+        if (context.fence?.reason != null || context.canDispatch?.invoke() == false) return@withContext false
         if (decoded == null) {
             tasks.forEach { bundle ->
                 val liveTask = dao.task(bundle.task.bookKey, bundle.task.characterId)
@@ -184,24 +253,47 @@ class RaArchiveService(
             return@withContext false
         }
         val byKey = tasks.associateBy { it.taskKey }
+        val answeredKeys = decoded.mapTo(HashSet()) { it.taskKey }
+        tasks.filter { it.taskKey !in answeredKeys }.forEach { bundle ->
+            val live = dao.task(bundle.task.bookKey, bundle.task.characterId) ?: return@forEach
+            if (live.inputDigest == bundle.task.inputDigest) {
+                dao.updateTask(
+                    bundle.task.bookKey, bundle.task.characterId, "PENDING",
+                    bundle.task.attempts, "模型未返回该人物更新", now,
+                )
+            }
+        }
+        database.withTransaction {
         decoded.groupBy { it.taskKey }.forEach { (taskKey, updates) ->
             val bundle = byKey[taskKey] ?: return@forEach
-            // 03 §4 / N28 / N45 条件写守卫：若书籍被删、人物已被合并/删除、或任务期间有新事实到达导致 inputDigest/watermark 漂移，拒绝落盘过期综述。
-            val liveActor = characters.character(bundle.task.characterId) ?: return@forEach
-            if (liveActor.bookKey != bundle.task.bookKey || liveActor.status.storageValue == "MERGED") return@forEach
+            // 03 §3：提交事务首行重验身份/任务/覆盖 revision；不能用事务外的旧快照。
+            val liveActor = database.raCharacterDao.character(bundle.task.characterId) ?: return@forEach
+            if (liveActor.bookKey != bundle.task.bookKey || liveActor.status == "MERGED") return@forEach
             val liveTask = dao.task(bundle.task.bookKey, bundle.task.characterId) ?: return@forEach
             if (liveTask.inputDigest != bundle.task.inputDigest ||
                 liveTask.watermarkChapter > bundle.task.watermarkChapter
             ) return@forEach
             val proofs = bundle.proofs.associateBy { it.key }
+            // 在途期间新增撤证：提交前重读用户抑制，绝不把已撤事实写成新鲜综述。
+            val revoked = runCatching {
+                database.raPlanADao.overrides(bundle.task.bookKey, bundle.task.characterId)
+                    .filter { it.deleted }
+                    .mapTo(HashSet()) { it.fieldKey }
+            }.getOrDefault(emptySet())
             var watermark = bundle.task.watermarkChapter
+            val completedGroups = LinkedHashSet<ObsGroup>()
             for (update in updates) {
+                if (update.group !in bundle.groups) continue
                 val entryId = archiveEntryId(bundle.task.bookKey, bundle.task.characterId, update.group)
                 val existing = dao.entry(entryId)
                 if (existing?.locked == true) continue
                 val expectedRev = bundle.baseRevisions[entryId] ?: 0L
                 if (existing != null && existing.baseRevision != expectedRev) continue
                 val usedProofs = update.sentences.flatMap { it.proofKeys }.mapNotNull { proofs[it] }
+                if (usedProofs.isEmpty() || usedProofs.any { proof ->
+                        proof.evidence.semanticOverrideKeys().any { key -> key in revoked }
+                    }
+                ) continue
                 val grade = usedProofs.maxByOrNull { gradeRank(it.evidence.grade) }?.evidence?.grade ?: "C"
                 val state = usedProofs.maxByOrNull { gradeRank(it.evidence.grade) }?.evidence?.state ?: "推定"
                 dao.upsertEntry(
@@ -230,12 +322,31 @@ class RaArchiveService(
                         updatedAt = now,
                     ),
                 )
+                completedGroups.add(update.group)
                 watermark = maxOf(watermark, bundle.task.watermarkChapter)
             }
-            dao.updateTask(bundle.task.bookKey, bundle.task.characterId, "DONE", bundle.task.attempts, "", now)
-            database.raCharacterDao.updateArchiveMeta(
-                bundle.task.characterId, watermark, now, "S4",
-            )
+            val latest = dao.task(bundle.task.bookKey, bundle.task.characterId) ?: return@forEach
+            if (latest.inputDigest != bundle.task.inputDigest) return@forEach
+            val remaining = bundle.groups.filterNot { it in completedGroups }
+            if (remaining.isEmpty()) {
+                dao.updateTask(bundle.task.bookKey, bundle.task.characterId, "DONE", bundle.task.attempts, "", now)
+            } else {
+                // 漏组必须保留 dirty 与旧综述，绝不能把整任务标 DONE 后永远丢失。
+                dao.upsertTask(
+                    latest.copy(
+                        targetGroupsJson = JSONArray(remaining.map { it.storage }).toString(),
+                        status = "PENDING",
+                        lastError = "漏组：${remaining.joinToString("、") { it.storage }}",
+                        updatedAt = now,
+                    ),
+                )
+            }
+            if (completedGroups.isNotEmpty()) {
+                database.raCharacterDao.updateArchiveMeta(
+                    bundle.task.characterId, watermark, now, "S4",
+                )
+            }
+        }
         }
         AppLog.putAnalysis("【四阶段·S4】档案更新完成：任务 ${tasks.size}、条目 ${decoded.size}")
         true

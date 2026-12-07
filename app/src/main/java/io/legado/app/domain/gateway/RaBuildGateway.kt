@@ -34,6 +34,16 @@ data class RaSliceRow(
     val softFixed: Int,
 )
 
+/** 与观察包同一事务提交的阶段断点写（避免 READY 却缺引用坐标）。 */
+data class RaCheckpointWrite(
+    val stage: String,
+    val semanticVersion: String,
+    val inputFingerprint: String,
+    val parentDigest: String = "",
+    val payloadJson: String,
+    val modelId: String = "",
+)
+
 data class RaIdentityCommit(
     val analysis: RaAnalysis,
     val build: RaChapterBuild,
@@ -97,7 +107,7 @@ interface RaBuildGateway {
 
     suspend fun latestAnalysisForSource(bookKey: String, sourceKey: String, chapterIndex: Int): RaAnalysis?
 
-    /** 分析包、有效指针、用户覆盖和观察在同一事务中发布。 */
+    /** 分析包、有效指针、用户覆盖和观察在同一事务中发布；切片与断点同事务落库。 */
     suspend fun saveAnalysisBundle(
         analysis: RaAnalysis,
         segments: List<RaSegment>,
@@ -109,6 +119,10 @@ interface RaBuildGateway {
         relations: List<RaRelationObservation> = emptyList(),
         expectedExtraction: RaChapterBuild? = null,
         input: RaBuildInput? = null,
+        slices: List<RaSliceRow> = emptyList(),
+        sliceSplitterVersion: String = "",
+        sliceContentHash: String = "",
+        checkpoint: RaCheckpointWrite? = null,
     ): RaBuildPublication
 
     /** Revise published automatic bindings inside the same identity commit, without publishing the chapter again. */

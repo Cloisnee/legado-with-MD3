@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PlayArrow
@@ -201,11 +202,19 @@ internal sealed interface ArchiveIntent {
     data class JoinWordLibrary(val word: String, val kind: String, val removeAlias: Boolean = false) : ArchiveIntent
     data class ReleaseAlias(val alias: String, val voiceTag: String) : ArchiveIntent
     data class ChooseVoice(val tag: String, val profileId: String? = null) : ArchiveIntent
-    data class AddVoiceProfile(val kind: RaVoiceProfileKind, val label: String, val voiceTag: String) : ArchiveIntent
+    data class AddVoiceProfile(
+        val kind: RaVoiceProfileKind,
+        val label: String,
+        val voiceTag: String,
+        val rangeJson: String = "",
+    ) : ArchiveIntent
+    data class EditVoiceRange(val profileId: String, val rangeJson: String) : ArchiveIntent
     data class ToggleVoiceLock(val profileId: String, val locked: Boolean) : ArchiveIntent
     data class DeleteVoiceProfile(val profileId: String) : ArchiveIntent
     data class AuditionVoice(val tag: String, val text: String) : ArchiveIntent
     data class AddManualEntry(val group: ObsGroup, val title: String, val content: String) : ArchiveIntent
+    data class EditArchiveEntry(val entry: RaArchiveEntry, val title: String, val content: String) : ArchiveIntent
+    data class DeleteArchiveEntry(val entry: RaArchiveEntry) : ArchiveIntent
     data class ToggleArchiveLock(val entry: RaArchiveEntry, val locked: Boolean) : ArchiveIntent
     data class ConfirmEvent(val event: RaIdentityEventEntity) : ArchiveIntent
     data object CancelEvent : ArchiveIntent
@@ -271,6 +280,15 @@ class CharacterDetailViewModel(
                 val current = characters.aliasesOf(actor.id).map { it.surface }
                 val updated = current.map { if (it == intent.from) to else it }.distinct().filter { it != actor.displayName }
                 characters.replaceAliases(book, actor.id, updated, actor.lastChapter.coerceAtLeast(0), "user")
+                // 旧称呼抑制 + 新称呼锁定：防止模型/旧稿把改名前的叫法再挂回来。
+                planA.applyUserOverride(
+                    book, actor.id, "alias:${RaNameUtils.normalize(intent.from)}", intent.from,
+                    deleted = true, locked = true, reason = "别名改名",
+                )
+                planA.applyUserOverride(
+                    book, actor.id, "alias:${RaNameUtils.normalize(to)}", to,
+                    deleted = false, locked = true,
+                )
                 "已修改别名"
             }
             is ArchiveIntent.JoinWordLibrary -> mutate { book, actor ->
@@ -316,6 +334,15 @@ class CharacterDetailViewModel(
                     voicePool.loadActivePoolTagEntries()[intent.voiceTag]?.first.orEmpty()
                 }.getOrDefault("")
                 characters.setDefaultVoice(created.id, intent.voiceTag, entryId)
+                // 固定分立权威：原角色抑制该称呼，新角色锁定该称呼，后续模型不得再合并回去。
+                planA.applyUserOverride(
+                    book, actor.id, "alias:${RaNameUtils.normalize(alias)}", alias,
+                    deleted = true, locked = true, reason = "别名释放为独立角色",
+                )
+                planA.applyUserOverride(
+                    book, created.id, "alias:${RaNameUtils.normalize(alias)}", alias,
+                    deleted = false, locked = true,
+                )
                 "已释放并固定：$alias → ${intent.voiceTag}"
             }
             is ArchiveIntent.ChooseVoice -> mutate { book, actor ->
@@ -347,6 +374,7 @@ class CharacterDetailViewModel(
                         castingKey = "manual|${intent.kind.storageValue}",
                         voiceTag = intent.voiceTag,
                         voiceEntryId = entry,
+                        rangeJson = intent.rangeJson.trim(),
                         locked = true,
                         source = "user",
                         createdAt = now,
@@ -354,6 +382,10 @@ class CharacterDetailViewModel(
                     ),
                 )
                 "已新增发声方案"
+            }
+            is ArchiveIntent.EditVoiceRange -> mutate { _, _ ->
+                characters.updateVoiceProfileRange(intent.profileId, intent.rangeJson.trim())
+                if (intent.rangeJson.isBlank()) "已改为全书生效" else "已保存生效区间"
             }
             is ArchiveIntent.ToggleVoiceLock -> mutate { _, _ ->
                 characters.setVoiceProfileLocked(intent.profileId, intent.locked)
@@ -390,6 +422,32 @@ class CharacterDetailViewModel(
                     ),
                 )
                 "已补录档案条目（用户补录）"
+            }
+            is ArchiveIntent.EditArchiveEntry -> mutate { book, actor ->
+                val title = intent.title.trim()
+                val body = intent.content.trim()
+                require(title.isNotEmpty() && body.isNotEmpty())
+                val now = System.currentTimeMillis()
+                characters.saveArchiveEntry(
+                    book, actor.id,
+                    intent.entry.copy(
+                        title = title,
+                        summary = body,
+                        sentencesJson = RaJsonCodec.encode(
+                            listOf(ArchiveSentence(body, emptyList(), emptyList())),
+                        ),
+                        operation = "user",
+                        state = "用户编辑",
+                        locked = true,
+                        updatedBy = "用户编辑",
+                        updatedAt = now,
+                    ),
+                )
+                "已保存档案条目"
+            }
+            is ArchiveIntent.DeleteArchiveEntry -> mutate { _, _ ->
+                characters.deleteArchiveEntry(intent.entry.id)
+                "已删除档案条目"
             }
             is ArchiveIntent.ToggleArchiveLock -> mutate { book, actor ->
                 characters.saveArchiveEntry(book, actor.id, intent.entry.copy(locked = intent.locked))
@@ -924,8 +982,16 @@ fun CharacterDetailRouteScreen(
     var renameAliasFrom by rememberSaveable { mutableStateOf<String?>(null) }
     var renameAliasDraft by rememberSaveable { mutableStateOf("") }
     var showAddVoiceDialog by rememberSaveable { mutableStateOf(false) }
+    var rangeEditTarget by remember { mutableStateOf<RaVoiceProfile?>(null) }
+    var rangeEditDraft by remember { mutableStateOf("") }
+    var showRangeDialog by remember { mutableStateOf(false) }
+    var entryEditTarget by remember { mutableStateOf<RaArchiveEntry?>(null) }
+    var entryEditTitle by remember { mutableStateOf("") }
+    var entryEditBody by remember { mutableStateOf("") }
+    var showEntryEditDialog by remember { mutableStateOf(false) }
     var newVoiceKind by rememberSaveable { mutableStateOf(RaVoiceProfileKind.DISGUISE.storageValue) }
     var newVoiceLabel by rememberSaveable { mutableStateOf("") }
+    var newVoiceRange by rememberSaveable { mutableStateOf("") }
     var showManualDialog by rememberSaveable { mutableStateOf(false) }
     var manualGroup by rememberSaveable { mutableStateOf(ObsGroup.IDENTITY.storage) }
     var manualTitle by rememberSaveable { mutableStateOf("") }
@@ -1094,6 +1160,15 @@ fun CharacterDetailRouteScreen(
                                     )
                                     if (profile.kind != RaVoiceProfileKind.DEFAULT) {
                                         SmallPlainButton(
+                                            onClick = {
+                                                rangeEditTarget = profile
+                                                rangeEditDraft = profile.rangeJson
+                                                showRangeDialog = true
+                                            },
+                                            icon = Icons.Default.Edit,
+                                            contentDescription = "编辑生效区间",
+                                        )
+                                        SmallPlainButton(
                                             onClick = { send(ArchiveIntent.DeleteVoiceProfile(profile.id)) },
                                             icon = Icons.Default.Delete,
                                             contentDescription = "删除发声方案",
@@ -1106,6 +1181,7 @@ fun CharacterDetailRouteScreen(
                             SmallPlainButton(
                                 onClick = {
                                     newVoiceLabel = ""
+                                    newVoiceRange = ""
                                     showAddVoiceDialog = true
                                 },
                                 text = "新增方案",
@@ -1177,6 +1253,13 @@ fun CharacterDetailRouteScreen(
                                         entry = entry,
                                         onOpenEvidence = { send(ArchiveIntent.OpenEvidence(it)) },
                                         onToggleLock = { send(ArchiveIntent.ToggleArchiveLock(entry, !entry.locked)) },
+                                        onEdit = {
+                                            entryEditTarget = entry
+                                            entryEditTitle = entry.title
+                                            entryEditBody = entry.summary
+                                            showEntryEditDialog = true
+                                        },
+                                        onDelete = { send(ArchiveIntent.DeleteArchiveEntry(entry)) },
                                     )
                                 }
                             }
@@ -1510,6 +1593,65 @@ fun CharacterDetailRouteScreen(
         )
     }
 
+    // ---- 编辑档案综述条目 ----
+    if (showEntryEditDialog && entryEditTarget != null) {
+        AppAlertDialog(
+            show = true,
+            title = "编辑档案条目",
+            onDismissRequest = { showEntryEditDialog = false },
+            confirmText = "保存",
+            confirmEnabled = entryEditTitle.isNotBlank() && entryEditBody.isNotBlank(),
+            onConfirm = {
+                entryEditTarget?.let {
+                    send(ArchiveIntent.EditArchiveEntry(it, entryEditTitle, entryEditBody))
+                }
+                showEntryEditDialog = false
+            },
+            dismissText = "取消",
+            onDismiss = { showEntryEditDialog = false },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppTextField(
+                        value = entryEditTitle,
+                        onValueChange = { entryEditTitle = it },
+                        label = "标题",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    AppTextField(
+                        value = entryEditBody,
+                        onValueChange = { entryEditBody = it },
+                        label = "内容",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+        )
+    }
+
+    // ---- 编辑声线方案生效区间 ----
+    if (showRangeDialog && rangeEditTarget != null) {
+        AppAlertDialog(
+            show = true,
+            title = "编辑生效区间",
+            onDismissRequest = { showRangeDialog = false },
+            confirmText = "保存",
+            onConfirm = {
+                rangeEditTarget?.let { send(ArchiveIntent.EditVoiceRange(it.id, rangeEditDraft.trim())) }
+                showRangeDialog = false
+            },
+            dismissText = "取消",
+            onDismiss = { showRangeDialog = false },
+            content = {
+                AppTextField(
+                    value = rangeEditDraft,
+                    onValueChange = { rangeEditDraft = it },
+                    label = "章节区间（空=全书；如 1-3,5）",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+        )
+    }
+
     // ---- 新增非默认声线方案 ----
     if (showAddVoiceDialog && actor != null) {
         AppAlertDialog(
@@ -1524,7 +1666,7 @@ fun CharacterDetailRouteScreen(
                 showAddVoiceDialog = false
                 voicePickRequest = VoiceTagPickRequest(
                     actor.roleType, actor.gender, actor.ageBand, "为「$label」挑选声线",
-                ) { tag -> send(ArchiveIntent.AddVoiceProfile(kind, label, tag)) }
+                ) { tag -> send(ArchiveIntent.AddVoiceProfile(kind, label, tag, newVoiceRange.trim())) }
             },
             dismissText = "取消",
             onDismiss = { showAddVoiceDialog = false },
@@ -1545,6 +1687,12 @@ fun CharacterDetailRouteScreen(
                         value = newVoiceLabel,
                         onValueChange = { newVoiceLabel = it },
                         label = "方案名称（如：老者变声器）",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    AppTextField(
+                        value = newVoiceRange,
+                        onValueChange = { newVoiceRange = it },
+                        label = "生效区间（可空=全书；如 1-3,5）",
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -1681,6 +1829,8 @@ private fun ArchiveEntryCard(
     entry: RaArchiveEntry,
     onOpenEvidence: (String) -> Unit,
     onToggleLock: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     var expanded by rememberSaveable(entry.id) { mutableStateOf(true) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1696,6 +1846,16 @@ private fun ArchiveEntryCard(
                 },
                 style = LegadoTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
+            )
+            SmallPlainButton(
+                onClick = onEdit,
+                icon = Icons.Default.Edit,
+                contentDescription = "编辑综述",
+            )
+            SmallPlainButton(
+                onClick = onDelete,
+                icon = Icons.Default.Delete,
+                contentDescription = "删除综述",
             )
             SmallPlainButton(
                 onClick = onToggleLock,

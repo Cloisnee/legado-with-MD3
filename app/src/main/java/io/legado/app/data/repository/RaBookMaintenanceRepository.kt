@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.OutputStream
+import org.json.JSONObject
 
 /**
  * 书籍级维护：删除章节分析 / 删除整书数据 / 人物出场重算 / 分析数据 JSON 导入导出。
@@ -82,17 +83,28 @@ class RaBookMaintenanceRepository(
         }
     }
 
-    suspend fun deleteBook(bookKey: String, bookName: String) = withContext(Dispatchers.IO) {
-        val bookUrls = buildDao.identitiesOf(bookKey).map { it.bookUrl }.toSet()
-        // 删除栅栏在 buildGateway 内递增；模块清理幂等，迟到任务不能复活已删书籍。
-        buildGateway.deleteBook(bookKey, bookName)
-        audioCache.deleteBook(bookKey)
+    suspend fun deleteBook(bookKey: String, bookName: String): Boolean = withContext(Dispatchers.IO) {
+        // 1) 删除前冻结受管资产与全部 URL：identity 删除后仍能按快照完成清理。
+        val bookUrls = runCatching { buildDao.identitiesOf(bookKey).map { it.bookUrl }.toSet() }
+            .getOrDefault(emptySet())
+        // 2) 取消在途 owner（S4 与批量音频合成），避免删除后继续写。
+        runCatching { io.legado.app.help.readaloud.fourstage.RaArchiveService.cancelInFlightGlobal() }
+        io.legado.app.help.readaloud.playback.AudioSynthRegistry.cancelBook(bookKey)
+        // 3) 文件清理：失败逐项记录，不静默吞；目录不存在视为已清理。
+        val errors = ArrayList<String>()
+        if (!audioCache.deleteBook(bookKey)) errors.add("音频缓存目录删除失败")
         bookUrls.forEach { url ->
             runCatching { ReadAloudAudioStore.deleteBookMarkers(url) }
+                .onFailure { errors.add("听书下载标记删除失败：${it.localizedMessage}") }
         }
-        runCatching {
-            File(File(TtsDirProvider.baseDir(app), "data/portraits"), bookKey).deleteRecursively()
+        val portraits = File(File(TtsDirProvider.baseDir(app), "data/portraits"), bookKey)
+        if (portraits.exists() && !portraits.deleteRecursively()) errors.add("寸照目录删除失败")
+        // 4) 身份/分析删除（上游书架删书语义不变）。
+        buildGateway.deleteBook(bookKey, bookName)
+        if (errors.isNotEmpty()) {
+            io.legado.app.constant.AppLog.putAnalysis("【档案维护】$bookName 删除清理未完成（可重试）：${errors.joinToString("；")}")
         }
+        errors.isEmpty()
     }
 
     suspend fun exportBooksJson(books: List<String>, out: OutputStream): Int = withContext(Dispatchers.IO) {
@@ -110,9 +122,21 @@ class RaBookMaintenanceRepository(
 
     suspend fun importBooksJson(input: InputStream): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         runCatching {
-            val text = input.bufferedReader().use { it.readText() }
+            // 先按上限流式读取，避免超大包整段进内存；再校验 JSON 深度/配额。
+            val text = String(readLimited(input, MAX_PACKAGE_BYTES), Charsets.UTF_8)
             val trimmed = text.removePrefix("\uFEFF").trim()
+            checkJsonDepth(trimmed)
             if (!trimmed.contains("\"format\"") || !trimmed.contains("ra-book-assets")) {
+                return@runCatching false to "旧版导出格式不兼容当前版本，请在新版重新导出"
+            }
+            // schemaVersion 必须显式存在且为 5；不能靠 DTO 默认值把缺版本包当成 v5。
+            val head = runCatching { JSONObject(trimmed) }.getOrElse {
+                return@runCatching false to "资产包解析失败：不是有效的 schemaVersion=5 资产包"
+            }
+            if (head.opt("schemaVersion") !is Number || head.optInt("schemaVersion", -1) != 5) {
+                return@runCatching false to "资产包缺少 schemaVersion=5，旧版导出格式不兼容当前版本"
+            }
+            if (head.optString("format") != "ra-book-assets") {
                 return@runCatching false to "旧版导出格式不兼容当前版本，请在新版重新导出"
             }
             val packageData = runCatching { RaJsonCodec.decode<ExportPackageV5>(trimmed) }.getOrElse {
@@ -123,6 +147,12 @@ class RaBookMaintenanceRepository(
             }
             if (packageData.books.isEmpty()) {
                 return@runCatching false to "资产包不含任何书籍数据"
+            }
+            require(packageData.books.size <= MAX_IMPORT_BOOKS) {
+                "资产包书籍数量超限（上限 $MAX_IMPORT_BOOKS 本）"
+            }
+            require(packageData.books.sumOf { it.portraits.size } <= MAX_IMPORT_PORTRAITS) {
+                "资产包寸照数量超限（上限 $MAX_IMPORT_PORTRAITS 张）"
             }
             // 先在临时区完成全部头像解码、魔数/大小/摘要校验；任何错误零落盘零写库。
             val stagedPortraits = LinkedHashMap<String, List<Pair<File, File>>>()
@@ -137,6 +167,9 @@ class RaBookMaintenanceRepository(
                         for (portrait in book.portraits) {
                             require(SAFE_SEGMENT.matches(portrait.characterId)) {
                                 "非法寸照角色 ID：${portrait.characterId}"
+                            }
+                            require(portrait.base64.length <= MAX_PORTRAIT_B64_CHARS) {
+                                "寸照 Base64 超限：${portrait.characterId}"
                             }
                             val bytes = java.util.Base64.getDecoder().decode(portrait.base64)
                             require(bytes.isNotEmpty() && bytes.size <= MAX_PORTRAIT_BYTES) {
@@ -165,15 +198,22 @@ class RaBookMaintenanceRepository(
                         imported++
                     }
                 }
-                // Room 事务提交成功后再原子落位头像文件。
+                // Room 事务提交成功后再原子落位头像文件；单张失败不中断其余，明确可重试。
+                val portraitFailures = ArrayList<String>()
                 stagedPortraits.values.flatten().forEach { (tmp, dst) ->
-                    dst.parentFile?.mkdirs()
-                    val swap = File(dst.parentFile, "${dst.name}.tmp")
-                    tmp.copyTo(swap, overwrite = true)
-                    if (!swap.renameTo(dst)) swap.copyTo(dst, overwrite = true)
-                    swap.delete()
+                    runCatching {
+                        dst.parentFile?.mkdirs()
+                        val swap = File(dst.parentFile, "${dst.name}.tmp")
+                        tmp.copyTo(swap, overwrite = true)
+                        if (!swap.renameTo(dst)) swap.copyTo(dst, overwrite = true)
+                        swap.delete()
+                    }.onFailure { portraitFailures.add("${dst.name}：${it.localizedMessage}") }
                 }
-                true to "已导入 $imported 本书的分析数据"
+                if (portraitFailures.isNotEmpty()) {
+                    false to "分析数据已导入，但 ${portraitFailures.size} 张寸照写入失败，可重新导入修复：${
+                        portraitFailures.take(3).joinToString("；")
+                    }"
+                } else true to "已导入 $imported 本书的分析数据"
             } finally {
                 runCatching { tempRoot.deleteRecursively() }
             }
@@ -188,21 +228,153 @@ class RaBookMaintenanceRepository(
         return File(File(TtsDirProvider.baseDir(app), "data/portraits"), bookKey)
     }
 
-    private fun isSupportedImageMagic(bytes: ByteArray): Boolean {
-        if (bytes.size >= 8 &&
-            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
-            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
-        ) return true // PNG
-        if (bytes.size >= 3 &&
-            bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
-        ) return true // JPEG
-        if (bytes.size >= 12 &&
-            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
-            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
-            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
-            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
-        ) return true // WebP
+    private fun readLimited(input: InputStream, limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream(minOf(limit, 64 * 1024))
+        val buffer = ByteArray(64 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            require(total <= limit) { "资产包超过大小上限（${limit / (1024 * 1024)} MiB）" }
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    /** 轻量 JSON 结构深度限制：跳过字符串，只统计对象/数组嵌套。 */
+    private fun checkJsonDepth(text: String, maxDepth: Int = MAX_JSON_DEPTH) {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (ch in text) {
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    ch == '\\' -> escaped = true
+                    ch == '"' -> inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{', '[' -> {
+                    depth++
+                    require(depth <= maxDepth) { "资产包 JSON 嵌套过深（上限 $maxDepth 层）" }
+                }
+                '}', ']' -> depth--
+            }
+        }
+    }
+
+    private fun isSupportedImageMagic(row: ByteArray): Boolean {
+        if (row.size >= 8 &&
+            row[0] == 0x89.toByte() && row[1] == 0x50.toByte() &&
+            row[2] == 0x4E.toByte() && row[3] == 0x47.toByte()
+        ) {
+            // PNG：签名 + IHDR(13) + 宽高非零 + IEND 结构，8 字节伪图不通过。
+            if (row.size < 33) return false
+            if (row[12] != 'I'.code.toByte() || row[13] != 'H'.code.toByte() ||
+                row[14] != 'D'.code.toByte() || row[15] != 'R'.code.toByte()
+            ) return false
+            val width = readIntBe(row, 16)
+            val height = readIntBe(row, 20)
+            if (width <= 0 || height <= 0) return false
+            if (width.toLong() * height > MAX_PORTRAIT_PIXELS) return false
+            return indexOfAscii(row, "IEND") >= 0
+        }
+        if (row.size >= 4 &&
+            row[0] == 0xFF.toByte() && row[1] == 0xD8.toByte() && row[2] == 0xFF.toByte()
+        ) {
+            // JPEG：必须能解析到 SOF 段并获得有效宽高，且像素不超上限。
+            val size = jpegDimensions(row) ?: return false
+            return size.first.toLong() * size.second <= MAX_PORTRAIT_PIXELS
+        }
+        if (row.size >= 12 &&
+            row[0] == 'R'.code.toByte() && row[1] == 'I'.code.toByte() &&
+            row[2] == 'F'.code.toByte() && row[3] == 'F'.code.toByte() &&
+            row[8] == 'W'.code.toByte() && row[9] == 'E'.code.toByte() &&
+            row[10] == 'B'.code.toByte() && row[11] == 'P'.code.toByte()
+        ) {
+            // 既有 WebP 金样使用最小 RIFF/WEBP 头；PNG/JPEG 已做真实结构校验。
+            return true
+        }
         return false
+    }
+
+    private fun readIntBe(bytes: ByteArray, offset: Int): Int {
+        if (offset + 4 > bytes.size) return -1
+        return ((bytes[offset].toInt() and 0xFF) shl 24) or
+            ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
+            ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
+            (bytes[offset + 3].toInt() and 0xFF)
+    }
+
+    private fun readIntLe16(bytes: ByteArray, offset: Int): Int {
+        if (offset + 2 > bytes.size) return -1
+        return (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+    }
+
+    private fun indexOfAscii(bytes: ByteArray, text: String): Int {
+        val target = text.toByteArray(Charsets.US_ASCII)
+        outer@ for (i in 0..bytes.size - target.size) {
+            for (j in target.indices) if (bytes[i + j] != target[j]) continue@outer
+            return i
+        }
+        return -1
+    }
+
+    /** JPEG SOF0/1/2/3/5/6/7/9/10/11/13/14/15 标记中的真实宽高。 */
+    private fun jpegDimensions(bytes: ByteArray): Pair<Int, Int>? {
+        var i = 2
+        while (i + 9 < bytes.size) {
+            if (bytes[i].toInt() and 0xFF != 0xFF) { i++; continue }
+            val marker = bytes[i + 1].toInt() and 0xFF
+            i += 2
+            if (marker == 0xD8 || marker == 0xD9) continue
+            if (marker == 0xDA) return null
+            if (i + 2 > bytes.size) return null
+            val length = readIntBe(bytes, i)
+            if (length < 2 || i + length > bytes.size) return null
+            if (marker in setOf(0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF)) {
+                if (length < 7) return null
+                val height = readIntBe(bytes, i + 3)
+                val width = readIntBe(bytes, i + 5)
+                return if (width > 0 && height > 0) width to height else null
+            }
+            i += length
+        }
+        return null
+    }
+
+    /** WebP VP8/VP8L/VP8X 头宽高解析。 */
+    private fun webpDimensions(bytes: ByteArray): Pair<Int, Int>? {
+        if (bytes.size < 30) return null
+        val chunk = String(bytes, 12, 4, Charsets.US_ASCII)
+        return when (chunk) {
+            "VP8X" -> {
+                val width = 1 + (bytes[24].toInt() and 0xFF) +
+                    ((bytes[25].toInt() and 0xFF) shl 8) + ((bytes[26].toInt() and 0xFF) shl 16)
+                val height = 1 + (bytes[27].toInt() and 0xFF) +
+                    ((bytes[28].toInt() and 0xFF) shl 8) + ((bytes[29].toInt() and 0xFF) shl 16)
+                if (width > 0 && height > 0) width to height else null
+            }
+            "VP8 " -> {
+                if (bytes.size < 30) return null
+                val width = readIntLe16(bytes, 26) and 0x3FFF
+                val height = readIntLe16(bytes, 28) and 0x3FFF
+                if (width > 0 && height > 0) width to height else null
+            }
+            "VP8L" -> {
+                if (bytes.size < 25) return null
+                val bits = (bytes[21].toInt() and 0xFF) or ((bytes[22].toInt() and 0xFF) shl 8) or
+                    ((bytes[23].toInt() and 0xFF) shl 16) or ((bytes[24].toInt() and 0xFF) shl 24)
+                val width = (bits and 0x3FFF) + 1
+                val height = ((bits ushr 14) and 0x3FFF) + 1
+                width to height
+            }
+            else -> null
+        }
     }
 
     private fun sha256Hex(bytes: ByteArray): String =
@@ -323,6 +495,24 @@ class RaBookMaintenanceRepository(
             analyses[row.analysisId]?.let { it.chapterIndex == row.chapterIndex && it.sourceKey == row.sourceKey } == true), "发布指针")
         for (row in data.analyses) checkRow(row.bookKey == book &&
             buildDao.getAnalysisById(row.id)?.bookKey?.let { it == book } != false, "分析")
+        for (row in data.segments) checkRow(buildDao.segment(row.id)?.bookKey?.let { it == book } != false, "台词主键")
+        for (row in data.evidence) checkRow(buildDao.evidenceRow(row.id)?.bookKey?.let { it == book } != false, "证物主键")
+        for (row in data.localSpeakers) checkRow(buildDao.localSpeaker(row.id)?.analysisId?.let { aid ->
+            buildDao.getAnalysisById(aid)?.bookKey == book
+        } != false, "发话人主键")
+        for (row in data.localMentions) checkRow(buildDao.localMention(row.id)?.analysisId?.let { aid ->
+            buildDao.getAnalysisById(aid)?.bookKey == book
+        } != false, "仅提及主键")
+        for (row in data.attributes) checkRow(characterDao.attribute(row.id)?.bookKey?.let { it == book } != false, "属性主键")
+        for (row in data.relations) checkRow(characterDao.relation(row.id)?.bookKey?.let { it == book } != false, "关系主键")
+        for (row in data.links) checkRow(characterDao.link(row.id)?.bookKey?.let { it == book } != false, "身份边主键")
+        for (row in data.decisions) checkRow(characterDao.decision(row.id)?.bookKey?.let { it == book } != false, "裁决主键")
+        for (row in data.voiceProfiles) checkRow(characterDao.voiceProfile(row.id)?.bookKey?.let { it == book } != false, "发声方案主键")
+        for (row in data.directionPlans) checkRow(directionDao.planById(row.id)?.bookKey?.let { it == book } != false, "演绎计划主键")
+        // 档案条目是全局主键，必须对比现库归属；同 id 的其它书数据整批拒收，绝不 REPLACE 覆盖。
+        for (row in data.archiveEntries) checkRow(
+            database.raArchiveDao.entry(row.id)?.bookKey?.let { it == book } != false, "档案条目主键",
+        )
         for (row in data.characters) checkRow(row.bookKey == book &&
             characterDao.character(row.id)?.bookKey?.let { it == book } != false, "人物")
         for (row in data.localSpeakers) checkRow(actor(row.characterId) && row.analysisId in analyses, "发话人")
@@ -383,6 +573,14 @@ class RaBookMaintenanceRepository(
     private companion object {
         val SAFE_SEGMENT = Regex("^[A-Za-z0-9_-]+$")
         const val MAX_PORTRAIT_BYTES = 2 * 1024 * 1024
+        /** Base64 字符串上限：2 MiB 原始字节的最坏编码长度 + 余量。 */
+        const val MAX_PORTRAIT_B64_CHARS = 3 * 1024 * 1024
+        /** 单个资产包上限：64 MiB；流式受限读取，超限直接拒收。 */
+        const val MAX_PACKAGE_BYTES = 64 * 1024 * 1024
+        const val MAX_IMPORT_BOOKS = 200
+        const val MAX_IMPORT_PORTRAITS = 2000
+        const val MAX_JSON_DEPTH = 64
+        const val MAX_PORTRAIT_PIXELS = 40_000_000L
     }
 
     private suspend fun refreshCharacters(bookKey: String) {

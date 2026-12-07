@@ -53,13 +53,14 @@ class BuildSpeechPlanUseCase(
             val character = finalCharacterId?.let(rawCharacters::get)
             val characterProfiles = profilesByCharacter[finalCharacterId].orEmpty()
             val profile = if (useMultiSpeaker && role != SpeechRoleType.Narrator) {
-                segment.voiceProfileId?.let { id -> characterProfiles.firstOrNull { it.id == id } }
-                    ?: VoiceProfileSelector.select(
-                        profiles = characterProfiles,
-                        chapterIndex = segment.chapterIndex,
-                        paragraphIndex = segment.paragraphIndex,
-                        sliceNo = segment.sliceNoStart,
-                    )
+                // 04 §B.3：AI 历史绑定只是候选方案，绝不绕过 5 级选择器；
+                // 用户锁定区间 > AI 已核区间 > 本人 DEFAULT，由选择器统一裁决。
+                VoiceProfileSelector.select(
+                    profiles = characterProfiles,
+                    chapterIndex = segment.chapterIndex,
+                    paragraphIndex = segment.paragraphIndex,
+                    sliceNo = segment.sliceNoStart,
+                )
             } else null
             val defaultProfile = characterProfiles.firstOrNull { it.kind == io.legado.app.domain.model.readaloud.v4.RaVoiceProfileKind.DEFAULT }
             val characterVoice = profile?.voiceTag?.let { voiceOfTag(it) }

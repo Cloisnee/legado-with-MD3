@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -211,6 +212,15 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) { reload() }
+
+    // 补模型/改队列后离开页面即唤醒 S4 有效 dirty（只有排队任务才发请求）。
+    DisposableEffect(Unit) {
+        onDispose {
+            scope.launch {
+                io.legado.app.help.readaloud.fourstage.RaArchiveService.wake()
+            }
+        }
+    }
 
     val libActive = selVendors.isNotEmpty() || selModels.isNotEmpty()
     val queueActive = queueCtx != null && selQueue.isNotEmpty()

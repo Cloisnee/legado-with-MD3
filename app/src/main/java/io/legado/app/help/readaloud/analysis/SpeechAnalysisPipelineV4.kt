@@ -96,7 +96,7 @@ class SpeechAnalysisPipelineV4(
     ): String? {
         val reason = queues.missingReason() ?: return null
         val generation = text.input?.generation ?: raBuild.generation()
-        val fingerprint = PlanACheckpoints.stage1Fingerprint(RESOLVER_VERSION, text.contentHash, cfg.stage1Prompt)
+        val fingerprint = PlanACheckpoints.stage1Fingerprint(text.contentHash, cfg.stage1Prompt)
         val script = planA.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "SCRIPT_OK", generation)
             ?.takeIf { it.inputFingerprint == fingerprint }
             ?: return reason
@@ -262,7 +262,7 @@ BGM 建议缺段从值集补全。
         )).let { it.copy(batchId = it.batchId ?: "fg_${java.util.UUID.randomUUID()}") }
         val generation = input.generation
         suspend fun fail(reason: CardFailure): Nothing? {
-            AppLog.putAnalysis("【答题卡·$chapterLabel】${reason.label}（${reason.name}）")
+            AppLog.putAnalysis("【四阶段·$chapterLabel】${reason.label}（${reason.name}）")
             if (reason == CardFailure.STALE || !protectedInput.matchesContent()) return null
             if (reason !in nonChapterFailures && (initial?.contentHash != contentHash || initial.state !in setOf(RaChapterState.IDENTITY_READY, RaChapterState.EXTRACTED))) {
                 raBuild.transitionBuild(initial, RaChapterBuild(bookKey, sourceKey, chapterIndex, contentHash,
@@ -283,7 +283,7 @@ BGM 建议缺段从值集补全。
         ) + if (force) ":user_${java.util.UUID.randomUUID()}" else ""
 
         // ---- 1：S1 逐号剧本（全章一次；独立断点） ----
-        val scriptFingerprint = PlanACheckpoints.stage1Fingerprint(RESOLVER_VERSION, contentHash, cfg.stage1Prompt)
+        val scriptFingerprint = PlanACheckpoints.stage1Fingerprint(contentHash, cfg.stage1Prompt)
         val savedScript = if (force) null else runCatching {
             planA.checkpoint(bookKey, sourceKey, chapterIndex, contentHash, "SCRIPT_OK", generation)
         }.getOrNull()?.takeIf { it.inputFingerprint == scriptFingerprint }
@@ -312,14 +312,15 @@ BGM 建议缺段从值集补全。
         }
         val segments = script.assembly.segments
         val directions = script.assembly.directions
-        val stage1Digest = PlanACheckpoints.digestOfSegments(segments)
+        // 03 §3：S1 摘要承载完整剧本（切片/逐句说话人/情绪/指导），S2 指纹挂在它之后。
+        val stage1Digest = PlanACheckpoints.stage1Digest(FourStageRunner.ScriptCheckpoint.encode(script))
         if (script.lines.size != script.slices.size ||
             directions.lines.size != segments.count { it.roleType != SpeechRoleType.Narrator }) {
             return@withContext fail(CardFailure.SHAPE)
         }
         var directionModelId = script.modelId
 
-        // ---- 2：S2 归一观察（有正文就必做，K=0 也抽仅提及者） ----
+        // ---- 2：S2 归一观察（有正文就必做，K=0 也抽仅提及者）；EXTRACTED 断点命中则 0 网络恢复 ----
         if (queues.observations.isEmpty()) return@withContext fail(CardFailure.NO_MODEL)
         var stage2: Stage2Payload? = null
         var observedVoices: List<io.legado.app.help.readaloud.fourstage.VoiceObs> = emptyList()
@@ -328,51 +329,67 @@ BGM 建议缺段从值集补全。
         var observationModelId = ""
         var extraction: RaChapterBuild? = null
         val known = cardNameHints(bookKey, listOf(text))
-        val observed = fourStage.observations(
-            chapters = listOf(text),
-            scripts = mapOf(chapterIndex to script),
-            knownNames = known,
-            refs = queues.observations,
-            system = cfg.stage2Prompt.ifBlank { FourStagePrompts.DEFAULT_S2 },
-            context = context.copy(kind = AiTaskKind.STAGE2),
-        ) { entry ->
-            observationModelId = entry.modelId
-            stage2 = entry.payload
-            observedVoices = entry.result.voices
-            observedEdges = entry.result.edges
-            observedRisks = entry.result.risks
-            val saved = try {
-                withContext(NonCancellable) {
-                    commitExtraction(
-                        analysisId, bookKey, sourceKey, chapterIndex, contentHash, text, segments,
-                        directions, entry.payload, entry.modelId, protectedInput,
-                        entry.result.issues.joinToString("|").take(500),
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AppLog.putAnalysis("【四阶段·$chapterLabel】观察落库异常：${e.localizedMessage}")
-                null
-            }
-            extraction = saved
-            if (saved != null) {
-                runCatching {
-                    raBuild.saveChapterSlices(
-                        analysisId, bookKey, chapterIndex, contentHash,
-                        io.legado.app.help.readaloud.fourstage.ChapterSlicer.VERSION,
-                        fourStage.sliceRows(script),
-                    )
-                }.onFailure {
-                    AppLog.putAnalysis("【S1·$chapterLabel】切片落库失败：${it.localizedMessage}")
-                }
-            }
-        }
-        if (observed.isEmpty()) return@withContext fail(
-            io.legado.app.help.readaloud.fourstage.cardFailureOf(fourStage.failureOf(chapterIndex)),
+        val contextBefore = PlanACheckpoints.freezeContext(prevChapterText, cfg.prevLimit, true)
+        val contextAfter = PlanACheckpoints.freezeContext(nextChapterText, cfg.nextLimit, false)
+        val s2Fingerprint = PlanACheckpoints.stage2Fingerprint(
+            s1Digest = stage1Digest,
+            contextBeforeHash = PlanACheckpoints.textHash(contextBefore),
+            contextAfterHash = PlanACheckpoints.textHash(contextAfter),
+            rosterSnapshotHash = PlanACheckpoints.rosterHash(known[chapterIndex].orEmpty()),
+            prompt = cfg.stage2Prompt,
         )
+        val restored = if (force) null else restoreExtraction(bookKey, sourceKey, chapterIndex, contentHash, s2Fingerprint)
+        if (restored != null) {
+            stage2 = restored.payload
+            observedVoices = restored.voices
+            observedEdges = restored.edges
+            observedRisks = restored.risks
+            extraction = raBuild.getBuild(bookKey, sourceKey, chapterIndex)
+            observationModelId = raBuild.analysisById(analysisId)?.modelId.orEmpty()
+            AppLog.putAnalysis("【V4·$chapterLabel·观察】断点命中，跳过 S2 网络")
+        } else {
+            val observed = fourStage.observations(
+                chapters = listOf(text),
+                scripts = mapOf(chapterIndex to script),
+                knownNames = known,
+                refs = queues.observations,
+                system = cfg.stage2Prompt.ifBlank { FourStagePrompts.DEFAULT_S2 },
+                context = context.copy(kind = AiTaskKind.STAGE2),
+                prevLimit = cfg.prevLimit,
+                nextLimit = cfg.nextLimit,
+            ) { entry ->
+                observationModelId = entry.modelId
+                stage2 = entry.payload
+                observedVoices = entry.result.voices
+                observedEdges = entry.result.edges
+                observedRisks = entry.result.risks
+                val slices = fourStage.sliceRows(script)
+                val saved = try {
+                    withContext(NonCancellable) {
+                        commitExtraction(
+                            analysisId, bookKey, sourceKey, chapterIndex, contentHash, text, segments,
+                            directions, entry.payload, entry.modelId, protectedInput,
+                            entry.result.issues.joinToString("|").take(500),
+                            entry.result.voices, entry.result.edges, entry.result.risks,
+                            stage1Digest, s2Fingerprint, slices,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.putAnalysis("【四阶段·$chapterLabel】观察落库异常：${e.localizedMessage}")
+                    null
+                }
+                extraction = saved
+            }
+            if (observed.isEmpty()) return@withContext fail(
+                io.legado.app.help.readaloud.fourstage.cardFailureOf(fourStage.failureOf(chapterIndex)),
+            )
+        }
         val projected = stage2 ?: return@withContext fail(CardFailure.INCOMPLETE)
-        if (extraction == null) return@withContext fail(CardFailure.INCOMPLETE)
+        if (extraction == null || extraction?.state != RaChapterState.EXTRACTED) {
+            return@withContext fail(CardFailure.INCOMPLETE)
+        }
         val appliedSegments = ObservationAssembly.applyStage2(segments, projected.seqMap, directions)
 
         // ---- 3：身份收敛（程序召回 + 事务内重验） ----
@@ -456,9 +473,12 @@ BGM 建议缺段从值集补全。
                     bookKey, chapterIndex, payload.speakers, keyToCharacter, evidence,
                     mentions = payload.mentions,
                 )
-                val boundSegments = bindVoiceStates(
-                    SpeakerBinder.bind(appliedBound, localSpeakers, keyToCharacter, seqMap),
-                    stateProfiles,
+                val boundSegments = io.legado.app.help.readaloud.fourstage.FinalSegmentMerger.merge(
+                    bindVoiceStates(
+                        SpeakerBinder.bind(appliedBound, localSpeakers, keyToCharacter, seqMap),
+                        stateProfiles,
+                    ),
+                    directions,
                 )
                 val publication = raBuild.saveAnalysisBundle(
                     analysis = resolvedAnalysis,
@@ -488,8 +508,16 @@ BGM 建议缺段从值集补全。
         // S4 档案更新：只登记任务并在低优先级后台消费，绝不阻塞首声。
         if (archiveService != null) {
             runCatching { archiveService.enqueueChapter(bookKey, chapterIndex) }
+            val s4Context = context.copy(
+                kind = io.legado.app.help.readaloud.analysis.AiTaskKind.ARCHIVE,
+                priority = io.legado.app.help.readaloud.analysis.AiPriority.P4_ENRICH,
+                chapters = listOf(chapterIndex),
+                preemptible = true,
+                fence = context.fence,
+                canDispatch = context.canDispatch,
+            )
             asyncScope.launch {
-                runCatching { archiveService.processPending() }
+                runCatching { archiveService.processPending(s4Context) }
                     .onFailure { if (it !is CancellationException) AppLog.putAnalysis("【四阶段·S4】后台任务失败：${it.localizedMessage}") }
             }
         }
@@ -520,6 +548,12 @@ BGM 建议缺段从值集补全。
         modelId: String,
         input: RaBuildInput,
         quality: String,
+        voices: List<io.legado.app.help.readaloud.fourstage.VoiceObs> = emptyList(),
+        edges: List<io.legado.app.help.readaloud.fourstage.EdgeObs> = emptyList(),
+        risks: List<io.legado.app.help.readaloud.fourstage.RiskObs> = emptyList(),
+        s1Digest: String = "",
+        s2Fingerprint: String = "",
+        slices: List<io.legado.app.domain.gateway.RaSliceRow> = emptyList(),
     ): RaChapterBuild? {
         val now = System.currentTimeMillis()
         val localSpeakers = ObservationAssembly.buildLocalSpeakers(analysisId, payload.speakers)
@@ -536,17 +570,24 @@ BGM 建议缺段从值集补全。
         val mentions = ObservationAssembly.buildLocalMentions(analysisId, payload.mentions)
         val evidence = ObservationAssembly.buildEvidence(analysisId, bookKey, payload.evidence)
         val contexts = ObservationAssembly.buildContextBySpeaker(text.paragraphs, bound, payload.seqMap, localSpeakers)
-        val snapshot = JSONObject().apply {
-            put("quality", quality)
-            put("directions", JSONObject(PlanACheckpoints.encodeDirections(directions)))
-            put("speakers", packEntries(payload.speakers))
-            put("mentions", packEntries(payload.mentions))
-            put("contexts", JSONObject(contexts))
-            text.cachedBody?.let {
-                put("bodyUrl", it.bookUrl)
-                put("bodyHash", it.hash)
-            }
-        }.toString()
+        val snapshot = io.legado.app.help.readaloud.analysis.v4.ExtractionSnapshot.encode(
+            quality = quality,
+            directions = directions,
+            payload = payload,
+            voices = voices,
+            slices = slices.map { row ->
+                io.legado.app.help.readaloud.fourstage.ChapterSlice(
+                    sliceNo = row.sliceNo, paragraphIndex = row.paragraphIndex, fragIndex = row.fragIndex,
+                    start = row.start, end = row.end, text = row.text,
+                )
+            },
+            edges = edges,
+            risks = risks,
+            contexts = contexts,
+            s2Fingerprint = s2Fingerprint,
+            bodyUrl = text.cachedBody?.bookUrl,
+            bodyHash = text.cachedBody?.hash,
+        )
         val older = raBuild.getBuild(bookKey, sourceKey, chapterIndex)
         val extractionBuild = RaChapterBuild(
             bookKey = bookKey, sourceKey = sourceKey, chapterIndex = chapterIndex,
@@ -566,25 +607,47 @@ BGM 建议缺段从值集补全。
             evidence = evidence,
             build = extractionBuild,
             input = input,
+            slices = slices,
+            sliceSplitterVersion = io.legado.app.help.readaloud.fourstage.ChapterSlicer.VERSION,
+            sliceContentHash = contentHash,
+            checkpoint = io.legado.app.domain.gateway.RaCheckpointWrite(
+                stage = "EXTRACTED",
+                semanticVersion = RESOLVER_VERSION,
+                inputFingerprint = s2Fingerprint,
+                parentDigest = s1Digest,
+                payloadJson = snapshot,
+                modelId = modelId,
+            ),
         )
         return extractionBuild.takeIf {
             publication == RaBuildPublication.PUBLISHED || input.reanalysisBase != null && publication == RaBuildPublication.HISTORY_ONLY
         }
     }
 
-    private fun packEntries(entries: List<Stage2Speaker>) = JSONArray().apply {
-        entries.forEach { speaker ->
-            put(JSONObject().apply {
-                put("key", speaker.key)
-                put("name", speaker.name)
-                put("aliases", JSONArray(speaker.aliases))
-                put("roletype", speaker.roleType)
-                put("gender", speaker.gender)
-                put("age", speaker.ageBand)
-                put("genderSource", speaker.genderSource)
-                put("ageSource", speaker.ageSource)
-            })
-        }
+    /** 从 EXTRACTED 断点恢复观察包；指纹不符或块缺失返回 null，由调用方重跑 S2。 */
+    private suspend fun restoreExtraction(
+        bookKey: String,
+        sourceKey: String,
+        chapterIndex: Int,
+        contentHash: String,
+        expectedFingerprint: String,
+    ): io.legado.app.help.readaloud.analysis.v4.ExtractionSnapshot.Restored? {
+        if (expectedFingerprint.isBlank()) return null
+        val build = raBuild.getBuild(bookKey, sourceKey, chapterIndex) ?: return null
+        if (build.state != RaChapterState.EXTRACTED || build.contentHash != contentHash) return null
+        val analysisId = build.analysisId ?: return null
+        val analysis = raBuild.analysisById(analysisId) ?: return null
+        if (analysis.status != RaAnalysisStatus.EXTRACTED || analysis.contentHash != contentHash ||
+            analysis.resolverVersion != RESOLVER_VERSION || analysis.observationJson.isBlank()
+        ) return null
+        val snapshot = runCatching { JSONObject(analysis.observationJson) }.getOrNull() ?: return null
+        return io.legado.app.help.readaloud.analysis.v4.ExtractionSnapshot.decode(
+            snapshot = snapshot,
+            expectedFingerprint = expectedFingerprint,
+            segments = raBuild.segments(analysisId),
+            localSpeakers = raBuild.localSpeakers(analysisId),
+            evidence = raBuild.evidence(analysisId),
+        )
     }
 
     /** S2 `voices[]` → 本章声态方案；只接受程序门槛判定合格的条目。 */

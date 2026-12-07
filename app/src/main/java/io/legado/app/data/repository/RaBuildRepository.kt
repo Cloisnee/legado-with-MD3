@@ -297,6 +297,15 @@ class RaBuildRepository(
             )
             // 换源复用必须连同逐句演绎一起复制：否则复用章播放时情绪/导演词全丢。
             if (publication == RaBuildPublication.PUBLISHED) {
+                // 不可变切片也必须随复用复制；否则新 analysis 的切片表为空，证据坐标全部悬空。
+                val oldSlices = database.raArchiveDao.slicesOfAnalysis(old.id)
+                if (oldSlices.isNotEmpty()) {
+                    database.raArchiveDao.upsertSlices(
+                        oldSlices.map { row ->
+                            row.copy(analysisId = id, bookKey = sourceKey)
+                        },
+                    )
+                }
                 val oldPlan = directionDao.plan(old.id, "LINE_PERFORMANCE")
                 if (oldPlan != null) {
                     val oldLines = directionDao.lines(oldPlan.id)
@@ -445,6 +454,10 @@ class RaBuildRepository(
         relations: List<RaRelationObservation>,
         expectedExtraction: RaChapterBuild?,
         input: RaBuildInput?,
+        slices: List<RaSliceRow>,
+        sliceSplitterVersion: String,
+        sliceContentHash: String,
+        checkpoint: io.legado.app.domain.gateway.RaCheckpointWrite?,
     ): RaBuildPublication = withContext(Dispatchers.IO) {
         database.withTransaction {
             // 删除或换正文已撤销任务资格，连历史观察也不能由这些任务写回。
@@ -471,18 +484,104 @@ class RaBuildRepository(
             if (!publish) return@withTransaction RaBuildPublication.HISTORY_ONLY
             dao.upsertBuild(build.toEntity())
             writeObservations(analysis.bookKey, attributes, relations)
+            writeExtractionSidecars(analysis, build, slices, sliceSplitterVersion, sliceContentHash, checkpoint, input)
             RaBuildPublication.PUBLISHED
         }
     }
 
+    /**
+     * 03 §3：切片引用与 EXTRACTED 断点必须与发布指针同事务，避免 READY 却缺坐标。
+     * 只有当前指针真正发布时才写；历史-only 结果不得留下悬空切片。
+     */
+    private suspend fun writeExtractionSidecars(
+        analysis: RaAnalysis,
+        build: RaChapterBuild,
+        slices: List<RaSliceRow>,
+        sliceSplitterVersion: String,
+        sliceContentHash: String,
+        checkpoint: io.legado.app.domain.gateway.RaCheckpointWrite?,
+        input: RaBuildInput?,
+    ) {
+        if (slices.isNotEmpty() || sliceSplitterVersion.isNotBlank()) {
+            database.raArchiveDao.deleteSlicesOfAnalysis(analysis.id)
+            if (slices.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                database.raArchiveDao.upsertSlices(slices.map { row ->
+                    RaChapterSliceEntity(
+                        analysisId = analysis.id,
+                        bookKey = build.bookKey,
+                        chapterIndex = build.chapterIndex,
+                        sliceNo = row.sliceNo,
+                        paragraphIndex = row.paragraphIndex,
+                        fragIndex = row.fragIndex,
+                        start = row.start,
+                        end = row.end,
+                        text = row.text,
+                        splitterVersion = sliceSplitterVersion,
+                        contentHash = sliceContentHash,
+                        s1Speaker = row.speaker,
+                        s1Emotion = row.emotion,
+                        s1Instruction = row.instruction,
+                        s1SoftFixed = row.softFixed,
+                        createdAt = now,
+                    )
+                })
+            }
+        }
+        if (checkpoint == null) return
+        val now = System.currentTimeMillis()
+        val generation = input?.generation ?: 0L
+        val key = listOf(build.bookKey, build.sourceKey, build.chapterIndex, build.contentHash, checkpoint.stage, generation)
+            .joinToString("|")
+        database.raPlanADao.upsertCheckpoint(
+            io.legado.app.data.entities.readaloud.RaStageCheckpointEntity(
+                id = "cp_" + RaPlanARepository.digest(key).take(32),
+                bookKey = build.bookKey,
+                sourceKey = build.sourceKey,
+                chapterIndex = build.chapterIndex,
+                contentHash = build.contentHash,
+                stage = checkpoint.stage,
+                generation = generation,
+                semanticVersion = checkpoint.semanticVersion,
+                inputFingerprint = checkpoint.inputFingerprint,
+                parentDigest = checkpoint.parentDigest,
+                payloadJson = checkpoint.payloadJson,
+                modelId = checkpoint.modelId,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+    }
+
     private suspend fun writeObservations(book: String, attributes: List<RaAttributeObservation>, relations: List<RaRelationObservation>) {
         if (attributes.isEmpty() && relations.isEmpty()) return
-        val overrides = database.raPlanADao.overridesOfBook(book).filter { it.deleted }
+        val overrides = database.raPlanADao.overridesOfBook(book)
+        val suppressed = overrides.filter { it.deleted }
             .mapTo(HashSet()) { it.subjectKey to it.fieldKey }
-        attributes.filterNot { it.characterId to it.overrideKey() in overrides }.forEach {
+        val locked = overrides.filter { it.locked }
+            .mapTo(HashSet()) { it.subjectKey to it.fieldKey }
+        val now = System.currentTimeMillis()
+        attributes.filterNot { it.characterId to it.overrideKey() in suppressed }.forEach {
             characterDao.insertAttribute(it.toEntity())
         }
-        relations.filterNot { it.characterId to it.overrideKey() in overrides }.forEach {
+        // 明示性别/年龄：后章确证必须升级档案字段与 state/grade；用户锁定字段优先，绝不覆盖。
+        attributes.filter { it.source == "explicit" && it.key in setOf("gender", "ageBand") }.forEach { attr ->
+            val fieldLocked = (attr.characterId to attr.key) in locked ||
+                (attr.characterId to attr.overrideKey()) in locked
+            if (fieldLocked) return@forEach
+            val character = characterDao.character(attr.characterId) ?: return@forEach
+            if (character.bookKey != book) return@forEach
+            val state = attr.state.ifBlank { if (attr.grade == "A") "已确认" else "推定" }
+            val grade = attr.grade.ifBlank { "A" }
+            if (attr.key == "gender" && attr.value in setOf("男", "女") && attr.value != character.gender) {
+                characterDao.updateGenderFacts(attr.characterId, attr.value, state, grade, now)
+            } else if (attr.key == "ageBand" && attr.value in setOf("幼年", "少年", "青年", "中年", "老年") &&
+                attr.value != character.ageBand
+            ) {
+                characterDao.updateAgeFacts(attr.characterId, attr.value, state, grade, now)
+            }
+        }
+        relations.filterNot { it.characterId to it.overrideKey() in suppressed }.forEach {
             characterDao.insertRelation(it.toEntity())
         }
     }

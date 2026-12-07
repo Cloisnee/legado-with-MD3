@@ -87,8 +87,9 @@ data class EdgeObs(
     val polarity: String = "肯定",
     val grade: String = "C",
     val refs: List<IntRange> = emptyList(),
-    /** 旧答题卡兼容：客体在本章无人物条目时只保留原文名称（不建角色）。 */
+    /** 客体在本章无人物条目时只保留原文名称（不建角色）。 */
     val external: String? = null,
+    val scope: String = "现场",
 )
 
 data class RiskObs(
@@ -230,11 +231,22 @@ object ObservationContract {
         val duplicateKeys = duplicates.mapNotNull { it.substringAfterLast('.') }.toSet()
 
         val people = LinkedHashMap<String, PersonObs>()
+        // 重复 L 键必须两侧都隔离，绝不保留第一个后继续用其 says 认领台词。
+        val personKeyCounts = HashMap<String, Int>()
+        for (i in 0 until peopleArr.length()) {
+            val key = peopleArr.optJSONObject(i)?.optString("key")?.trim().orEmpty()
+            if (key.isNotEmpty()) personKeyCounts[key] = (personKeyCounts[key] ?: 0) + 1
+        }
+        val duplicatePersonKeys = personKeyCounts.filterValues { it > 1 }.keys
         for (i in 0 until peopleArr.length()) {
             val o = peopleArr.optJSONObject(i) ?: continue
             val key = o.optString("key").trim()
             if (!KEY.matches(key) || !key.startsWith("L")) {
                 issues.add("OBS_BAD_PERSON_KEY[$i]")
+                continue
+            }
+            if (key in duplicatePersonKeys) {
+                issues.add("OBS_DUP_PERSON:$key")
                 continue
             }
             if (key in duplicateKeys || people.containsKey(key)) {
@@ -307,9 +319,19 @@ object ObservationContract {
 
         val facts = ArrayList<FactObs>()
         val factKeys = HashSet<String>()
+        val factKeyCounts = HashMap<String, Int>()
+        for (i in 0 until factsArr.length()) {
+            val key = factsArr.optJSONObject(i)?.optString("key")?.trim().orEmpty()
+            if (key.isNotEmpty()) factKeyCounts[key] = (factKeyCounts[key] ?: 0) + 1
+        }
+        val duplicateFactKeys = factKeyCounts.filterValues { it > 1 }.keys
         for (i in 0 until factsArr.length()) {
             val o = factsArr.optJSONObject(i) ?: continue
             val key = o.optString("key").trim()
+            if (key in duplicateFactKeys) {
+                issues.add("OBS_DUP_OR_BAD_FACT:$key")
+                continue
+            }
             if (!KEY.matches(key) || !key.startsWith("F") || !factKeys.add(key) || key in duplicateKeys) {
                 issues.add("OBS_DUP_OR_BAD_FACT:${key.ifBlank { i.toString() }}")
                 continue
@@ -379,6 +401,7 @@ object ObservationContract {
                     normalizeGrade(o.optString("grade", "C"), issues, "edge:$i"),
                     ranges(o.optJSONArray("refs"), n, issues, "edge:$i"),
                     external,
+                    scope(o.optString("scope", "现场")),
                 ),
             )
         }
@@ -406,21 +429,27 @@ object ObservationContract {
             val targetAge = o.optString("targetAgeBand").trim().takeIf { it in AGES }
                 ?: person.age.value.takeIf { it in AGES } ?: "未知"
             val targetRole = o.optString("targetRoleType").trim().takeIf { it in ROLE_TYPES } ?: person.roleType
-            val apply = ranges(o.optJSONArray("apply"), n, issues, "voice:$i")
-                .filter { range -> person.says.any { it in range } }
+            val applyRaw = ranges(o.optJSONArray("apply"), n, issues, "voice:$i")
+            val saysSet = person.says.toSet()
+            // 04 §B / 02 §3.4：apply 必须是本人 says 的子集，只做真实交集，绝不保留越权编号。
+            val apply = mergeRanges(applyRaw.mapNotNull { range ->
+                val hit = range.filter { it in saysSet }
+                if (hit.isEmpty()) null else hit.first()..hit.last()
+            })
             if (apply.isEmpty()) { issues.add("OBS_VOICE_APPLY_EMPTY[$i]"); continue }
             val grade = normalizeGrade(o.optString("grade", "C"), issues, "voice:$i")
             val modeValue = mode(o.optString("mode", "叙述"))
             val polarityValue = polarity(o.optString("polarity", "肯定"))
             val scopeValue = scope(o.optString("scope", "现场"))
+            val refs = ranges(o.optJSONArray("refs"), n, issues, "voice:$i")
             voices.add(
                 VoiceObs(
                     sub, kind, o.optString("label").ifBlank { "变声方案" }, targetGender, targetAge, targetRole,
-                    o.optString("targetDesc"), apply,
-                    ranges(o.optJSONArray("refs"), n, issues, "voice:$i"),
+                    o.optString("targetDesc"), apply, refs,
                     o.optString("continuity", "scene").takeIf { it in setOf("scene", "continues", "ends") } ?: "scene",
                     grade, modeValue, polarityValue, scopeValue,
-                    eligibleForCasting = grade in setOf("A", "B") && polarityValue == "肯定" &&
+                    eligibleForCasting = refs.isNotEmpty() && grade in setOf("A", "B") &&
+                        polarityValue == "肯定" &&
                         modeValue !in setOf("传闻", "推测", "模仿") && scopeValue != "想象",
                 ),
             )
@@ -504,9 +533,12 @@ object ObservationContract {
         return "C"
     }
 
-    private fun mode(raw: String) = raw.trim().takeIf { it in MODES } ?: "叙述"
-    private fun polarity(raw: String) = raw.trim().takeIf { it in POLARITIES } ?: "肯定"
-    private fun scope(raw: String) = raw.trim().takeIf { it in SCOPES } ?: "现场"
+    private fun mode(raw: String) = raw.trim().takeIf { it in MODES }
+        ?: if (raw.isBlank()) "叙述" else "未知"
+    private fun polarity(raw: String) = raw.trim().takeIf { it in POLARITIES }
+        ?: if (raw.isBlank()) "肯定" else "存疑"
+    private fun scope(raw: String) = raw.trim().takeIf { it in SCOPES }
+        ?: if (raw.isBlank()) "现场" else "未知"
 
     private fun JSONObject.optStringExt(key: String): String? {
         if (!has(key) || isNull(key)) return null

@@ -184,7 +184,13 @@ fun AiAnalysisSettingsScreen(
                         title = "后台整理人物档案（阶段 4）",
                         description = "开：身份提交后后台异步生成百科综述（绝不阻塞开播）；关：保留旧综述水位并照常展示原始观察",
                         checked = cfg.archiveEnabled,
-                        onCheckedChange = { v -> update { it.copy(archiveEnabled = v) } },
+                        onCheckedChange = { v ->
+                            update { it.copy(archiveEnabled = v) }
+                            scope.launch {
+                                if (v) io.legado.app.help.readaloud.fourstage.RaArchiveService.wake()
+                                else io.legado.app.help.readaloud.fourstage.RaArchiveService.cancelInFlightGlobal()
+                            }
+                        },
                     )
                 }
             }

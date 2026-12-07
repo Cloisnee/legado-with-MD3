@@ -36,50 +36,116 @@ internal object ObservationAdapter {
         val mentions = people.filter { it.says.isEmpty() }
         val evidence = ArrayList<Stage2Evidence>()
         for (fact in result.facts) {
-            val range = fact.refs.firstOrNull() ?: continue
-            val slice = sliceByNo[range.first] ?: continue
-            val type = when {
-                fact.group == ObsGroup.RELATION -> RaEvidenceType.RELATION
-                fact.group == ObsGroup.IDENTITY && fact.subKind == "性别" -> RaEvidenceType.ATTRIBUTE
-                fact.group == ObsGroup.IDENTITY && fact.subKind == "年龄" -> RaEvidenceType.ATTRIBUTE
-                fact.group == ObsGroup.APPEARANCE -> RaEvidenceType.APPEARANCE
-                else -> RaEvidenceType.ATTRIBUTE
-            }
-            val objectText = when (type) {
-                RaEvidenceType.RELATION -> {
-                    val target = fact.other?.let { key -> people.firstOrNull { it.key == key }?.name.orEmpty() }
-                    "$target|${fact.subKind}|${fact.other.orEmpty()}"
+            // 离散 refs 必须逐段生成证物，不能只取第一片导致最后一份独立原句不可回取。
+            if (fact.refs.isEmpty()) continue
+            val ranges = fact.refs
+            val state = if (fact.grade == "A") "已确认" else if (fact.grade == "B") "推定" else "存疑"
+            val (subjectText, valueText) = when {
+                fact.group == ObsGroup.RELATION -> {
+                    val target = fact.other?.let { key -> people.firstOrNull { it.key == key }?.name.orEmpty() }.orEmpty()
+                    target to fact.value
                 }
-                else -> fact.value
+                else -> "" to fact.value
             }
+            for (range in ranges) {
+                val slice = sliceByNo[range.first] ?: continue
+                val type = when {
+                    fact.group == ObsGroup.RELATION -> RaEvidenceType.RELATION
+                    fact.group == ObsGroup.IDENTITY && fact.subKind == "性别" -> RaEvidenceType.ATTRIBUTE
+                    fact.group == ObsGroup.IDENTITY && fact.subKind == "年龄" -> RaEvidenceType.ATTRIBUTE
+                    fact.group == ObsGroup.APPEARANCE -> RaEvidenceType.APPEARANCE
+                    else -> RaEvidenceType.ATTRIBUTE
+                }
+                evidence.add(
+                    Stage2Evidence(
+                        type = type,
+                        kind = if (type == RaEvidenceType.ATTRIBUTE) fact.subKind else type.storageValue,
+                        subjectKey = fact.sub,
+                        objectKey = fact.other,
+                        objectText = if (type == RaEvidenceType.RELATION) subjectText else valueText,
+                        chapter = chapterIndex + 1,
+                        paragraphIndex = slice.paragraphIndex,
+                        start = slice.start,
+                        end = slice.end,
+                        quote = slice.text,
+                        detail = if (type == RaEvidenceType.RELATION) valueText else "",
+                        // 属性/事件观察仅为存档线索；强验证只属于身份等同/反证（历史回归保护）。
+                        verified = false,
+                        support = if (fact.grade in setOf("A", "B")) "DIRECT" else "INFERRED",
+                        assertion = if (fact.polarity == "否定") "DENY" else "AFFIRM",
+                        anchorsJson = JSONObject().apply {
+                            put("at", "p${slice.paragraphIndex + 1}")
+                            put("quote", slice.text)
+                            put("kind", fact.subKind)
+                            put("group", fact.group.storage)
+                            put("grade", fact.grade)
+                            put("state", state)
+                            put("scope", fact.scope)
+                            put("mode", fact.mode)
+                            put("polarity", fact.polarity)
+                            fact.direction?.let { put("direction", it) }
+                            fact.strength?.let { put("strength", it) }
+                        }.let { "[$it]" },
+                        mode = fact.mode,
+                        polarity = fact.polarity,
+                        storyScope = fact.scope,
+                        grade = fact.grade,
+                        state = state,
+                        direction = fact.direction.orEmpty(),
+                        strength = fact.strength.orEmpty(),
+                    ),
+                )
+            }
+        }
+        // 明确性别/年龄：即使模型不重复写 facts，也必须以 people[].gender/age 的
+        // state/grade/refs 生成可持久证物，供后章未知升级与档案来源展示。
+        fun addIdentityFact(
+            person: PersonObs,
+            kind: String,
+            value: String,
+            state: String,
+            grade: String?,
+            refs: List<IntRange>,
+        ) {
+            if (value == "未知" || refs.isEmpty()) return
+            val range = refs.first()
+            val slice = sliceByNo[range.first] ?: return
             evidence.add(
                 Stage2Evidence(
-                    type = type,
-                    kind = if (type == RaEvidenceType.ATTRIBUTE) fact.subKind else type.storageValue,
-                    subjectKey = fact.sub,
-                    objectKey = fact.other,
-                    objectText = objectText,
+                    type = RaEvidenceType.ATTRIBUTE,
+                    kind = kind,
+                    subjectKey = person.key,
+                    objectKey = null,
+                    objectText = value,
                     chapter = chapterIndex + 1,
                     paragraphIndex = slice.paragraphIndex,
                     start = slice.start,
                     end = slice.end,
                     quote = slice.text,
-                    // 属性/事件观察仅为存档线索；强验证只属于身份等同/反证。
-                    verified = false,
-                    support = if (fact.grade in setOf("A", "B")) "DIRECT" else "INFERRED",
-                    assertion = if (fact.polarity == "否定") "DENY" else "AFFIRM",
+                    verified = true,
+                    support = "DIRECT",
+                    assertion = "AFFIRM",
                     anchorsJson = JSONObject().apply {
                         put("at", "p${slice.paragraphIndex + 1}")
                         put("quote", slice.text)
-                        put("kind", fact.subKind)
-                        put("group", fact.group.storage)
-                        put("grade", fact.grade)
-                        put("scope", fact.scope)
-                        put("mode", fact.mode)
-                        put("polarity", fact.polarity)
+                        put("kind", kind)
+                        put("group", "IDENTITY")
+                        put("grade", grade ?: "A")
+                        put("state", state)
+                        put("scope", "现场")
+                        put("mode", "叙述")
+                        put("polarity", "肯定")
                     }.let { "[$it]" },
+                    mode = "叙述", polarity = "肯定", storyScope = "现场",
+                    grade = grade ?: "A", state = state,
                 ),
             )
+        }
+        for (person in people) {
+            addIdentityFact(person, "GENDER", person.gender.value, person.gender.state,
+                person.gender.grade, person.gender.refs)
+            addIdentityFact(person, "AGE", person.age.value, person.age.state,
+                person.age.grade, person.age.refs)
         }
         for (edge in result.edges) {
             val range = edge.refs.firstOrNull() ?: continue
@@ -88,16 +154,28 @@ internal object ObservationAdapter {
             val leftPerson = people.firstOrNull { it.key == edge.left }
             val target = edge.external ?: rightPerson?.name.orEmpty()
             val objectKey = rightPerson?.key
+            val strong = edge.grade in setOf("A", "B") &&
+                edge.mode !in setOf("传闻", "推测", "模仿", "未知") &&
+                edge.scope != "想象" && edge.scope != "未知" &&
+                (edge.kind != "SAME" || edge.polarity == "肯定")
             when (edge.kind) {
                 "SAME" -> {
+                    if (!strong) continue
                     evidence.add(
                         Stage2Evidence(
-                            type = RaEvidenceType.ALIAS_EQUAL, subjectKey = edge.left,
+                            type = RaEvidenceType.ALIAS_EQUAL, kind = "ALIAS_EQUAL", subjectKey = edge.left,
                             objectKey = objectKey, objectText = target, chapter = chapterIndex + 1,
                             paragraphIndex = slice.paragraphIndex, start = slice.start, end = slice.end,
-                            quote = slice.text, verified = edge.grade in setOf("A", "B"),
+                            quote = slice.text, verified = true,
                             support = "DIRECT", assertion = "AFFIRM",
-                            anchorsJson = "[${JSONObject().apply { put("at", "p${slice.paragraphIndex + 1}"); put("quote", slice.text) }}]",
+                            anchorsJson = "[${JSONObject().apply {
+                                put("at", "p${slice.paragraphIndex + 1}"); put("quote", slice.text)
+                                put("kind", "ALIAS_EQUAL"); put("group", "IDENTITY")
+                                put("grade", edge.grade); put("state", "已确认")
+                                put("mode", edge.mode); put("polarity", edge.polarity); put("scope", edge.scope)
+                            }}]",
+                            mode = edge.mode, polarity = edge.polarity, storyScope = edge.scope,
+                            grade = edge.grade, state = "已确认",
                         ),
                     )
                     // ALIAS_EQUAL 是对称的：只给左端点记证物会让右端点另行建档/漏记 BATCH_PROOF 别名。
@@ -106,78 +184,117 @@ internal object ObservationAdapter {
                     if (leftPerson != null && edge.external == null && mirror.isNotEmpty() && mirror != target) {
                         evidence.add(
                             Stage2Evidence(
-                                type = RaEvidenceType.ALIAS_EQUAL, subjectKey = edge.right,
+                                type = RaEvidenceType.ALIAS_EQUAL, kind = "ALIAS_EQUAL", subjectKey = edge.right,
                                 objectKey = leftPerson.key, objectText = mirror, chapter = chapterIndex + 1,
                                 paragraphIndex = slice.paragraphIndex, start = slice.start, end = slice.end,
-                                quote = slice.text, verified = edge.grade in setOf("A", "B"),
+                                quote = slice.text, verified = true,
                                 support = "DIRECT", assertion = "AFFIRM",
-                                anchorsJson = "[${JSONObject().apply { put("at", "p${slice.paragraphIndex + 1}"); put("quote", slice.text) }}]",
+                                anchorsJson = "[${JSONObject().apply {
+                                    put("at", "p${slice.paragraphIndex + 1}"); put("quote", slice.text)
+                                    put("kind", "ALIAS_EQUAL"); put("group", "IDENTITY")
+                                    put("grade", edge.grade); put("state", "已确认")
+                                    put("mode", edge.mode); put("polarity", edge.polarity); put("scope", edge.scope)
+                                }}]",
+                                mode = edge.mode, polarity = edge.polarity, storyScope = edge.scope,
+                                grade = edge.grade, state = "已确认",
                             ),
                         )
                     }
                 }
-                "DIFFERENT" -> evidence.add(
-                    Stage2Evidence(
-                        type = RaEvidenceType.CONTRADICTION, subjectKey = edge.left,
-                        objectKey = objectKey, objectText = target, chapter = chapterIndex + 1,
-                        paragraphIndex = slice.paragraphIndex, start = slice.start, end = slice.end,
-                        quote = slice.text, verified = edge.grade in setOf("A", "B"),
-                        support = "DIRECT", assertion = "DENY",
-                        anchorsJson = "[${JSONObject().apply { put("at", "p${slice.paragraphIndex + 1}"); put("quote", slice.text) }}]",
-                    ),
-                )
+                "DIFFERENT" -> {
+                    if (!strong) continue
+                    evidence.add(
+                        Stage2Evidence(
+                            type = RaEvidenceType.CONTRADICTION, kind = "CONTRADICTION", subjectKey = edge.left,
+                            objectKey = objectKey, objectText = target, chapter = chapterIndex + 1,
+                            paragraphIndex = slice.paragraphIndex, start = slice.start, end = slice.end,
+                            quote = slice.text, verified = true,
+                            support = "DIRECT", assertion = "DENY",
+                            anchorsJson = "[${JSONObject().apply {
+                                put("at", "p${slice.paragraphIndex + 1}"); put("quote", slice.text)
+                                put("kind", "CONTRADICTION"); put("group", "IDENTITY")
+                                put("grade", edge.grade); put("state", "已确认")
+                                put("mode", edge.mode); put("polarity", edge.polarity); put("scope", edge.scope)
+                            }}]",
+                            mode = edge.mode, polarity = edge.polarity, storyScope = edge.scope,
+                            grade = edge.grade, state = "已确认",
+                        ),
+                    )
+                }
                 // SHARES_BODY / IMPERSONATES 永不转 SAME；作为身份边由后续服务落 ra_identity_link。
                 else -> Unit
             }
         }
-        // 强别名（A/B、肯定、非传闻/推测/模仿）转为 ALIAS_EQUAL 证物：
+        // 强别名（A/B、肯定、非传闻/推测/模仿、有原文引用）转为 ALIAS_EQUAL 证物：
         // 客体未必是本槽人物（如旁白揭示“张三就是青衣客”），既有证据链接口按 objectText 处理。
         for (person in people) {
             for (alias in person.aliases) {
                 if (alias.grade !in setOf("A", "B") || alias.polarity != "肯定") continue
                 if (alias.mode in setOf("传闻", "推测", "模仿")) continue
+                if (alias.refs.isEmpty()) continue
                 if (people.any { it !== person && it.name == alias.surface }) continue
-                val range = alias.refs.firstOrNull() ?: continue
-                val slice = sliceByNo[range.first] ?: continue
-                evidence.add(
-                    Stage2Evidence(
-                        type = RaEvidenceType.ALIAS_EQUAL,
-                        kind = "ALIAS_EQUAL",
-                        subjectKey = person.key,
-                        objectKey = null,
-                        objectText = alias.surface,
-                        chapter = chapterIndex + 1,
-                        paragraphIndex = slice.paragraphIndex,
-                        start = slice.start,
-                        end = slice.end,
-                        quote = slice.text,
-                        detail = alias.surface,
-                        scope = RaEvidenceScope.MAIN_TEXT,
-                        verified = true,
-                        support = "DIRECT",
-                        assertion = "AFFIRM",
-                        anchorsJson = JSONObject().apply {
-                            put("at", "p${slice.paragraphIndex + 1}")
-                            put("quote", slice.text)
-                            put("subject", person.name)
-                            put("kind", "ALIAS_EQUAL")
-                        }.let { "[$it]" },
-                    ),
-                )
+                for (range in alias.refs) {
+                    val slice = sliceByNo[range.first] ?: continue
+                    evidence.add(
+                        Stage2Evidence(
+                            type = RaEvidenceType.ALIAS_EQUAL,
+                            kind = "ALIAS_EQUAL",
+                            subjectKey = person.key,
+                            objectKey = null,
+                            objectText = alias.surface,
+                            chapter = chapterIndex + 1,
+                            paragraphIndex = slice.paragraphIndex,
+                            start = slice.start,
+                            end = slice.end,
+                            quote = slice.text,
+                            detail = alias.surface,
+                            scope = RaEvidenceScope.MAIN_TEXT,
+                            verified = true,
+                            support = "DIRECT",
+                            assertion = "AFFIRM",
+                            anchorsJson = JSONObject().apply {
+                                put("at", "p${slice.paragraphIndex + 1}")
+                                put("quote", slice.text)
+                                put("subject", person.name)
+                                put("kind", "ALIAS_EQUAL")
+                                put("grade", alias.grade)
+                                put("state", "已确认")
+                                put("mode", alias.mode)
+                                put("polarity", alias.polarity)
+                                put("scope", "现场")
+                            }.let { "[$it]" },
+                            mode = alias.mode, polarity = alias.polarity, grade = alias.grade, state = "已确认",
+                        ),
+                    )
+                }
             }
         }
         return Stage2Payload(
             seqMap = seqMap,
             speakers = speakers.map { it.toStage2Speaker() },
             mentions = mentions.map { it.toStage2Speaker() },
-            evidence = evidence,
+            evidence = evidence.map { e ->
+                val slice = slices.firstOrNull {
+                    it.paragraphIndex == e.paragraphIndex && it.start == e.start && it.end == e.end
+                }
+                if (slice == null || e.refsJson.isNotBlank()) e else e.copy(
+                    refsJson = org.json.JSONArray().put(
+                        org.json.JSONArray().put(slice.sliceNo).put(slice.sliceNo),
+                    ).toString(),
+                )
+            },
         )
     }
 
     private fun PersonObs.toStage2Speaker() = Stage2Speaker(
         key = key,
         name = name,
-        aliases = aliases.map { it.surface }.filter { it != name },
+        // 强动作门禁同样约束精确身份索引：D 级/传闻/推测/模仿/否定/无引用别名只留观察，
+        // 绝不作为 exactTargets / uniqueAliasTarget 的直接身份锚。
+        aliases = aliases.filter {
+            it.grade in setOf("A", "B") && it.polarity == "肯定" &&
+                it.mode !in setOf("传闻", "推测", "模仿", "未知") && it.refs.isNotEmpty()
+        }.map { it.surface }.filter { it != name },
         roleType = if (key == "L_PENDING") "路人" else roleType,
         gender = gender.value,
         ageBand = age.value,

@@ -151,9 +151,7 @@ class BatchAnalysisRunner(
         val restored = LinkedHashMap<Int, FourStageRunner.ScriptChapter>()
         val toScript = ArrayList<ChapterText>()
         for (text in active) {
-            val fingerprint = PlanACheckpoints.stage1Fingerprint(
-                SpeechAnalysisPipelineV4.RESOLVER_VERSION, text.contentHash, cfg.stage1Prompt,
-            )
+            val fingerprint = PlanACheckpoints.stage1Fingerprint(text.contentHash, cfg.stage1Prompt)
             val cp = runCatching {
                 planA.checkpoint(bookKey, sourceKey, text.chapterIndex, text.contentHash, "SCRIPT_OK",
                     text.input?.generation ?: 0L)
@@ -176,7 +174,7 @@ class BatchAnalysisRunner(
                     "SCRIPT_OK", entry.text.input?.generation ?: 0L,
                     SpeechAnalysisPipelineV4.RESOLVER_VERSION,
                     PlanACheckpoints.stage1Fingerprint(
-                        SpeechAnalysisPipelineV4.RESOLVER_VERSION, entry.text.contentHash, cfg.stage1Prompt,
+                        entry.text.contentHash, cfg.stage1Prompt,
                     ),
                     "", FourStageRunner.ScriptCheckpoint.encode(entry), entry.modelId,
                 )
@@ -197,49 +195,74 @@ class BatchAnalysisRunner(
         val extracted = ArrayList<Extracted>()
         if (observable.isNotEmpty()) {
             val known = pipeline.cardNameHints(bookKey, observable)
-            val observed = fourStage.observations(
-                chapters = observable,
-                scripts = scriptsByChapter,
-                knownNames = known,
-                refs = queues.observations,
-                system = cfg.stage2Prompt.ifBlank { FourStagePrompts.DEFAULT_S2 },
-                context = context.copy(kind = AiTaskKind.STAGE2),
-                logTag = "S2·观察",
-            ) { entry ->
-                val direction = entry.assembly.directions
-                val saved = try {
-                    withContext(NonCancellable) {
-                        commitChapter(
-                            bookKey, sourceKey, entry.text, entry.assembly.segments,
-                            direction, entry.payload, batchId, entry.modelId,
-                            entry.result.issues.joinToString("|").take(500),
-                            entry.result.voices, entry.slices,
-                            entry.result.edges, entry.result.risks,
-                        )
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-                if (saved != null) {
-                    runCatching {
-                        raBuild.saveChapterSlices(
-                            saved.analysisId, bookKey, entry.text.chapterIndex, entry.text.contentHash,
-                            io.legado.app.help.readaloud.fourstage.ChapterSlicer.VERSION,
-                            fourStage.sliceRows(scriptsByChapter.getValue(entry.text.chapterIndex)),
-                        )
-                    }.onFailure {
-                        AppLog.putAnalysis("【S1·第${entry.text.chapterIndex + 1}章】切片落库失败：${it.localizedMessage}")
-                    }
-                    extracted.add(saved)
-                    onChapterReady?.invoke(entry.text.chapterIndex, false)
+            // 先按章算 S2 指纹并尝试从 EXTRACTED 断点恢复；命中的章跳过网络。
+            val fingerprints = HashMap<Int, Pair<String, String>>()
+            val toObserve = ArrayList<ChapterText>()
+            observable.forEach { text ->
+                val script = scriptsByChapter.getValue(text.chapterIndex)
+                val s1Digest = PlanACheckpoints.stage1Digest(FourStageRunner.ScriptCheckpoint.encode(script))
+                val before = PlanACheckpoints.freezeContext(text.prevText, cfg.prevLimit, true)
+                val after = PlanACheckpoints.freezeContext(text.nextText, cfg.nextLimit, false)
+                val fingerprint = PlanACheckpoints.stage2Fingerprint(
+                    s1Digest = s1Digest,
+                    contextBeforeHash = PlanACheckpoints.textHash(before),
+                    contextAfterHash = PlanACheckpoints.textHash(after),
+                    rosterSnapshotHash = PlanACheckpoints.rosterHash(known[text.chapterIndex].orEmpty()),
+                    prompt = cfg.stage2Prompt,
+                )
+                fingerprints[text.chapterIndex] = s1Digest to fingerprint
+                val restored = restoreExtraction(bookKey, sourceKey, text, fingerprint)
+                if (restored == null) {
+                    toObserve.add(text)
+                } else {
+                    extracted.add(restored)
+                    onChapterReady?.invoke(text.chapterIndex, false)
                 }
             }
-            observable.filter { it.chapterIndex !in observed }.forEach {
-                failed[it.chapterIndex] = io.legado.app.help.readaloud.fourstage.cardFailureOf(
-                    fourStage.failureOf(it.chapterIndex),
-                )
+            if (toObserve.isNotEmpty()) {
+                val observeScripts = scriptsByChapter.filterKeys { index ->
+                    toObserve.any { it.chapterIndex == index }
+                }
+                val observed = fourStage.observations(
+                    chapters = toObserve,
+                    scripts = observeScripts,
+                    knownNames = known,
+                    refs = queues.observations,
+                    system = cfg.stage2Prompt.ifBlank { FourStagePrompts.DEFAULT_S2 },
+                    context = context.copy(kind = AiTaskKind.STAGE2),
+                    logTag = "S2·观察",
+                    prevLimit = cfg.prevLimit,
+                    nextLimit = cfg.nextLimit,
+                ) { entry ->
+                    val direction = entry.assembly.directions
+                    val (s1Digest, fingerprint) = fingerprints.getValue(entry.text.chapterIndex)
+                    val slices = fourStage.sliceRows(scriptsByChapter.getValue(entry.text.chapterIndex))
+                    val saved = try {
+                        withContext(NonCancellable) {
+                            commitChapter(
+                                bookKey, sourceKey, entry.text, entry.assembly.segments,
+                                direction, entry.payload, batchId, entry.modelId,
+                                entry.result.issues.joinToString("|").take(500),
+                                entry.result.voices, entry.slices,
+                                entry.result.edges, entry.result.risks,
+                                s1Digest, fingerprint, slices,
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (saved != null) {
+                        extracted.add(saved)
+                        onChapterReady?.invoke(entry.text.chapterIndex, false)
+                    }
+                }
+                toObserve.filter { it.chapterIndex !in observed }.forEach {
+                    failed[it.chapterIndex] = io.legado.app.help.readaloud.fourstage.cardFailureOf(
+                        fourStage.failureOf(it.chapterIndex),
+                    )
+                }
             }
         }
 
@@ -277,54 +300,13 @@ class BatchAnalysisRunner(
                     failReason = "正文或解析版本已变化", updatedAt = text.loadedAt), input = text.input)
                 return@mapNotNull null
             }
-            val analysisId = analysis.id
-            val speakers = raBuild.localSpeakers(analysisId)
-            val mentions = raBuild.localMentions(analysisId)
-            val evidence = raBuild.evidence(analysisId)
-            val segments = raBuild.segments(analysisId)
-            val seqMap = segments.mapNotNull { segment ->
-                if (segment.seq <= 0 || segment.localSpeakerId == null) return@mapNotNull null
-                val localKey = speakers.firstOrNull { it.id == segment.localSpeakerId }?.localKey
-                    ?: return@mapNotNull null
-                segment.seq to localKey
-            }.toMap()
-            val restored = runCatching {
-                val snapshot = JSONObject(analysis.observationJson)
-                val payload = Stage2Payload(seqMap, restoredEntries(snapshot, "speakers"),
-                    restoredEntries(snapshot, "mentions"), restoredEvidence(evidence))
-                val savedContexts = snapshot.getJSONObject("contexts")
-                val contexts = savedContexts.keys().asSequence().associateWith(savedContexts::getString)
-                val directions = snapshot.optJSONObject("directions")?.let { directions ->
-                    PlanACheckpoints.decodeDirections(directions.toString())
-                } ?: LineDirectionPayload(emptyList(), emptyList(), 0)
-                Triple(payload, contexts, directions)
-            }.getOrElse { error ->
-                if (error is CancellationException) throw error
+            val restored = restoreExtraction(bookKey, sourceKey, text, "")
+            if (restored == null) {
                 raBuild.transitionBuild(build, build.copy(state = RaChapterState.STALE,
                     failReason = "观察包无法恢复", updatedAt = text.loadedAt), input = text.input)
                 return@mapNotNull null
             }
-            val (payload, contexts, directions) = restored
-            val snapshot = JSONObject(analysis.observationJson)
-            val voices = runCatching { restoredVoices(snapshot) }.getOrDefault(emptyList())
-            val slices = runCatching { restoredSlices(snapshot) }.getOrDefault(emptyList())
-            val edges = runCatching { restoredEdges(snapshot) }.getOrDefault(emptyList())
-            val risks = runCatching { restoredRisks(snapshot) }.getOrDefault(emptyList())
-            Extracted(
-                text = text,
-                analysisId = analysisId,
-                payload = payload,
-                mentions = mentions,
-                evidence = evidence,
-                contextBySpeaker = contexts,
-                batchId = analysis.batchId,
-                build = build,
-                directions = directions,
-                voices = voices,
-                slices = slices,
-                edges = edges,
-                risks = risks,
-            )
+            restored
         }
         if (items.isEmpty()) return Outcome()
         val result = converge(bookKey, items, priority, onChapterReady, control, fence)
@@ -358,6 +340,46 @@ class BatchAnalysisRunner(
         }
     }
 
+    /** 从 EXTRACTED 断点恢复；[expectedFingerprint] 为空时只校验快照结构完整。 */
+    private suspend fun restoreExtraction(
+        bookKey: String,
+        sourceKey: String,
+        text: ChapterText,
+        expectedFingerprint: String,
+    ): Extracted? {
+        val build = raBuild.getBuild(bookKey, sourceKey, text.chapterIndex) ?: return null
+        if (build.state != RaChapterState.EXTRACTED || build.contentHash != text.contentHash) return null
+        val analysisId = build.analysisId ?: return null
+        val analysis = raBuild.analysisById(analysisId) ?: return null
+        if (analysis.status != RaAnalysisStatus.EXTRACTED || analysis.contentHash != text.contentHash ||
+            analysis.resolverVersion != SpeechAnalysisPipelineV4.RESOLVER_VERSION || analysis.observationJson.isBlank()
+        ) return null
+        val snapshot = runCatching { JSONObject(analysis.observationJson) }.getOrNull() ?: return null
+        val evidence = raBuild.evidence(analysisId)
+        val restored = ExtractionSnapshot.decode(
+            snapshot = snapshot,
+            expectedFingerprint = expectedFingerprint,
+            segments = raBuild.segments(analysisId),
+            localSpeakers = raBuild.localSpeakers(analysisId),
+            evidence = evidence,
+        ) ?: return null
+        return Extracted(
+            text = text,
+            analysisId = analysisId,
+            payload = restored.payload,
+            mentions = raBuild.localMentions(analysisId),
+            evidence = evidence,
+            contextBySpeaker = restored.contexts,
+            batchId = analysis.batchId,
+            build = build,
+            directions = restored.directions,
+            voices = restored.voices,
+            slices = restored.slices,
+            edges = restored.edges,
+            risks = restored.risks,
+        )
+    }
+
     private suspend fun commitChapter(
         bookKey: String,
         sourceKey: String,
@@ -372,6 +394,9 @@ class BatchAnalysisRunner(
         slices: List<ChapterSlice> = emptyList(),
         edges: List<io.legado.app.help.readaloud.fourstage.EdgeObs> = emptyList(),
         risks: List<io.legado.app.help.readaloud.fourstage.RiskObs> = emptyList(),
+        s1Digest: String = "",
+        s2Fingerprint: String = "",
+        sliceRows: List<io.legado.app.domain.gateway.RaSliceRow> = emptyList(),
     ): Extracted? {
         val analysisId = SpeechIdentity.analysisId(bookKey, sourceKey, text.chapterIndex, text.contentHash,
             SpeechAnalysisPipelineV4.RESOLVER_VERSION)
@@ -389,21 +414,19 @@ class BatchAnalysisRunner(
         )
         val evidence = ObservationAssembly.buildEvidence(analysisId, bookKey, payload.evidence)
         val contexts = ObservationAssembly.buildContextBySpeaker(text.paragraphs, bound, payload.seqMap, speakers)
-        val snapshot = JSONObject().apply {
-            put("quality", quality)
-            put("directions", JSONObject(PlanACheckpoints.encodeDirections(directions)))
-            put("speakers", packEntries(payload.speakers))
-            put("mentions", packEntries(payload.mentions))
-            put("voices", packVoices(voices))
-            put("slices", packSlices(slices))
-            put("edges", packEdges(edges))
-            put("risks", packRisks(risks))
-            put("contexts", JSONObject(contexts))
-            text.cachedBody?.let {
-                put("bodyUrl", it.bookUrl)
-                put("bodyHash", it.hash)
-            }
-        }.toString()
+        val snapshot = ExtractionSnapshot.encode(
+            quality = quality,
+            directions = directions,
+            payload = payload,
+            voices = voices,
+            slices = slices,
+            edges = edges,
+            risks = risks,
+            contexts = contexts,
+            s2Fingerprint = s2Fingerprint,
+            bodyUrl = text.cachedBody?.bookUrl,
+            bodyHash = text.cachedBody?.hash,
+        )
         val now = System.currentTimeMillis()
         val older = raBuild.getBuild(bookKey, sourceKey, text.chapterIndex)
         val extractionBuild = RaChapterBuild(
@@ -453,122 +476,22 @@ class BatchAnalysisRunner(
             evidence = evidence,
             build = extractionBuild,
             input = text.input,
+            slices = sliceRows,
+            sliceSplitterVersion = io.legado.app.help.readaloud.fourstage.ChapterSlicer.VERSION,
+            sliceContentHash = text.contentHash,
+            checkpoint = io.legado.app.domain.gateway.RaCheckpointWrite(
+                stage = "EXTRACTED",
+                semanticVersion = SpeechAnalysisPipelineV4.RESOLVER_VERSION,
+                inputFingerprint = s2Fingerprint,
+                parentDigest = s1Digest,
+                payloadJson = snapshot,
+                modelId = modelId,
+            ),
         )
         if (publication != RaBuildPublication.PUBLISHED) return null
         return Extracted(text, analysisId, payload, mentions, evidence, contexts, batchId, extractionBuild,
             directions, voices, slices, edges, risks)
     }
-
-    private fun packEdges(entries: List<io.legado.app.help.readaloud.fourstage.EdgeObs>) = JSONArray().apply {
-        entries.filter { it.kind == "SHARES_BODY" || it.kind == "IMPERSONATES" }.forEach { edge ->
-            put(JSONObject().apply {
-                put("left", edge.left); put("right", edge.right); put("kind", edge.kind)
-                put("mode", edge.mode); put("polarity", edge.polarity); put("grade", edge.grade)
-                put("refs", packRanges(edge.refs))
-            })
-        }
-    }
-
-    private fun restoredEdges(snapshot: JSONObject): List<io.legado.app.help.readaloud.fourstage.EdgeObs> =
-        snapshot.optJSONArray("edges")?.let { arr ->
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                io.legado.app.help.readaloud.fourstage.EdgeObs(
-                    left = o.optString("left"), right = o.optString("right"), kind = o.optString("kind"),
-                    mode = o.optString("mode"), polarity = o.optString("polarity"), grade = o.optString("grade"),
-                    refs = parseRanges(o.optJSONArray("refs")),
-                )
-            }
-        }.orEmpty()
-
-    private fun packRisks(entries: List<io.legado.app.help.readaloud.fourstage.RiskObs>) = JSONArray().apply {
-        entries.forEach { risk ->
-            put(JSONObject().apply {
-                put("left", risk.left); put("right", risk.right ?: JSONObject.NULL)
-                put("surface", risk.surface); put("reason", risk.reason); put("refs", packRanges(risk.refs))
-            })
-        }
-    }
-
-    private fun restoredRisks(snapshot: JSONObject): List<io.legado.app.help.readaloud.fourstage.RiskObs> =
-        snapshot.optJSONArray("risks")?.let { arr ->
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                io.legado.app.help.readaloud.fourstage.RiskObs(
-                    left = o.optString("left"),
-                    right = o.optString("right").takeIf { it.isNotBlank() && !o.isNull("right") },
-                    surface = o.optString("surface"), reason = o.optString("reason"),
-                    refs = parseRanges(o.optJSONArray("refs")),
-                )
-            }
-        }.orEmpty()
-
-    private fun packVoices(entries: List<VoiceObs>) = JSONArray().apply {
-        entries.forEach { voice ->
-            put(JSONObject().apply {
-                put("sub", voice.sub); put("kind", voice.kind); put("label", voice.label)
-                put("targetGender", voice.targetGender); put("targetAgeBand", voice.targetAgeBand)
-                put("targetRoleType", voice.targetRoleType); put("targetDesc", voice.targetDesc)
-                put("apply", packRanges(voice.apply)); put("refs", packRanges(voice.refs))
-                put("continuity", voice.continuity); put("grade", voice.grade)
-                put("mode", voice.mode); put("polarity", voice.polarity); put("scope", voice.scope)
-                put("eligibleForCasting", voice.eligibleForCasting)
-            })
-        }
-    }
-
-    private fun restoredVoices(snapshot: JSONObject): List<VoiceObs> =
-        snapshot.optJSONArray("voices")?.let { arr ->
-            (0 until arr.length()).mapNotNull { index ->
-                val o = arr.optJSONObject(index) ?: return@mapNotNull null
-                VoiceObs(
-                    sub = o.optString("sub"), kind = o.optString("kind"), label = o.optString("label"),
-                    targetGender = o.optString("targetGender"), targetAgeBand = o.optString("targetAgeBand"),
-                    targetRoleType = o.optString("targetRoleType"), targetDesc = o.optString("targetDesc"),
-                    apply = parseRanges(o.optJSONArray("apply")), refs = parseRanges(o.optJSONArray("refs")),
-                    continuity = o.optString("continuity", "scene"), grade = o.optString("grade", "C"),
-                    mode = o.optString("mode", "叙述"), polarity = o.optString("polarity", "肯定"),
-                    scope = o.optString("scope", "现场"), eligibleForCasting = o.optBoolean("eligibleForCasting"),
-                )
-            }
-        }.orEmpty()
-
-    private fun packSlices(entries: List<ChapterSlice>) = JSONArray().apply {
-        entries.forEach { slice ->
-            put(JSONObject().apply {
-                put("sliceNo", slice.sliceNo); put("paragraphIndex", slice.paragraphIndex)
-                put("fragIndex", slice.fragIndex); put("start", slice.start); put("end", slice.end)
-                put("text", slice.text)
-            })
-        }
-    }
-
-    private fun restoredSlices(snapshot: JSONObject): List<ChapterSlice> =
-        snapshot.optJSONArray("slices")?.let { arr ->
-            (0 until arr.length()).mapNotNull { index ->
-                val o = arr.optJSONObject(index) ?: return@mapNotNull null
-                ChapterSlice(
-                    sliceNo = o.optInt("sliceNo"), paragraphIndex = o.optInt("paragraphIndex"),
-                    fragIndex = o.optInt("fragIndex"), start = o.optInt("start"), end = o.optInt("end"),
-                    text = o.optString("text"),
-                )
-            }
-        }.orEmpty()
-
-    private fun packRanges(ranges: List<IntRange>) = JSONArray().apply {
-        ranges.forEach { range -> put(JSONArray().put(range.first).put(range.last)) }
-    }
-
-    private fun parseRanges(arr: JSONArray?): List<IntRange> {
-        if (arr == null) return emptyList()
-        return (0 until arr.length()).mapNotNull { index ->
-            val pair = arr.optJSONArray(index) ?: return@mapNotNull null
-            val start = pair.optInt(0, -1)
-            val end = pair.optInt(1, -1)
-            if (start < 1 || end < start) null else start..end
-        }
-    }
-
     private fun packEntries(entries: List<Stage2Speaker>) = JSONArray().apply {
         entries.forEach { speaker ->
             put(JSONObject().apply {
@@ -583,37 +506,6 @@ class BatchAnalysisRunner(
             })
         }
     }
-
-    private fun restoredEvidence(evidence: List<RaEvidence>): List<Stage2Evidence> {
-        return evidence.map { row ->
-            val parts = when (row.type) {
-                RaEvidenceType.RELATION -> row.objectText.split('|', limit = 3)
-                RaEvidenceType.VOICE_STATE -> listOf(row.objectText.substringBeforeLast('|'), row.objectText.substringAfterLast('|'))
-                else -> emptyList()
-            }
-            Stage2Evidence(
-                type = row.type,
-                subjectKey = row.subjectLocalId.removePrefix("${row.analysisId}#"),
-                objectKey = row.objectLocalId.substringAfterLast('#').takeIf { it.isNotEmpty() }
-                    ,
-                objectText = parts.firstOrNull() ?: row.objectText,
-                chapter = row.sourceChapter,
-                paragraphIndex = row.paragraphIndex,
-                start = row.start,
-                end = row.end,
-                quote = row.excerpt,
-                detail = parts.getOrNull(1).orEmpty(),
-                scope = row.scope,
-                verified = row.verified,
-                kind = row.observationKind,
-                locator = row.locator,
-                support = row.support,
-                assertion = row.assertion,
-                anchorsJson = row.anchorsJson,
-            )
-        }
-    }
-
     // ---------------- 批内收敛 ----------------
 
     private val resolutionLocks = ConcurrentHashMap<String, Mutex>()
@@ -749,10 +641,13 @@ class BatchAnalysisRunner(
                             VoiceStateBinder.specs(item.voices, keyToCharacter, item.slices),
                             contentHash = item.text.contentHash,
                         )
-                        val segments = VoiceStateBinder.bind(
-                            SpeakerBinder.bind(raBuild.segments(item.analysisId), speakers, keyToCharacter,
-                                item.payload.seqMap),
-                            stateProfiles,
+                        val segments = io.legado.app.help.readaloud.fourstage.FinalSegmentMerger.merge(
+                            VoiceStateBinder.bind(
+                                SpeakerBinder.bind(raBuild.segments(item.analysisId), speakers, keyToCharacter,
+                                    item.payload.seqMap),
+                                stateProfiles,
+                            ),
+                            item.directions,
                         )
                         check(segments.none { it.roleType != SpeechRoleType.Narrator &&
                             (it.seq <= 0 || it.localSpeakerId == null || it.characterId == null) })
@@ -814,8 +709,14 @@ class BatchAnalysisRunner(
                 if (archiveService != null && committed.isNotEmpty()) {
                     committed.forEach { ch -> runCatching { archiveService.enqueueChapter(bookKey, ch) } }
                     archiveScope.launch {
-                        runCatching { archiveService.processPending() }
-                            .onFailure { if (it !is CancellationException) AppLog.putAnalysis("【四阶段·S4】后台任务失败：${it.localizedMessage}") }
+                        runCatching {
+                            archiveService.processPending(
+                                AiSchedulerContext(
+                                    AiTaskKind.ARCHIVE, AiPriority.P4_ENRICH, bookKey, committed,
+                                    preemptible = true, control = control, fence = fence,
+                                ),
+                            )
+                        }.onFailure { if (it !is CancellationException) AppLog.putAnalysis("【四阶段·S4】后台任务失败：${it.localizedMessage}") }
                     }
                 }
                 committed

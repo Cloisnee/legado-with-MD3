@@ -1028,8 +1028,17 @@ class RaCharacterRepository(
             dao.updateVoiceProfileLocked(profileId, locked, System.currentTimeMillis())
         }
 
+    override suspend fun updateVoiceProfileRange(profileId: String, rangeJson: String) =
+        withContext(Dispatchers.IO) {
+            dao.updateVoiceProfileRange(profileId, rangeJson, System.currentTimeMillis())
+        }
+
     override suspend fun deleteVoiceProfile(profileId: String) = withContext(Dispatchers.IO) {
         dao.deleteVoiceProfile(profileId)
+    }
+
+    override suspend fun deleteArchiveEntry(entryId: String) = withContext(Dispatchers.IO) {
+        database.raArchiveDao.deleteEntry(entryId)
     }
 
 

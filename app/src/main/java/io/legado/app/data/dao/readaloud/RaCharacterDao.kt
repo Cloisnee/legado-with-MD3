@@ -48,6 +48,18 @@ interface RaCharacterDao {
     @Query("select * from ra_character where id = :id limit 1")
     suspend fun character(id: String): RaCharacterEntity?
 
+    @Query("select * from ra_attribute_obs where id = :id limit 1")
+    suspend fun attribute(id: String): RaAttributeObsEntity?
+
+    @Query("select * from ra_relation_obs where id = :id limit 1")
+    suspend fun relation(id: String): RaRelationObsEntity?
+
+    @Query("select * from ra_identity_link where id = :id limit 1")
+    suspend fun link(id: String): RaIdentityLinkEntity?
+
+    @Query("select * from ra_identity_decision where id = :id limit 1")
+    suspend fun decision(id: String): RaIdentityDecisionEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCharacter(entity: RaCharacterEntity)
 
@@ -62,6 +74,12 @@ interface RaCharacterDao {
 
     @Query("update ra_character set ageBand = :ageBand, userEdited = 1, identityRevision = identityRevision + 1, updatedAt = :updatedAt where id = :id")
     suspend fun updateAgeBand(id: String, ageBand: String, updatedAt: Long)
+
+    @Query("update ra_character set gender = :gender, genderState = :state, genderGrade = :grade, updatedAt = :updatedAt where id = :id")
+    suspend fun updateGenderFacts(id: String, gender: String, state: String, grade: String, updatedAt: Long)
+
+    @Query("update ra_character set ageBand = :ageBand, ageState = :state, ageGrade = :grade, updatedAt = :updatedAt where id = :id")
+    suspend fun updateAgeFacts(id: String, ageBand: String, state: String, grade: String, updatedAt: Long)
 
     @Query("update ra_character set status = :status, identityRevision = identityRevision + 1, updatedAt = :updatedAt where id = :id")
     suspend fun updateStatus(id: String, status: String, updatedAt: Long)
@@ -270,6 +288,9 @@ interface RaCharacterDao {
 
     @Query("update ra_voice_profile set locked = :locked, updatedAt = :updatedAt where id = :id")
     suspend fun updateVoiceProfileLocked(id: String, locked: Boolean, updatedAt: Long)
+
+    @Query("update ra_voice_profile set rangeJson = :rangeJson, updatedAt = :updatedAt where id = :id")
+    suspend fun updateVoiceProfileRange(id: String, rangeJson: String, updatedAt: Long)
 
     @Query("update ra_voice_profile set characterId = :toCharacterId, updatedAt = :updatedAt where characterId = :fromCharacterId")
     suspend fun reassignVoiceProfiles(fromCharacterId: String, toCharacterId: String, updatedAt: Long)

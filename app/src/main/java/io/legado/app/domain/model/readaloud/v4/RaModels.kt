@@ -277,6 +277,9 @@ data class RaEvidence(
     val storyScope: String = "现场",
     val refsJson: String = "[]",
     val semanticKey: String = "",
+    /** 关系观察第二轴：value/direction/strength 独立传递，不挤压进 objectText。 */
+    val direction: String = "",
+    val strength: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -297,8 +300,8 @@ internal val RaEvidence.observationKind: String
     get() = anchorsMetadata()?.optString("kind")?.takeIf(String::isNotBlank) ?: type.storageValue
 
 internal fun String.attributeKey(): String = when (this) {
-    "GENDER" -> "gender"
-    "AGE" -> "ageBand"
+    "GENDER", "性别" -> "gender"
+    "AGE", "年龄" -> "ageBand"
     "ATTRIBUTE" -> "identity"
     else -> lowercase(java.util.Locale.ROOT)
 }
@@ -310,6 +313,33 @@ internal fun RaEvidence.relationParts(): Pair<String, String> =
 internal fun RaAttributeObservation.overrideKey(): String = "fact:$key:${RaNameUtils.normalize(value)}"
 internal fun RaRelationObservation.overrideKey(): String =
     "relation:${RaNameUtils.normalize(relation)}:${targetCharacterId ?: RaNameUtils.normalize(targetText)}"
+
+/**
+ * 一条原文证据可能对应的全部用户抑制键：合并撤销、属性事实、关系。
+ * UI 写 `fact:`/`relation:` 键时，S4 也必须视为“该证据已被撤”，不能只看 `retract:`。
+ */
+internal fun RaEvidence.semanticOverrideKeys(): List<String> = buildList {
+    add("retract:" + RaPlanKey.of(this@semanticOverrideKeys))
+    when (type) {
+        RaEvidenceType.RELATION -> {
+            val (targetText, relation) = relationParts()
+            if (relation.isNotBlank()) {
+                add("relation:${RaNameUtils.normalize(relation)}:${RaNameUtils.normalize(targetText)}")
+                objectLocalId.substringAfterLast('#').takeIf { it.isNotBlank() }?.let { local ->
+                    add("relation:${RaNameUtils.normalize(relation)}:$local")
+                }
+            }
+        }
+        RaEvidenceType.ATTRIBUTE, RaEvidenceType.APPEARANCE, RaEvidenceType.VOICE_STATE -> {
+            val key = observationKind.attributeKey()
+            val value = if (type == RaEvidenceType.VOICE_STATE) relationParts().second else objectText
+            if (key.isNotBlank() && value.isNotBlank()) {
+                add("fact:$key:${RaNameUtils.normalize(value)}")
+            }
+        }
+        else -> Unit
+    }
+}
 
 
 data class RaCharacter(
@@ -489,6 +519,10 @@ data class RaAttributeObservation(
     /** explicit / inferred / user / default */
     val source: String,
     val confidence: Float = 1f,
+    /** 与证物同源的强度/状态/引用，供 UI 与后续升级使用（不额外改 Room 表）。 */
+    val grade: String = "",
+    val state: String = "",
+    val refsJson: String = "[]",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

@@ -651,7 +651,7 @@ class IdentityResolver(
             val same = chosen != null && answer?.verdict == RaVerdict.SAME && answer.confidence >= 0.75f && !retracted &&
                 freshCites.any { it.type == RaEvidenceType.ALIAS_EQUAL && it.assertion == "AFFIRM" } &&
                 freshCites.none { it.type == RaEvidenceType.CONTRADICTION } && live.size == remoteIds.distinct().size && live.isNotEmpty()
-            val different = chosen != null && answer?.verdict == RaVerdict.DIFFERENT &&
+            val different = chosen != null && answer?.verdict == RaVerdict.DIFFERENT && answer.confidence >= 0.75f &&
                 freshCites.any { it.type == RaEvidenceType.CONTRADICTION && it.assertion == "DENY" }
             val proofIds = (freshCites.map { it.id } + live.map { it.id }).distinct()
             val reusable = if (same || different) null else findReusableProvisional(

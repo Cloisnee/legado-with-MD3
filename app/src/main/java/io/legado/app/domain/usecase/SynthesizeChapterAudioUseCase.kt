@@ -87,6 +87,15 @@ class SynthesizeChapterAudioUseCase(
             ttsSpeechRate = settings.ttsSpeechRate,
         )
         audioCache.ensureMeta(summary.bookKey, summary.bookUrl, summary.name, summary.author)
+        // 在途 owner：删书/清整本缓存时主动取消，避免迟到发布。
+        val owner = currentCoroutineContext()[kotlinx.coroutines.Job]
+        if (owner != null) {
+            io.legado.app.help.readaloud.playback.AudioSynthRegistry.register(summary.bookKey, owner)
+            owner.invokeOnCompletion {
+                io.legado.app.help.readaloud.playback.AudioSynthRegistry.unregister(summary.bookKey, owner)
+            }
+        }
+        val generation = raBuild.generation()
         val synthesizer = TtsServerSynthesizer(audioCache.appContext())
         var done = 0
         var failed = 0
@@ -125,11 +134,17 @@ class SynthesizeChapterAudioUseCase(
             val hash = ReadAloudAudioCacheKeys.contentHash(voiceKey, speechRate, text)
             val file = audioCache.cueFile(summary.bookKey, chapterIndex, index, hash)
             if (file.isUsableCacheFile()) {
+                if (!raBuild.canUseGeneration(summary.bookKey, chapterIndex, generation)) {
+                    runCatching { file.delete() }
+                    return@withContext Result(done, failed, skipped, files, skippedOtherEngine)
+                }
                 done++
                 files.add(file)
                 onProgress(done + failed + skipped, total)
                 return@forEachIndexed
             }
+            // 先写临时文件，发布前重验代次；删书/换版后的迟到写入绝不落成正式缓存。
+            val temp = File(file.parentFile, "${file.name}.part_${System.nanoTime()}")
             val t0 = System.currentTimeMillis()
             val timeoutMs = settings.ttsSynthTimeoutSec.coerceIn(5, 120) * 1000L
             val emotion = if (item.segment.roleType == SpeechRoleType.Narrator) {
@@ -140,7 +155,7 @@ class SynthesizeChapterAudioUseCase(
             var outcome = synthesizer.synthesize(
                 voice.traitsJson,
                 text,
-                file,
+                temp,
                 timeoutMs = timeoutMs,
                 emotion = emotion,
                 instruction = if (item.segment.roleType == SpeechRoleType.Narrator) "" else item.instruction,
@@ -155,7 +170,7 @@ class SynthesizeChapterAudioUseCase(
                 outcome = synthesizer.synthesize(
                     voice.traitsJson,
                     text,
-                    file,
+                    temp,
                     timeoutMs = timeoutMs,
                     emotion = emotion,
                     instruction = if (item.segment.roleType == SpeechRoleType.Narrator) "" else item.instruction,
@@ -163,6 +178,19 @@ class SynthesizeChapterAudioUseCase(
                 )
             }
             if (outcome.ok) {
+                if (!raBuild.canUseGeneration(summary.bookKey, chapterIndex, generation)) {
+                    runCatching { temp.delete() }
+                    return@withContext Result(done, failed, skipped, files, skippedOtherEngine)
+                }
+                file.parentFile?.mkdirs()
+                val published = runCatching { temp.renameTo(file) }.getOrDefault(false) ||
+                    runCatching { temp.copyTo(file, overwrite = true); temp.delete(); true }.getOrDefault(false)
+                if (!published) {
+                    failed++
+                    runCatching { temp.delete() }
+                    AppLog.putAudio("【音频缓存·$chLabel】批量合成发布失败 #$index（临时文件无法落位）")
+                    return@forEachIndexed
+                }
                 done++
                 files.add(file)
                 AppLog.putAudio(
@@ -172,7 +200,7 @@ class SynthesizeChapterAudioUseCase(
                 loudness.measureAsync(voice, file)
             } else {
                 failed++
-                runCatching { file.delete() }
+                runCatching { temp.delete() }
                 AppLog.putAudio(
                     "【音频缓存·$chLabel】批量合成失败 #$index ${voice.displayName}:" +
                         " ${outcome.reason}（已重试 $retried 次） | ${text.take(24)}",

@@ -16,6 +16,9 @@ interface RaDirectionDao {
     @Query("select * from ra_direction_plan where analysisId = :analysisId and module = :module limit 1")
     suspend fun plan(analysisId: String, module: String): RaDirectionPlanEntity?
 
+    @Query("select * from ra_direction_plan where id = :id limit 1")
+    suspend fun planById(id: String): RaDirectionPlanEntity?
+
     @Query("select * from ra_direction_plan where bookKey = :bookKey and chapterIndex = :chapterIndex and module = :module order by directorRevision desc limit 1")
     suspend fun latestPlan(bookKey: String, chapterIndex: Int, module: String): RaDirectionPlanEntity?
 

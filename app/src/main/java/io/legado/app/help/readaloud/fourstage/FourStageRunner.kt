@@ -177,16 +177,19 @@ internal class FourStageRunner(
                         if (failure.isBlank()) prompt else "$prompt\n\n上份外壳不合格：$failure。请对全部槽整份重新填写。"
                     },
                     logTag = logTag,
-                    context = context,
+                    // 03 §1：拆批后按实际尚未提交的章数重算超时，不用旧批大小。
+                    context = context.copy(chapters = pending.map { it.chapterIndex }),
                     onModelUsed = { usedModel = it },
                     onProgress = { partial ->
-                        FourStageJson.closedSlots(partial).forEach { (slot, body) ->
+                        FourStageJson.closedSlots(partial).forEach { (slot, closed) ->
+                            // 请求内末槽必须等传输正常终态；非末槽一旦闭合即为合法前缀，可立即提交。
+                            if (slot == slotMap.keys.last()) return@forEach
                             val pair = slotMap[slot] ?: return@forEach
                             val chapterIndex = pair.first.chapterIndex
                             if (chapterIndex in accepted || !progressKeys.add(slot)) return@forEach
                             val entry = runCatching {
                                 val slotDecoded = ScriptContract.decode(
-                                    JSONObject().put("chapters", JSONObject().put(slot, body)).toString(),
+                                    "{\"chapters\":{\"$slot\":${closed.raw}}}",
                                     slot, pair.second.size,
                                 )
                                 ScriptChapter(
@@ -237,7 +240,7 @@ internal class FourStageRunner(
                 split(bad).forEach { part -> attemptBatch(part, round, hint) }
                 return
             }
-            if (round < 2) {
+            if (round < validateRetriesFor(refs, usedModel)) {
                 AppLog.putAnalysis("【$logTag】${bad.size} 个槽不合格，重答坏槽")
                 attemptBatch(bad, round + 1, bad.joinToString("、") { "第${it.chapterIndex + 1}章缺号/坏号" })
             } else {
@@ -261,6 +264,8 @@ internal class FourStageRunner(
         system: String,
         context: AiSchedulerContext,
         logTag: String = "S2·观察",
+        prevLimit: Int = 600,
+        nextLimit: Int = 600,
         onAccepted: suspend (ObservedChapter) -> Unit,
     ): Map<Int, ObservedChapter> = coroutineScope {
         failures.clear()
@@ -274,7 +279,7 @@ internal class FourStageRunner(
                 Slot("c${index + 1}", text to scripts.getValue(text.chapterIndex))
             }
             val slotMap = slots.associate { it.key to it.value }
-            val prompt = observationPrompt(slots, knownNames)
+            val prompt = observationPrompt(slots, knownNames, prevLimit, nextLimit)
             var usedModel = refs.firstOrNull()?.model?.name.orEmpty()
             var lastFailure = ""
             val progress = Channel<ObservedChapter>(Channel.UNLIMITED)
@@ -290,10 +295,12 @@ internal class FourStageRunner(
                         if (failure.isBlank()) prompt else "$prompt\n\n上份外壳不合格：$failure。请对全部槽整份重新填写。"
                     },
                     logTag = logTag,
-                    context = context,
+                    // 03 §1：拆批后按实际尚未提交的章数重算超时，不用旧批大小。
+                    context = context.copy(chapters = pending.map { it.chapterIndex }),
                     onModelUsed = { usedModel = it },
                     onProgress = { partial ->
-                        FourStageJson.closedSlots(partial).forEach { (slot, body) ->
+                        FourStageJson.closedSlots(partial).forEach { (slot, closed) ->
+                            if (slot == slotMap.keys.last()) return@forEach
                             val pair = slotMap[slot] ?: return@forEach
                             val chapterIndex = pair.first.chapterIndex
                             if (chapterIndex in accepted || !progressKeys.add(slot)) return@forEach
@@ -301,7 +308,7 @@ internal class FourStageRunner(
                                 val (text, script) = pair
                                 val speakers = script.lines.associate { it.sliceNo to it.speaker }
                                 val result = ObservationContract.decode(
-                                    JSONObject().put("chapters", JSONObject().put(slot, body)).toString(),
+                                    "{\"chapters\":{\"$slot\":${closed.raw}}}",
                                     slot, script.slices.size, speakers,
                                 )
                                 ObservedChapter(
@@ -349,7 +356,7 @@ internal class FourStageRunner(
                 split(bad).forEach { part -> attemptBatch(part, round, hint) }
                 return
             }
-            if (round < 2) {
+            if (round < validateRetriesFor(refs, usedModel)) {
                 AppLog.putAnalysis("【$logTag】${bad.size} 个槽不合格，重答坏槽")
                 attemptBatch(bad, round + 1, "第${bad.first().chapterIndex + 1}章观察不合格")
             } else {
@@ -359,6 +366,11 @@ internal class FourStageRunner(
 
         attemptBatch(live, 0, "")
         accepted
+    }
+
+    private fun validateRetriesFor(refs: List<AiSpeechClient.ModelRef>, usedModel: String): Int {
+        val ref = refs.firstOrNull { it.model.name == usedModel } ?: refs.firstOrNull() ?: return 0
+        return ref.model.validateRetries.coerceIn(0, 5)
     }
 
     private fun split(pending: List<BatchAnalysisRunner.ChapterText>): List<List<BatchAnalysisRunner.ChapterText>> {
@@ -391,6 +403,8 @@ internal class FourStageRunner(
     private fun observationPrompt(
         slots: List<Slot<Pair<BatchAnalysisRunner.ChapterText, ScriptChapter>>>,
         knownNames: Map<Int, List<String>>,
+        prevLimit: Int,
+        nextLimit: Int,
     ): String {
         val chapters = JSONObject()
         slots.forEach { slot ->
@@ -411,8 +425,8 @@ internal class FourStageRunner(
             chapters.put(slot.key, JSONObject().apply {
                 put("rows", rows)
                 put("chapter", text.chapterIndex)
-                put("contextBefore", tail(text.prevText, 600))
-                put("contextAfter", head(text.nextText, 600))
+                put("contextBefore", io.legado.app.help.readaloud.analysis.v4.PlanACheckpoints.freezeContext(text.prevText, prevLimit, true))
+                put("contextAfter", io.legado.app.help.readaloud.analysis.v4.PlanACheckpoints.freezeContext(text.nextText, nextLimit, false))
                 put("roster", roster)
             })
         }
@@ -484,12 +498,6 @@ internal class FourStageRunner(
         if (bad.isNotEmpty()) AppLog.putAnalysis("【S2·观察】部分槽不合格（保留好槽）：${bad.joinToString("；").take(240)}")
         return ValidateOutcome(out)
     }
-
-    private fun tail(text: String, max: Int): String =
-        if (text.length <= max) text else text.substring(text.length - max)
-
-    private fun head(text: String, max: Int): String =
-        if (text.length <= max) text else text.substring(0, max)
 
     /** 每次成功解码只打一条；软修计数单列，不刷屏。 */
     private object TextLog {

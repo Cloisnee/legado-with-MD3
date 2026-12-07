@@ -4,12 +4,14 @@ import androidx.room.withTransaction
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.dao.readaloud.RaPlanADao
 import io.legado.app.data.entities.readaloud.RaIdentityEventEntity
+import io.legado.app.data.entities.readaloud.RaArchiveTaskEntity
 import io.legado.app.data.entities.readaloud.RaStageCheckpointEntity
 import io.legado.app.data.entities.readaloud.RaUserOverrideEntity
 import io.legado.app.domain.model.readaloud.v4.RaStageCheckpoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import io.legado.app.domain.model.readaloud.v4.RaEvidence
+import org.json.JSONArray
 
 import java.security.MessageDigest
 
@@ -172,6 +174,7 @@ class RaPlanARepository(
             dao.upsertOverride(entity)
             if (deleted) {
                 database.raArchiveDao.markCharacterStale(bookKey, characterId, true, now)
+                requeueArchive(bookKey, characterId, entity.revision, now)
             }
             dao.upsertEvent(
                 RaIdentityEventEntity(
@@ -190,6 +193,35 @@ class RaPlanARepository(
             )
             entity
         }
+    }
+
+    /**
+     * 03 §4 撤证联动：用户抑制立即把受影响综述标 stale，并把该角色有效组重新入队。
+     * 摘要带覆盖 revision，在途 S4 的 inputDigest 必然失配，晚回不写。
+     */
+    private suspend fun requeueArchive(bookKey: String, characterId: String, revision: Long, now: Long) {
+        val entries = database.raArchiveDao.entriesOfCharacter(bookKey, characterId)
+        val existing = database.raArchiveDao.task(bookKey, characterId)
+        val groups = LinkedHashSet<String>()
+        entries.forEach { entry -> entry.groupKey.takeIf { it.isNotBlank() }?.let(groups::add) }
+        runCatching {
+            val arr = JSONArray(existing?.targetGroupsJson.orEmpty())
+            for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(groups::add)
+        }
+        if (groups.isEmpty()) return
+        database.raArchiveDao.upsertTask(
+            RaArchiveTaskEntity(
+                bookKey = bookKey,
+                characterId = characterId,
+                targetGroupsJson = JSONArray(groups.toList()).toString(),
+                inputDigest = "user|$bookKey|$characterId|$revision|$now",
+                watermarkChapter = existing?.watermarkChapter ?: -1,
+                status = "PENDING",
+                attempts = 0,
+                lastError = "",
+                updatedAt = now,
+            ),
+        )
     }
 
     suspend fun evidencePage(bookKey: String, characterId: String, offset: Int, limit: Int): List<RaEvidence> =

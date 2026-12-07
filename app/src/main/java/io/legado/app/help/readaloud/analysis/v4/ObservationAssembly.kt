@@ -199,18 +199,20 @@ object ObservationAssembly {
             support = e.support.ifBlank { if (e.verified) "DIRECT" else "REPORTED" },
             groupKey = anchor?.optString("group").orEmpty(),
             subKind = anchor?.optString("kind").orEmpty(),
-            grade = anchor?.optString("grade").orEmpty().ifBlank { "C" },
-            state = anchor?.optString("state").orEmpty().ifBlank { "推定" },
-            mode = anchor?.optString("mode").orEmpty().ifBlank { "叙述" },
-            polarity = anchor?.optString("polarity").orEmpty().ifBlank { "肯定" },
-            storyScope = anchor?.optString("scope").orEmpty().ifBlank { "现场" },
-            refsJson = e.anchorsJson.takeIf(String::isNotBlank) ?: "[]",
+            grade = anchor?.optString("grade").orEmpty().ifBlank { e.grade.ifBlank { "C" } },
+            state = anchor?.optString("state").orEmpty().ifBlank { e.state.ifBlank { "推定" } },
+            mode = anchor?.optString("mode").orEmpty().ifBlank { e.mode.ifBlank { "叙述" } },
+            polarity = anchor?.optString("polarity").orEmpty().ifBlank { e.polarity.ifBlank { "肯定" } },
+            storyScope = anchor?.optString("scope").orEmpty().ifBlank { e.storyScope.ifBlank { "现场" } },
+            refsJson = e.refsJson.takeIf(String::isNotBlank) ?: e.anchorsJson.takeIf(String::isNotBlank) ?: "[]",
             anchorsJson = e.anchorsJson.ifBlank {
                 org.json.JSONArray().put(org.json.JSONObject().apply {
                     put("at", "p${e.paragraphIndex + 1}")
                     put("quote", e.quote)
                 }).toString()
             },
+            direction = anchor?.optString("direction").orEmpty().ifBlank { e.direction },
+            strength = anchor?.optString("strength").orEmpty().ifBlank { e.strength },
         )
     }.distinctBy { it.id }
 
@@ -291,12 +293,19 @@ object ObservationAssembly {
                     if (target == characterId || relation.isBlank()) return@forEach
                     relations.add(RaRelationObservation(
                         id = "rel_${e.id}", bookKey = bookKey, characterId = characterId,
-                        relation = relation, targetCharacterId = target, targetText = targetText,
+                        relation = relation,
+                        targetCharacterId = target,
+                        targetText = targetText.ifBlank {
+                            e.objectText.substringBefore('|')
+                        },
                         fromChapter = chapterIndex, evidenceId = e.id,
+                        direction = e.direction.ifBlank { "单向" },
+                        strength = e.strength,
+                        grade = e.grade.ifBlank { "B" },
                     ))
                 }
                 RaEvidenceType.ATTRIBUTE, RaEvidenceType.APPEARANCE, RaEvidenceType.VOICE_STATE -> {
-                    if (e.objectText.isBlank() || e.assertion == "DENY" && key in setOf("GENDER", "AGE")) return@forEach
+                    if (e.objectText.isBlank() || e.assertion == "DENY" && key in setOf("GENDER", "AGE", "gender", "年龄")) return@forEach
                     attributes.add(RaAttributeObservation(
                         id = "att_${e.id}", bookKey = bookKey, characterId = characterId,
                         key = key.attributeKey(), value = if (e.type == RaEvidenceType.VOICE_STATE) e.relationParts().second else e.objectText,
@@ -305,6 +314,9 @@ object ObservationAssembly {
                             "DIRECT" -> "explicit"
                             else -> e.support.lowercase(java.util.Locale.ROOT)
                         },
+                        grade = e.grade,
+                        state = e.state,
+                        refsJson = e.refsJson,
                     ))
                 }
                 else -> Unit

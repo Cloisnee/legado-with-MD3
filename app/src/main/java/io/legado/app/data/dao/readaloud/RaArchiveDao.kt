@@ -49,6 +49,9 @@ interface RaArchiveDao {
     @Query("select * from ra_archive_entry where id = :id limit 1")
     suspend fun entry(id: String): RaArchiveEntryEntity?
 
+    @Query("delete from ra_archive_entry where id = :id")
+    suspend fun deleteEntry(id: String)
+
     @Query("update ra_archive_entry set stale = :stale, updatedAt = :updatedAt where bookKey = :bookKey and characterId = :characterId")
     suspend fun markCharacterStale(bookKey: String, characterId: String, stale: Boolean, updatedAt: Long)
 
@@ -60,11 +63,29 @@ interface RaArchiveDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTask(row: RaArchiveTaskEntity)
 
-    @Query("select * from ra_archive_task where status in ('PENDING', 'FAILED') order by updatedAt limit :limit")
-    suspend fun dueTasks(limit: Int): List<RaArchiveTaskEntity>
-
     @Query("select * from ra_archive_task where bookKey = :bookKey and characterId = :characterId limit 1")
     suspend fun task(bookKey: String, characterId: String): RaArchiveTaskEntity?
+
+    /**
+     * 03 §4 可靠积压：PENDING 立即可取；FAILED 按 attempts 指数退避（30s × attempts，封顶 8 档），
+     * 避免失败任务忙转打爆服务商。
+     */
+    @Query(
+        "select * from ra_archive_task where status = 'PENDING' " +
+            "or (status = 'FAILED' and updatedAt + (case when attempts > 8 then 8 else attempts end) * 30000 <= :now) " +
+            "order by updatedAt limit :limit",
+    )
+    suspend fun dueTasks(limit: Int, now: Long): List<RaArchiveTaskEntity>
+
+    /** 租约回收：进程崩溃留下的 RUNNING 超过租期后重新可消费（attempts 不清零）。 */
+    @Query(
+        "update ra_archive_task set status = 'PENDING', lastError = :error, updatedAt = :now " +
+            "where status = 'RUNNING' and updatedAt < :cutoff",
+    )
+    suspend fun reclaimStale(now: Long, cutoff: Long, error: String): Int
+
+    @Query("update ra_archive_task set status = 'RUNNING', updatedAt = :updatedAt where bookKey = :bookKey and characterId = :characterId and status in ('PENDING','FAILED')")
+    suspend fun claimTask(bookKey: String, characterId: String, updatedAt: Long): Int
 
     @Query("update ra_archive_task set status = :status, attempts = :attempts, lastError = :error, updatedAt = :updatedAt where bookKey = :bookKey and characterId = :characterId")
     suspend fun updateTask(

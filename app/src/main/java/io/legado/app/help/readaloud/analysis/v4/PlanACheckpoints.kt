@@ -1,8 +1,5 @@
 package io.legado.app.help.readaloud.analysis.v4
 
-import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
-import io.legado.app.domain.model.readaloud.SpeechRoleType
-import io.legado.app.domain.model.readaloud.v4.RaSegment
 import io.legado.app.data.repository.RaPlanARepository.Companion.digest
 import io.legado.app.help.readaloud.fourstage.FourStagePrompts
 import org.json.JSONArray
@@ -11,53 +8,76 @@ import org.json.JSONObject
 /** 四阶段断点的最小 JSON 编解码；正文仍以 contentHash 校验，不另存整章副本。 */
 internal object PlanACheckpoints {
 
-    fun stage1Fingerprint(resolverVersion: String, contentHash: String, prompt: String): String {
+    /** 03 §3：S1 指纹显式包含切片器与协议版本；改 S2 词不会洗掉已交 S1。 */
+    const val S1_PROTOCOL_VERSION = "s1.v1"
+
+    /** 03 §3：S2 指纹挂在 S1 有效摘要之后，改 S1 结果才连带 S2 失效。 */
+    const val S2_PROTOCOL_VERSION = "s2.v1"
+
+    fun stage1Fingerprint(contentHash: String, prompt: String): String {
         val effective = prompt.ifBlank { FourStagePrompts.DEFAULT_S1 }
         return digest(
-            listOf(resolverVersion, "stage1", contentHash, effective)
-                .joinToString("") { "${it.length}:$it" },
+            listOf(
+                contentHash,
+                io.legado.app.help.readaloud.fourstage.ChapterSlicer.VERSION,
+                S1_PROTOCOL_VERSION,
+                digest(effective),
+            ).joinToString("|"),
         )
     }
 
-    fun digestOfSegments(segments: List<RaSegment>): String = digest(encodeSegments(segments))
+    /**
+     * S2 指纹：s1Digest + 前后文/名册摘要 + S2 协议与有效提示词。
+     * [s1Digest] 承载完整 S1 剧本（切片、逐句说话人/情绪/指导），不是只记位置角色。
+     */
+    fun stage2Fingerprint(
+        s1Digest: String,
+        contextBeforeHash: String,
+        contextAfterHash: String,
+        rosterSnapshotHash: String,
+        prompt: String,
+    ): String = digest(
+        listOf(
+            s1Digest,
+            contextBeforeHash,
+            contextAfterHash,
+            rosterSnapshotHash,
+            S2_PROTOCOL_VERSION,
+            digest(prompt.ifBlank { FourStagePrompts.DEFAULT_S2 }),
+        ).joinToString("|"),
+    )
 
-    fun encodeSegments(segments: List<RaSegment>): String = JSONArray().apply {
-        segments.forEach { segment ->
-            put(JSONObject().apply {
-                put("p", segment.paragraphIndex)
-                put("s", segment.start)
-                put("e", segment.end)
-                put("r", segment.roleType.name)
-            })
+    fun stage1Digest(scriptPayload: String): String = digest(scriptPayload)
+
+    fun textHash(text: String): String = digest(text)
+
+    fun rosterHash(names: List<String>): String = digest(names.joinToString("\u0000"))
+
+    /**
+     * 按配置上限冻结前后文，只取完整段落；单段就超限时退化为字符截断。
+     * limit=0 表示关闭。返回的实际内容同时用于 S2 请求与指纹，保证二者一致。
+     */
+    fun freezeContext(text: String, limit: Int, fromEnd: Boolean): String {
+        if (limit <= 0) return ""
+        val body = text.trim()
+        if (body.isEmpty()) return ""
+        if (body.length <= limit) return body
+        val paragraphs = body.split(Regex("\\r?\\n+")).filter { it.isNotBlank() }
+        if (paragraphs.isEmpty()) return ""
+        val ordered = if (fromEnd) paragraphs.asReversed() else paragraphs
+        val picked = ArrayDeque<String>()
+        var used = 0
+        for (paragraph in ordered) {
+            val cost = paragraph.length + if (used == 0) 0 else 1
+            if (used + cost > limit) break
+            if (fromEnd) picked.addFirst(paragraph) else picked.addLast(paragraph)
+            used += cost
         }
-    }.toString()
-
-    fun decodeSegments(paragraphs: List<CanonicalSpeechParagraph>, payload: String): List<RaSegment> {
-        val byIndex = paragraphs.associateBy { it.index }
-        val array = JSONArray(payload)
-        return buildList {
-            for (i in 0 until array.length()) {
-                val row = array.getJSONObject(i)
-                val paragraph = byIndex.getValue(row.getInt("p"))
-                val start = row.getInt("s")
-                val end = row.getInt("e")
-                val text = paragraph.text.substring(start, end)
-                require(text.isNotBlank())
-                add(
-                    RaSegment(
-                        id = "",
-                        analysisId = "",
-                        bookKey = "",
-                        chapterIndex = 0,
-                        paragraphIndex = paragraph.index,
-                        start = start,
-                        end = end,
-                        chapterPosition = paragraph.chapterPosition + start,
-                        text = text,
-                        roleType = SpeechRoleType.valueOf(row.getString("r")),
-                    ),
-                )
-            }
+        val joined = picked.joinToString("\n")
+        return when {
+            joined.isNotBlank() -> joined
+            fromEnd -> body.takeLast(limit)
+            else -> body.take(limit)
         }
     }
 

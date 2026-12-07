@@ -161,7 +161,8 @@ class ReadAloudAudioCacheRepository(private val app: Application) {
 
     suspend fun deleteBook(bookKey: String): Boolean = withContext(Dispatchers.IO) {
         val dir = bookDir(bookKey)
-        if (dir.exists()) dir.deleteRecursively() else false
+        // 目录不存在视为已清理；只有真实删除失败才是 false（可重试）。
+        if (!dir.exists()) true else dir.deleteRecursively()
     }
 
     /**

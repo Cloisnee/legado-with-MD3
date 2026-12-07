@@ -14,6 +14,15 @@ object FourStageJson {
 
     data class ScanResult(val duplicatePaths: List<String>)
 
+    /** 流式已闭合槽：raw 保留线上原始片段，重复键必须在 JSONObject 之前用它检测。 */
+    data class ClosedSlot(
+        val slot: String,
+        val body: JSONObject,
+        val raw: String,
+        /** 该槽后面已经出现下一个章槽键：它是可安全提交的前缀；末槽/单槽必须等正常终态。 */
+        val prefix: Boolean,
+    )
+
     fun extract(raw: String): String {
         var text = raw.removePrefix("\uFEFF").trim()
         if (text.startsWith("```")) {
@@ -55,9 +64,12 @@ object FourStageJson {
 
     /**
      * 流式响应中已完整闭合的章槽对象：只读取 `chapters` 下一层的 `"cN": {...}`。
-     * 截断中的末槽返回空；每个完整槽对象单独交给调用方验证后再提交。
+     * 截断中的末槽返回空；每个完整槽对象携带原始片段，供 token 级重键检测。
+     *
+     * 只有后面已经出现下一个章槽键的槽才会标记为 prefix；单槽或当前末槽必须等
+     * 传输正常终态后由完整解码路径提交，绝不能在 finish_reason=length/坏尾时抢先落库。
      */
-    fun closedSlots(text: String): Map<String, JSONObject> {
+    fun closedSlots(text: String): Map<String, ClosedSlot> {
         val marker = "\"chapters\""
         val keyAt = text.indexOf(marker)
         if (keyAt < 0) return emptyMap()
@@ -68,7 +80,7 @@ object FourStageJson {
         }
         if (i >= text.length) return emptyMap()
         i++
-        val out = LinkedHashMap<String, JSONObject>()
+        val out = LinkedHashMap<String, ClosedSlot>()
         while (i < text.length) {
             while (i < text.length && (text[i].isWhitespace() || text[i] == ',')) i++
             if (i >= text.length || text[i] == '}') break
@@ -83,11 +95,23 @@ object FourStageJson {
             if (i >= text.length || text[i] != '{') break
             val end = matchingBrace(text, i) ?: break
             if (SLOT_KEY.matches(slot)) {
-                runCatching { JSONObject(text.substring(i, end + 1)) }.getOrNull()?.let { out[slot] = it }
+                val raw = text.substring(i, end + 1)
+                runCatching { JSONObject(raw) }.getOrNull()?.let { body ->
+                    out[slot] = ClosedSlot(slot, body, raw, hasFollowingSlot(text, end + 1))
+                }
             }
             i = end + 1
         }
         return out
+    }
+
+    /** 闭合槽后是否已有下一个合法章槽键（说明当前槽只是前缀而非末槽）。 */
+    private fun hasFollowingSlot(text: String, from: Int): Boolean {
+        var i = from
+        while (i < text.length && (text[i].isWhitespace() || text[i] == ',')) i++
+        if (i >= text.length || text[i] != '"') return false
+        val keyEnd = stringEnd(text, i) ?: return false
+        return SLOT_KEY.matches(text.substring(i + 1, keyEnd - 1))
     }
 
     private fun stringEnd(text: String, start: Int): Int? {

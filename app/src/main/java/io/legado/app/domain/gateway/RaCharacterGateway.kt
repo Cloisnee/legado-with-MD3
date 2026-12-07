@@ -209,5 +209,11 @@ interface RaCharacterGateway {
 
     suspend fun setVoiceProfileLocked(profileId: String, locked: Boolean)
 
+    /** 手动方案的精确生效区间（JSON）；空=全书生效。 */
+    suspend fun updateVoiceProfileRange(profileId: String, rangeJson: String)
+
     suspend fun deleteVoiceProfile(profileId: String)
+
+    /** 删除用户手改/自动生成的档案条目；只删条目，不动证物。 */
+    suspend fun deleteArchiveEntry(entryId: String)
 }

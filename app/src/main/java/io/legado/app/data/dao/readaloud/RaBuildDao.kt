@@ -200,6 +200,9 @@ interface RaBuildDao {
     @Query("select * from ra_segment where analysisId = :analysisId order by paragraphIndex, start, end")
     suspend fun segments(analysisId: String): List<RaSegmentEntity>
 
+    @Query("select * from ra_segment where id = :id limit 1")
+    suspend fun segment(id: String): RaSegmentEntity?
+
     @Query(
         "select s.* from ra_segment s inner join ra_chapter_build b " +
             "on b.bookKey = s.bookKey and b.chapterIndex = s.chapterIndex and b.analysisId = s.analysisId " +
@@ -368,6 +371,9 @@ interface RaBuildDao {
 
     @Query("select * from ra_evidence where analysisId = :analysisId order by sourceChapter, paragraphIndex")
     suspend fun evidence(analysisId: String): List<RaEvidenceEntity>
+
+    @Query("select * from ra_evidence where id = :id limit 1")
+    suspend fun evidenceRow(id: String): RaEvidenceEntity?
 
     @Query("select * from ra_evidence where bookKey = :bookKey")
     suspend fun evidenceOfBook(bookKey: String): List<RaEvidenceEntity>

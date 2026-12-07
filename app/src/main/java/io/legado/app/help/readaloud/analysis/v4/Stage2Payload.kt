@@ -69,6 +69,16 @@ data class Stage2Evidence(
     val support: String = "DIRECT",
     val assertion: String = "AFFIRM",
     val anchorsJson: String = "",
+    /** 02 §3.4：强动作四轴随证物保留，供 mergeSpeakers/CANNOT/别名快链统一复验。 */
+    val mode: String = "叙述",
+    val polarity: String = "肯定",
+    val storyScope: String = "现场",
+    val grade: String = "C",
+    val state: String = "推定",
+    val direction: String = "",
+    val strength: String = "",
+    /** 02 §3.4：原始闭区间编号，与 anchorsJson 的原文锚分开保存。 */
+    val refsJson: String = "",
 )
 
 data class Stage2Payload(
@@ -78,12 +88,23 @@ data class Stage2Payload(
     val evidence: List<Stage2Evidence>,
 )
 
+internal fun Stage2Evidence.strongAction(): Boolean {
+    if (grade !in setOf("A", "B")) return false
+    if (mode in setOf("传闻", "推测", "模仿", "未知")) return false
+    if (storyScope == "想象" || storyScope == "未知") return false
+    return when (type) {
+        RaEvidenceType.ALIAS_EQUAL -> polarity == "肯定"
+        RaEvidenceType.CONTRADICTION -> true
+        else -> false
+    }
+}
+
 /** Apply only verified chapter evidence, with the identity constraints at the point of publication. */
 internal fun Stage2Payload.mergeSpeakers(
     canMerge: (List<String>, List<String>) -> Boolean,
     log: (String) -> Unit = {},
 ): Stage2Payload {
-    val verified = evidence.filter { it.verified && it.scope == RaEvidenceScope.MAIN_TEXT }
+    val verified = evidence.filter { it.verified && it.scope == RaEvidenceScope.MAIN_TEXT && it.strongAction() }
     val equalities = verified.filter { it.type == RaEvidenceType.ALIAS_EQUAL }
     if (speakers.size < 2 || equalities.isEmpty()) return this
     val denials = verified.filter { it.type == RaEvidenceType.CONTRADICTION }
