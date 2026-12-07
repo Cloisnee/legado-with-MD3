@@ -167,12 +167,38 @@ object VoiceProfileSelector {
         }.getOrNull()
     }
 
+    /**
+     * 档案页「生效区间」文本解析：`1-3`（连续章节）/ `5`（单章）/ `3-`（自第 3 章起）；空串=全书。
+     * 返回 chapters 模式的 rangeJson；格式非法返回 null（界面明确报错，不静默当全书）。
+     */
+    fun parseChapterRange(text: String): String? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+        val match = Regex("^(\\d+)(?:\\s*-\\s*(\\d+)?)?$").matchEntire(trimmed) ?: return null
+        val startChapter = match.groupValues[1].toIntOrNull() ?: return null
+        if (startChapter < 1) return null
+        val hasDash = match.value.contains('-')
+        val endText = match.groupValues[2]
+        val endChapter = when {
+            !hasDash -> startChapter
+            endText.isBlank() -> -1
+            else -> endText.toIntOrNull() ?: return null
+        }
+        if (endChapter > 0 && endChapter < startChapter) return null
+        return RaJsonCodec.encode(
+            VoiceRangeSpec(
+                mode = "chapters",
+                fromChapter = startChapter - 1,
+                toChapter = if (endChapter < 0) -1 else endChapter - 1,
+            ),
+        )
+    }
+
     fun encodeSliceRange(
         chapterIndex: Int,
         contentHash: String,
         ranges: List<IntRange>,
-    ): String {
-        val normalized = normalizeRanges(ranges)
+    ): String {        val normalized = normalizeRanges(ranges)
         return RaJsonCodec.encode(
             VoiceRangeSpec(
                 mode = "slices",

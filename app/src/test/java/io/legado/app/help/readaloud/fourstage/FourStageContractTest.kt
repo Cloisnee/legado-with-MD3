@@ -179,4 +179,49 @@ class FourStageContractTest {
         assertTrue(runCatching { FourStageJson.extract("{\"a\":1") }.isFailure)
         assertNotNull(FourStageJson.extract("```json\n{\"a\":1}\n```"))
     }
+
+    @Test
+    fun `S2 等价重键整章拒收且不落任何叶`() {
+        // 根对象重键（chapters 与 \u0063hapters 等价）
+        val rootDup = "{\"chapters\":{\"c1\":{}},\"\\u0063hapters\":{\"c1\":{}}}"
+        val rootError = runCatching {
+            ObservationContract.decode(rootDup, "c1", 1, emptyMap())
+        }.exceptionOrNull()
+        assertTrue(rootError is ObservationRejected && rootError.message!!.contains("OBS_DUPLICATE_KEY"))
+
+        // 章体内部重键（people 重复；JSONObject 会静默覆盖，必须在进入前拒绝）
+        val bodyDup = """{"chapters":{"c1":{"people":[{"key":"L1","name":"甲"}],"people":[],""" +
+            """"facts":[],"edges":[],"risks":[],"voices":[]}}}"""
+        val bodyError = runCatching {
+            ObservationContract.decode(bodyDup, "c1", 1, mapOf(1 to "甲"))
+        }.exceptionOrNull()
+        assertTrue(bodyError is ObservationRejected && bodyError.message!!.contains("OBS_DUPLICATE_KEY"))
+    }
+
+    @Test
+    fun `流式前缀只提交已闭合且无重复的章槽`() {
+        val single = """{"chapters":{"c1":{"people":[],"facts":[],"edges":[],"risks":[],"voices":[]}}"""
+        val one = FourStageJson.scanClosedSlots(single)
+        assertEquals(setOf("c1"), one.slots.keys)
+        assertFalse(one.slots.getValue("c1").prefix)
+        assertTrue(one.duplicateSlots.isEmpty())
+
+        val two = """{"chapters":{"c1":{"people":[],"facts":[],"edges":[],"risks":[],"voices":[]},""" +
+            """"c2":{"people":["""
+        val scan = FourStageJson.scanClosedSlots(two)
+        assertEquals(setOf("c1"), scan.slots.keys)
+        assertTrue(scan.slots.getValue("c1").prefix)
+
+        // 重复章槽：即便先前已完成，也不得提交任何前缀
+        val dupSlot = """{"chapters":{"c1":{"people":[],"facts":[],"edges":[],"risks":[],"voices":[]},""" +
+            """"c1":{"people":[],"facts":[],"edges":[],"risks":[],"voices":[]},"c2":{"people":["""
+        val dupScan = FourStageJson.scanClosedSlots(dupSlot)
+        assertEquals(setOf("c1"), dupScan.duplicateSlots)
+
+        // 槽内重复键同样拦截
+        val dupKeySlot = """{"chapters":{"c1":{"people":[{"key":"L1","name":"甲"}],"people":[],""" +
+            """"facts":[],"edges":[],"risks":[],"voices":[]},"c2":{"people":["""
+        val keyScan = FourStageJson.scanClosedSlots(dupKeySlot)
+        assertEquals(setOf("c1"), keyScan.duplicateKeys)
+    }
 }

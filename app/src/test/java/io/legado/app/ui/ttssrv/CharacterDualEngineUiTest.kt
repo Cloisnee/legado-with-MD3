@@ -25,7 +25,10 @@ import io.legado.app.data.entities.readaloud.RaIdentityEventEntity
 import io.legado.app.data.entities.readaloud.RaSegmentEntity
 import io.legado.app.data.entities.readaloud.RaSplitRiskEntity
 import io.legado.app.data.repository.HighlightRuleRepository
+import io.legado.app.data.repository.RaArchiveStatusRepository
 import io.legado.app.data.repository.RaBookMaintenanceRepository
+import io.legado.app.data.repository.RaPortraitRepository
+import io.legado.app.data.repository.RaVoiceAuditionRepository
 import io.legado.app.data.repository.RaBuildRepository
 import io.legado.app.data.repository.RaCharacterRepository
 import io.legado.app.data.repository.RaDirectionRepository
@@ -134,6 +137,9 @@ class CharacterDualEngineUiTest {
                 single { words }
                 single { characters }
                 single<RaCharacterGateway> { get<RaCharacterRepository>() }
+                single { RaPortraitRepository(app) }
+                single { RaVoiceAuditionRepository(app, voicePool) }
+                single { RaArchiveStatusRepository(app) }
                 single { catalog }
                 single { voicePool }
                 single { texts }

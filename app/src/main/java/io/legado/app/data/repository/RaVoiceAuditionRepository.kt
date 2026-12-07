@@ -1,0 +1,57 @@
+package io.legado.app.data.repository
+
+import android.app.Application
+import android.media.MediaPlayer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * 声线试听：从当前已选声线池解析标签 → 调合成中心 → 播放落地文件。
+ * 播放器与合成中心都由本仓库持有并释放，ViewModel 只收结果，不直接创建 MediaPlayer。
+ */
+class RaVoiceAuditionRepository(
+    private val app: Application,
+    private val voicePool: ReadAloudVoicePoolRepository,
+) {
+
+    sealed interface Outcome {
+        data object Playing : Outcome
+        data class Failed(val message: String) : Outcome
+    }
+
+    private val centerRepo by lazy { TtsServerCenterRepository(app) }
+    private val player by lazy { MediaPlayer() }
+
+    suspend fun audition(voiceTag: String, text: String): Outcome {
+        if (voiceTag.isBlank()) return Outcome.Failed("该方案未设置声线")
+        val active = runCatching { voicePool.loadActiveVoiceBanks().toSet() }.getOrDefault(emptySet())
+        if (active.isEmpty()) return Outcome.Failed("未选择声线池，请先在配置列表中选择")
+        val groups = runCatching { centerRepo.loadGroups() }.getOrDefault(emptyList())
+        val entry = groups.filter { it.name in active }.flatMap { it.entries }
+            .firstOrNull { it.tag == voiceTag }
+            ?: return Outcome.Failed("当前已选声线池中没有标签「$voiceTag」")
+        val out = runCatching {
+            if (entry.id != 0L) centerRepo.auditionByEntry(entry.groupId, entry.id, text)
+            else centerRepo.auditionDetailed(entry.tagRuleId, voiceTag, text)
+        }.getOrNull()
+        val path = out?.path
+        if (out?.ok != true || path.isNullOrBlank()) {
+            return Outcome.Failed("试听失败：${out?.message?.ifBlank { "合成失败" } ?: "合成失败"}")
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                player.reset()
+                player.setDataSource(path)
+                player.prepare()
+                player.start()
+            }
+            Outcome.Playing
+        } catch (e: Exception) {
+            Outcome.Failed("播放失败：${e.localizedMessage}")
+        }
+    }
+
+    fun release() {
+        runCatching { player.release() }
+    }
+}

@@ -88,4 +88,33 @@ class VoiceProfileSelectorTest {
             ),
         )
     }
+
+    @Test
+    fun `chapter range text maps to chapters mode and takes effect`() {
+        val range = VoiceProfileSelector.parseChapterRange("2-3")!!
+        assertTrue(VoiceProfileSelector.rangeContains(range, 1, 0))
+        assertTrue(VoiceProfileSelector.rangeContains(range, 2, 0))
+        assertFalse(VoiceProfileSelector.rangeContains(range, 3, 0))
+        assertFalse(VoiceProfileSelector.rangeContains(range, 0, 0))
+    }
+
+    @Test
+    fun `chapter range text supports single chapter and open end`() {
+        val single = VoiceProfileSelector.parseChapterRange("5")!!
+        assertTrue(VoiceProfileSelector.rangeContains(single, 4, 0))
+        assertFalse(VoiceProfileSelector.rangeContains(single, 5, 0))
+        val open = VoiceProfileSelector.parseChapterRange("3-")!!
+        assertFalse(VoiceProfileSelector.rangeContains(open, 1, 0))
+        assertTrue(VoiceProfileSelector.rangeContains(open, 2, 0))
+        assertTrue(VoiceProfileSelector.rangeContains(open, 99, 0))
+        assertEquals("", VoiceProfileSelector.parseChapterRange("  "))
+    }
+
+    @Test
+    fun `chapter range text rejects malformed input`() {
+        assertNull(VoiceProfileSelector.parseChapterRange("1-3,5"))
+        assertNull(VoiceProfileSelector.parseChapterRange("abc"))
+        assertNull(VoiceProfileSelector.parseChapterRange("0"))
+        assertNull(VoiceProfileSelector.parseChapterRange("5-3"))
+    }
 }

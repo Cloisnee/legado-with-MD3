@@ -41,6 +41,9 @@ import io.legado.app.data.repository.RaPlanARepository
 import io.legado.app.feature.characterdetail.CharacterDetailViewModel
 import io.legado.app.data.repository.RaCharacterRepository
 import io.legado.app.data.repository.RaDirectionRepository
+import io.legado.app.data.repository.RaArchiveStatusRepository
+import io.legado.app.data.repository.RaPortraitRepository
+import io.legado.app.data.repository.RaVoiceAuditionRepository
 import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.data.repository.ReadAloudVoicePoolRepository
 import io.legado.app.data.repository.WordLibraryRepository
@@ -413,6 +416,9 @@ val appModule = module {
     singleOf(::RaPlanARepository)
     singleOf(::RaBookMaintenanceRepository)
     singleOf(::RaCharacterRepository)
+    singleOf(::RaPortraitRepository)
+    singleOf(::RaVoiceAuditionRepository)
+    singleOf(::RaArchiveStatusRepository)
     singleOf(::RaDirectionRepository)
     single<GenericNameClassifier> { get<WordLibraryRepository>() }
     singleOf(::CharacterCardProjector)

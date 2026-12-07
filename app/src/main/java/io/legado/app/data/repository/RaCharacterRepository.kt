@@ -1041,7 +1041,58 @@ class RaCharacterRepository(
         database.raArchiveDao.deleteEntry(entryId)
     }
 
+    /** 主名/别名「入词库」：写入词库，随后移除该别名或转路人/特殊并补真实首出章后缀。 */
+    override suspend fun joinWordLibrary(
+        bookKey: String,
+        characterId: String,
+        word: String,
+        kind: String,
+        removeAlias: Boolean,
+        chapterLabels: Map<Int, String>,
+        firstChapterHint: Int,
+    ): Int = withContext(Dispatchers.IO) {
+        val actor = dao.character(characterId) ?: return@withContext 0
+        val file = if (kind == "特殊") WordLibraryRepository.SPECIAL_WORDS_FILE
+        else WordLibraryRepository.BARE_WORDS_FILE
+        val added = wordLibrary.append(file, listOf(word))
+        if (removeAlias) {
+            val left = dao.aliasesOf(characterId).map { it.surface }.filterNot { it == word }
+            replaceAliases(bookKey, characterId, left, actor.lastChapter.coerceAtLeast(0), "user")
+        } else {
+            applyRoleChange(
+                characterId,
+                if (kind == "特殊") "特殊" else "路人",
+                firstChapterHint,
+                chapterLabels,
+            )
+        }
+        added
+    }
 
+    /** 配音分类变更：路人自动补/去真实首出章后缀，并同步角色类型。 */
+    override suspend fun applyRoleChange(
+        characterId: String,
+        roleType: String,
+        firstChapterHint: Int,
+        chapterLabels: Map<Int, String>,
+    ) = withContext(Dispatchers.IO) {
+        val actor = dao.character(characterId) ?: return@withContext
+        val name = actor.displayName
+        val adjusted = when {
+            actor.roleType != "路人" && roleType == "路人" && !PASSERBY_SUFFIX.containsMatchIn(name) -> {
+                val chapter = firstChapterHint.coerceAtLeast(0)
+                "$name【${chapterLabels[chapter] ?: "第${chapter + 1}章"}】"
+            }
+            actor.roleType == "路人" && roleType != "路人" -> name.replace(PASSERBY_SUFFIX, "").trim()
+            else -> name
+        }
+        if (adjusted.isNotEmpty() && adjusted != name) updateDisplayName(characterId, adjusted)
+        updateAttributes(characterId, roleType, "", "")
+    }
+
+    private companion object {
+        val PASSERBY_SUFFIX = Regex("【[^】]+】$")
+    }
 }
 
 internal fun RaCharacterEntity.toDomain() = RaCharacter(

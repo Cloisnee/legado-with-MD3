@@ -216,4 +216,23 @@ interface RaCharacterGateway {
 
     /** 删除用户手改/自动生成的档案条目；只删条目，不动证物。 */
     suspend fun deleteArchiveEntry(entryId: String)
+
+    /** 主名/别名「入词库」：写词库后移除别名或转路人/特殊（含真实首出章后缀）。返回新增词数。 */
+    suspend fun joinWordLibrary(
+        bookKey: String,
+        characterId: String,
+        word: String,
+        kind: String,
+        removeAlias: Boolean,
+        chapterLabels: Map<Int, String>,
+        firstChapterHint: Int,
+    ): Int
+
+    /** 配音分类变更：路人补/去真实首出章后缀并同步角色类型。 */
+    suspend fun applyRoleChange(
+        characterId: String,
+        roleType: String,
+        firstChapterHint: Int,
+        chapterLabels: Map<Int, String>,
+    )
 }

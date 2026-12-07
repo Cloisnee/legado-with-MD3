@@ -217,6 +217,10 @@ object ObservationContract {
         } catch (e: JsonShapeException) {
             throw ObservationRejected("OBS_JSON:${e.message}")
         }
+        // 02 §1：等价重键（含 Unicode 转义）整章拒收，不能先让 JSONObject 覆盖再继续收叶。
+        if (duplicates.isNotEmpty()) {
+            throw ObservationRejected("OBS_DUPLICATE_KEY:${duplicates.first()}")
+        }
         val root = try { JSONObject(json) } catch (e: Exception) {
             throw ObservationRejected("OBS_JSON_PARSE:${e.localizedMessage}")
         }
@@ -228,7 +232,6 @@ object ObservationContract {
         val risksArr = body.optJSONArray("risks") ?: throw ObservationRejected("OBS_NO_RISKS")
         val voicesArr = body.optJSONArray("voices") ?: throw ObservationRejected("OBS_NO_VOICES")
         val issues = ArrayList<String>()
-        val duplicateKeys = duplicates.mapNotNull { it.substringAfterLast('.') }.toSet()
 
         val people = LinkedHashMap<String, PersonObs>()
         // 重复 L 键必须两侧都隔离，绝不保留第一个后继续用其 says 认领台词。
@@ -249,7 +252,7 @@ object ObservationContract {
                 issues.add("OBS_DUP_PERSON:$key")
                 continue
             }
-            if (key in duplicateKeys || people.containsKey(key)) {
+            if (people.containsKey(key)) {
                 issues.add("OBS_DUP_PERSON:$key")
                 continue
             }
@@ -332,7 +335,7 @@ object ObservationContract {
                 issues.add("OBS_DUP_OR_BAD_FACT:$key")
                 continue
             }
-            if (!KEY.matches(key) || !key.startsWith("F") || !factKeys.add(key) || key in duplicateKeys) {
+            if (!KEY.matches(key) || !key.startsWith("F") || !factKeys.add(key)) {
                 issues.add("OBS_DUP_OR_BAD_FACT:${key.ifBlank { i.toString() }}")
                 continue
             }

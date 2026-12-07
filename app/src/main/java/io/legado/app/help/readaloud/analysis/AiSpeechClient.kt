@@ -411,6 +411,7 @@ class AiSpeechClient(
         val sse = StringBuilder()
         var errMsg: String? = null
         var finishReason = ""
+        var normalEnd = false
         while (true) {
             // callTimeout 之外的兜底：SSE keep-alive 持续来行时也要有总时限。
             if (System.currentTimeMillis() > deadline) {
@@ -423,14 +424,28 @@ class AiSpeechClient(
                     if (mode == -1) mode = 1
                     if (mode != 1) continue
                     val payload = line.substring(5).trim()
-                    if (payload.isEmpty() || payload == "[DONE]") continue
+                    if (payload == "[DONE]") {
+                        normalEnd = true
+                        continue
+                    }
+                    if (payload.isEmpty()) continue
                     val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: continue
                     chunk.optJSONArray("choices")?.optJSONObject(0)
-                        ?.optString("finish_reason").orEmpty().takeIf { it.isNotEmpty() }?.let { finishReason = it }
+                        ?.optString("finish_reason").orEmpty().takeIf { it.isNotEmpty() }?.let {
+                            finishReason = it
+                            if (isNormalFinish(it)) normalEnd = true
+                        }
                     chunk.optJSONObject("delta")?.optString("stop_reason").orEmpty()
-                        .takeIf { it.isNotEmpty() }?.let { finishReason = it }
+                        .takeIf { it.isNotEmpty() }?.let {
+                            finishReason = it
+                            if (isNormalFinish(it)) normalEnd = true
+                        }
                     chunk.optJSONArray("candidates")?.optJSONObject(0)
-                        ?.optString("finishReason").orEmpty().takeIf { it.isNotEmpty() }?.let { finishReason = it }
+                        ?.optString("finishReason").orEmpty().takeIf { it.isNotEmpty() }?.let {
+                            finishReason = it
+                            if (isNormalFinish(it)) normalEnd = true
+                        }
+                    if (chunk.optString("type") == "message_stop") normalEnd = true
                     if (chunk.has("error")) {
                         val detail = chunk.optJSONObject("error")
                         val errorCode = listOf(detail?.optString("code"), detail?.optString("type"),
@@ -476,11 +491,17 @@ class AiSpeechClient(
             if (errMsg != null) {
                 error("流式错误: ${errMsg.take(120)}")
             }
+            // 02 §1：流式成功必须见到协议正常终止（stop/end_turn/[DONE] 等），
+            // 裸 EOF 不能当成正常完成，否则末槽/单章会被抢先提交。
+            if (!normalEnd) throw java.io.IOException("流式响应缺少正常终止标记")
             sse.toString().takeIf { it.isNotBlank() }
         } else {
             extractContent(protocol, plain.toString())
         }
     }
+
+    private fun isNormalFinish(reason: String): Boolean =
+        reason.trim().lowercase() in setOf("stop", "end_turn", "stop_sequence", "complete", "completed")
 
     /** openai 风格分片：choices[0].delta.content 累加；个别网关发整段 message.content 时替换 */
     private fun appendOpenAiChunk(acc: StringBuilder, chunk: JSONObject) {

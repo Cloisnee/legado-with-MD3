@@ -69,18 +69,30 @@ object FourStageJson {
      * 只有后面已经出现下一个章槽键的槽才会标记为 prefix；单槽或当前末槽必须等
      * 传输正常终态后由完整解码路径提交，绝不能在 finish_reason=length/坏尾时抢先落库。
      */
-    fun closedSlots(text: String): Map<String, ClosedSlot> {
+    /** 流式已闭合槽扫描结果：重复章槽与槽内重复键都必须在任何前缀提交之前拦下。 */
+    data class ClosedSlotsScan(
+        val slots: Map<String, ClosedSlot>,
+        val duplicateSlots: Set<String> = emptySet(),
+        val duplicateKeys: Set<String> = emptySet(),
+    )
+
+    fun closedSlots(text: String): Map<String, ClosedSlot> = scanClosedSlots(text).slots
+
+    fun scanClosedSlots(text: String): ClosedSlotsScan {
         val marker = "\"chapters\""
         val keyAt = text.indexOf(marker)
-        if (keyAt < 0) return emptyMap()
+        if (keyAt < 0) return ClosedSlotsScan(emptyMap())
         var i = keyAt + marker.length
         while (i < text.length && text[i] != '{') {
-            if (text[i] == '}') return emptyMap()
+            if (text[i] == '}') return ClosedSlotsScan(emptyMap())
             i++
         }
-        if (i >= text.length) return emptyMap()
+        if (i >= text.length) return ClosedSlotsScan(emptyMap())
         i++
         val out = LinkedHashMap<String, ClosedSlot>()
+        val seenSlots = HashSet<String>()
+        val duplicateSlots = LinkedHashSet<String>()
+        val duplicateKeys = LinkedHashSet<String>()
         while (i < text.length) {
             while (i < text.length && (text[i].isWhitespace() || text[i] == ',')) i++
             if (i >= text.length || text[i] == '}') break
@@ -95,14 +107,18 @@ object FourStageJson {
             if (i >= text.length || text[i] != '{') break
             val end = matchingBrace(text, i) ?: break
             if (SLOT_KEY.matches(slot)) {
+                if (!seenSlots.add(slot)) duplicateSlots.add(slot)
                 val raw = text.substring(i, end + 1)
                 runCatching { JSONObject(raw) }.getOrNull()?.let { body ->
+                    if (runCatching { scan(raw).duplicatePaths }.getOrDefault(emptyList()).isNotEmpty()) {
+                        duplicateKeys.add(slot)
+                    }
                     out[slot] = ClosedSlot(slot, body, raw, hasFollowingSlot(text, end + 1))
                 }
             }
             i = end + 1
         }
-        return out
+        return ClosedSlotsScan(out, duplicateSlots, duplicateKeys)
     }
 
     /** 闭合槽后是否已有下一个合法章槽键（说明当前槽只是前缀而非末槽）。 */

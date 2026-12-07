@@ -1,9 +1,5 @@
 package io.legado.app.feature.characterdetail
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.MediaPlayer
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -53,27 +49,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
-import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
-import com.github.jing332.compat.fs.TtsDirProvider
 import io.legado.app.data.entities.readaloud.RaIdentityEventEntity
 import io.legado.app.data.entities.readaloud.RaSplitRiskEntity
-import io.legado.app.data.repository.AiModelRepository
 import io.legado.app.data.repository.RaJsonCodec
+import io.legado.app.data.repository.RaArchiveStatusRepository
 import io.legado.app.data.repository.RaPlanARepository
+import io.legado.app.data.repository.RaPortraitRepository
+import io.legado.app.data.repository.RaVoiceAuditionRepository
 import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.data.repository.ReadAloudVoicePoolRepository
-import io.legado.app.data.repository.TtsServerCenterRepository
-import io.legado.app.data.repository.WordLibraryRepository
 import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.domain.gateway.RaCharacterGateway
 import io.legado.app.domain.model.readaloud.v4.*
-import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
 import io.legado.app.help.readaloud.analysis.ChapterTextProvider
-import io.legado.app.help.readaloud.analysis.queueRefs
 import io.legado.app.help.readaloud.fourstage.ArchiveSentence
 import io.legado.app.help.readaloud.fourstage.ObsGroup
 import io.legado.app.help.readaloud.fourstage.ObservationContract
@@ -100,7 +92,6 @@ import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -108,12 +99,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.koin.androidx.compose.koinViewModel
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 
 @Stable
@@ -224,23 +212,20 @@ internal sealed interface ArchiveIntent {
 }
 
 class CharacterDetailViewModel(
-    private val app: android.app.Application,
     private val characters: RaCharacterGateway,
     private val builds: RaBuildGateway,
     private val catalog: ReadAloudCatalogRepository,
     private val planA: RaPlanARepository,
     private val texts: ChapterTextProvider,
     internal val voicePool: ReadAloudVoicePoolRepository,
-    private val wordLibrary: WordLibraryRepository,
+    private val portraits: RaPortraitRepository,
+    private val auditions: RaVoiceAuditionRepository,
+    private val archiveStatus: RaArchiveStatusRepository,
 ) : ViewModel() {
     private val _state = MutableStateFlow(CharacterDetailUiState())
     internal val state = _state.asStateFlow()
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 16)
     internal val notices = _notices.asSharedFlow()
-    private val centerRepo by lazy { TtsServerCenterRepository(app) }
-    private val configStore by lazy { AnalysisConfigStore(app) }
-    private val aiModels by lazy { AiModelRepository(app) }
-    private val player by lazy { MediaPlayer() }
     private var loadJob: Job? = null
     private var evidenceJob: Job? = null
     private var offset = 0
@@ -294,23 +279,18 @@ class CharacterDetailViewModel(
             is ArchiveIntent.JoinWordLibrary -> mutate { book, actor ->
                 val word = intent.word.trim()
                 require(word.isNotEmpty())
-                val file = if (intent.kind == "特殊") WordLibraryRepository.SPECIAL_WORDS_FILE
-                else WordLibraryRepository.BARE_WORDS_FILE
-                val added = wordLibrary.append(file, listOf(word))
-                if (intent.removeAlias) {
-                    val left = characters.aliasesOf(actor.id).map { it.surface }.filterNot { it == word }
-                    characters.replaceAliases(book, actor.id, left, actor.lastChapter.coerceAtLeast(0), "user")
-                } else {
-                    val targetRole = if (intent.kind == "特殊") "特殊" else "路人"
-                    val labels = _state.value.chapterLabels
-                    val firstChapter = (_state.value.speechChapters + _state.value.mentionOnlyChapters).minOrNull()
-                        ?: actor.firstChapter.coerceAtLeast(0)
-                    val newName = if (targetRole == "路人" && !PASSERBY_SUFFIX.containsMatchIn(actor.displayName)) {
-                        "${actor.displayName}【${labels[firstChapter] ?: "第${firstChapter + 1}章"}】"
-                    } else actor.displayName
-                    if (newName != actor.displayName) characters.updateDisplayName(actor.id, newName)
-                    characters.updateAttributes(actor.id, targetRole, "", if (targetRole == "特殊") "系统" else "")
-                }
+                val labels = _state.value.chapterLabels
+                val firstChapter = (_state.value.speechChapters + _state.value.mentionOnlyChapters).minOrNull()
+                    ?: actor.firstChapter.coerceAtLeast(0)
+                val added = characters.joinWordLibrary(
+                    bookKey = book,
+                    characterId = actor.id,
+                    word = word,
+                    kind = intent.kind,
+                    removeAlias = intent.removeAlias,
+                    chapterLabels = labels,
+                    firstChapterHint = firstChapter,
+                )
                 "已加入${intent.kind}词库（新增 $added 个）"
             }
             is ArchiveIntent.ReleaseAlias -> mutate { book, actor ->
@@ -363,6 +343,8 @@ class CharacterDetailViewModel(
             }
             is ArchiveIntent.AddVoiceProfile -> mutate { book, actor ->
                 val entry = voicePool.loadActivePoolTagEntries()[intent.voiceTag]?.first.orEmpty()
+                val rangeJson = VoiceProfileSelector.parseChapterRange(intent.rangeJson)
+                    ?: error("区间格式应为 1-3 / 5 / 3-")
                 val now = System.currentTimeMillis()
                 characters.saveVoiceProfile(
                     RaVoiceProfile(
@@ -374,7 +356,7 @@ class CharacterDetailViewModel(
                         castingKey = "manual|${intent.kind.storageValue}",
                         voiceTag = intent.voiceTag,
                         voiceEntryId = entry,
-                        rangeJson = intent.rangeJson.trim(),
+                        rangeJson = rangeJson,
                         locked = true,
                         source = "user",
                         createdAt = now,
@@ -384,8 +366,10 @@ class CharacterDetailViewModel(
                 "已新增发声方案"
             }
             is ArchiveIntent.EditVoiceRange -> mutate { _, _ ->
-                characters.updateVoiceProfileRange(intent.profileId, intent.rangeJson.trim())
-                if (intent.rangeJson.isBlank()) "已改为全书生效" else "已保存生效区间"
+                val rangeJson = VoiceProfileSelector.parseChapterRange(intent.rangeJson)
+                    ?: error("区间格式应为 1-3 / 5 / 3-")
+                characters.updateVoiceProfileRange(intent.profileId, rangeJson)
+                if (rangeJson.isBlank()) "已改为全书生效" else "已保存生效区间"
             }
             is ArchiveIntent.ToggleVoiceLock -> mutate { _, _ ->
                 characters.setVoiceProfileLocked(intent.profileId, intent.locked)
@@ -456,7 +440,7 @@ class CharacterDetailViewModel(
             is ArchiveIntent.SetPortrait -> setPortrait(intent.uri)
             ArchiveIntent.ClearPortrait -> mutate { book, actor ->
                 characters.setPortraitPath(actor.id, "")
-                File(portraitsDir(book), "${actor.id}.webp").delete()
+                portraits.delete(book, actor.id)
                 "已移除寸照"
             }
             is ArchiveIntent.ConfirmEvent -> openConfirmation(intent.event)
@@ -514,18 +498,7 @@ class CharacterDetailViewModel(
                             val labels = _state.value.chapterLabels
                             val firstCh = (_state.value.speechChapters + _state.value.mentionOnlyChapters).minOrNull()
                                 ?: liveActor.firstChapter.coerceAtLeast(0)
-                            if (liveActor.roleType != "路人" && value == "路人" &&
-                                !PASSERBY_SUFFIX.containsMatchIn(liveActor.displayName)
-                            ) {
-                                characters.updateDisplayName(
-                                    liveActor.id,
-                                    "${liveActor.displayName}【${labels[firstCh] ?: "第${firstCh + 1}章"}】",
-                                )
-                            } else if (liveActor.roleType == "路人" && value != "路人") {
-                                val stripped = liveActor.displayName.replace(PASSERBY_SUFFIX, "").trim()
-                                if (stripped.isNotEmpty()) characters.updateDisplayName(liveActor.id, stripped)
-                            }
-                            characters.updateAttributes(liveActor.id, value, "", "")
+                            characters.applyRoleChange(liveActor.id, value, firstCh, labels)
                         }
                         "gender" -> characters.updateAttributes(liveActor.id, "", value, "")
                         "ageBand" -> characters.updateAttributes(liveActor.id, "", "", value)
@@ -542,43 +515,16 @@ class CharacterDetailViewModel(
     }
 
     private fun audition(voiceTag: String, text: String) {
-        if (voiceTag.isBlank()) {
-            _notices.tryEmit("该方案未设置声线")
-            return
-        }
         viewModelScope.launch {
-            val active = runCatching { voicePool.loadActiveVoiceBanks().toSet() }.getOrDefault(emptySet())
-            val groups = runCatching { centerRepo.loadGroups() }.getOrDefault(emptyList())
-            val entry = groups.filter { it.name in active }.flatMap { it.entries }
-                .firstOrNull { it.tag == voiceTag }
-            if (entry == null) {
-                _notices.tryEmit(
-                    if (active.isEmpty()) "未选择声线池，请先在配置列表中选择"
-                    else "当前已选声线池中没有标签「$voiceTag」",
-                )
-                return@launch
-            }
-            val out = runCatching {
-                if (entry.id != 0L) centerRepo.auditionByEntry(entry.groupId, entry.id, text)
-                else centerRepo.auditionDetailed(entry.tagRuleId, voiceTag, text)
-            }.getOrNull()
-            val path = out?.path
-            if (out?.ok == true && !path.isNullOrBlank()) {
-                runCatching {
-                    player.reset()
-                    player.setDataSource(path)
-                    player.prepare()
-                    player.start()
-                }.onSuccess { _notices.tryEmit("播放中") }
-                    .onFailure { _notices.tryEmit("播放失败：${it.localizedMessage}") }
-            } else {
-                _notices.tryEmit("试听失败：${out?.message?.ifBlank { "合成失败" } ?: "合成失败"}")
+            when (val outcome = auditions.audition(voiceTag, text)) {
+                is RaVoiceAuditionRepository.Outcome.Failed -> _notices.tryEmit(outcome.message)
+                RaVoiceAuditionRepository.Outcome.Playing -> _notices.tryEmit("播放中")
             }
         }
     }
 
     override fun onCleared() {
-        runCatching { player.release() }
+        auditions.release()
         super.onCleared()
     }
 
@@ -628,19 +574,12 @@ class CharacterDetailViewModel(
                 val surfaceNames = (listOf(actor.displayName) + aliases.map { it.surface })
                     .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                 val (totalMentions, distinctCount) = countMentions(sliceTexts, surfaceNames)
-                val cfg = runCatching { configStore.load() }.getOrDefault(AnalysisConfigStore.Config())
-                val hasArchiveModel = runCatching { aiModels.queueRefs("archive").isNotEmpty() }.getOrDefault(false)
                 val seenChapters = (appearances.first + appearances.second).sorted()
-                val obsLatest = seenChapters.lastOrNull()?.let { labels[it] ?: "第${it + 1}章" } ?: "无"
-                val archiveStatus = when {
-                    !cfg.archiveEnabled -> "原始观察已更新至 $obsLatest · 百科综述已关闭"
-                    !hasArchiveModel -> "原始观察已更新至 $obsLatest · 未配置档案更新模型"
-                    actor.archiveWatermarkChapter >= 0 -> {
-                        val s4Label = labels[actor.archiveWatermarkChapter] ?: "第${actor.archiveWatermarkChapter + 1}章"
-                        "原始观察已更新至 $obsLatest · 百科综述已整理至 $s4Label"
-                    }
-                    else -> "原始观察已更新至 $obsLatest · 百科综述待整理"
-                }
+                val statusText = archiveStatus.describe(
+                    archiveWatermarkChapter = actor.archiveWatermarkChapter,
+                    latestSeenChapter = seenChapters.lastOrNull(),
+                    chapterLabels = labels,
+                )
                 val archives = characters.archiveEntries(book, id)
                 val appearanceSummary = buildString {
                     append("${actor.displayName}，${actor.gender}，${actor.ageBand}")
@@ -679,7 +618,7 @@ class CharacterDetailViewModel(
                     mentionOnlyChapters = (appearances.second - appearances.first).sorted().toImmutableList(),
                     totalMentions = totalMentions,
                     distinctAppearances = distinctCount,
-                    archiveStatusText = archiveStatus,
+                    archiveStatusText = statusText,
                     appearancePromptPreview = appearanceSummary,
                     hasMore = evidence.size == PAGE,
                     loading = false,
@@ -716,9 +655,6 @@ class CharacterDetailViewModel(
         }
     }
 
-    private fun portraitsDir(bookKey: String): File =
-        File(File(TtsDirProvider.baseDir(app), "data/portraits"), bookKey)
-
     private fun setPortrait(uri: Uri) {
         val current = _state.value
         val actor = current.actor ?: return
@@ -726,53 +662,8 @@ class CharacterDetailViewModel(
         _state.update { it.copy(busy = true) }
         viewModelScope.launch {
             try {
-                val bytes = withContext(Dispatchers.IO) {
-                    app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("无法读取图片")
-                }
-                if (bytes.size > 20 * 1024 * 1024) error("图片过大")
-                val orientation = runCatching {
-                    ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
-                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL,
-                    )
-                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("不是有效图片")
-                var sample = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) sample *= 2
-                val decoded = BitmapFactory.decodeByteArray(
-                    bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample },
-                ) ?: error("图片解码失败")
-                val matrix = Matrix()
-                when (orientation) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-                    ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-                    ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-                    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
-                    ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
-                }
-                val bitmap = if (matrix.isIdentity) decoded else
-                    Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-                withContext(Dispatchers.IO) {
-                    val dir = portraitsDir(current.bookKey)
-                    dir.mkdirs()
-                    val target = File(dir, "${actor.id}.webp")
-                    var quality = 88
-                    var payload: ByteArray
-                    do {
-                        val out = ByteArrayOutputStream()
-                        @Suppress("DEPRECATION")
-                        bitmap.compress(Bitmap.CompressFormat.WEBP, quality, out)
-                        payload = out.toByteArray()
-                        quality -= 10
-                    } while (payload.size > 2 * 1024 * 1024 && quality >= 40)
-                    val tmp = File(dir, "${actor.id}.webp.tmp")
-                    tmp.writeBytes(payload)
-                    if (!tmp.renameTo(target)) tmp.copyTo(target, overwrite = true)
-                    tmp.delete()
-                    characters.setPortraitPath(actor.id, target.absolutePath)
-                }
+                val path = portraits.save(current.bookKey, actor.id, uri)
+                characters.setPortraitPath(actor.id, path)
                 _notices.tryEmit("寸照已更新")
                 load(current.bookKey, actor.id)
             } catch (e: CancellationException) {
@@ -849,7 +740,6 @@ class CharacterDetailViewModel(
 
     private companion object {
         const val PAGE = 32
-        val PASSERBY_SUFFIX = Regex("【[^】]+】$")
     }
 }
 
@@ -1645,7 +1535,7 @@ fun CharacterDetailRouteScreen(
                 AppTextField(
                     value = rangeEditDraft,
                     onValueChange = { rangeEditDraft = it },
-                    label = "章节区间（空=全书；如 1-3,5）",
+                    label = "章节区间（空=全书；如 1-3 / 5 / 3-）",
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -1692,7 +1582,7 @@ fun CharacterDetailRouteScreen(
                     AppTextField(
                         value = newVoiceRange,
                         onValueChange = { newVoiceRange = it },
-                        label = "生效区间（可空=全书；如 1-3,5）",
+                        label = "生效区间（可空=全书；如 1-3 / 5 / 3-）",
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
