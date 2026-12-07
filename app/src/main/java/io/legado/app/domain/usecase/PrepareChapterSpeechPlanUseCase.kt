@@ -168,7 +168,7 @@ class PrepareChapterSpeechPlanUseCase(
         val local = pipeline.quickLocalSegments(paragraphs)
         return PlanOutcome.QuickFallback(
             buildSpeechPlan(bookKey, local, useMultiSpeaker),
-            missingModel(),
+            missingModel() ?: "本章分析尚未就绪，先用默认声线出声；分析完成后重进本章自动切换",
         )
     }
 

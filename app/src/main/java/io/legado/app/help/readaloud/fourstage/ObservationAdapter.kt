@@ -85,19 +85,37 @@ internal object ObservationAdapter {
             val range = edge.refs.firstOrNull() ?: continue
             val slice = sliceByNo[range.first] ?: continue
             val rightPerson = people.firstOrNull { it.key == edge.right }
+            val leftPerson = people.firstOrNull { it.key == edge.left }
             val target = edge.external ?: rightPerson?.name.orEmpty()
             val objectKey = rightPerson?.key
             when (edge.kind) {
-                "SAME" -> evidence.add(
-                    Stage2Evidence(
-                        type = RaEvidenceType.ALIAS_EQUAL, subjectKey = edge.left,
-                        objectKey = objectKey, objectText = target, chapter = chapterIndex + 1,
-                        paragraphIndex = slice.paragraphIndex, start = slice.start, end = slice.end,
-                        quote = slice.text, verified = edge.grade in setOf("A", "B"),
-                        support = "DIRECT", assertion = "AFFIRM",
-                        anchorsJson = "[${JSONObject().apply { put("at", "p${slice.paragraphIndex + 1}"); put("quote", slice.text) }}]",
-                    ),
-                )
+                "SAME" -> {
+                    evidence.add(
+                        Stage2Evidence(
+                            type = RaEvidenceType.ALIAS_EQUAL, subjectKey = edge.left,
+                            objectKey = objectKey, objectText = target, chapter = chapterIndex + 1,
+                            paragraphIndex = slice.paragraphIndex, start = slice.start, end = slice.end,
+                            quote = slice.text, verified = edge.grade in setOf("A", "B"),
+                            support = "DIRECT", assertion = "AFFIRM",
+                            anchorsJson = "[${JSONObject().apply { put("at", "p${slice.paragraphIndex + 1}"); put("quote", slice.text) }}]",
+                        ),
+                    )
+                    // ALIAS_EQUAL 是对称的：只给左端点记证物会让右端点另行建档/漏记 BATCH_PROOF 别名。
+                    // 两端都在本章人物表时补一条同源同锚的镜像证物，是否同人仍由原文谓词双端核验。
+                    val mirror = leftPerson?.name.orEmpty()
+                    if (leftPerson != null && edge.external == null && mirror.isNotEmpty() && mirror != target) {
+                        evidence.add(
+                            Stage2Evidence(
+                                type = RaEvidenceType.ALIAS_EQUAL, subjectKey = edge.right,
+                                objectKey = leftPerson.key, objectText = mirror, chapter = chapterIndex + 1,
+                                paragraphIndex = slice.paragraphIndex, start = slice.start, end = slice.end,
+                                quote = slice.text, verified = edge.grade in setOf("A", "B"),
+                                support = "DIRECT", assertion = "AFFIRM",
+                                anchorsJson = "[${JSONObject().apply { put("at", "p${slice.paragraphIndex + 1}"); put("quote", slice.text) }}]",
+                            ),
+                        )
+                    }
+                }
                 "DIFFERENT" -> evidence.add(
                     Stage2Evidence(
                         type = RaEvidenceType.CONTRADICTION, subjectKey = edge.left,

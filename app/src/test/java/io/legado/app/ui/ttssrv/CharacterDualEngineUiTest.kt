@@ -87,6 +87,7 @@ class CharacterDualEngineUiTest {
     fun setUp() {
         app = ApplicationProvider.getApplicationContext()
         app.injectAsAppCtx()
+        io.legado.app.help.config.AppConfigStore.init(app)
         db = androidx.room.Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
             .allowMainThreadQueries().build()
         val planA = RaPlanARepository(db, db.raPlanADao)
@@ -163,8 +164,9 @@ class CharacterDualEngineUiTest {
     @Test fun detailRendersUnderMiuix() = detail("miuix")
 
     private fun detail(engine: String) {
+        val configuration = theme(engine)
         compose.setContent {
-            AppTheme(theme(engine)) {
+            AppTheme(configuration) {
                 CharacterDetailRouteScreen(bookKey, characterId, onBackClick = {},
                     onOpenChapter = { _, _, _ -> }, onOpenCharacter = {})
             }
@@ -177,10 +179,15 @@ class CharacterDualEngineUiTest {
         compose.onAllNodesWithText("从本地图库导入").assertCountEquals(0)
         compose.onAllNodesWithText("AI 文生图（预留）").assertCountEquals(0)
         compose.onAllNodesWithText("编辑主名").assertCountEquals(0)
+        // Material3 的输入控件在 Robolectric 下带持续光标/标签动画，waitForIdle 会一直等。
+        // 手动推进时钟只验证对话框内容与取消路径，结束后恢复自动时钟。
+        compose.mainClock.autoAdvance = false
         compose.onAllNodesWithText("主名：张三").onFirst().performClick()
-        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("修改并锁定字段").fetchSemanticsNode()
         compose.onNodeWithText("取消").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.mainClock.autoAdvance = true
         compose.waitForIdle()
         compose.onNodeWithText("人物寸照设置").performClick()
         compose.waitForIdle()
@@ -198,7 +205,8 @@ class CharacterDualEngineUiTest {
     @Test fun characterManageRendersUnderMiuix() = manage("miuix")
 
     private fun manage(engine: String) {
-        compose.setContent { AppTheme(theme(engine)) { CharacterManageScreen(app, onBack = {}) } }
+        val configuration = theme(engine)
+        compose.setContent { AppTheme(configuration) { CharacterManageScreen(app, onBack = {}) } }
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("张三", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
@@ -213,7 +221,8 @@ class CharacterDualEngineUiTest {
     @Test fun bookManageRendersUnderMiuix() = bookManage("miuix")
 
     private fun bookManage(engine: String) {
-        compose.setContent { AppTheme(theme(engine)) { BookManageScreen(app, onBack = {}) } }
+        val configuration = theme(engine)
+        compose.setContent { AppTheme(configuration) { BookManageScreen(app, onBack = {}) } }
         compose.waitForIdle()
         compose.onAllNodesWithText("删除书籍").assertCountEquals(0)
     }

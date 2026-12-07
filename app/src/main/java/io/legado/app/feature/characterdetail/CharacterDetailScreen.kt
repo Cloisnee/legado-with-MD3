@@ -637,7 +637,7 @@ fun CharacterDetailRouteScreen(
             onConfirm = {
                 send(if (key == "alias") ArchiveIntent.AddAlias(value) else ArchiveIntent.Edit(key, value))
                 editKey = null
-            }, content = {
+            }, dismissText = "取消", onDismiss = { editKey = null }, content = {
                 val choices = choicesFor(key)
                 if (choices.isEmpty()) AppTextField(value = value, onValueChange = { value = it })
                 else Column {

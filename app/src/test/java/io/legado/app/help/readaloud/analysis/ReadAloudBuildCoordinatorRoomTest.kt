@@ -198,10 +198,9 @@ class ReadAloudBuildCoordinatorRoomTest {
             val coordinator = f.coordinator()
             try {
                 coordinator.startSession(f.book, 0, paused = false)
+                // 单章时后台无窗口外章节可领，不能等 BUDGET_REACHED；等当前章真正提交即可。
                 withTimeout(25_000) {
-                    coordinator.status.first {
-                        it.state == ReadAloudBuildCoordinator.BackgroundState.BUDGET_REACHED
-                    }
+                    while (f.builds.getBuild(f.bookKey, f.sourceKey, 0)?.state != RaChapterState.IDENTITY_READY) delay(50)
                 }
                 assertTrue("v1.1 导入合法配置即可发请求，不等待本机资格文件", f.calls.isNotEmpty())
             } finally {
@@ -810,9 +809,10 @@ class ReadAloudBuildCoordinatorRoomTest {
                     it.state == ReadAloudBuildCoordinator.BackgroundState.BUDGET_REACHED
                 } }
                 assertEquals(0, ready.budgetLeft)
-                // 预算 1 章：只消费当前章，且不等待本机资格文件。
-                assertEquals(listOf("stage2" to 1), f.calls.toList())
+                // 预算 1 章：前台当前章 + 后台下一章各一次观察；后台只扣 1 章额度。
+                assertEquals(listOf("stage2" to 1, "stage2" to 2), f.calls.toList())
                 assertEquals(RaChapterState.IDENTITY_READY, f.builds.getBuild(f.bookKey, f.sourceKey, 0)?.state)
+                assertEquals(RaChapterState.IDENTITY_READY, f.builds.getBuild(f.bookKey, f.sourceKey, 1)?.state)
             } finally { withContext(NonCancellable) { coordinator.stopSession().joinAll() } }
         }
     }

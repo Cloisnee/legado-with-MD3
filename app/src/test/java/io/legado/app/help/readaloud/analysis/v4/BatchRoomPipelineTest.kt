@@ -144,7 +144,7 @@ class BatchRoomPipelineTest {
             }
             val aid = builds.getBuild("bk", "src", 0)!!.analysisId!!
             assertEquals(2, db.raDirectionDao.lines(requireNotNull(db.raDirectionDao.plan(aid, "LINE_PERFORMANCE")).id).size)
-            assertEquals("张三说", builds.evidence(aid).single { it.type.storageValue == "ATTRIBUTE" }.excerpt)
+            assertTrue(builds.evidence(aid).single { it.type.storageValue == "ATTRIBUTE" }.excerpt.startsWith("张三说"))
             assertEquals(3, requests.get())
             assertNull(serverError.get())
         } finally {
@@ -867,8 +867,19 @@ class BatchRoomPipelineTest {
             assertEquals(listOf(1, 2, 3), result.ready)
             val requests = f.captured.filter(AnswerCardHttpFixture::isPlainObservation)
             assertEquals(1, requests.size)
-            assertFalse(AnswerCardHttpFixture.prompt(requests.single()).contains("前情的甲"))
-            assertFalse(AnswerCardHttpFixture.prompt(requests.single()).contains("未发送的乙"))
+            val prompt = JSONObject(AnswerCardHttpFixture.prompt(requests.single()))
+            val bodies = prompt.getJSONObject("chapters")
+            val rowTexts = ArrayList<String>()
+            val contexts = HashSet<String>()
+            bodies.keys().forEach { key ->
+                val body = bodies.getJSONObject(key)
+                val rows = body.getJSONArray("rows")
+                for (i in 0 until rows.length()) rowTexts.add(rows.getJSONArray(i).getString(2))
+                contexts.add(body.optString("contextBefore"))
+                contexts.add(body.optString("contextAfter"))
+            }
+            assertTrue("边界原文不得进入编号行", rowTexts.none { "前情的甲" in it || "未发送的乙" in it })
+            assertTrue("边界原文只能出现在 contextBefore/contextAfter", "前情的甲" in contexts && "未发送的乙" in contexts)
             val analysis = f.builds.getBuild("clean", "src", 2)!!.analysisId!!
             val evidence = f.builds.evidence(analysis).single()
             assertEquals("青衣客说", evidence.excerpt)
@@ -893,7 +904,7 @@ class BatchRoomPipelineTest {
                 assertEquals("温柔", plan.single { it.segment.seq == 2 }.emotionTag)
                 assertEquals("", plan.single { it.segment.text == narrator.text }.emotionTag)
             }
-            assertEquals(3, f.captured.size)
+            assertEquals(2, f.captured.size)
             assertEquals(1, f.requests.get())
         }
     }

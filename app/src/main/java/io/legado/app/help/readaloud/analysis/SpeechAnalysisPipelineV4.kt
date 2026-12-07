@@ -265,7 +265,6 @@ BGM 建议缺段从值集补全。
         )).let { it.copy(batchId = it.batchId ?: "fg_${java.util.UUID.randomUUID()}") }
         val generation = input.generation
         suspend fun fail(reason: CardFailure): Nothing? {
-            println("PIPE_DEBUG_FAIL ${reason.name} ch=$chapterIndex")
             AppLog.putAnalysis("【答题卡·$chapterLabel】${reason.label}（${reason.name}）")
             if (reason == CardFailure.STALE || !protectedInput.matchesContent()) return null
             if (reason !in nonChapterFailures && (initial?.contentHash != contentHash || initial.state !in setOf(RaChapterState.IDENTITY_READY, RaChapterState.EXTRACTED))) {

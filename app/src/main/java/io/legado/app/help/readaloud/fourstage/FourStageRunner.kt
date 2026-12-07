@@ -220,7 +220,6 @@ internal class FourStageRunner(
                     split(remaining).forEach { part -> attemptBatch(part, round, hint) }
                     return
                 }
-                println("S1_DEBUG_NULL ${remaining.map { it.chapterIndex }}")
                 remaining.forEach {
                     rejected[it.chapterIndex] = lastFailure.ifBlank { hint.ifBlank { "SCRIPT_NO_RESPONSE" } }
                 }
@@ -249,7 +248,6 @@ internal class FourStageRunner(
         attemptBatch(live, 0, "")
         failures.putAll(rejected)
         if (rejected.isNotEmpty()) {
-            println("S1_DEBUG_REJECT $rejected")
             rejected.keys.forEach { index -> AppLog.putAnalysis("【$logTag】第${index + 1}章失败：${rejected[index]}") }
         }
         accepted
@@ -338,7 +336,6 @@ internal class FourStageRunner(
                     return
                 }
                 remaining.forEach { failures[it.chapterIndex] = lastFailure.ifBlank { "OBS_NO_RESPONSE" } }
-                println("S2_DEBUG_NULL ${remaining.map { it.chapterIndex }}")
                 return
             }
             decoded.forEach { (chapterIndex, entry) ->
@@ -357,7 +354,6 @@ internal class FourStageRunner(
                 attemptBatch(bad, round + 1, "第${bad.first().chapterIndex + 1}章观察不合格")
             } else {
                 bad.forEach { failures[it.chapterIndex] = lastFailure.ifBlank { "OBS_VALIDATION" } }
-                println("S2_DEBUG_REJECT ${bad.map { it.chapterIndex }}")
             }
         }
 
@@ -449,7 +445,6 @@ internal class FourStageRunner(
             }
         }
         if (out.isEmpty()) {
-            println("S1_DEBUG_DECODE_BAD ${bad.joinToString("；").take(300)}")
             return ValidateOutcome(null, bad.joinToString("；").take(300))
         }
         if (bad.isNotEmpty()) AppLog.putAnalysis("【S1·剧本】部分槽不合格（保留好槽）：${bad.joinToString("；").take(240)}")
@@ -484,7 +479,6 @@ internal class FourStageRunner(
             }
         }
         if (out.isEmpty()) {
-            println("S1_DEBUG_DECODE_BAD ${bad.joinToString("；").take(300)}")
             return ValidateOutcome(null, bad.joinToString("；").take(300))
         }
         if (bad.isNotEmpty()) AppLog.putAnalysis("【S2·观察】部分槽不合格（保留好槽）：${bad.joinToString("；").take(240)}")

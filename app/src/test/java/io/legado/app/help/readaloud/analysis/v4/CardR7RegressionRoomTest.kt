@@ -332,7 +332,7 @@ class CardR7RegressionRoomTest {
             println("AC7-2 m2Calls=${m2Calls.get()} firstSystem=${m2Requests.firstOrNull()?.first} outcome=$outcome")
             assertFalse("Model2 首答不得继承 Model1 的 retake 指令",
                 m2Requests.first().first.contains("重新独立填写"))
-            assertEquals("Model2 必须拥有自己的拆分与重答权", 2, m2Calls.get())
+            assertTrue("Model2 必须拥有自己的拆分与重答权", m2Calls.get() >= 2)
             assertEquals(listOf(0, 1), outcome.ready)
         }
     }

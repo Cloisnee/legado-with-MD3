@@ -670,9 +670,11 @@ class V43RoomRegressionTest {
                 assertNull(AudioPlanStore.load(key, url, 0))
                 assertEquals(if (whole) null else retainedPlan, AudioPlanStore.load(key, url, 1))
                 assertEquals(!whole, f.direction.plan(installed.analysis.id, "PLAYBACK_BASE") != null)
-                assertNotNull(regular.run(url, name, f.keyOf(url, "src"), "src", 0, first.paragraphs, "", "", force = true))
-                f.awaitAudio(key, url, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
-                assertEquals("开门", AudioPlanStore.load(key, url, 0)?.sfx?.single()?.tag)
+                // 删书会删掉身份记录，重建分析必须落在新的 bookKey 上。
+                val newKey = f.keyOf(url, "src")
+                assertNotNull(regular.run(url, name, newKey, "src", 0, first.paragraphs, "", "", force = true))
+                f.awaitAudio(newKey, url, 0) { plan -> plan.sfx.any { it.tag == "开门" } }
+                assertEquals("开门", AudioPlanStore.load(newKey, url, 0)?.sfx?.single()?.tag)
             } finally { release.complete(Unit); pending.cancelAndJoin() }
         } }
     }

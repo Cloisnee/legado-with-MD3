@@ -82,10 +82,8 @@ object AnswerCardHttpFixture {
 
     fun compatContent(value: JSONObject, payload: String): String {
         if (schema(value) == null) runCatching { newProtocolReply(value, payload) }
-            .onFailure {
-                AppLog.putAnalysis("FIXTURE_BRIDGE_FAIL ${it.javaClass.simpleName}: ${it.message}")
-                it.printStackTrace()
-            }.getOrNull()?.let { return it }
+            .onFailure { it.printStackTrace() }
+            .getOrNull()?.let { return it }
         return when {
         isSelection(value) -> selection(value)
         isLines(value) -> if (runCatching { JSONObject(payload) }.getOrNull()?.let { root ->
@@ -100,10 +98,7 @@ object AnswerCardHttpFixture {
         val value = checkNotNull(request.get())
         if (schema(value) == null) {
             val content = runCatching { newProtocolReply(value, payload) }
-                .onFailure {
-                AppLog.putAnalysis("FIXTURE_BRIDGE_FAIL ${it.javaClass.simpleName}: ${it.message}")
-                it.printStackTrace()
-            }
+                .onFailure { it.printStackTrace() }
                 .getOrNull() ?: payload
             if (finish != "stop") {
                 // 需要模拟 length 截断等流终止原因时走 SSE，普通 JSON 分支无 finish_reason 字段。
