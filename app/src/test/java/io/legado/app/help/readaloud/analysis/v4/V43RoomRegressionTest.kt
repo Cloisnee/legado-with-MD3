@@ -926,9 +926,8 @@ class V43RoomRegressionTest {
             val primary = model("extract")
             val extra = stage?.let { listOf(model(it)) }.orEmpty()
             val select = model("card-select")
-            AnswerCardHttpFixture.approve(models, provider, select, primary, *extra.toTypedArray())
             assertTrue(models.save(AiModelsConfig(listOf(provider), listOf(select, primary) + extra, AiStageAssignments(
-                stage1 = listOf(select.id), stage1b = listOf(primary.id), stage2 = listOf(primary.id), resolve = listOfNotNull(stage?.takeIf { it == "resolve" }),
+                stage1 = listOf(select.id), stage2 = listOf(primary.id), resolve = listOfNotNull(stage?.takeIf { it == "resolve" }),
                 audioDirector = listOfNotNull(stage?.takeIf { it == "audioDirector" }),
             ))))
             assertTrue(config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0, timeoutSec = 90)))

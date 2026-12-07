@@ -141,26 +141,35 @@ class TtsCacheViewModel : ViewModel() {
 
             is TtsCacheIntent.DeleteBookAudio -> viewModelScope.launch {
                 _uiState.update { it.copy(activeDialog = null) }
-                val bookUrl = catalog.booksWithData()
-                    .firstOrNull { it.bookKey == intent.book }
-                    ?.bookUrl.orEmpty()
-                audioCache.deleteBook(intent.book)
-                if (bookUrl.isNotBlank()) {
-                    runCatching { ReadAloudAudioStore.deleteBookMarkers(bookUrl) }
+                val uiBook = _uiState.value.books.firstOrNull { it.book == intent.book }
+                val meta = audioCache.readMeta(intent.book)
+                val urls = LinkedHashSet<String>().apply {
+                    addAll(catalog.bookUrlsOfBookKey(intent.book))
+                    meta?.bookUrl?.takeIf { it.isNotBlank() }?.let(::add)
                 }
-                _effects.tryEmit(TtsCacheEffect.ShowToast("已删除《${intent.book}》的音频缓存"))
+                val displayName = uiBook?.displayName?.takeIf { it.isNotBlank() }
+                    ?: catalog.booksWithData().firstOrNull { it.bookKey == intent.book }?.name
+                    ?: meta?.bookName?.takeIf { it.isNotBlank() }
+                    ?: "已下架书籍"
+                audioCache.deleteBook(intent.book)
+                urls.forEach { url ->
+                    runCatching { ReadAloudAudioStore.deleteBookMarkers(url) }
+                }
+                _effects.tryEmit(TtsCacheEffect.ShowToast("已删除《$displayName》的音频缓存"))
                 loadAudioCache()
             }
 
             is TtsCacheIntent.DeleteChapterAudio -> viewModelScope.launch {
                 _uiState.update { it.copy(activeDialog = null) }
-                val bookUrl = catalog.booksWithData()
-                    .firstOrNull { it.bookKey == intent.book }
-                    ?.bookUrl.orEmpty()
+                val meta = audioCache.readMeta(intent.book)
+                val urls = LinkedHashSet<String>().apply {
+                    addAll(catalog.bookUrlsOfBookKey(intent.book))
+                    meta?.bookUrl?.takeIf { it.isNotBlank() }?.let(::add)
+                }
                 audioCache.deleteChapter(intent.book, intent.chapterIndex)
-                if (bookUrl.isNotBlank()) {
+                urls.forEach { url ->
                     runCatching {
-                        ReadAloudAudioStore.deleteChapterMarker(bookUrl, intent.chapterIndex)
+                        ReadAloudAudioStore.deleteChapterMarker(url, intent.chapterIndex)
                     }
                 }
                 val chapterUi = _uiState.value.books.firstOrNull { it.book == intent.book }

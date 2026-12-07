@@ -105,6 +105,8 @@ interface RaCharacterGateway {
     /** 人物寸照受管路径；空串 = 无照。 */
     suspend fun setPortraitPath(characterId: String, path: String) {}
 
+    suspend fun updateStoryStatus(characterId: String, storyStatus: String) {}
+
     suspend fun updateAttributes(
         characterId: String,
         roleType: String,
@@ -174,6 +176,28 @@ interface RaCharacterGateway {
     /** S4 分组综述；默认空实现供测试假网关使用。 */
     suspend fun archiveEntries(bookKey: String, characterId: String): List<io.legado.app.domain.model.readaloud.v4.RaArchiveEntry> =
         emptyList()
+
+    suspend fun saveArchiveEntry(
+        bookKey: String,
+        characterId: String,
+        entry: io.legado.app.domain.model.readaloud.v4.RaArchiveEntry,
+    ) {}
+
+    suspend fun markArchiveEntriesStale(bookKey: String, characterId: String) {}
+
+    suspend fun saveSplitRisk(
+        bookKey: String,
+        characterId: String,
+        candidateCharacterId: String?,
+        surface: String,
+        reason: String,
+        evidenceIds: List<String>,
+    ) {}
+
+    suspend fun splitRisksOf(
+        bookKey: String,
+        characterId: String,
+    ): List<io.legado.app.data.entities.readaloud.RaSplitRiskEntity> = emptyList()
 
     suspend fun voiceProfiles(bookKey: String): List<RaVoiceProfile>
 

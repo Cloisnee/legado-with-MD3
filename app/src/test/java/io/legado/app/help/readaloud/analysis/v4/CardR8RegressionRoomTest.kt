@@ -201,10 +201,9 @@ class CardR8RegressionRoomTest {
         val provider = AiProvider("p", "p", "http://127.0.0.1:$port", "k", maxConcurrency = 1)
         val s1 = AiModelEntry("s1", provider.id, "s1", "s1", requestAttempts = 1, validateRetries = 1)
         val s2 = AiModelEntry("s2", provider.id, "s2", "s2", requestAttempts = 1, validateRetries = 1)
-        AnswerCardHttpFixture.approve(env.models, provider, s1, s2)
         assertTrue(env.models.save(AiModelsConfig(
             listOf(provider), listOf(s1, s2),
-            AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("s2"), stage2 = listOf("s2")),
+            AiStageAssignments(stage1 = listOf("s1"), stage2 = listOf("s2")),
         )))
     }
 

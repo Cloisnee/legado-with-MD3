@@ -78,6 +78,30 @@ class RaArchiveService(
         }
     }
 
+    /** 删除/撤销证物时标记受影响综述过期并重新入队（03 §4 撤证联动）。 */
+    suspend fun markStaleAndRequeue(bookKey: String, characterId: String) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        dao.markCharacterStale(bookKey, characterId, true, now)
+        val entries = dao.entriesOfCharacter(bookKey, characterId)
+        val groups = entries.map { it.groupKey }.distinct()
+        if (groups.isEmpty()) return@withContext
+        val existing = dao.task(bookKey, characterId)
+        val digest = SpeechIdentity.cachedBodyHash("stale|$bookKey|$characterId|$now")
+        dao.upsertTask(
+            RaArchiveTaskEntity(
+                bookKey = bookKey,
+                characterId = characterId,
+                targetGroupsJson = JSONArray(groups).toString(),
+                inputDigest = digest,
+                watermarkChapter = existing?.watermarkChapter ?: -1,
+                status = "PENDING",
+                attempts = 0,
+                lastError = "",
+                updatedAt = now,
+            ),
+        )
+    }
+
     /** 低优先级消费：每批最多 6 个人物任务。 */
     suspend fun processPending(): Boolean = withContext(Dispatchers.IO) {
         val cfg = configStore.load()
@@ -93,19 +117,32 @@ class RaArchiveService(
                 buildList { for (i in 0 until arr.length()) ObsGroup.of(arr.optString(i))?.let(::add) }
             }.getOrDefault(emptyList())
             if (groups.isEmpty()) return@mapNotNull null
+            val suppressed = runCatching {
+                database.raPlanADao.overrides(task.bookKey, actor.id)
+                    .filter { it.deleted }
+                    .mapTo(HashSet()) { it.fieldKey }
+            }.getOrDefault(emptySet())
             val evidence = runCatching { build.evidenceOfCharacter(task.bookKey, actor.id, 400) }
                 .getOrDefault(emptyList())
                 .filter { it.scope == RaEvidenceScope.MAIN_TEXT }
             val proofs = ArrayList<Proof>()
+            val suppressedKeys = ArrayList<String>()
             evidence.forEach { e ->
                 val group = groupOf(e) ?: return@forEach
                 if (group !in groups) return@forEach
-                proofs.add(Proof("p${proofs.size + 1}", group, e))
+                val pKey = "p${proofs.size + 1}"
+                val isSuppressed = "retract:${io.legado.app.domain.model.readaloud.v4.RaPlanKey.of(e)}" in suppressed
+                if (isSuppressed) {
+                    suppressedKeys.add(pKey)
+                } else {
+                    proofs.add(Proof(pKey, group, e))
+                }
             }
             if (proofs.isEmpty()) return@mapNotNull null
             val entries = dao.entriesOfCharacter(task.bookKey, actor.id)
             val locked = cfgArchiveLockedKeys(entries)
-            TaskBundle(task, actor.displayName, groups, proofs, entries, locked)
+            val baseRevisions = entries.associate { it.id to it.baseRevision }
+            TaskBundle(task, actor.displayName, groups, proofs, entries, locked, suppressedKeys, baseRevisions)
         }
         if (tasks.isEmpty()) return@withContext false
         val slot = "c1"
@@ -134,22 +171,36 @@ class RaArchiveService(
             },
         )
         val now = System.currentTimeMillis()
+        // 03 §4：关闭 archiveEnabled 时中止在途 S4 写入，保留历史综述。
+        if (!configStore.load().archiveEnabled) return@withContext false
         if (decoded == null) {
             tasks.forEach { bundle ->
-                dao.updateTask(bundle.task.bookKey, bundle.task.characterId, "FAILED",
-                    bundle.task.attempts + 1, failure.take(200), now)
+                val liveTask = dao.task(bundle.task.bookKey, bundle.task.characterId)
+                if (liveTask != null && liveTask.inputDigest == bundle.task.inputDigest) {
+                    dao.updateTask(bundle.task.bookKey, bundle.task.characterId, "FAILED",
+                        bundle.task.attempts + 1, failure.take(200), now)
+                }
             }
             return@withContext false
         }
         val byKey = tasks.associateBy { it.taskKey }
         decoded.groupBy { it.taskKey }.forEach { (taskKey, updates) ->
             val bundle = byKey[taskKey] ?: return@forEach
+            // 03 §4 / N28 / N45 条件写守卫：若书籍被删、人物已被合并/删除、或任务期间有新事实到达导致 inputDigest/watermark 漂移，拒绝落盘过期综述。
+            val liveActor = characters.character(bundle.task.characterId) ?: return@forEach
+            if (liveActor.bookKey != bundle.task.bookKey || liveActor.status.storageValue == "MERGED") return@forEach
+            val liveTask = dao.task(bundle.task.bookKey, bundle.task.characterId) ?: return@forEach
+            if (liveTask.inputDigest != bundle.task.inputDigest ||
+                liveTask.watermarkChapter > bundle.task.watermarkChapter
+            ) return@forEach
             val proofs = bundle.proofs.associateBy { it.key }
             var watermark = bundle.task.watermarkChapter
             for (update in updates) {
                 val entryId = archiveEntryId(bundle.task.bookKey, bundle.task.characterId, update.group)
                 val existing = dao.entry(entryId)
                 if (existing?.locked == true) continue
+                val expectedRev = bundle.baseRevisions[entryId] ?: 0L
+                if (existing != null && existing.baseRevision != expectedRev) continue
                 val usedProofs = update.sentences.flatMap { it.proofKeys }.mapNotNull { proofs[it] }
                 val grade = usedProofs.maxByOrNull { gradeRank(it.evidence.grade) }?.evidence?.grade ?: "C"
                 val state = usedProofs.maxByOrNull { gradeRank(it.evidence.grade) }?.evidence?.state ?: "推定"
@@ -173,7 +224,7 @@ class RaArchiveService(
                         locked = false,
                         stale = false,
                         watermarkChapter = maxOf(existing?.watermarkChapter ?: -1, bundle.task.watermarkChapter),
-                        baseRevision = (existing?.baseRevision ?: 0L) + 1,
+                        baseRevision = expectedRev + 1L,
                         updatedBy = "S4",
                         createdAt = existing?.createdAt ?: now,
                         updatedAt = now,
@@ -224,7 +275,7 @@ class RaArchiveService(
                 put("previousEntries", previous)
                 put("proofs", proofs)
                 put("lockedKeys", JSONArray(bundle.lockedKeys))
-                put("suppressedProofKeys", JSONArray())
+                put("suppressedProofKeys", JSONArray(bundle.suppressedKeys))
             })
         }
         chapters.put(slot, JSONObject().put("tasks", arr))
@@ -265,6 +316,8 @@ class RaArchiveService(
         val proofs: List<Proof>,
         val entries: List<RaArchiveEntryEntity>,
         val lockedKeys: List<String>,
+        val suppressedKeys: List<String> = emptyList(),
+        val baseRevisions: Map<String, Long> = emptyMap(),
     ) {
         val taskKey: String get() = "t_${task.characterId}"
     }

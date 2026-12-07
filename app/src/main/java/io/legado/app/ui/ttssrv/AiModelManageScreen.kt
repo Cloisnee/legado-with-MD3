@@ -68,7 +68,6 @@ import io.legado.app.data.repository.AiModelsConfig
 import io.legado.app.data.repository.AiProvider
 import io.legado.app.data.repository.AiThinkingMode
 import io.legado.app.data.repository.AudioSynthPlatforms
-import io.legado.app.help.readaloud.analysis.AiSpeechClient
 import org.koin.compose.koinInject
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.adaptiveContentPadding
@@ -163,7 +162,6 @@ private fun isSynthStage(key: String?): Boolean =
 fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
     val context = LocalContext.current
     val repo = koinInject<AiModelRepository>()
-    val speechClient = koinInject<AiSpeechClient>()
     val scope = rememberCoroutineScope()
 
     var cfg by remember { mutableStateOf<AiModelsConfig?>(null) }
@@ -235,7 +233,6 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
 
     fun stageIds(c: AiModelsConfig, key: String): List<String> = when (key) {
         "stage1" -> c.stages.stage1
-        "stage1b" -> c.stages.stage1b
         "stage2" -> c.stages.stage2
         "resolve" -> c.stages.resolve
         "archive" -> c.stages.archive
@@ -465,8 +462,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                 Triple(pr.ok, pr.latencyMs, pr.message)
             } else {
                 val tr = repo.testModel(m, p)
-                val detail = if (tr.ok) speechClient.verifyAnswerCards(AiSpeechClient.ModelRef(m, p)) else tr.message
-                Triple(tr.ok, tr.latencyMs, detail)
+                Triple(tr.ok, tr.latencyMs, tr.message)
             }
             testInflight.remove(m.id)
             repo.updateModelTest(m.id, r.first, r.second, r.third)
@@ -1324,7 +1320,6 @@ private fun ModelLibraryPage(
                                             AppText(m.modelId, style = LegadoTheme.typography.bodySmall,
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             val verdict = m.testMessage?.takeIf { it.isNotBlank() }
-                                                ?: if (p.kind == "chat") "严格答题卡未验证" else null
                                             verdict?.let {
                                                 AppText(it, style = LegadoTheme.typography.bodySmall,
                                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1496,7 +1491,6 @@ private fun AllocationPage(
         STAGE_CARDS.forEach { (key, title) ->
             val queue = when (key) {
                 "stage1" -> config.stages.stage1
-                "stage1b" -> config.stages.stage1b
                 "stage2" -> config.stages.stage2
                 "resolve" -> config.stages.resolve
                 "archive" -> config.stages.archive
@@ -1701,7 +1695,6 @@ private fun AllocationPage(
         if (ctx0 != null && selQueue.isNotEmpty()) {
             val queueForCtx0 = when (ctx0) {
                 "stage1" -> config?.stages?.stage1
-                "stage1b" -> config?.stages?.stage1b
                 "stage2" -> config?.stages?.stage2
                 "resolve" -> config?.stages?.resolve
                 "archive" -> config?.stages?.archive

@@ -18,21 +18,28 @@ object VoiceCastingMapping {
 
     fun map(roleType: String, gender: String, age: String): VoiceCastPlan {
         if (roleType == "特殊") {
-            return if (gender == "女") VoiceCastPlan("特殊女", "系统", "核心/女青年", "default:duihuaB")
-            else VoiceCastPlan("特殊男", "系统", "核心/男青年", "default:duihuaA")
+            return if (gender == "女") VoiceCastPlan("特殊女", "系统", "核心/女青年", "duihuaB")
+            else VoiceCastPlan("特殊男", "系统", "核心/男青年", "duihuaA")
         }
         if (gender != "男" && gender != "女") {
-            return VoiceCastPlan("默认对话", "男青年", "默认对话", "default:duihuaA", unknownGender = true)
+            return VoiceCastPlan("默认对话", "未知", "默认对话", "duihuaA", unknownGender = true)
         }
         val prefix = if (roleType == "路人") "路人" else "核心"
-        val band = when (age) {
+        val normalizedAge = when (age.trim()) {
+            "幼年", "男童", "女童" -> "幼年"
+            "少年", "少女" -> "少年"
+            "中年", "男中年", "女中年" -> "中年"
+            "老年", "男老年", "女老年" -> "老年"
+            else -> "青年"
+        }
+        val band = when (normalizedAge) {
             "幼年" -> if (gender == "女") "女童" else "男童"
             "少年" -> if (gender == "女") "少女" else "少年"
             "中年" -> if (gender == "女") "女中年" else "男中年"
             "老年" -> if (gender == "女") "女老年" else "男老年"
             else -> if (gender == "女") "女青年" else "男青年"
         }
-        val fallbackBand = when (age) {
+        val fallbackBand = when (normalizedAge) {
             "中年" -> if (gender == "女") "女青年" else "男青年"
             "老年" -> if (gender == "女") "女中年" else "男中年"
             else -> null
@@ -43,6 +50,14 @@ object VoiceCastingMapping {
             fallbackPrefix = fallbackBand?.let { "$prefix/$it" },
             fallbackKey = if (gender == "女") "duihuaB" else "duihuaA",
         )
+    }
+
+    /** 仅标签前缀（不含「核心/」；路人带「路人」前缀，对齐 VoiceBankRoleType.tagPrefix）。 */
+    fun tagPrefix(roleType: String, gender: String, age: String): String {
+        val plan = map(roleType, gender, age)
+        if (plan.unknownGender) return plan.fallbackKey
+        if (roleType == "特殊") return plan.prefix
+        return if (roleType == "路人") "路人${plan.castingAgeBand}" else plan.castingAgeBand
     }
 
     fun stateKey(kind: String, targetGender: String, targetAgeBand: String, label: String): String =

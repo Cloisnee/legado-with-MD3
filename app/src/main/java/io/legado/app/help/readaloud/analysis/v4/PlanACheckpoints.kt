@@ -4,32 +4,20 @@ import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.v4.RaSegment
 import io.legado.app.data.repository.RaPlanARepository.Companion.digest
-import io.legado.app.domain.model.readaloud.v4.RaSegmentOverride
-import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
+import io.legado.app.help.readaloud.fourstage.FourStagePrompts
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 1A/1B 断点的最小 JSON 编解码；正文仍以 contentHash 校验，不另存整章副本。 */
+/** 四阶段断点的最小 JSON 编解码；正文仍以 contentHash 校验，不另存整章副本。 */
 internal object PlanACheckpoints {
 
-    fun stage1Fingerprint(resolverVersion: String, contentHash: String, prompt: String): String =
-        digest(listOf(resolverVersion, "stage1", contentHash, V4Prompts.stage1(prompt))
-            .joinToString("") { "${it.length}:$it" })
-
-    fun lineFingerprint(
-        resolverVersion: String,
-        selectionFingerprint: String,
-        selectionDigest: String,
-        chapter: BatchAnalysisRunner.ChapterText,
-        cfg: AnalysisConfigStore.Config,
-        overrides: List<RaSegmentOverride>,
-    ): String = digest(listOf(
-        resolverVersion, "stage1b", selectionFingerprint, selectionDigest, V4Prompts.stage1b(cfg.stage1bPrompt),
-        ObservationAssembly.takeContextByParagraphs(chapter.prevText, cfg.prevLimit, fromTail = true),
-        ObservationAssembly.takeContextByParagraphs(chapter.nextText, cfg.nextLimit, fromTail = false),
-    ).joinToString("") { "${it.length}:$it" } + JSONArray(overrides.sortedWith(compareBy({ it.paragraphIndex }, { it.textHash })).map {
-        JSONArray(listOf(it.paragraphIndex, it.textHash, it.characterId, it.narrator))
-    }))
+    fun stage1Fingerprint(resolverVersion: String, contentHash: String, prompt: String): String {
+        val effective = prompt.ifBlank { FourStagePrompts.DEFAULT_S1 }
+        return digest(
+            listOf(resolverVersion, "stage1", contentHash, effective)
+                .joinToString("") { "${it.length}:$it" },
+        )
+    }
 
     fun digestOfSegments(segments: List<RaSegment>): String = digest(encodeSegments(segments))
 

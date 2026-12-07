@@ -96,12 +96,17 @@ object ScriptContract {
                 softEmotion++
             }
             var instruction = if (arr.length() >= 3) arr.optString(2, "") else ""
-            instruction = sanitizeInstruction(instruction)
-            var instructionFixed = false
-            if (instruction.isBlank()) {
+            val (sanitizedInst, instTruncated) = sanitizeInstruction(instruction)
+            var instructionFixed = instTruncated
+            if (instTruncated) softInstruction++
+            if (sanitizedInst.isBlank()) {
                 instruction = "自然朗读"
-                instructionFixed = true
-                softInstruction++
+                if (!instructionFixed) {
+                    instructionFixed = true
+                    softInstruction++
+                }
+            } else {
+                instruction = sanitizedInst
             }
             lines.add(ScriptLine(n, speaker, emotion, instruction, emotionFixed, instructionFixed))
         }
@@ -123,13 +128,13 @@ object ScriptContract {
         })
     }
 
-    private fun sanitizeInstruction(raw: String): String {
+    private fun sanitizeInstruction(raw: String): Pair<String, Boolean> {
         val cleaned = buildString {
             raw.forEach { ch -> if (!ch.isISOControl() || ch == '\n' || ch == '\t') append(if (ch == '\n' || ch == '\t') ' ' else ch) }
         }.trim()
-        if (cleaned.isEmpty()) return ""
+        if (cleaned.isEmpty()) return "" to false
         val codePoints = cleaned.codePoints().toArray()
-        if (codePoints.size <= MAX_INSTRUCTION_CODEPOINTS) return cleaned
-        return String(codePoints, 0, MAX_INSTRUCTION_CODEPOINTS)
+        if (codePoints.size <= MAX_INSTRUCTION_CODEPOINTS) return cleaned to false
+        return String(codePoints, 0, MAX_INSTRUCTION_CODEPOINTS) to true
     }
 }

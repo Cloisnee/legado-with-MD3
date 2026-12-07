@@ -99,9 +99,8 @@ class BatchRoomPipelineTest {
             val models = AiModelRepository(app)
             val provider = AiProvider("fixture", "fixture", "http://127.0.0.1:${server.localPort}", "fixture-key")
             val model = AiModelEntry("fixture", provider.id, "fixture", "fixture", requestAttempts = 1, validateRetries = 1)
-            AnswerCardHttpFixture.approve(models, provider, model)
             assertTrue(models.save(AiModelsConfig(listOf(provider), listOf(model),
-                AiStageAssignments(stage1 = listOf(model.id), stage1b = listOf(model.id), stage2 = listOf(model.id)))))
+                AiStageAssignments(stage1 = listOf(model.id), stage2 = listOf(model.id)))))
             val config = AnalysisConfigStore(app)
             assertTrue(config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0)))
             val ai = AiSpeechClient(models, config, AiRequestScheduler())
@@ -148,7 +147,9 @@ class BatchRoomPipelineTest {
             assertEquals(2, requests.get())
             assertNull(serverError.get())
         } finally {
-            server.close()
+            // 部分 x86 仿真/JDK 组合下 close() 会因唤醒 accept 线程失败抛 IOException；
+            // 断言已在 try 内完成，teardown 不应制造假红。
+            runCatching { server.close() }
             db.close()
             thread.join(1_000)
         }
@@ -1042,9 +1043,8 @@ class BatchRoomPipelineTest {
         suspend fun configure(port: Int, requestAttempts: Int = 1) {
             val provider = AiProvider("fixture", "fixture", "http://127.0.0.1:$port", "fixture-key")
             val model = AiModelEntry("fixture", provider.id, "fixture", "fixture", requestAttempts = requestAttempts)
-            AnswerCardHttpFixture.approve(models, provider, model)
             assertTrue(models.save(AiModelsConfig(listOf(provider), listOf(model), AiStageAssignments(
-                stage1 = listOf(model.id), stage1b = listOf(model.id), stage2 = listOf(model.id),
+                stage1 = listOf(model.id), stage2 = listOf(model.id),
             ))))
             assertTrue(config.save(AnalysisConfigStore.Config(prevLimit = 200, nextLimit = 200)))
         }

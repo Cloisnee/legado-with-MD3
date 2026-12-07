@@ -2,9 +2,6 @@ package io.legado.app.help.readaloud.analysis
 
 import com.sun.net.httpserver.HttpExchange
 import io.legado.app.constant.AppLog
-import io.legado.app.data.repository.AiModelEntry
-import io.legado.app.data.repository.AiModelRepository
-import io.legado.app.data.repository.AiProvider
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,13 +14,6 @@ object AnswerCardHttpFixture {
     private val paragraph = Regex("""^\[p(\d+)] (.*)$""")
     private val unitInline = Regex("""\[(p\d+u\d+) □]""")
     private val speechInline = Regex("""\[s(\d+) □]""")
-
-    fun approve(models: AiModelRepository, provider: AiProvider, vararg entries: AiModelEntry) {
-        entries.forEach { model ->
-            val route = requireNotNull(AnswerCardModels.route(AiSpeechClient.ModelRef(model, provider)))
-            models.answerCards.verify(route, true)
-        }
-    }
 
     fun schema(request: JSONObject): JSONObject? = request.optJSONObject("response_format")
         ?.getJSONObject("json_schema")?.getJSONObject("schema")

@@ -55,28 +55,30 @@ class BuildSpeechPlanUseCase(
             val profile = if (useMultiSpeaker && role != SpeechRoleType.Narrator) {
                 segment.voiceProfileId?.let { id -> characterProfiles.firstOrNull { it.id == id } }
                     ?: VoiceProfileSelector.select(
-                        characterProfiles,
-                        segment.chapterIndex,
-                        segment.paragraphIndex,
+                        profiles = characterProfiles,
+                        chapterIndex = segment.chapterIndex,
+                        paragraphIndex = segment.paragraphIndex,
+                        sliceNo = segment.sliceNoStart,
                     )
             } else null
+            val defaultProfile = characterProfiles.firstOrNull { it.kind == io.legado.app.domain.model.readaloud.v4.RaVoiceProfileKind.DEFAULT }
             val characterVoice = profile?.voiceTag?.let { voiceOfTag(it) }
+            val defaultCharVoice = defaultProfile?.takeIf { it.id != profile?.id }?.voiceTag?.let { voiceOfTag(it) }
             val fallbackDialog = if (useMultiSpeaker) {
                 dialogVoice(character?.gender ?: "男")
             } else null
             val primary = when {
                 !useMultiSpeaker -> defaultVoice
                 role == SpeechRoleType.Narrator -> narrator ?: defaultVoice
-                else -> characterVoice ?: fallbackDialog ?: narrator ?: defaultVoice
+                else -> characterVoice ?: defaultCharVoice ?: fallbackDialog ?: narrator ?: defaultVoice
             }
             val fallbackVoices = if (!useMultiSpeaker) {
                 emptyList()
             } else {
                 buildList {
                     if (role != SpeechRoleType.Narrator) {
-                        characterProfiles
-                            .filter { it.id != profile?.id }
-                            .forEach { other -> voiceOfTag(other.voiceTag)?.let(::add) }
+                        // 04 §B.5：严禁把其他未命中区间的变声/年龄方案塞进退路；只回退本人 DEFAULT → 默认对话 → 旁白。
+                        add(defaultCharVoice)
                         add(fallbackDialog)
                         add(narrator)
                         add(defaultVoice)

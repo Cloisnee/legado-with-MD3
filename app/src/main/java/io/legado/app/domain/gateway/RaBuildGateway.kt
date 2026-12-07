@@ -132,6 +132,8 @@ interface RaBuildGateway {
         rows: List<RaSliceRow>,
     ) = Unit
 
+    suspend fun publishedSliceTexts(bookKey: String): List<String> = emptyList()
+
     suspend fun segmentsOfChapter(bookKey: String, sourceKey: String, chapterIndex: Int): List<RaSegment>
 
     suspend fun lineCounts(bookKey: String, sourceKey: String): Map<Int, Int>

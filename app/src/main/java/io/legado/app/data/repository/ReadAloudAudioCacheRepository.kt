@@ -55,7 +55,7 @@ class ReadAloudAudioCacheRepository(private val app: Application) {
     companion object {
         private const val DIR_NAME = "audio"
         private const val META_NAME = ".book_meta.json"
-        private val SAFE_KEY = Regex("""[^\\/:*?"<>|\u0000-\u001F]+""")
+        private val SAFE_KEY = Regex("^[A-Za-z0-9_-]+$")
     }
 
     fun rootDir(): File = File(File(TtsDirProvider.baseDir(app), "data"), DIR_NAME)

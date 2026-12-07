@@ -40,9 +40,19 @@ class AiSpeechClient(
         val raw: String?,
         val failReason: String = "",
         val rateLimited: Boolean = false,
+        val authFailed: Boolean = false,
+        val paramRejected: Boolean = false,
     )
 
     private class RateLimitedException(message: String) : Exception(message)
+    private class AuthFailedException(message: String) : Exception(message)
+    private class ParamRejectedException(message: String) : Exception(message)
+
+    /** 路由级一次性降级记录（stream/thinking 等可选参数被 400/422 拒时，同路由最多降级 1 次为最简非流式）。 */
+    private val downgradedRoutes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun routeKey(ref: ModelRef): String =
+        "${ref.provider.baseUrl.trim().trimEnd('/')}|${ref.provider.protocol.lowercase()}|${ref.model.modelId}|${ref.model.effectiveThinkingMode}"
 
     private companion object {
         /** Anthropic Messages API 规范强制必填 max_tokens（缺失直接 400），仅 Claude 分支保留。 */
@@ -55,9 +65,10 @@ class AiSpeechClient(
             .getOrDefault(120)
             .coerceIn(30, 600) * 1000L
 
-    /** 流式客户端：read/write 按「每次读写」计；callTimeout 按「整次请求」计（总超时） */
+    /** 流式客户端：read/write 按「每次读写」计；callTimeout 按「整次请求」计（总超时）；禁隐式重连。 */
     private fun streamClient(timeoutMs: Long, totalTimeoutMs: Long = timeoutMs): OkHttpClient =
         aiModels.http().newBuilder()
+            .retryOnConnectionFailure(false)
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
@@ -65,10 +76,12 @@ class AiSpeechClient(
             .build()
 
     /**
-     * 两级重试（复刻脚本 callAIValidated）：
-     *  - 第一级「响应问题」：超时/HTTP错/非JSON → 每模型 requestAttempts 次；
-     *  - 第二级「内容校验」：JSON 合法但字段不符 → 每模型 validateRetries 次，失败原因作为 failHint 顺延进下一次提示词；
-     *  - 两计数器独立；全部耗尽 → 换下一模型；队列耗尽返回 null（调用方走兜底）。
+     * 统一预算账本（03 §2）：
+     *  - 401/403：立即切下一模型，不重试不拆批；
+     *  - 429：前 2 次同模型退避重发，第 3 次直接切下一模型（不扣 R/V）；
+     *  - 响应类失败：每模型 requestAttempts（R）次；
+     *  - 结构硬拒：每模型 validateRetries（V）次，失败原因仅同模型顺延、绝不泄给下一模型；
+     *  - R/V 独立计数不连乘；合批总超时 = min(t * 章数, 1800s)。
      */
     suspend fun <T> completeValidated(
         refs: List<ModelRef>,
@@ -83,15 +96,18 @@ class AiSpeechClient(
         validate: (String) -> ValidateOutcome<T>,
     ): T? = withContext(Dispatchers.IO) {
         val globalTimeoutMs = unifiedTimeoutMs()
+        val chapterCount = (context?.chapters?.size ?: 1).coerceAtLeast(1)
         val summaries = ArrayList<String>()
         for (ref in refs) {
-            // 模型设置里的「超时」与全局「统一超时」取更短者：模型级真正生效，全局仍作硬上限。
+            // 模型设置里的「超时」与全局「统一超时」取更短者；合批按章数乘算且封顶 1800s。
             val timeoutMs = minOf(
                 ref.model.timeoutMs.coerceIn(5_000L, 600_000L),
                 globalTimeoutMs,
             )
+            val totalTimeoutMs = minOf(timeoutMs * chapterCount, 1_800_000L)
             val respMax = ref.model.requestAttempts.coerceIn(1, 5)
             val validMax = ref.model.validateRetries.coerceIn(0, 5)
+            val rKey = routeKey(ref)
             var respFails = 0
             var validFails = 0
             var failHint = ""
@@ -99,30 +115,39 @@ class AiSpeechClient(
             var rateLimits = 0
             var lastReason = ""
             while (true) {
+                val plainFallback = rKey in downgradedRoutes
                 val call = callOnce(
                     ref = ref,
                     system = system,
                     user = promptFactory(failHint),
                     timeoutMs = timeoutMs,
-                    totalTimeoutMs = timeoutMs,
+                    totalTimeoutMs = totalTimeoutMs,
                     context = context,
                     rateLimitAttempt = consecutive429 + 1,
+                    plainFallback = plainFallback,
                     onProgress = onProgress,
                 )
                 val raw = call.raw
                 if (raw == null) {
                     val reason = if (call.rateLimited) "429 限流" else call.failReason.ifBlank { "未知原因" }
+                    if (call.authFailed) {
+                        lastReason = reason
+                        onFailure?.invoke(reason)
+                        break
+                    }
                     if (onFailure?.invoke(reason) == true) return@withContext null
+                    // 03 §1：可选参数（stream/thinking）被 400/422 拒时，同路由至多降级 1 次为最简非流式纯文本。
+                    if (call.paramRejected && !plainFallback && downgradedRoutes.add(rKey)) {
+                        AppLog.putAnalysis("【AI·$logTag】${ref.model.name} 可选参数被拒，本路由降级 1 次为非流式纯文本")
+                        continue
+                    }
                     if (call.rateLimited) {
                         consecutive429++
                         rateLimits++
                         lastReason = "429 限流"
-                        // 前两次原模型重试（服务商暂停期内排队等待）；第三次按响应失败处理
+                        // 前两次原模型退避重试；第 3 次直接切下一模型（不扣 R/V）。
                         if (consecutive429 < 3) continue
-                        respFails++
-                        consecutive429 = 0
-                        if (respFails >= respMax) break
-                        continue
+                        break
                     }
                     consecutive429 = 0
                     respFails++
@@ -157,7 +182,7 @@ class AiSpeechClient(
         null
     }
 
-    /** 单次调用：stream=true 请求 + 逐行读取（SSE 优先，普通 JSON 回退） */
+    /** 单次调用：默认 stream=true（SSE 优先，普通 JSON 回退）；降级路由走最简非流式纯文本请求。 */
     private suspend fun callOnce(
         ref: ModelRef,
         system: String,
@@ -166,16 +191,21 @@ class AiSpeechClient(
         totalTimeoutMs: Long,
         context: AiSchedulerContext?,
         rateLimitAttempt: Int,
+        plainFallback: Boolean = false,
         onProgress: ((String) -> Unit)? = null,
     ): CallOutcome {
         return try {
             val base = ref.provider.baseUrl.trim().trimEnd('/')
             require(base.isNotBlank()) { "BaseUrl 为空" }
+            if (ref.provider.apiKey.isBlank()) throw AuthFailedException("鉴权失败（API Key 为空）")
             val protocol = ref.provider.protocol.lowercase()
             val jsonType = "application/json; charset=utf-8".toMediaType()
             val request = when (protocol) {
                 "google" -> Request.Builder()
-                    .url("$base/models/${ref.model.modelId}:streamGenerateContent?alt=sse&key=${ref.provider.apiKey}")
+                    .url(
+                        if (plainFallback) "$base/models/${ref.model.modelId}:generateContent?key=${ref.provider.apiKey}"
+                        else "$base/models/${ref.model.modelId}:streamGenerateContent?alt=sse&key=${ref.provider.apiKey}",
+                    )
                     .post(
                         JSONObject().apply {
                             put(
@@ -191,7 +221,7 @@ class AiSpeechClient(
                                 "generationConfig",
                                 JSONObject().apply {
                                     put("temperature", 0)
-                                    if (ref.model.effectiveThinkingMode != AiThinkingMode.NONE) {
+                                    if (!plainFallback && ref.model.effectiveThinkingMode != AiThinkingMode.NONE) {
                                         put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                                     }
                                 },
@@ -210,9 +240,11 @@ class AiSpeechClient(
                             put("max_tokens", CLAUDE_REQUIRED_MAX_TOKENS)
                             put("temperature", 0)
                             put("system", system)
-                            put("stream", true)
-                            if (ref.model.effectiveThinkingMode != AiThinkingMode.NONE) {
-                                put("thinking", JSONObject().put("type", "disabled"))
+                            if (!plainFallback) {
+                                put("stream", true)
+                                if (ref.model.effectiveThinkingMode != AiThinkingMode.NONE) {
+                                    put("thinking", JSONObject().put("type", "disabled"))
+                                }
                             }
                             put(
                                 "messages",
@@ -224,7 +256,7 @@ class AiSpeechClient(
                     )
                     .build()
 
-                else -> openAiRequest(ref, base, system, user)
+                else -> openAiRequest(ref, base, system, user, plainFallback = plainFallback)
             }
             val text = executeCall(ref, request, timeoutMs, totalTimeoutMs, context, rateLimitAttempt) { response ->
                 readStreamBody(protocol, response, totalTimeoutMs, onProgress)?.takeIf(String::isNotBlank) ?: error("空响应")
@@ -232,6 +264,10 @@ class AiSpeechClient(
             CallOutcome(text)
         } catch (e: RateLimitedException) {
             CallOutcome(null, e.message ?: "HTTP 429", rateLimited = true)
+        } catch (e: AuthFailedException) {
+            CallOutcome(null, e.message ?: "HTTP 401 鉴权失败", authFailed = true)
+        } catch (e: ParamRejectedException) {
+            CallOutcome(null, e.message ?: "HTTP 400 参数被拒", paramRejected = true)
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
             // 协程取消时 OkHttp 抛出 IOException("Canceled")：转成取消，不当作失败。
@@ -244,176 +280,27 @@ class AiSpeechClient(
     }
 
     private fun openAiRequest(
-        ref: ModelRef, base: String, system: String, user: String, schema: JSONObject? = null,
+        ref: ModelRef,
+        base: String,
+        system: String,
+        user: String,
+        plainFallback: Boolean = false,
     ): Request {
         val body = JSONObject()
             .put("model", ref.model.modelId)
             .put("messages", JSONArray()
                 .put(JSONObject().put("role", "system").put("content", system))
                 .put(JSONObject().put("role", "user").put("content", user)))
-            .put("stream", true).put("temperature", 0)
-        applyOpenAiThinking(body, ref.model)
-        if (schema != null) {
-            body.put("response_format", JSONObject().put("type", "json_schema").put("json_schema",
-                JSONObject().put("name", "readaloud_card").put("strict", true).put("schema", schema)))
+            .put("temperature", 0)
+        if (!plainFallback) {
+            body.put("stream", true)
+            applyOpenAiThinking(body, ref.model)
         }
         return Request.Builder().url("$base/chat/completions")
             .header("Authorization", "Bearer ${ref.provider.apiKey}")
             .header("Connection", "keep-alive")
-            .apply { if (schema != null) header("Accept", "text/event-stream") }
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
     }
-
-    internal data class CardModel(val ref: ModelRef, val route: AnswerCardModels.Route)
-
-    internal fun cardModels(refs: List<ModelRef>): List<CardModel> = refs.mapNotNull { ref ->
-        // v1.1：导入有效模型配置即可直接开播，不再依赖本机「严格答题卡验证」文件。
-        AnswerCardModels.route(ref)?.let { CardModel(ref, it) }
-    }.distinctBy { it.route.key }
-
-    internal fun accepts(model: CardModel): Boolean = aiModels.answerCards.accepts(model.route)
-
-    internal data class CardCall(
-        val failure: CardFailure?,
-        val httpCode: Int?,
-        val streamErrorCode: Int?,
-        val contentSeen: Boolean,
-        val finish: String,
-        val fields: Int,
-        val chapters: Int,
-        val inputTokens: Int?,
-        val outputTokens: Int?,
-        val sent: Boolean,
-        val issue: String,
-        val rejectedChapter: String? = null,
-    )
-
-    internal suspend fun sendCard(
-        model: CardModel, system: String, prompt: String, schema: JSONObject,
-        shapes: Map<String, CardShape.Fields>,
-        context: AiSchedulerContext, rateLimitAttempt: Int = 1, validConfig: () -> Boolean = { true },
-        onStart: (timeoutMs: Long, callTimeoutMs: Long) -> Unit = { _, _ -> },
-        onChapter: (String, JSONObject) -> Unit,
-    ): CardCall {
-        val timeout = minOf(model.ref.model.timeoutMs.coerceIn(5000L, 600_000L), unifiedTimeoutMs())
-        val reader = AnswerCardStream(shapes)
-        var stream: CardSseBody? = null
-        var httpCode: Int? = null
-        var sent = false
-        var issue = ""
-        val failure = try {
-            val request = openAiRequest(model.ref, model.route.base, system, prompt, schema)
-            val total = (timeout * shapes.size.coerceAtLeast(1)).coerceAtMost(1_800_000L)
-            executeCall(model.ref, request, timeout, total, context, rateLimitAttempt,
-                strict = true, onStart = {
-                    requireCard(validConfig(), CardFailure.STALE)
-                    onStart(timeout, total)
-                    sent = true
-                }) { response ->
-                httpCode = response.code
-                if (response.code == 429) throw RateLimitedException("HTTP 429")
-                if (!response.isSuccessful) throw CardRejected(when (response.code) {
-                    401, 403 -> CardFailure.AUTH
-                    400, 422 -> if (isUnsupportedSchema(response.peekBody(4096).string())) {
-                        CardFailure.UNSUPPORTED_SCHEMA
-                    } else CardFailure.HTTP
-                    else -> CardFailure.HTTP
-                })
-                val body = CardSseBody(response)
-                stream = body
-                try {
-                    reader.read(body, onChapter)
-                } catch (e: CardRejected) {
-                    if (e.reason == CardFailure.RATE_LIMIT) throw RateLimitedException("SSE 429")
-                    throw e
-                }
-            }
-            null
-        } catch (e: RateLimitedException) {
-            CardFailure.RATE_LIMIT
-        } catch (e: CardRejected) {
-            currentCoroutineContext().ensureActive()
-            issue = e.issue
-            e.reason
-        } catch (e: IOException) {
-            currentCoroutineContext().ensureActive()
-            context.fence?.reason?.let { throw CancellationException(it) }
-            if (e.isTimeoutError()) CardFailure.TIMEOUT else CardFailure.NETWORK
-        }
-        return CardCall(failure, httpCode, stream?.errorStatus, stream?.contentSeen == true, stream?.finish.orEmpty(),
-            reader.fieldsRead, reader.chaptersRead, stream?.inputTokens, stream?.outputTokens, sent, issue, reader.rejectedChapter)
-    }
-
-    internal fun recordCardProtocol(model: CardModel, failure: CardFailure?) {
-        if (failure == CardFailure.UNSUPPORTED_SCHEMA) aiModels.answerCards.verify(model.route, false)
-        else aiModels.answerCards.report(model.route, failure)
-    }
-
-    /** Invoked only by the explicit model test. The random answers never appear in the prompt. */
-    suspend fun verifyAnswerCards(ref: ModelRef): String = withContext(Dispatchers.IO) {
-        val route = AnswerCardModels.route(ref, forProbe = true) ?: return@withContext "严格答题卡不可用"
-        val model = CardModel(ref, route)
-        val text = v4ProbeChapter()
-        val selection = CardShape.Fields(mapOf("p1u1" to CardShape.Shared("flag", CardShape.Text(listOf("T", "F")))))
-        val director = io.legado.app.help.readaloud.analysis.v4.LineDirectorCard(text.first, text.second, 0, 0, emptyList())
-        val observation = io.legado.app.help.readaloud.analysis.v4.ObservationCard(text.first,
-            io.legado.app.help.readaloud.analysis.v4.LineDirectionPayload(emptyList(), emptyList(), 0),
-            text.second, emptyList())
-        // Each of the real wire shapes must work, including shared references and structured observation items.
-        val probes = listOf(
-            Probe(AiTaskKind.STAGE1, "c1", selection, "判定这句直接台词，按卡填 T。") { it.getString("p1u1") == "T" },
-            Probe(AiTaskKind.STAGE1B, "c1", director.shape(), director.prompt + "\n林砚的 s1 情绪填冷笑，读法填压低声音。") {
-                director.decode(it).lines.singleOrNull()?.let { line -> line.emotion == "冷笑" && line.localKey == "s1" } == true
-            },
-            Probe(AiTaskKind.STAGE2, "c1", observation.shape(), observation.prompt +
-                "\n列出仅被提及的白医生 M1，并以本章原句简记职业医生（sub=M1，kind=OCCUPATION）。") {
-                val decoded = observation.decode(it)
-                decoded.mentions.any { person -> person.surface == "白医生" } && decoded.facts.any { fact -> fact.kind == "OCCUPATION" }
-            },
-        )
-        for (probe in probes) {
-            val shape = mapOf(probe.key to probe.shape)
-            val context = AiSchedulerContext(probe.kind, AiPriority.P4_ENRICH, "", emptyList(), false)
-            var checked = false
-            val positive = sendCard(model, "按 JSON Schema 和题面示例输出。", probe.prompt,
-                CardShape.schema(shape), shape, context) { _, row -> checked = runCatching { probe.check(row) }.getOrDefault(false) }
-            if (positive.failure != null || !checked) {
-                if (positive.failure?.violation == true || positive.failure == CardFailure.UNSUPPORTED_SCHEMA) {
-                    aiModels.answerCards.verify(route, false)
-                }
-                return@withContext "严格答题卡暂未验证（${probe.kind}：${positive.failure?.label ?: "示例答卷不符"}）"
-            }
-        }
-        val shapes = mapOf("c1" to director.shape())
-        val schema = CardShape.schema(shapes)
-        val context = AiSchedulerContext(AiTaskKind.STAGE1B, AiPriority.P4_ENRICH, "", emptyList(), false)
-        val prompt = "严格 JSON Schema 接口的负对照。"
-        val negativeSchema = JSONObject(schema.toString()).put("type", "invalid_json_schema_test_type")
-        val negative = sendCard(model, "只输出 JSON。", prompt, negativeSchema, shapes, context) { _, _ -> }
-        val rejected = !negative.contentSeen &&
-            (negative.httpCode.isSchemaRejection() || negative.streamErrorCode.isSchemaRejection())
-        val transient = negative.failure in setOf(CardFailure.AUTH, CardFailure.RATE_LIMIT, CardFailure.TIMEOUT, CardFailure.NETWORK) ||
-            (negative.httpCode ?: 0) >= 500 || (negative.streamErrorCode ?: 0) >= 500
-        if (!transient) aiModels.answerCards.verify(route, rejected)
-        if (rejected) "严格答题卡已验证" else "严格答题卡暂未验证（无效 Schema 对照）"
-    }
-
-    private data class Probe(val kind: AiTaskKind, val key: String, val shape: CardShape.Fields,
-        val prompt: String, val check: (JSONObject) -> Boolean)
-
-    private fun v4ProbeChapter(): Pair<io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner.ChapterText,
-        List<io.legado.app.domain.model.readaloud.v4.RaSegment>> {
-        val body = "林砚嗤了一声，说：“让开。”名单上另有白医生。"
-        val paragraph = io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph(0, body, 0)
-        val span = body.indexOf('“')..body.indexOf('”')
-        val segment = io.legado.app.domain.model.readaloud.v4.RaSegment("", "", "", 0, 0,
-            span.first, span.last + 1, span.first, body.substring(span), io.legado.app.domain.model.readaloud.SpeechRoleType.Character)
-        return io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner.ChapterText(
-            0, "接口测试", listOf(paragraph), "", "", "probe",
-        ) to listOf(segment)
-    }
-
-    private fun Int?.isSchemaRejection() = this == 400 || this == 422
 
     /** 许可 + 取消联动 + 读取；真正的网络出口。 */
     private suspend fun <T> executeCall(
@@ -423,14 +310,10 @@ class AiSpeechClient(
         totalTimeoutMs: Long,
         context: AiSchedulerContext?,
         rateLimitAttempt: Int,
-        strict: Boolean = false,
         onStart: () -> Unit = {},
         read: (Response) -> T,
     ): T {
-        val client = streamClient(timeoutMs, totalTimeoutMs).let {
-            if (strict) it.newBuilder().retryOnConnectionFailure(false).followRedirects(false)
-                .followSslRedirects(false).build() else it
-        }
+        val client = streamClient(timeoutMs, totalTimeoutMs)
         val call = client.newCall(request)
         val scheduled = context ?: AiSchedulerContext(AiTaskKind.STAGE2, AiPriority.P0_CURRENT, "", emptyList(), false)
         return scheduler.withPermit(ref, scheduled) {
@@ -448,8 +331,14 @@ class AiSpeechClient(
                                 if (!cont.isActive || call.isCanceled()) throw CancellationException(gate?.reason)
                                 onStart()
                                 call.execute().use { response ->
-                                    if (!strict && response.code == 429) throw RateLimitedException("HTTP 429")
-                                    if (!strict && !response.isSuccessful) error("HTTP ${response.code}")
+                                    if (response.code == 429) throw RateLimitedException("HTTP 429")
+                                    if (response.code == 401 || response.code == 403) {
+                                        throw AuthFailedException("HTTP ${response.code} 鉴权失败")
+                                    }
+                                    if (response.code == 400 || response.code == 422) {
+                                        throw ParamRejectedException("HTTP ${response.code}")
+                                    }
+                                    if (!response.isSuccessful) error("HTTP ${response.code}")
                                     read(response)
                                 }
                             } finally {
@@ -625,11 +514,9 @@ class AiSpeechClient(
                 ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)
                 ?.optString("text")
             "claude" -> root.optJSONArray("content")?.optJSONObject(0)?.optString("text")
+            // 03 §1：严禁把思考字段 reasoning_content 混入正文，只取可见正文 content。
             else -> root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                ?.let { msg ->
-                    val content = msg.optString("content").orEmpty()
-                    if (content.isBlank()) msg.optString("reasoning_content").orEmpty() else content
-                }
+                ?.optString("content")
         }
         return text?.takeIf { it.isNotBlank() }
     }
@@ -658,7 +545,6 @@ suspend fun AiModelRepository.queueRefs(key: String): List<AiSpeechClient.ModelR
     val cfg = load()
     val ids = when (key) {
         "stage1" -> cfg.stages.stage1
-        "stage1b" -> cfg.stages.stage1b
         "stage2" -> cfg.stages.stage2
         "resolve" -> cfg.stages.resolve
         "archive" -> cfg.stages.archive

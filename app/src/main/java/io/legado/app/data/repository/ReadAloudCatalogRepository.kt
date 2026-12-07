@@ -69,6 +69,10 @@ class ReadAloudCatalogRepository(
         identityDao.getIdentity(bookUrl)?.sourceKey
     }
 
+    suspend fun bookUrlsOfBookKey(bookKey: String): Set<String> = withContext(Dispatchers.IO) {
+        identityDao.identitiesOf(bookKey).mapTo(LinkedHashSet()) { it.bookUrl }
+    }
+
     /** 整书目录一次解析：卷名页/序章/番外不占正章号，无编号正文顺次补全。 */
     suspend fun resolvedChapters(bookUrl: String): Map<Int, ChapterLabels.Resolved> =
         withContext(Dispatchers.IO) {

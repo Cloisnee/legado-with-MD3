@@ -66,4 +66,12 @@ data class ExportBookV5(
     @SerialName("archiveEntries") val archiveEntries: List<RaArchiveEntryEntity> = emptyList(),
     @SerialName("archiveTasks") val archiveTasks: List<RaArchiveTaskEntity> = emptyList(),
     @SerialName("splitRisks") val splitRisks: List<RaSplitRiskEntity> = emptyList(),
+    @SerialName("portraits") val portraits: List<ExportPortraitV5> = emptyList(),
+)
+
+@Serializable
+data class ExportPortraitV5(
+    @SerialName("characterId") val characterId: String,
+    @SerialName("sha256") val sha256: String,
+    @SerialName("base64") val base64: String,
 )

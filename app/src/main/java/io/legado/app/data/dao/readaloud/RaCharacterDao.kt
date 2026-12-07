@@ -81,6 +81,9 @@ interface RaCharacterDao {
     @Query("update ra_character set portraitPath = :path, updatedAt = :updatedAt where id = :id")
     suspend fun updatePortraitPath(id: String, path: String, updatedAt: Long)
 
+    @Query("update ra_character set storyStatus = :storyStatus, updatedAt = :updatedAt where id = :id")
+    suspend fun updateStoryStatus(id: String, storyStatus: String, updatedAt: Long)
+
     @Query("update ra_character set archiveWatermarkChapter = :chapter, archiveUpdatedAt = :updatedAt, archiveUpdatedBy = :by where id = :id")
     suspend fun updateArchiveMeta(id: String, chapter: Int, updatedAt: Long, by: String)
 

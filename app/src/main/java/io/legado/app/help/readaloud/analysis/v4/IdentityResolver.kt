@@ -270,12 +270,6 @@ class IdentityResolver(
         val speakersToResolve = if (persistAliases) speakers.map {
             it.withoutProofObjects(evidenceBySubject[it.id].orEmpty())
         } else speakers
-        // withoutProofObjects 会摘掉 ALIAS_EQUAL 客体称呼；记录合并前的本槽称呼，
-        // 供“两个本章说话人经 SAME 合并成一人”时把被并入的名字按正文证明登记为强别名。
-        val originalNamesBySpeaker = speakers.associate { speaker ->
-            speaker.id to (speaker.surfaceNames + speaker.primaryName)
-                .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        }
         // 与 applyBatch 对齐：在给说话人建档之前，先让本文已核验 ALIAS_EQUAL 的仅提及人
         // 锚定既有 ACTIVE 实体并登记正文别名，保证前台单章与后台批次在同等证据下结果一致。
         val recorded = HashSet<Triple<String, String, String>>()
@@ -343,8 +337,8 @@ class IdentityResolver(
                 bookKey = bookKey,
                 displayName = speaker.primaryName.ifBlank { names.firstOrNull().orEmpty() },
                 roleType = speaker.roleType.ifBlank { "核心" },
-                gender = speaker.gender.ifBlank { "男" },
-                ageBand = speaker.ageBand.ifBlank { "男青年" },
+                gender = speaker.gender.ifBlank { "未知" },
+                ageBand = speaker.ageBand.ifBlank { "未知" },
                 chapterIndex = chapter,
                 aliases = if (persistAliases) names else emptyList(),
                 status = status.storageValue,
@@ -499,18 +493,6 @@ class IdentityResolver(
                 val target = exactTargets.first()
                 if (collect == null && equalities.isNotEmpty()) {
                     mergeProofCharacters(bookKey, speaker, target, equalities, contradictions, cannotPairs, currentChapter)
-                    // 合并掉的本章说话人名不在任何人物档案里；正文等价证据已把它摘出 surfaceNames，
-                    // 这里按证明补登，避免章内“青衣客/蒙面客”只剩一个 BATCH_PROOF 别名。
-                    val proofNames = equalities.map { it.objectText.trim() }
-                        .filter { it.isNotEmpty() && it in originalNamesBySpeaker[speaker.id].orEmpty() }
-                        .distinct()
-                    for (name in proofNames) {
-                        val owner = uniqueAliasTarget(bookKey, listOf(name), contradictions)
-                        if (owner == null || owner.id == target.id) {
-                            characters.attachAliases(bookKey, target.id, listOf(name), currentChapter,
-                                RaCharacterAlias.BATCH_PROOF_SOURCE)
-                        }
-                    }
                 }
                 claim(speaker, target.id)
                 if (collect != null) return@forEach
@@ -1105,6 +1087,7 @@ class IdentityResolver(
         val rejected = HashMap<String, Set<String>>()
         val separateFrom = HashMap<String, Set<String>>()
         val groupBySpeaker = groups.flatMap { (key, members) -> members.map { it.second.id to key } }.toMap()
+        val proofAnchoredMembers = HashSet<String>()
 
         suspend fun assign(
             key: String,
@@ -1132,6 +1115,13 @@ class IdentityResolver(
             val uniqueSeedName = seedSpeaker?.takeIf {
                 exactTargets(bookKey, it.copy(surfaceNames = emptyList()), emptyList()).singleOrNull()?.id == result.characterId
             }?.let { RaNameUtils.normalize(it.primaryName) }
+            // 整组无独立锚点、仅靠批内 ALIAS_EQUAL 或既有证明别名挂到已有角色时，
+            // 组内所有成员的新称呼均先落 BATCH_LINK_SOURCE，由 registerTextAliases 按原文证据链统一提升。
+            val groupProofOnly = anchors.isEmpty() && members.any { (_, m) ->
+                reverseTargets[m.id] == result.characterId ||
+                    (independentTargets[m.id] == result.characterId && m.id !in independentAnchors)
+            }
+            if (groupProofOnly) members.forEach { (_, m) -> proofAnchoredMembers.add(m.id) }
             for ((chapter, speaker) in members) {
                 val proof = proofOf(speaker)
                 val independent = independentTargets[speaker.id] == result.characterId || speaker.id == seed ||
@@ -1147,7 +1137,7 @@ class IdentityResolver(
                     resolution == RaResolution.BATCH_LINKED -> RaCharacterAlias.BATCH_LINK_SOURCE
                     proofs.isNotEmpty() -> RaCharacterAlias.BATCH_PROOF_SOURCE
                     // 只凭批内证明衍生称呼认到的身份：先落弱别名，等 registerTextAliases 用证明提升。
-                    proofHint -> RaCharacterAlias.BATCH_LINK_SOURCE
+                    proofHint || groupProofOnly -> RaCharacterAlias.BATCH_LINK_SOURCE
                     reverseTargets[speaker.id] == result.characterId ||
                         (independentTargets[speaker.id] == result.characterId && speaker.id !in independentAnchors) ->
                         RaCharacterAlias.BATCH_LINK_SOURCE
@@ -1285,7 +1275,7 @@ class IdentityResolver(
                 val subjects = speakersByChapter + mentionSubjects.filter { it.second.id in knownMentions }
                 val hintAnchored = result.proofHintGroups.flatMapTo(HashSet()) { key ->
                     hintMembers[key].orEmpty().map { it.speaker.id }
-                }
+                } + proofAnchoredMembers
                 registerTextAliases(bookKey, subjects, evidenceBySpeaker, out, cannotPairs,
                     eligible = subjects.filter { (chapter, speaker) ->
                         chapter in publishChapters || speaker.characterId != null
@@ -1499,7 +1489,8 @@ class IdentityResolver(
     }
 
     private suspend fun cannotPairs(bookKey: String): Set<Pair<String, String>> =
-        characters.linksOfBook(bookKey).filter { it.kind == RaLinkKind.CANNOT }
+        characters.linksOfBook(bookKey)
+            .filter { it.kind in setOf(RaLinkKind.CANNOT, RaLinkKind.SHARES_BODY, RaLinkKind.IMPERSONATES) }
             .mapTo(HashSet()) { pairOf(characters.finalCharacterId(it.aCharacterId), characters.finalCharacterId(it.bCharacterId)) }
 
     private fun retracted(bookKey: String, actor: String, proof: RaEvidence,

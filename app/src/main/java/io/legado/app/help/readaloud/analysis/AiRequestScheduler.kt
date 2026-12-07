@@ -20,7 +20,6 @@ import java.util.concurrent.atomic.AtomicLong
 /** AI 任务类型：决定日志与后续可能的差异化策略。 */
 enum class AiTaskKind {
     STAGE1,
-    STAGE1B,
     STAGE2,
     RESOLVE,
     DIRECTOR,

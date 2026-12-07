@@ -686,6 +686,16 @@ class RaBuildRepository(
         }
     }
 
+    override suspend fun publishedSliceTexts(bookKey: String): List<String> = withContext(Dispatchers.IO) {
+        val activeIds = dao.allBuildsOf(bookKey)
+            .filter { it.state == "IDENTITY_READY" && !it.analysisId.isNullOrBlank() }
+            .mapNotNullTo(HashSet()) { it.analysisId }
+        if (activeIds.isEmpty()) return@withContext emptyList()
+        database.raArchiveDao.slicesOfBook(bookKey)
+            .filter { it.analysisId in activeIds }
+            .map { it.text }
+    }
+
     override suspend fun segmentsOfChapter(
         bookKey: String,
         sourceKey: String,

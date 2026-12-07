@@ -252,10 +252,9 @@ class CardR7RegressionRoomTest {
             val provider = AiProvider("p", "p", "http://127.0.0.1:$port", "k", maxConcurrency = 1)
             val s1 = AiModelEntry("s1", provider.id, "s1", "s1", requestAttempts = 1, validateRetries = 1)
             val s2 = AiModelEntry("s2", provider.id, "s2", "s2", requestAttempts = 1, validateRetries = 1)
-            AnswerCardHttpFixture.approve(env.models, provider, s1, s2)
             assertTrue(env.models.save(AiModelsConfig(
                 listOf(provider), listOf(s1, s2),
-                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("s2"), stage2 = listOf("s2")),
+                AiStageAssignments(stage1 = listOf("s1"), stage2 = listOf("s2")),
             )))
             assertTrue(env.config.save(AnalysisConfigStore.Config(
                 prevLimit = 0, nextLimit = 0, bgSessionBudget = 10, bgBatchMaxChapters = 10,
@@ -318,10 +317,9 @@ class CardR7RegressionRoomTest {
             val s1 = AiModelEntry("s1", provider.id, "s1", "s1", requestAttempts = 1, validateRetries = 1)
             val m1 = AiModelEntry("m1", provider.id, "m1", "m1", requestAttempts = 1, validateRetries = 1)
             val m2 = AiModelEntry("m2", provider.id, "m2", "m2", requestAttempts = 1, validateRetries = 1)
-            AnswerCardHttpFixture.approve(env.models, provider, s1, m1, m2)
             assertTrue(env.models.save(AiModelsConfig(
                 listOf(provider), listOf(s1, m1, m2),
-                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("m1", "m2"), stage2 = listOf("m1", "m2")),
+                AiStageAssignments(stage1 = listOf("s1"), stage2 = listOf("m1", "m2")),
             )))
             assertTrue(env.config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0)))
 
@@ -337,7 +335,7 @@ class CardR7RegressionRoomTest {
         }
     }
 
-    /** AC7-3：sizeRetryModel 失格后必须清除拆批状态并回退队列后续模型。 */
+    /** AC7-3：首模型在拆批重试时鉴权/请求失败后，必须回退到队列后续模型并顺利收卷。 */
     @Test
     fun `disqualified size retry model falls back to the next model`() = runBlocking {
         val m1Calls = AtomicInteger()
@@ -346,13 +344,13 @@ class CardR7RegressionRoomTest {
             tag = "ac7-3",
             bodies = listOf("张三说：“甲。”", "李四说：“乙。”"),
             handler = { request, exchange ->
-                if (AnswerCardHttpFixture.isSelection(request)) {
-                    AnswerCardHttpFixture.reply(exchange, AnswerCardHttpFixture.selection(request))
-                } else if (AnswerCardHttpFixture.isObservation(request)) {
-                    AnswerCardHttpFixture.sse(exchange, AnswerCardHttpFixture.emptyObservations(request))
+                if (AnswerCardHttpFixture.isPlainObservation(request)) {
+                    // 走夹具转译：按 S2 行内的 S1 发话人补 people，裸空壳会让身份收敛丢失全部声线。
+                    AnswerCardHttpFixture.reply(exchange, AnswerCardHttpFixture.emptyObservations(request))
                 } else if (request.getString("model") == "m1") {
-                    m1Calls.incrementAndGet()
-                    exchange.sendResponseHeaders(400, 0)
+                    val c = m1Calls.incrementAndGet()
+                    // 首答 400 触发拆批，后续 401 直接切 m2
+                    exchange.sendResponseHeaders(if (c == 1) 400 else 401, 0)
                 } else {
                     m2Calls.incrementAndGet()
                     val chapters = AnswerCardHttpFixture.chapters(request)
@@ -361,34 +359,25 @@ class CardR7RegressionRoomTest {
                         mapOf("s1" to answer("张三", "B1", "direct", "p1", "张三说"))))
                     if (2 in chapters) out.put("c2", card(listOf(person("B1", "李四")),
                         mapOf("s1" to answer("李四", "B1", "direct", "p1", "李四说"))))
-                    replyRaw(exchange, out.toString())
+                    AnswerCardHttpFixture.reply(exchange, out.toString())
                 }
             },
         ) { env, port ->
             val provider = AiProvider("p", "p", "http://127.0.0.1:$port", "k", maxConcurrency = 1)
-            val s1 = AiModelEntry("s1", provider.id, "s1", "s1", requestAttempts = 1, validateRetries = 1)
+            val s2 = AiModelEntry("s2", provider.id, "s2", "s2", requestAttempts = 1, validateRetries = 1)
             val m1 = AiModelEntry("m1", provider.id, "m1", "m1", requestAttempts = 1, validateRetries = 1)
             val m2 = AiModelEntry("m2", provider.id, "m2", "m2", requestAttempts = 1, validateRetries = 1)
-            AnswerCardHttpFixture.approve(env.models, provider, s1, m1, m2)
             assertTrue(env.models.save(AiModelsConfig(
-                listOf(provider), listOf(s1, m1, m2),
-                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("m1", "m2"), stage2 = listOf("s1")),
+                listOf(provider), listOf(s2, m1, m2),
+                AiStageAssignments(stage1 = listOf("m1", "m2"), stage2 = listOf("s2")),
             )))
             assertTrue(env.config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0)))
 
-            // m1 一旦发出拆批请求就失去资格，模拟“指定重试模型不可用”。
-            val route1 = requireNotNull(AnswerCardModels.route(AiSpeechClient.ModelRef(m1, provider)))
-            val watcher = launch {
-                while (m1Calls.get() == 0) delay(5)
-                env.models.answerCards.verify(route1, false)
-            }
             val generation = env.builds.generation()
             val outcome = env.runner().run(
                 env.key, env.source, listOf(0, 1).map { env.asBatch(it, generation) }, "bg-disq",
             )
-            watcher.cancel()
-            println("AC7-3 m1Calls=${m1Calls.get()} m2Calls=${m2Calls.get()} outcome=$outcome")
-            assertTrue("m1 失格后必须尝试 m2", m2Calls.get() > 0)
+            assertTrue("m1 不可用后必须尝试 m2", m1Calls.get() > 0 && m2Calls.get() > 0)
             assertEquals(listOf(0, 1), outcome.ready)
         }
     }
@@ -407,10 +396,9 @@ class CardR7RegressionRoomTest {
             val provider = AiProvider("p", "p", "http://127.0.0.1:$port", "k", maxConcurrency = 1)
             val s1 = AiModelEntry("s1", provider.id, "s1", "s1", requestAttempts = 1, validateRetries = 1)
             val s2 = AiModelEntry("s2", provider.id, "s2", "s2", requestAttempts = 1, validateRetries = 1)
-            AnswerCardHttpFixture.approve(env.models, provider, s1, s2)
             assertTrue(env.models.save(AiModelsConfig(
                 listOf(provider), listOf(s1, s2),
-                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("s2"), stage2 = listOf("s2")),
+                AiStageAssignments(stage1 = listOf("s1"), stage2 = listOf("s2")),
             )))
             assertTrue(env.config.save(AnalysisConfigStore.Config(
                 prevLimit = 0, nextLimit = 0, fallbackDefaultVoice = false, waitAnalysisSec = 30,
@@ -488,10 +476,9 @@ class CardR7RegressionRoomTest {
             val provider = AiProvider("p", "p", "http://127.0.0.1:$port", "k", maxConcurrency = 1)
             val s1 = AiModelEntry("s1", provider.id, "s1", "s1", requestAttempts = 1, validateRetries = 1)
             val s2 = AiModelEntry("s2", provider.id, "s2", "s2", requestAttempts = 1, validateRetries = 1)
-            AnswerCardHttpFixture.approve(env.models, provider, s1, s2)
             assertTrue(env.models.save(AiModelsConfig(
                 listOf(provider), listOf(s1, s2),
-                AiStageAssignments(stage1 = listOf("s1"), stage1b = listOf("s2"), stage2 = listOf("s2")),
+                AiStageAssignments(stage1 = listOf("s1"), stage2 = listOf("s2")),
             )))
             // 后台额度 0：只验证前台重入队，不让后台 worker 抢跑补做。
             assertTrue(env.config.save(AnalysisConfigStore.Config(prevLimit = 0, nextLimit = 0, bgSessionBudget = 0)))

@@ -1,5 +1,6 @@
 package io.legado.app.data.repository
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.entities.readaloud.*
@@ -7,22 +8,27 @@ import io.legado.app.domain.model.readaloud.v4.RaEvidence
 import io.legado.app.domain.model.readaloud.v4.RaPlanKey
 
 @Serializable
-internal data class SegmentOwnership(val id: String, val source: String)
+internal data class SegmentOwnership(
+    @SerialName("id") val id: String,
+    @SerialName("source") val source: String,
+)
 
 /** Ownership before one merge, not a snapshot of the whole book. */
 @Serializable
 internal data class MergeSnapshot(
-    val localSpeakers: List<RaLocalSpeakerEntity>,
-    val localMentions: List<RaLocalMentionEntity>,
-    val segments: List<SegmentOwnership>,
-    val aliases: List<RaCharacterAliasEntity>,
-    val attributes: List<RaAttributeObsEntity>,
-    val relations: List<RaRelationObsEntity>,
-    val voiceProfiles: List<RaVoiceProfileEntity>,
-    val toAliases: List<RaCharacterAliasEntity>,
-    val toVoiceProfiles: List<RaVoiceProfileEntity>,
-    val overrides: List<RaSegmentOverrideEntity>,
-    val fromStatus: String,
+    @SerialName("format") val format: String = "ra-merge-snapshot",
+    @SerialName("version") val version: Int = 1,
+    @SerialName("localSpeakers") val localSpeakers: List<RaLocalSpeakerEntity>,
+    @SerialName("localMentions") val localMentions: List<RaLocalMentionEntity>,
+    @SerialName("segments") val segments: List<SegmentOwnership>,
+    @SerialName("aliases") val aliases: List<RaCharacterAliasEntity>,
+    @SerialName("attributes") val attributes: List<RaAttributeObsEntity>,
+    @SerialName("relations") val relations: List<RaRelationObsEntity>,
+    @SerialName("voiceProfiles") val voiceProfiles: List<RaVoiceProfileEntity>,
+    @SerialName("toAliases") val toAliases: List<RaCharacterAliasEntity>,
+    @SerialName("toVoiceProfiles") val toVoiceProfiles: List<RaVoiceProfileEntity>,
+    @SerialName("overrides") val overrides: List<RaSegmentOverrideEntity>,
+    @SerialName("fromStatus") val fromStatus: String,
 )
 
 /** Caller owns the Room transaction, including all dependency reversals and the compensation event. */

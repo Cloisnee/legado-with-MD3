@@ -21,13 +21,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -36,8 +35,6 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
@@ -58,10 +55,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
-import io.legado.app.domain.model.readaloud.v4.RaBookSummary
 import io.legado.app.domain.model.readaloud.v4.RaCharacterView
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.adaptiveContentPadding
@@ -73,41 +69,27 @@ import io.legado.app.ui.widget.components.DraggableSelectionHandler
 import io.legado.app.ui.widget.components.SearchBar
 import io.legado.app.ui.widget.components.SelectionBottomBar
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
-import io.legado.app.ui.widget.components.button.series.SmallPlainButton
 import io.legado.app.ui.widget.components.card.GlassCard
 import io.legado.app.ui.widget.components.checkBox.AppCheckbox
 import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
 import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 import io.legado.app.ui.widget.components.settingItem.TinyClickableSettingItem
-import io.legado.app.ui.widget.components.settingItem.TinyDropdownSettingItem
 import io.legado.app.ui.widget.components.text.AppText
 import io.legado.app.ui.widget.components.topbar.GlassMediumFlexibleTopAppBar
 import io.legado.app.ui.widget.components.topbar.GlassTopAppBarDefaults
 import io.legado.app.ui.widget.components.topbar.TopBarActionButton
 import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
-import io.legado.app.utils.AliasTokens
 import io.legado.app.utils.toastOnUi
-import kotlinx.coroutines.flow.collect
 import org.koin.androidx.compose.koinViewModel
 
-private data class JoinLibRequest(
-    val words: List<String>,
-    val aliasToRemove: String? = null,
-    /** 从「主名」旁的入库触发：保存角色信息时联动转池 / 章节后缀 / 剧本同步。 */
-    val linkRole: Boolean = false,
-)
-
 private val ROLES = listOf("全部", "路人", "核心", "特殊")
-private val MALE_AGES = listOf("男童", "少年", "男青年", "男中年", "男老年")
-private val FEMALE_AGES = listOf("女童", "少女", "女青年", "女中年", "女老年")
 
 /**
- * 角色管理（对照「角色管理」v36 插件、MD3 真身元素复刻）：
- *  - 搜索（书源式展开）· 书籍卡 · 类型卡（全部/路人/核心/特殊）
- *  - 角色卡：点声线标签=试听+更换；点选+长按=修改/删除/合并+跟随
- *  - 编辑：主名/别名(管理)/类型(自动【第N章】)/性别/年龄/声线
- *  - 别名管理：修改 / 入库（裸属/特殊词库）/ 释放并固定（含剧本回放）
+ * 角色管理（v1.1 精简版）：
+ *  - 搜索 · 书籍切换 · 类型筛选
+ *  - 列表项：点选进入底栏直达操作（单选→人物档案图标；双选→合并与跟随图标；≥3→全选/反选/删除）
+ *  - 列表项点音色标签：快捷试听 / 更换声线；原旧编辑弹层已全部迁入 CharacterDetailScreen 并拔除。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -127,40 +109,18 @@ fun CharacterManageScreen(
 
     var searchMode by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-
     var sel by remember { mutableStateOf<Set<String>>(emptySet()) }
     var mergeTargetPick by remember { mutableStateOf(false) }
     var showBookMenu by remember { mutableStateOf(false) }
     var showTypeMenu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+
+    // 快捷声线选择 / 试听（保留列表直接点音色标签入口）
+    var picker by remember { mutableStateOf<VoiceTagPickRequest?>(null) }
+    var auditionCharId by remember { mutableStateOf<String?>(null) }
+    var auditionText by remember { mutableStateOf("你好，这是一段试听语音。") }
     var auditionTextInput by remember { mutableStateOf("") }
     var auditionTextDialog by remember { mutableStateOf(false) }
-
-    // 编辑弹窗（纯 UI 草稿；写库走 ViewModel）
-    var editIdx by remember { mutableStateOf<Int?>(null) }
-    var edName by remember { mutableStateOf("") }
-    var edAliases by remember { mutableStateOf("") }
-    var edRole by remember { mutableStateOf("核心") }
-    var edGender by remember { mutableStateOf("男") }
-    var edAge by remember { mutableStateOf("男青年") }
-    var edVoice by remember { mutableStateOf("") }
-    var edNameDialog by remember { mutableStateOf(false) }
-    var edNameInput by remember { mutableStateOf("") }
-    var mismatchConfirm by remember { mutableStateOf(false) }
-
-    // 别名管理
-    var aliasSheet by remember { mutableStateOf(false) }
-    var aliasInputDialog by remember { mutableStateOf(false) }
-    var aliasInput by remember { mutableStateOf("") }
-    var aliasRenameTarget by remember { mutableStateOf<String?>(null) }
-    var aliasRenameInput by remember { mutableStateOf("") }
-
-    // 声线选择 / 试听 / 入库
-    var picker by remember { mutableStateOf<VoiceTagPickRequest?>(null) }
-    var auditionIdx by remember { mutableStateOf<Int?>(null) }
-    var auditionText by remember { mutableStateOf("你好，这是一段试听语音。") }
-    var joinLib by remember { mutableStateOf<JoinLibRequest?>(null) }
-    var pendingJoinKind by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         vm.effects.collect { context.toastOnUi(it) }
@@ -169,104 +129,9 @@ fun CharacterManageScreen(
         vm.load()
     }
 
-    fun openEdit(idx: Int) {
-        val r = state.records.getOrNull(idx) ?: return
-        editIdx = idx
-        pendingJoinKind = null
-        edName = r.name
-        edAliases = r.aliases
-        edRole = r.roletype.ifBlank { "核心" }
-        edGender = if (r.gender == "女") "女" else "男"
-        edAge = if (edRole == "特殊") {
-            "系统"
-        } else {
-            r.age.ifBlank { if (edGender == "女") "女青年" else "男青年" }
-        }
-        edVoice = r.voice
-    }
-
-    fun draftFinalRole(): String = when (pendingJoinKind) {
-        "裸属" -> "路人"
-        "特殊" -> "特殊"
-        else -> edRole
-    }
-
-    fun draftFinalAge(role: String = draftFinalRole()): String =
-        if (role == "特殊") "系统" else edAge
-
-    fun commitEdit() {
-        val idx = editIdx ?: return
-        val target = state.records.getOrNull(idx) ?: return
-        val newName = edName.trim()
-        if (newName.isBlank()) {
-            context.toastOnUi("主名不能为空")
-            return
-        }
-        val joinKind = pendingJoinKind
-        var finalName = newName
-        val finalRole = when (joinKind) {
-            "裸属" -> "路人"
-            "特殊" -> "特殊"
-            else -> edRole
-        }
-        if (joinKind == "裸属" && !vm.hasPasserbySuffix(newName)) {
-            val first = target.appearanceChapters.minOrNull()
-            if (first != null) finalName = vm.passerbyName(newName, first)
-        }
-        vm.saveEdit(
-            CharacterEditInput(
-                characterId = target.id,
-                name = finalName,
-                aliases = edAliases,
-                roleType = finalRole,
-                gender = edGender,
-                ageBand = draftFinalAge(finalRole),
-                voice = edVoice,
-            ),
-        )
-        pendingJoinKind = null
-        editIdx = null
-        mismatchConfirm = false
-        sel = emptySet()
-    }
-
-    fun saveEditWithCheck() {
-        val idx = editIdx ?: return
-        val target = state.records.getOrNull(idx) ?: return
-        val newName = edName.trim()
-        if (newName.isBlank()) {
-            context.toastOnUi("主名不能为空")
-            return
-        }
-        val finalRole = draftFinalRole()
-        val oldType = target.roletype.ifBlank { "核心" }
-        var name = newName
-        if (oldType != "路人" && finalRole == "路人") {
-            if (!vm.hasPasserbySuffix(name)) {
-                var lc = target.lastAppearanceChapter
-                if (lc < 0 && target.appearanceChapters.isNotEmpty()) {
-                    lc = target.appearanceChapters.last()
-                }
-                name = vm.passerbyName(name, if (lc >= 0) lc else 0)
-            }
-        } else if (oldType == "路人" && finalRole != "路人") {
-            name = vm.stripPasserbySuffix(name)
-        }
-        edName = name
-        val finalAge = draftFinalAge(finalRole)
-        val expected = vm.expectedVoicePrefix(finalRole, edGender, finalAge)
-        val prefix = vm.voiceAgePrefix(edVoice)
-        if (edVoice.isNotEmpty() && prefix != expected) {
-            mismatchConfirm = true
-            return
-        }
-        commitEdit()
-    }
-
     fun recordById(id: String) = state.records.firstOrNull { it.id == id }
 
-    fun toggleSel(idx: Int) {
-        val id = state.records.getOrNull(idx)?.id ?: return
+    fun toggleSel(id: String) {
         sel = if (id in sel) sel - id else sel + id
     }
 
@@ -282,38 +147,13 @@ fun CharacterManageScreen(
         sel = emptySet()
     }
 
-    fun releaseAlias(alias: String) {
-        val idx = editIdx ?: return
-        val target = state.records.getOrNull(idx) ?: return
-        val ageStore = if (target.roletype == "特殊") "系统" else target.age.ifBlank { "男青年" }
-        picker = VoiceTagPickRequest(
-            roletype = "核心",
-            gender = edGender,
-            age = ageStore,
-            title = "释放并固定：选声线（$alias）",
-        ) { selectedVoice ->
-            vm.releaseAlias(
-                parentId = target.id,
-                alias = alias,
-                selectedVoice = selectedVoice,
-                gender = edGender,
-                roleType = "核心",
-                ageBand = ageStore,
-            )
-            aliasSheet = false
-            editIdx = null
-        }
-    }
-
     fun doAudition(tag: String) {
         vm.audition(tag, auditionText)
     }
 
-    // ---------------- 界面 ----------------
-
     val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
     val listState = rememberLazyListState()
-    val filtered = state.records.withIndex().filter { (_, r) ->
+    val filtered = state.records.filter { r ->
         (state.roleFilter == "全部" || r.roletype == state.roleFilter) && run {
             if (query.isBlank()) {
                 true
@@ -326,7 +166,7 @@ fun CharacterManageScreen(
                     r.voice.lowercase().contains(q)
             }
         }
-    }.sortedByDescending { (_, r) -> r.appearanceCount }
+    }.sortedByDescending { it.appearanceCount }
 
     AppScaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -360,7 +200,6 @@ fun CharacterManageScreen(
                         imageVector = Icons.Default.Search,
                         contentDescription = "搜索",
                     )
-                    // 类型切换由「类型卡」承担：独立入口（二合一面）顶栏不重复，嵌入（剧本审查）无卡片才上顶栏
                     if (embedded) {
                         Box {
                             TopBarActionButton(
@@ -418,163 +257,162 @@ fun CharacterManageScreen(
         },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            state = listState,
-            contentPadding = adaptiveContentPadding(
-                top = padding.calculateTopPadding() + 8.dp,
-                bottom = padding.calculateBottomPadding() + 32.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            if (!embedded) {
-                item(key = "cards") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(modifier = Modifier.weight(2f)) {
-                            GlassCard(
-                                modifier = Modifier.fillMaxWidth(),
-                                cornerRadius = 12.dp,
-                                containerColor = LegadoTheme.colorScheme.surfaceContainer,
-                                onClick = { showBookMenu = true },
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = listState,
+                contentPadding = adaptiveContentPadding(
+                    top = padding.calculateTopPadding() + 8.dp,
+                    bottom = padding.calculateBottomPadding() + 32.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (!embedded) {
+                    item(key = "cards") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(modifier = Modifier.weight(2f)) {
+                                GlassCard(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    cornerRadius = 12.dp,
+                                    containerColor = LegadoTheme.colorScheme.surfaceContainer,
+                                    onClick = { showBookMenu = true },
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        AppText(
-                                            text = state.currentBookName,
-                                            style = LegadoTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        AppText(
-                                            text = "当前书籍（点按切换）",
-                                            style = LegadoTheme.typography.bodySmall,
-                                            color = LegadoTheme.colorScheme.onSurfaceVariant,
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            AppText(
+                                                text = state.currentBookName,
+                                                style = LegadoTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            AppText(
+                                                text = "当前书籍（点按切换）",
+                                                style = LegadoTheme.typography.bodySmall,
+                                                color = LegadoTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDropDown,
+                                            contentDescription = "切换书籍",
                                         )
                                     }
-                                    Icon(
-                                        imageVector = Icons.Default.ArrowDropDown,
-                                        contentDescription = "切换书籍",
-                                    )
+                                }
+                                RoundDropdownMenu(
+                                    expanded = showBookMenu,
+                                    onDismissRequest = { showBookMenu = false },
+                                ) { dismiss ->
+                                    state.books.forEach { b ->
+                                        RoundDropdownMenuItem(
+                                            text = b.name,
+                                            onClick = {
+                                                dismiss()
+                                                if (b.bookKey != state.currentBookKey) {
+                                                    sel = emptySet()
+                                                    vm.selectBook(b.bookKey)
+                                                }
+                                            },
+                                            trailingIcon = if (b.bookKey == state.currentBookKey) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            } else null,
+                                        )
+                                    }
                                 }
                             }
-                            RoundDropdownMenu(
-                                expanded = showBookMenu,
-                                onDismissRequest = { showBookMenu = false },
-                            ) { dismiss ->
-                                state.books.forEach { b ->
-                                    RoundDropdownMenuItem(
-                                        text = b.name,
-                                        onClick = {
-                                            dismiss()
-                                            if (b.bookKey != state.currentBookKey) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                GlassCard(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    cornerRadius = 12.dp,
+                                    containerColor = LegadoTheme.colorScheme.surfaceContainer,
+                                    onClick = { showTypeMenu = true },
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            AppText(
+                                                text = state.roleFilter,
+                                                style = LegadoTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                            )
+                                            AppText(
+                                                text = "类型",
+                                                style = LegadoTheme.typography.bodySmall,
+                                                color = LegadoTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDropDown,
+                                            contentDescription = "类型筛选",
+                                        )
+                                    }
+                                }
+                                RoundDropdownMenu(
+                                    expanded = showTypeMenu,
+                                    onDismissRequest = { showTypeMenu = false },
+                                ) { dismiss ->
+                                    ROLES.forEach { t ->
+                                        RoundDropdownMenuItem(
+                                            text = t,
+                                            onClick = {
+                                                dismiss()
+                                                vm.setRoleFilter(t)
                                                 sel = emptySet()
-                                                vm.selectBook(b.bookKey)
-                                            }
-                                        },
-                                        trailingIcon = if (b.bookKey == state.currentBookKey) {
-                                            {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        } else null,
-                                    )
-                                }
-                            }
-                        }
-                        Box(modifier = Modifier.weight(1f)) {
-                            GlassCard(
-                                modifier = Modifier.fillMaxWidth(),
-                                cornerRadius = 12.dp,
-                                containerColor = LegadoTheme.colorScheme.surfaceContainer,
-                                onClick = { showTypeMenu = true },
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        AppText(
-                                            text = state.roleFilter,
-                                            style = LegadoTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                        )
-                                        AppText(
-                                            text = "类型",
-                                            style = LegadoTheme.typography.bodySmall,
-                                            color = LegadoTheme.colorScheme.onSurfaceVariant,
+                                            },
+                                            trailingIcon = if (t == state.roleFilter) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            } else null,
                                         )
                                     }
-                                    Icon(
-                                        imageVector = Icons.Default.ArrowDropDown,
-                                        contentDescription = "类型筛选",
-                                    )
-                                }
-                            }
-                            RoundDropdownMenu(
-                                expanded = showTypeMenu,
-                                onDismissRequest = { showTypeMenu = false },
-                            ) { dismiss ->
-                                ROLES.forEach { t ->
-                                    RoundDropdownMenuItem(
-                                        text = t,
-                                        onClick = {
-                                            dismiss()
-                                            vm.setRoleFilter(t)
-                                            sel = emptySet()
-                                        },
-                                        trailingIcon = if (t == state.roleFilter) {
-                                            {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        } else null,
-                                    )
                                 }
                             }
                         }
                     }
                 }
+                if (state.records.isEmpty()) {
+                    item(key = "empty") {
+                        TinyClickableSettingItem(
+                            title = "暂无角色数据",
+                            description = "朗读分析产出后自动出现（当前书：${state.currentBookName}）",
+                            onClick = {},
+                        )
+                    }
+                }
 
-            }
-            if (state.records.isEmpty()) {
-                item(key = "empty") {
-                    TinyClickableSettingItem(
-                        title = "暂无角色数据",
-                        description = "朗读分析产出后自动出现（当前书：${state.currentBookName}）",
-                        onClick = {},
+                items(filtered, key = { it.id }) { r ->
+                    CharacterCardRow(
+                        record = r,
+                        selectionActive = sel.isNotEmpty(),
+                        selected = r.id in sel,
+                        onClick = { toggleSel(r.id) },
+                        onLongClick = null,
+                        onVoiceClick = { auditionCharId = r.id },
                     )
                 }
             }
-
-            items(filtered, key = { "c_${it.index}" }) { (idx, r) ->
-                CharacterCardRow(
-                    record = r,
-                    selectionActive = sel.isNotEmpty(),
-                    selected = r.id in sel,
-                    onClick = { toggleSel(idx) },
-                    onLongClick = null,
-                    onVoiceClick = { auditionIdx = idx },
-                )
-            }
-        }
             AnimatedVisibility(
                 visible = sel.isNotEmpty(),
                 modifier = Modifier
@@ -585,9 +423,9 @@ fun CharacterManageScreen(
                 exit = slideOutVertically { it } + fadeOut(),
             ) {
                 SelectionBottomBar(
-                    onSelectAll = { sel = filtered.map { it.value.id }.toSet() },
+                    onSelectAll = { sel = filtered.map { it.id }.toSet() },
                     onSelectInvert = {
-                        val all = filtered.map { it.value.id }.toSet()
+                        val all = filtered.map { it.id }.toSet()
                         sel = all - sel
                     },
                     primaryAction = ActionItem("删除", Icons.Default.Delete) {
@@ -609,11 +447,9 @@ fun CharacterManageScreen(
                 DraggableSelectionHandler(
                     listState = listState,
                     items = filtered,
-                    selectedIds = sel.map { "c_$it" }.toSet(),
-                    onSelectionChange = { ids ->
-                        sel = ids.toSet()
-                    },
-                    idProvider = { "c_${it.value.id}" },
+                    selectedIds = sel,
+                    onSelectionChange = { ids -> sel = ids.toSet() },
+                    idProvider = { it.id },
                     modifier = Modifier
                         .fillMaxHeight()
                         .width(60.dp)
@@ -645,259 +481,6 @@ fun CharacterManageScreen(
         }
     }
 
-    // ---------------- 编辑弹窗 ----------------
-    AppModalBottomSheet(
-        animateContentSize = false,
-        show = editIdx != null,
-        onDismissRequest = { editIdx = null },
-        title = "角色信息",
-    ) {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            TinyClickableSettingItem(
-                title = "主名",
-                description = edName,
-                trailingContent = {
-                    SmallPlainButton(
-                        onClick = { joinLib = JoinLibRequest(listOf(edName.trim()), linkRole = true) },
-                        icon = Icons.Default.FileDownload,
-                        contentDescription = "入库",
-                    )
-                },
-                onClick = {
-                    edNameInput = edName
-                    edNameDialog = true
-                },
-            )
-            TinyClickableSettingItem(
-                title = "别名",
-                description = run {
-                    val a = AliasTokens.of(edAliases)
-                    if (a.isEmpty()) "无" else a.joinToString("、") + "（${a.size}个）"
-                },
-                trailingContent = {
-                    SmallPlainButton(
-                        onClick = { aliasSheet = true },
-                        icon = Icons.Default.Edit,
-                        contentDescription = "管理别名",
-                    )
-                },
-                onClick = { aliasSheet = true },
-            )
-            TinyDropdownSettingItem(
-                title = "类型",
-                selectedValue = edRole,
-                displayEntries = arrayOf("核心", "特殊", "路人"),
-                entryValues = arrayOf("核心", "特殊", "路人"),
-                onValueChange = {
-                    edRole = it
-                    if (it == "特殊") {
-                        edAge = "系统"
-                    } else if (edAge == "系统") {
-                        edAge = if (edGender == "女") "女青年" else "男青年"
-                    }
-                },
-            )
-            TinyDropdownSettingItem(
-                title = "性别",
-                selectedValue = edGender,
-                displayEntries = arrayOf("男", "女"),
-                entryValues = arrayOf("男", "女"),
-                onValueChange = { g ->
-                    edGender = g
-                    val ages = if (g == "女") FEMALE_AGES else MALE_AGES
-                    if (edRole != "特殊" && edAge !in ages) {
-                        edAge = if (g == "女") "女青年" else "男青年"
-                    }
-                },
-            )
-            TinyDropdownSettingItem(
-                title = "年龄",
-                selectedValue = edAge,
-                displayEntries = (if (edRole == "特殊") listOf("系统") else {
-                    if (edGender == "女") FEMALE_AGES else MALE_AGES
-                }).toTypedArray(),
-                entryValues = (if (edRole == "特殊") listOf("系统") else {
-                    if (edGender == "女") FEMALE_AGES else MALE_AGES
-                }).toTypedArray(),
-                onValueChange = { edAge = it },
-            )
-            TinyClickableSettingItem(
-                title = "声线",
-                description = edVoice.ifBlank { "未设置（点按选择）" },
-                onClick = {
-                    val role = draftFinalRole()
-                    picker = VoiceTagPickRequest(role, edGender, draftFinalAge(role), "选择声线") {
-                        edVoice = it
-                    }
-                },
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            TinyClickableSettingItem(
-                title = "查看档案",
-                description = "字段锁 / 原句证物 / 时间线 / 撤销误合",
-                onClick = {
-                    val target = state.records.getOrNull(editIdx ?: return@TinyClickableSettingItem) ?: return@TinyClickableSettingItem
-                    editIdx = null
-                    onOpenCharacterDetail(state.currentBookKey, target.id)
-                },
-            )
-            TinyClickableSettingItem(
-                title = "保存",
-                onClick = { saveEditWithCheck() },
-            )
-        }
-    }
-
-    // ---------------- 别名管理 ----------------
-    AppModalBottomSheet(
-        animateContentSize = false,
-        show = aliasSheet,
-        onDismissRequest = { aliasSheet = false },
-        title = "别名管理",
-    ) {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            TinyClickableSettingItem(
-                title = "＋ 新增别名",
-                onClick = {
-                    aliasInput = ""
-                    aliasInputDialog = true
-                },
-            )
-            val aliases = AliasTokens.of(edAliases)
-            if (aliases.isEmpty()) {
-                TinyClickableSettingItem(title = "（暂无别名）", onClick = {})
-            }
-            aliases.forEach { a ->
-                GlassCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    cornerRadius = 10.dp,
-                    containerColor = LegadoTheme.colorScheme.surfaceContainer,
-                    onClick = {
-                        aliasRenameTarget = a
-                        aliasRenameInput = a
-                    },
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AppText(
-                            text = a,
-                            style = LegadoTheme.typography.titleSmall,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        SmallPlainButton(
-                            onClick = {
-                                joinLib = JoinLibRequest(listOf(a), aliasToRemove = a)
-                            },
-                            icon = Icons.Default.FileDownload,
-                            contentDescription = "入库",
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        SmallPlainButton(
-                            onClick = { releaseAlias(a) },
-                            icon = Icons.Default.Person,
-                            contentDescription = "释放并固定",
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        SmallPlainButton(
-                            onClick = {
-                                edAliases = AliasTokens.of(edAliases)
-                                    .filterNot { it == a }.joinToString("|")
-                            },
-                            icon = Icons.Default.Delete,
-                            contentDescription = "删除别名",
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // 别名 新增/修改 输入
-    AppAlertDialog(
-        show = edNameDialog,
-        onDismissRequest = { edNameDialog = false },
-        title = "修改主名",
-        content = {
-            AppTextField(
-                value = edNameInput,
-                onValueChange = { edNameInput = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "主名",
-            )
-        },
-        confirmText = "保存",
-        onConfirm = {
-            edNameDialog = false
-            val t = edNameInput.trim()
-            if (t.isNotEmpty()) edName = t
-        },
-        dismissText = "取消",
-        onDismiss = { edNameDialog = false },
-    )
-
-    AppAlertDialog(
-        show = aliasInputDialog,
-        onDismissRequest = { aliasInputDialog = false },
-        title = "新增别名",
-        content = {
-            AppTextField(
-                value = aliasInput,
-                onValueChange = { aliasInput = it },
-                label = "别名",
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmText = "添加",
-        onConfirm = {
-            val t = aliasInput.trim()
-            aliasInputDialog = false
-            if (t.isNotEmpty()) {
-                val cur = AliasTokens.of(edAliases)
-                if (t !in cur) edAliases = (cur + t).joinToString("|")
-            }
-        },
-        dismissText = "取消",
-        onDismiss = { aliasInputDialog = false },
-    )
-
-    AppAlertDialog(
-        show = aliasRenameTarget != null,
-        onDismissRequest = { aliasRenameTarget = null },
-        title = "修改别名",
-        content = {
-            AppTextField(
-                value = aliasRenameInput,
-                onValueChange = { aliasRenameInput = it },
-                label = "别名",
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmText = "保存",
-        onConfirm = {
-            val from = aliasRenameTarget
-            val to = aliasRenameInput.trim()
-            aliasRenameTarget = null
-            if (from != null && to.isNotEmpty() && to != from) {
-                edAliases = AliasTokens.of(edAliases)
-                    .map { if (it == from) to else it }
-                    .distinct()
-                    .joinToString("|")
-            }
-        },
-        dismissText = "取消",
-        onDismiss = { aliasRenameTarget = null },
-    )
-
     // ---------------- 声线选择（共享组件） ----------------
     VoiceTagPickerSheet(
         show = picker != null,
@@ -909,11 +492,11 @@ fun CharacterManageScreen(
     // ---------------- 发音人（试听 / 更换声线） ----------------
     AppModalBottomSheet(
         animateContentSize = false,
-        show = auditionIdx != null,
-        onDismissRequest = { auditionIdx = null },
+        show = auditionCharId != null,
+        onDismissRequest = { auditionCharId = null },
         title = "发音人",
     ) {
-        val r = state.records.getOrNull(auditionIdx ?: -1)
+        val r = auditionCharId?.let(::recordById)
         if (r != null) {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 TinyClickableSettingItem(
@@ -947,73 +530,6 @@ fun CharacterManageScreen(
             }
         }
     }
-
-    // ---------------- 入库（裸属/特殊词库） ----------------
-    AppModalBottomSheet(
-        animateContentSize = false,
-        show = joinLib != null,
-        onDismissRequest = { joinLib = null },
-        title = "加入词库",
-    ) {
-        val req = joinLib
-        if (req != null) {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                TinyClickableSettingItem(
-                    title = "待入库：${req.words.joinToString("、")}",
-                    description = "裸属类=职业/身份/称谓等泛指词；特殊类=系统/广播等非人信息源词",
-                    onClick = {},
-                )
-                TinyClickableSettingItem(
-                    title = "裸属类",
-                    onClick = {
-                        vm.appendBareWords(req.words)
-                        req.aliasToRemove?.let { rm ->
-                            edAliases = AliasTokens.of(edAliases)
-                                .filterNot { it in req.words }.joinToString("|")
-                        }
-                        if (req.linkRole) pendingJoinKind = "裸属"
-                        joinLib = null
-                    },
-                )
-                TinyClickableSettingItem(
-                    title = "特殊类",
-                    onClick = {
-                        vm.appendSpecialWords(req.words)
-                        req.aliasToRemove?.let { rm ->
-                            edAliases = AliasTokens.of(edAliases)
-                                .filterNot { it in req.words }.joinToString("|")
-                        }
-                        if (req.linkRole) pendingJoinKind = "特殊"
-                        joinLib = null
-                    },
-                )
-            }
-        }
-    }
-
-    // ---------------- 音色不符确认 ----------------
-    AppAlertDialog(
-        show = mismatchConfirm,
-        onDismissRequest = { mismatchConfirm = false },
-        title = "音色与性别/年龄不符",
-        text = "当前音色「$edVoice」与类型/性别/年龄（期望前缀「${
-            vm.expectedVoicePrefix(
-                draftFinalRole(),
-                edGender,
-                draftFinalAge(draftFinalRole()),
-            )
-        }」）不一致。\n\n确认：保留该音色直接保存\n取消：重新选择匹配的音色",
-        confirmText = "确认",
-        onConfirm = { commitEdit() },
-        dismissText = "取消",
-        onDismiss = {
-            mismatchConfirm = false
-            val role = draftFinalRole()
-            picker = VoiceTagPickRequest(role, edGender, draftFinalAge(role), "选择声线") {
-                edVoice = it
-            }
-        },
-    )
 
     // ---------------- 试听文本编辑 ----------------
     AppAlertDialog(
@@ -1153,4 +669,3 @@ private fun VoiceChip(voice: String, onClick: () -> Unit) {
         )
     }
 }
-

@@ -170,6 +170,9 @@ class RaPlanARepository(
                 updatedAt = now,
             )
             dao.upsertOverride(entity)
+            if (deleted) {
+                database.raArchiveDao.markCharacterStale(bookKey, characterId, true, now)
+            }
             dao.upsertEvent(
                 RaIdentityEventEntity(
                     id = "ev_" + digest("$bookKey|$characterId|$fieldKey|${entity.revision}|$now").take(32),

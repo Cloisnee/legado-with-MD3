@@ -859,19 +859,13 @@ class ReadAloudBuildCoordinatorRoomTest {
             val provider = AiProvider("local", "fixture", "http://127.0.0.1:$port", if (qualify) "fixture-key" else "unverified-fixture")
             val entries = listOf("stage1", "stage2").map { AiModelEntry(it, provider.id, it, it, requestAttempts = 1) }
             recordStage1 = stage1
-            if (qualify) AnswerCardHttpFixture.approve(models, provider, *entries.toTypedArray())
             assertTrue(models.save(AiModelsConfig(listOf(provider), entries, AiStageAssignments(
-                stage1 = listOf("stage1"), stage1b = listOf("stage2"), stage2 = listOf("stage2"),
+                stage1 = listOf("stage1"), stage2 = listOf("stage2"),
             ))))
             assertTrue(config.save(AnalysisConfigStore.Config(bgSessionBudget = budget, bgBatchMaxChapters = maxBatch,
                 prevLimit = 0, nextLimit = 0)))
         }
 
-        suspend fun approveCards() {
-            val current = models.load()
-            val provider = current.providers.single { it.id == "local" }
-            AnswerCardHttpFixture.approve(models, provider, *current.models.toTypedArray())
-        }
 
         suspend fun tryAnalyze(index: Int, force: Boolean = false, source: String = sourceKey): RaAnalysis? {
             val text = requireNotNull(texts.load(book, index, false))

@@ -23,6 +23,7 @@ import io.legado.app.domain.model.readaloud.v4.RaLocalMention
 import io.legado.app.domain.model.readaloud.v4.RaLocalSpeaker
 import io.legado.app.domain.model.readaloud.v4.RaResolution
 import io.legado.app.domain.model.readaloud.v4.RaSegment
+import kotlinx.coroutines.launch
 import io.legado.app.domain.model.readaloud.v4.observationKind
 import io.legado.app.help.readaloud.analysis.AiPriority
 import io.legado.app.help.readaloud.analysis.AiRequestControl
@@ -64,10 +65,14 @@ class BatchAnalysisRunner(
     private val pipeline: SpeechAnalysisPipelineV4,
     private val catalog: ReadAloudCatalogRepository,
     private val planA: io.legado.app.data.repository.RaPlanARepository,
+    private val archiveService: io.legado.app.help.readaloud.fourstage.RaArchiveService? = null,
 ) {
 
-    private val cards = AnswerCardAnalysis(ai, aiModels)
+    private val queuesProvider = io.legado.app.help.readaloud.analysis.FourStageQueues(aiModels)
     private val fourStage = FourStageRunner(ai)
+    private val archiveScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+    )
 
     data class ChapterText(
         val chapterIndex: Int,
@@ -107,10 +112,12 @@ class BatchAnalysisRunner(
         val directions: LineDirectionPayload = LineDirectionPayload(emptyList(), emptyList(), 0),
         val voices: List<VoiceObs> = emptyList(),
         val slices: List<ChapterSlice> = emptyList(),
+        val edges: List<io.legado.app.help.readaloud.fourstage.EdgeObs> = emptyList(),
+        val risks: List<io.legado.app.help.readaloud.fourstage.RiskObs> = emptyList(),
     )
 
     internal suspend fun canStartCards(bookKey: String, sourceKey: String, chapters: List<ChapterText>): Boolean {
-        val queues = cards.queues()
+        val queues = queuesProvider.snapshot()
         if (queues.missingReason() == null) return true
         if (queues.observations.isEmpty()) return false
         val cfg = configStore.load()
@@ -131,7 +138,7 @@ class BatchAnalysisRunner(
     ): Outcome {
         val current = eligibleChapters(bookKey, chapters).sortedBy { it.chapterIndex }
         if (current.isEmpty()) return Outcome()
-        val queues = cards.queues()
+        val queues = queuesProvider.snapshot()
         val cfg = configStore.load()
         val active = current.map { it.copy(input = queues.bind(requireNotNull(it.input))) }
         val context = AiSchedulerContext(
@@ -158,7 +165,7 @@ class BatchAnalysisRunner(
         if (queues.observations.isEmpty()) return Outcome(waitingForModels = true)
         val generated = fourStage.scripts(
             chapters = toScript,
-            refs = queues.select.map { it.ref },
+            refs = queues.select,
             system = cfg.stage1Prompt.ifBlank { FourStagePrompts.DEFAULT_S1 },
             context = context.copy(kind = AiTaskKind.STAGE1),
             logTag = "S1·剧本",
@@ -194,7 +201,7 @@ class BatchAnalysisRunner(
                 chapters = observable,
                 scripts = scriptsByChapter,
                 knownNames = known,
-                refs = queues.observations.map { it.ref },
+                refs = queues.observations,
                 system = cfg.stage2Prompt.ifBlank { FourStagePrompts.DEFAULT_S2 },
                 context = context.copy(kind = AiTaskKind.STAGE2),
                 logTag = "S2·观察",
@@ -207,6 +214,7 @@ class BatchAnalysisRunner(
                             direction, entry.payload, batchId, entry.modelId,
                             entry.result.issues.joinToString("|").take(500),
                             entry.result.voices, entry.slices,
+                            entry.result.edges, entry.result.risks,
                         )
                     }
                 } catch (e: CancellationException) {
@@ -297,8 +305,11 @@ class BatchAnalysisRunner(
                 return@mapNotNull null
             }
             val (payload, contexts, directions) = restored
-            val voices = runCatching { restoredVoices(JSONObject(analysis.observationJson)) }.getOrDefault(emptyList())
-            val slices = runCatching { restoredSlices(JSONObject(analysis.observationJson)) }.getOrDefault(emptyList())
+            val snapshot = JSONObject(analysis.observationJson)
+            val voices = runCatching { restoredVoices(snapshot) }.getOrDefault(emptyList())
+            val slices = runCatching { restoredSlices(snapshot) }.getOrDefault(emptyList())
+            val edges = runCatching { restoredEdges(snapshot) }.getOrDefault(emptyList())
+            val risks = runCatching { restoredRisks(snapshot) }.getOrDefault(emptyList())
             Extracted(
                 text = text,
                 analysisId = analysisId,
@@ -311,6 +322,8 @@ class BatchAnalysisRunner(
                 directions = directions,
                 voices = voices,
                 slices = slices,
+                edges = edges,
+                risks = risks,
             )
         }
         if (items.isEmpty()) return Outcome()
@@ -357,6 +370,8 @@ class BatchAnalysisRunner(
         quality: String,
         voices: List<VoiceObs> = emptyList(),
         slices: List<ChapterSlice> = emptyList(),
+        edges: List<io.legado.app.help.readaloud.fourstage.EdgeObs> = emptyList(),
+        risks: List<io.legado.app.help.readaloud.fourstage.RiskObs> = emptyList(),
     ): Extracted? {
         val analysisId = SpeechIdentity.analysisId(bookKey, sourceKey, text.chapterIndex, text.contentHash,
             SpeechAnalysisPipelineV4.RESOLVER_VERSION)
@@ -381,6 +396,8 @@ class BatchAnalysisRunner(
             put("mentions", packEntries(payload.mentions))
             put("voices", packVoices(voices))
             put("slices", packSlices(slices))
+            put("edges", packEdges(edges))
+            put("risks", packRisks(risks))
             put("contexts", JSONObject(contexts))
             text.cachedBody?.let {
                 put("bodyUrl", it.bookUrl)
@@ -439,8 +456,52 @@ class BatchAnalysisRunner(
         )
         if (publication != RaBuildPublication.PUBLISHED) return null
         return Extracted(text, analysisId, payload, mentions, evidence, contexts, batchId, extractionBuild,
-            directions, voices, slices)
+            directions, voices, slices, edges, risks)
     }
+
+    private fun packEdges(entries: List<io.legado.app.help.readaloud.fourstage.EdgeObs>) = JSONArray().apply {
+        entries.filter { it.kind == "SHARES_BODY" || it.kind == "IMPERSONATES" }.forEach { edge ->
+            put(JSONObject().apply {
+                put("left", edge.left); put("right", edge.right); put("kind", edge.kind)
+                put("mode", edge.mode); put("polarity", edge.polarity); put("grade", edge.grade)
+                put("refs", packRanges(edge.refs))
+            })
+        }
+    }
+
+    private fun restoredEdges(snapshot: JSONObject): List<io.legado.app.help.readaloud.fourstage.EdgeObs> =
+        snapshot.optJSONArray("edges")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                io.legado.app.help.readaloud.fourstage.EdgeObs(
+                    left = o.optString("left"), right = o.optString("right"), kind = o.optString("kind"),
+                    mode = o.optString("mode"), polarity = o.optString("polarity"), grade = o.optString("grade"),
+                    refs = parseRanges(o.optJSONArray("refs")),
+                )
+            }
+        }.orEmpty()
+
+    private fun packRisks(entries: List<io.legado.app.help.readaloud.fourstage.RiskObs>) = JSONArray().apply {
+        entries.forEach { risk ->
+            put(JSONObject().apply {
+                put("left", risk.left); put("right", risk.right ?: JSONObject.NULL)
+                put("surface", risk.surface); put("reason", risk.reason); put("refs", packRanges(risk.refs))
+            })
+        }
+    }
+
+    private fun restoredRisks(snapshot: JSONObject): List<io.legado.app.help.readaloud.fourstage.RiskObs> =
+        snapshot.optJSONArray("risks")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                io.legado.app.help.readaloud.fourstage.RiskObs(
+                    left = o.optString("left"),
+                    right = o.optString("right").takeIf { it.isNotBlank() && !o.isNull("right") },
+                    surface = o.optString("surface"), reason = o.optString("reason"),
+                    refs = parseRanges(o.optJSONArray("refs")),
+                )
+            }
+        }.orEmpty()
 
     private fun packVoices(entries: List<VoiceObs>) = JSONArray().apply {
         entries.forEach { voice ->
@@ -686,6 +747,7 @@ class BatchAnalysisRunner(
                         val stateProfiles = casting.ensureStateProfiles(
                             bookKey, item.text.chapterIndex, chapterLabels[item.text.chapterIndex] ?: "后台",
                             VoiceStateBinder.specs(item.voices, keyToCharacter, item.slices),
+                            contentHash = item.text.contentHash,
                         )
                         val segments = VoiceStateBinder.bind(
                             SpeakerBinder.bind(raBuild.segments(item.analysisId), speakers, keyToCharacter,
@@ -698,6 +760,12 @@ class BatchAnalysisRunner(
                             val resolution = resolutions[mention.id] ?: return@map mention
                             mention.copy(characterId = resolution.characterId, resolution = resolution.resolution)
                         }
+                        val allKeys = keyToCharacter + mentions.mapNotNull { mention ->
+                            mention.characterId?.let { mention.localKey to it }
+                        }.toMap()
+                        io.legado.app.help.readaloud.fourstage.ObservationAdapter.persistEdgesAndRisks(
+                            bookKey, item.edges, item.risks, allKeys, raCharacters,
+                        )
                         val analysis = if (item === itemsById[item.analysisId]) target.analysis else {
                             val snapshot = JSONObject(target.analysis.observationJson)
                                 .put("speakers", packEntries(item.payload.speakers))
@@ -743,6 +811,13 @@ class BatchAnalysisRunner(
                 }
                 // 等提交确认后才通知与扣额，Room 回滚不会发出 READY。
                 committed.forEach { onChapterReady?.invoke(it, true) }
+                if (archiveService != null && committed.isNotEmpty()) {
+                    committed.forEach { ch -> runCatching { archiveService.enqueueChapter(bookKey, ch) } }
+                    archiveScope.launch {
+                        runCatching { archiveService.processPending() }
+                            .onFailure { if (it !is CancellationException) AppLog.putAnalysis("【四阶段·S4】后台任务失败：${it.localizedMessage}") }
+                    }
+                }
                 committed
             }
         } catch (e: CancellationException) {

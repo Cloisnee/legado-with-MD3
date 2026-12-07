@@ -184,4 +184,49 @@ internal object ObservationAdapter {
         genderSource = if (gender.state == "已确认") "explicit" else "inferred",
         ageSource = if (age.state == "已确认") "explicit" else "inferred",
     )
+
+    /**
+     * 把 S2 产出的 `SHARES_BODY` / `IMPERSONATES` 身份边与 `risks` 分裂风险
+     * 落入 `ra_identity_link` / `ra_split_risk`（前后台共用，幂等）。
+     */
+    suspend fun persistEdgesAndRisks(
+        bookKey: String,
+        edges: List<EdgeObs>,
+        risks: List<RiskObs>,
+        keyToCharacter: Map<String, String>,
+        characters: io.legado.app.domain.gateway.RaCharacterGateway,
+    ) {
+        val now = System.currentTimeMillis()
+        for (edge in edges) {
+            if (edge.kind != "SHARES_BODY" && edge.kind != "IMPERSONATES") continue
+            val leftId = keyToCharacter[edge.left] ?: continue
+            val rightId = keyToCharacter[edge.right] ?: continue
+            if (leftId == rightId) continue
+            val (a, b) = if (leftId <= rightId) leftId to rightId else rightId to leftId
+            val linkKind = io.legado.app.domain.model.readaloud.v4.RaLinkKind.fromStorage(edge.kind)
+            characters.saveLink(
+                io.legado.app.domain.model.readaloud.v4.RaIdentityLink(
+                    id = "lnk_${linkKind.storageValue.lowercase()}_${a}_${b}",
+                    bookKey = bookKey,
+                    aCharacterId = a,
+                    bCharacterId = b,
+                    kind = linkKind,
+                    source = "ai",
+                    createdAt = now,
+                ),
+            )
+        }
+        for (risk in risks) {
+            val leftId = keyToCharacter[risk.left] ?: continue
+            val rightId = risk.right?.let { keyToCharacter[it] }
+            characters.saveSplitRisk(
+                bookKey = bookKey,
+                characterId = leftId,
+                candidateCharacterId = rightId,
+                surface = risk.surface,
+                reason = risk.reason,
+                evidenceIds = emptyList(),
+            )
+        }
+    }
 }

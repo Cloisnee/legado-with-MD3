@@ -80,7 +80,7 @@ object AudioPlanStore {
     private fun contextOrNull(): Context? =
         appCtx ?: runCatching { splitties.init.appCtx }.getOrNull()
 
-    private val SAFE_KEY = Regex("""[^\\/:*?"<>|\u0000-\u001F]+""")
+    private val SAFE_KEY = Regex("^[A-Za-z0-9_-]+$")
 
     private fun file(context: Context, book: String): File {
         require(SAFE_KEY.matches(book)) { "非法 bookKey：$book" }

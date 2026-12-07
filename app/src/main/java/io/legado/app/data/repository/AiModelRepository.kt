@@ -2,7 +2,6 @@ package io.legado.app.data.repository
 
 import android.app.Application
 import com.github.jing332.compat.fs.TtsDirProvider
-import io.legado.app.help.readaloud.analysis.AnswerCardQualifications
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,7 +22,7 @@ import java.io.File
  * 结构（_store/ai_models.json）：
  *  providers：[{id,name,baseUrl,apiKey,protocol,enabled}]
  *  models   ：[{id,providerId,name,modelId,enabled,requestAttempts,validateRetries,timeoutMs,thinkingMode}]
- *  stages   ：{stage1:[...], stage1b:[...], stage2:[...], resolve:[...], audioDirector:[...]}
+ *  stages   ：{stage1:[...], stage2:[...], resolve:[...], archive:[...], audioDirector:[...]}
  *   - requestAttempts：响应尝试次数（超时/HTTP错/非JSON → 算一次），1=只试一次
  *   - validateRetries：内容校验重试次数（JSON合法但字段不符 → 算一次）
  *   - thinkingMode：关闭思考发送方式（auto/reasoning_effort…/none）
@@ -101,8 +100,6 @@ data class AiModelEntry(
 
 data class AiStageAssignments(
     val stage1: List<String> = emptyList(),
-    /** 阶段 1B·台词导演：独立队列，可与 1A 同模型或不同模型。 */
-    val stage1b: List<String> = emptyList(),
     val stage2: List<String> = emptyList(),
     val resolve: List<String> = emptyList(),
     /** v1.1 S4 档案综述独立队列。 */
@@ -131,10 +128,6 @@ class AiModelRepository(private val app: Application) {
         internal val changes = _changes.asStateFlow()
         private val _cardRevision = MutableStateFlow(0L)
         internal val cardRevision = _cardRevision.asStateFlow()
-    }
-
-    internal val answerCards by lazy {
-        AnswerCardQualifications(File(app.filesDir, "readaloud-card-capabilities")) { _changes.update { it + 1 } }
     }
 
     private fun file(): File =
@@ -285,7 +278,6 @@ class AiModelRepository(private val app: Application) {
             models = models,
             stages = AiStageAssignments(
                 stage1 = ids("stage1"),
-                stage1b = ids("stage1b"),
                 stage2 = ids("stage2"),
                 resolve = ids("resolve"),
                 archive = ids("archive"),
@@ -328,7 +320,6 @@ class AiModelRepository(private val app: Application) {
             o.put("models", mArr)
             o.put("stages", JSONObject().apply {
                 put("stage1", JSONArray(cfg.stages.stage1))
-                put("stage1b", JSONArray(cfg.stages.stage1b))
                 put("stage2", JSONArray(cfg.stages.stage2))
                 put("resolve", JSONArray(cfg.stages.resolve))
                 put("archive", JSONArray(cfg.stages.archive))
@@ -352,13 +343,13 @@ class AiModelRepository(private val app: Application) {
     }
 
     private fun AiModelsConfig.cardConfiguration(): Triple<List<AiProvider>, List<AiModelEntry>, AiStageAssignments> {
-        val ids = (stages.stage1 + stages.stage1b + stages.stage2).toSet()
+        val ids = (stages.stage1 + stages.stage2).toSet()
         val active = models.filter { it.id in ids }.map {
             it.copy(testOk = null, testLatencyMs = null, testMessage = null, testAt = 0)
         }
         val providerIds = active.mapTo(HashSet()) { it.providerId }
         return Triple(providers.filter { it.id in providerIds }, active,
-            AiStageAssignments(stage1 = stages.stage1, stage1b = stages.stage1b, stage2 = stages.stage2))
+            AiStageAssignments(stage1 = stages.stage1, stage2 = stages.stage2))
     }
 
     /**
@@ -392,7 +383,6 @@ class AiModelRepository(private val app: Application) {
                 models = cfg.models.filterNot { it.providerId == id },
                 stages = cfg.stages.copy(
                     stage1 = cfg.stages.stage1.filterNot { it in modelIds },
-                    stage1b = cfg.stages.stage1b.filterNot { it in modelIds },
                     stage2 = cfg.stages.stage2.filterNot { it in modelIds },
                     resolve = cfg.stages.resolve.filterNot { it in modelIds },
                     archive = cfg.stages.archive.filterNot { it in modelIds },
@@ -422,7 +412,6 @@ class AiModelRepository(private val app: Application) {
                 models = cfg.models.filterNot { it.id == id },
                 stages = cfg.stages.copy(
                     stage1 = cfg.stages.stage1.filterNot { it == id },
-                    stage1b = cfg.stages.stage1b.filterNot { it == id },
                     stage2 = cfg.stages.stage2.filterNot { it == id },
                     resolve = cfg.stages.resolve.filterNot { it == id },
                     archive = cfg.stages.archive.filterNot { it == id },
@@ -442,9 +431,9 @@ class AiModelRepository(private val app: Application) {
         val s = cfg.stages
         val newStages = when (stageKey) {
             "stage1" -> s.copy(stage1 = ids)
-            "stage1b" -> s.copy(stage1b = ids)
             "stage2" -> s.copy(stage2 = ids)
             "resolve" -> s.copy(resolve = ids)
+            "archive" -> s.copy(archive = ids)
             "audioDirector" -> s.copy(audioDirector = ids)
             "synthSfx" -> s.copy(synthSfx = ids)
             "synthBgm" -> s.copy(synthBgm = ids)

@@ -168,7 +168,7 @@ class FourStageContractTest {
         val plan = VoiceCastingMapping.map("核心", "未知", "未知")
         assertTrue(plan.unknownGender)
         assertEquals("默认对话", plan.prefix)
-        assertEquals("default:duihuaA", plan.fallbackKey)
+        assertEquals("duihuaA", plan.fallbackKey)
         assertEquals("核心/女老年", VoiceCastingMapping.map("核心", "女", "老年").prefix)
         assertEquals("特殊女", VoiceCastingMapping.map("特殊", "女", "青年").prefix)
     }

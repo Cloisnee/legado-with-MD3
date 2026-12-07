@@ -118,28 +118,115 @@ class RaBookMaintenanceRepository(
             val packageData = runCatching { RaJsonCodec.decode<ExportPackageV5>(trimmed) }.getOrElse {
                 return@runCatching false to "资产包解析失败：不是有效的 schemaVersion=5 资产包"
             }
-            if (packageData.schemaVersion != 5) {
+            if (packageData.format != "ra-book-assets" || packageData.schemaVersion != 5) {
                 return@runCatching false to "旧版导出格式不兼容当前版本，请在新版重新导出"
             }
-            var imported = 0
-            database.withTransaction {
-                packageData.books.forEach { book ->
-                    importBook(book)
-                    imported++
-                }
+            if (packageData.books.isEmpty()) {
+                return@runCatching false to "资产包不含任何书籍数据"
             }
-            true to "已导入 $imported 本书的分析数据"
+            // 先在临时区完成全部头像解码、魔数/大小/摘要校验；任何错误零落盘零写库。
+            val stagedPortraits = LinkedHashMap<String, List<Pair<File, File>>>()
+            val tempRoot = File(app.cacheDir, "ra_import_${System.nanoTime()}")
+            try {
+                for (book in packageData.books) {
+                    require(SAFE_SEGMENT.matches(book.bookKey)) { "非法书籍标识：${book.bookKey}" }
+                    if (book.portraits.isNotEmpty()) {
+                        val bookTemp = File(tempRoot, book.bookKey).apply { mkdirs() }
+                        val targetDir = portraitsDir(book.bookKey)
+                        val pairs = ArrayList<Pair<File, File>>()
+                        for (portrait in book.portraits) {
+                            require(SAFE_SEGMENT.matches(portrait.characterId)) {
+                                "非法寸照角色 ID：${portrait.characterId}"
+                            }
+                            val bytes = java.util.Base64.getDecoder().decode(portrait.base64)
+                            require(bytes.isNotEmpty() && bytes.size <= MAX_PORTRAIT_BYTES) {
+                                "寸照体积超限（上限 2 MiB）：${portrait.characterId}"
+                            }
+                            require(isSupportedImageMagic(bytes)) {
+                                "寸照不是有效的 PNG/JPEG/WebP 图片：${portrait.characterId}"
+                            }
+                            val digest = sha256Hex(bytes)
+                            require(portrait.sha256.equals(digest, ignoreCase = true)) {
+                                "寸照摘要校验不通过：${portrait.characterId}"
+                            }
+                            val tmp = File(bookTemp, "${portrait.characterId}.webp")
+                            tmp.writeBytes(bytes)
+                            pairs.add(tmp to File(targetDir, "${portrait.characterId}.webp"))
+                        }
+                        stagedPortraits[book.bookKey] = pairs
+                    }
+                }
+                var imported = 0
+                database.withTransaction {
+                    packageData.books.forEach { book ->
+                        val portraitTargets = stagedPortraits[book.bookKey].orEmpty()
+                            .associate { (_, dst) -> dst.nameWithoutExtension to dst.absolutePath }
+                        importBook(book, portraitTargets)
+                        imported++
+                    }
+                }
+                // Room 事务提交成功后再原子落位头像文件。
+                stagedPortraits.values.flatten().forEach { (tmp, dst) ->
+                    dst.parentFile?.mkdirs()
+                    val swap = File(dst.parentFile, "${dst.name}.tmp")
+                    tmp.copyTo(swap, overwrite = true)
+                    if (!swap.renameTo(dst)) swap.copyTo(dst, overwrite = true)
+                    swap.delete()
+                }
+                true to "已导入 $imported 本书的分析数据"
+            } finally {
+                runCatching { tempRoot.deleteRecursively() }
+            }
         }.getOrElse {
             if (it is CancellationException) throw it
             false to "导入失败：${it.localizedMessage ?: it.javaClass.simpleName}"
         }
     }
 
+    private fun portraitsDir(bookKey: String): File {
+        require(SAFE_SEGMENT.matches(bookKey)) { "非法 bookKey：$bookKey" }
+        return File(File(TtsDirProvider.baseDir(app), "data/portraits"), bookKey)
+    }
+
+    private fun isSupportedImageMagic(bytes: ByteArray): Boolean {
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+        ) return true // PNG
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+        ) return true // JPEG
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+        ) return true // WebP
+        return false
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+
     private suspend fun exportBook(bookKey: String): ExportBookV5 {
         val characters = characterDao.allCharacters(bookKey)
         val redirects = characterDao.redirectsOfBook(bookKey)
         val plans = directionDao.plansOfBook(bookKey).filter { it.module == "LINE_PERFORMANCE" && it.status == "READY" }
         val planIds = plans.mapTo(HashSet()) { it.id }
+        val portraits = characters.mapNotNull { ch ->
+            val path = ch.portraitPath.trim()
+            if (path.isEmpty()) return@mapNotNull null
+            val file = File(path)
+            if (!file.isFile || file.length() <= 0L || file.length() > MAX_PORTRAIT_BYTES) return@mapNotNull null
+            val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@mapNotNull null
+            if (!isSupportedImageMagic(bytes)) return@mapNotNull null
+            ExportPortraitV5(
+                characterId = ch.id,
+                sha256 = sha256Hex(bytes),
+                base64 = java.util.Base64.getEncoder().encodeToString(bytes),
+            )
+        }
         return ExportBookV5(
             bookKey = bookKey,
             identities = buildDao.identitiesOf(bookKey),
@@ -149,7 +236,7 @@ class RaBookMaintenanceRepository(
             localSpeakers = buildDao.localSpeakersOfBook(bookKey),
             localMentions = buildDao.localMentionsOfBook(bookKey),
             evidence = buildDao.evidenceOfBook(bookKey),
-            characters = characters,
+            characters = characters.map { it.copy(portraitPath = "") },
             aliases = characterDao.aliasesOfBook(bookKey),
             attributes = characterDao.attributesOfBook(bookKey),
             relations = characterDao.relationsOfBook(bookKey),
@@ -166,10 +253,11 @@ class RaBookMaintenanceRepository(
             archiveEntries = database.raArchiveDao.entriesOfBook(bookKey),
             archiveTasks = database.raArchiveDao.tasksOfBook(bookKey),
             splitRisks = database.raArchiveDao.risksOfBook(bookKey),
+            portraits = portraits,
         )
     }
 
-    private suspend fun importBook(book: ExportBookV5) {
+    private suspend fun importBook(book: ExportBookV5, portraitPaths: Map<String, String>) {
         validateBook(book)
         book.identities.forEach { buildDao.upsertIdentity(it) }
         book.builds.forEach { buildDao.upsertBuild(it) }
@@ -179,7 +267,10 @@ class RaBookMaintenanceRepository(
         if (book.localSpeakers.isNotEmpty()) buildDao.upsertLocalSpeakers(book.localSpeakers)
         if (book.localMentions.isNotEmpty()) buildDao.upsertLocalMentions(book.localMentions)
         if (book.evidence.isNotEmpty()) buildDao.upsertEvidence(book.evidence)
-        book.characters.forEach { characterDao.upsertCharacter(it) }
+        book.characters.forEach { ch ->
+            val mappedPath = portraitPaths[ch.id] ?: ""
+            characterDao.upsertCharacter(ch.copy(portraitPath = mappedPath))
+        }
         if (book.aliases.isNotEmpty()) characterDao.upsertAliases(book.aliases)
         book.attributes.forEach { characterDao.insertAttribute(it) }
         book.relations.forEach { characterDao.insertRelation(it) }
@@ -272,12 +363,26 @@ class RaBookMaintenanceRepository(
             "演绎行")
         val incoming = data.userOverrides.associateBy { it.subjectKey to it.fieldKey }
         checkRow(incoming.size == data.userOverrides.size, "用户覆盖")
+        for (portrait in data.portraits) {
+            checkRow(portrait.characterId in characters, "寸照")
+        }
+        for (row in data.identityEvents) {
+            if (row.op == "MERGE" && row.beforeJson.isNotBlank()) {
+                runCatching { RaJsonCodec.decode<MergeSnapshot>(row.beforeJson) }
+                    .getOrElse { throw IllegalArgumentException("书籍 $book：合并快照损坏（${row.id}）") }
+            }
+        }
         for (local in database.raPlanADao.overridesOfBook(book).filter { it.locked || it.deleted }) {
             val row = incoming[local.subjectKey to local.fieldKey]
             if (local.subjectKey !in characters && row == null) continue
             require(row != null && row.revision >= local.revision && row.value == local.value &&
                 row.locked == local.locked && row.deleted == local.deleted) { "书籍 $book：本地用户锁冲突（${local.fieldKey}）" }
         }
+    }
+
+    private companion object {
+        val SAFE_SEGMENT = Regex("^[A-Za-z0-9_-]+$")
+        const val MAX_PORTRAIT_BYTES = 2 * 1024 * 1024
     }
 
     private suspend fun refreshCharacters(bookKey: String) {

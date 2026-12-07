@@ -8,11 +8,9 @@ import androidx.lifecycle.viewModelScope
 import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.data.repository.ReadAloudVoicePoolRepository
 import io.legado.app.data.repository.TtsServerCenterRepository
-import io.legado.app.data.repository.WordLibraryRepository
 import io.legado.app.domain.gateway.RaCharacterGateway
 import io.legado.app.domain.model.readaloud.v4.RaBookSummary
 import io.legado.app.domain.model.readaloud.v4.RaCharacterView
-import io.legado.app.utils.AliasTokens
 import io.legado.app.utils.ChapterLabels
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,17 +32,6 @@ data class CharacterManageUiState(
         get() = books.firstOrNull { it.bookKey == currentBookKey }?.name ?: "默认"
 }
 
-/** UI 已算好的终态（主名后缀、类型、年龄），ViewModel 只负责写库。 */
-data class CharacterEditInput(
-    val characterId: String,
-    val name: String,
-    val aliases: String,
-    val roleType: String,
-    val gender: String,
-    val ageBand: String,
-    val voice: String,
-)
-
 class CharacterManageViewModel : ViewModel() {
 
     private val _uiState = MutableStateFlow(CharacterManageUiState())
@@ -55,7 +42,6 @@ class CharacterManageViewModel : ViewModel() {
 
     private val catalog by lazy { GlobalContext.get().get<ReadAloudCatalogRepository>() }
     private val characters by lazy { GlobalContext.get().get<RaCharacterGateway>() }
-    private val wordLibrary by lazy { GlobalContext.get().get<WordLibraryRepository>() }
     private val voicePool by lazy { GlobalContext.get().get<ReadAloudVoicePoolRepository>() }
     private val app by lazy { GlobalContext.get().get<Context>() as Application }
     private val centerRepo by lazy { TtsServerCenterRepository(app) }
@@ -63,24 +49,6 @@ class CharacterManageViewModel : ViewModel() {
 
     val pickerRepo: ReadAloudVoicePoolRepository
         get() = voicePool
-
-    fun expectedVoicePrefix(roleType: String, gender: String, ageBand: String): String =
-        voicePool.expectedVoicePrefix(roleType, gender, ageBand)
-
-    fun voiceAgePrefix(voiceTag: String): String = voicePool.voiceAgePrefix(voiceTag)
-
-    fun chapterShortLabel(chapter: Int): String =
-        _uiState.value.resolvedChapters[chapter]?.shortLabel
-            ?: ChapterLabels.of(null, chapter)
-
-    fun passerbyName(baseName: String, chapter: Int): String =
-        ChapterLabels.passerbyName(baseName, chapterShortLabel(chapter))
-
-    fun stripPasserbySuffix(name: String): String =
-        ChapterLabels.stripPasserbySuffix(name)
-
-    fun hasPasserbySuffix(name: String): Boolean =
-        ChapterLabels.hasPasserbySuffix(name)
 
     fun load() {
         viewModelScope.launch {
@@ -124,36 +92,6 @@ class CharacterManageViewModel : ViewModel() {
         }
     }
 
-    fun saveEdit(input: CharacterEditInput) {
-        val target = _uiState.value.records.firstOrNull { it.id == input.characterId } ?: return
-        viewModelScope.launch {
-            runCatching {
-                if (target.name != input.name) {
-                    characters.updateDisplayName(target.id, input.name)
-                }
-                characters.updateAttributes(target.id, input.roleType, input.gender, input.ageBand)
-                characters.replaceAliases(
-                    bookKey = _uiState.value.currentBookKey,
-                    characterId = target.id,
-                    names = AliasTokens.of(input.aliases).filter { it != input.name },
-                    chapterIndex = target.lastAppearanceChapter.coerceAtLeast(0),
-                    source = "user",
-                )
-                if (input.voice != target.voice) {
-                    val entryId = runCatching {
-                        voicePool.loadActivePoolTagEntries()[input.voice]?.first.orEmpty()
-                    }.getOrDefault("")
-                    characters.setDefaultVoice(target.id, input.voice, entryId)
-                }
-            }.onSuccess {
-                _effects.tryEmit("已保存角色信息（剧本文本未改写）")
-                load()
-            }.onFailure {
-                _effects.tryEmit("保存失败：${it.localizedMessage ?: "未知错误"}")
-            }
-        }
-    }
-
     fun deleteCharacters(ids: List<String>) {
         if (ids.isEmpty()) return
         viewModelScope.launch {
@@ -183,55 +121,6 @@ class CharacterManageViewModel : ViewModel() {
         }
     }
 
-    fun releaseAlias(
-        parentId: String,
-        alias: String,
-        selectedVoice: String,
-        gender: String,
-        roleType: String,
-        ageBand: String,
-    ) {
-        val parent = _uiState.value.records.firstOrNull { it.id == parentId } ?: return
-        viewModelScope.launch {
-            runCatching {
-                characters.replaceAliases(
-                    bookKey = _uiState.value.currentBookKey,
-                    characterId = parent.id,
-                    names = parent.aliasList().filterNot { it == alias },
-                    chapterIndex = parent.lastAppearanceChapter.coerceAtLeast(0),
-                    source = "user",
-                )
-                val voicePrefix = voicePool.voiceAgePrefix(selectedVoice)
-                val age = if (voicePrefix.isNotEmpty() && !voicePrefix.contains("特殊") &&
-                    !voicePrefix.contains("路人")
-                ) {
-                    voicePrefix
-                } else {
-                    if (roleType == "特殊") "系统" else ageBand
-                }
-                val created = characters.ensureCharacter(
-                    bookKey = _uiState.value.currentBookKey,
-                    displayName = alias,
-                    roleType = "核心",
-                    gender = gender,
-                    ageBand = age,
-                    chapterIndex = parent.lastAppearanceChapter.coerceAtLeast(0),
-                    aliases = emptyList(),
-                    status = "ACTIVE",
-                    aliasSource = "user",
-                    attributeSource = "user",
-                )
-                val entryId = runCatching {
-                    voicePool.loadActivePoolTagEntries()[selectedVoice]?.first.orEmpty()
-                }.getOrDefault("")
-                characters.setDefaultVoice(created.id, selectedVoice, entryId)
-            }.onSuccess {
-                _effects.tryEmit("已释放并固定：$alias → $selectedVoice")
-                load()
-            }.onFailure { _effects.tryEmit("释放失败：${it.localizedMessage ?: "未知错误"}") }
-        }
-    }
-
     fun setVoice(characterId: String, voice: String) {
         viewModelScope.launch {
             runCatching {
@@ -243,20 +132,6 @@ class CharacterManageViewModel : ViewModel() {
                 _effects.tryEmit("声线已更新：$voice")
                 load()
             }.onFailure { _effects.tryEmit("声线更新失败：${it.localizedMessage ?: "未知错误"}") }
-        }
-    }
-
-    fun appendBareWords(words: List<String>) =
-        appendWordLibrary(WordLibraryRepository.BARE_WORDS_FILE, words)
-
-    fun appendSpecialWords(words: List<String>) =
-        appendWordLibrary(WordLibraryRepository.SPECIAL_WORDS_FILE, words)
-
-    fun appendWordLibrary(file: String, words: List<String>) {
-        viewModelScope.launch {
-            runCatching { wordLibrary.append(file, words) }
-                .onSuccess { count -> _effects.tryEmit("已加入词库（新增 $count 个）") }
-                .onFailure { _effects.tryEmit("入库失败：${it.localizedMessage ?: "未知错误"}") }
         }
     }
 

@@ -143,7 +143,9 @@ enum class RaEvidenceScope(val storageValue: String) {
 
 enum class RaLinkKind(val storageValue: String) {
     SAME("SAME"),
-    CANNOT("CANNOT");
+    CANNOT("CANNOT"),
+    SHARES_BODY("SHARES_BODY"),
+    IMPERSONATES("IMPERSONATES");
 
     companion object {
         fun fromStorage(value: String): RaLinkKind =
@@ -346,6 +348,9 @@ data class RaCharacterAlias(
     val source: String = "ai",
     val isGeneric: Boolean = false,
     val firstChapter: Int = 0,
+    val aliasType: String = "其他",
+    val status: String = "已合并",
+    val grade: String = "B",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
@@ -497,6 +502,10 @@ data class RaRelationObservation(
     val targetText: String = "",
     val fromChapter: Int = 0,
     val evidenceId: String = "",
+    val direction: String = "单向",
+    val strength: String = "",
+    val toChapter: Int = -1,
+    val grade: String = "B",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

@@ -28,7 +28,6 @@ import io.legado.app.domain.model.readaloud.v4.RaCharacterStatus
 import io.legado.app.domain.model.readaloud.v4.RaPipelineResult
 import io.legado.app.domain.model.readaloud.v4.RaResolution
 import io.legado.app.domain.model.readaloud.v4.RaSegment
-import io.legado.app.help.readaloud.analysis.v4.AnswerCardAnalysis
 import io.legado.app.help.readaloud.fourstage.FourStagePrompts
 import io.legado.app.help.readaloud.fourstage.FourStageRunner
 import io.legado.app.help.readaloud.fourstage.ScriptContract
@@ -36,7 +35,6 @@ import io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner
 import io.legado.app.help.readaloud.analysis.v4.SpeakerBinder
 import io.legado.app.help.readaloud.analysis.v4.Stage2Speaker
 import io.legado.app.help.readaloud.analysis.v4.LineDirectionPayload
-import io.legado.app.help.readaloud.analysis.v4.ObservationProjection
 import io.legado.app.help.readaloud.analysis.v4.PlanACheckpoints
 import io.legado.app.help.readaloud.analysis.v4.ObservationAssembly
 import io.legado.app.help.readaloud.analysis.v4.Stage2Payload
@@ -87,14 +85,14 @@ class SpeechAnalysisPipelineV4(
     private val archiveService: io.legado.app.help.readaloud.fourstage.RaArchiveService? = null,
 ) {
 
-    private val cards = AnswerCardAnalysis(ai, aiModels)
+    private val queuesProvider = FourStageQueues(aiModels)
     private val fourStage = FourStageRunner(ai)
 
-    internal suspend fun hasObservationModels(): Boolean = cards.queues().observations.isNotEmpty()
+    internal suspend fun hasObservationModels(): Boolean = queuesProvider.snapshot().observations.isNotEmpty()
 
     internal suspend fun missingCardModelReason(
         bookKey: String, sourceKey: String, text: BatchAnalysisRunner.ChapterText,
-        cfg: AnalysisConfigStore.Config, queues: AnswerCardAnalysis.Queues,
+        cfg: AnalysisConfigStore.Config, queues: FourStageQueues.Snapshot,
     ): String? {
         val reason = queues.missingReason() ?: return null
         val generation = text.input?.generation ?: raBuild.generation()
@@ -111,7 +109,7 @@ class SpeechAnalysisPipelineV4(
         bookKey: String, sourceKey: String, chapter: Int, hash: String, paragraphs: List<CanonicalSpeechParagraph>,
         prev: String = "", next: String = "",
     ): String? = missingCardModelReason(bookKey, sourceKey,
-        BatchAnalysisRunner.ChapterText(chapter, "", paragraphs, prev, next, hash), configStore.load(), cards.queues())
+        BatchAnalysisRunner.ChapterText(chapter, "", paragraphs, prev, next, hash), configStore.load(), queuesProvider.snapshot())
 
     companion object {
         /** 四阶段普通 JSON 协议版本；旧严格答题卡分析（v4.4-planA.1）不复用。 */
@@ -119,13 +117,12 @@ class SpeechAnalysisPipelineV4(
 
         /** AI 分析设置中的可编辑判断口径。返回协议不由用户提示控制。 */
         fun defaultPrompt(key: String): String = when (key) {
-            "stage1" -> V4Prompts.DEFAULT_STAGE1_PROMPT
-            "stage1b" -> V4Prompts.DEFAULT_STAGE1B_PROMPT
-            "stage2" -> V4Prompts.DEFAULT_STAGE2_PROMPT
+            "stage1" -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S1
+            "stage2" -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S2
             "resolve" -> V4Prompts.DEFAULT_RESOLVE_PROMPT
             "archive" -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S4
             "audioDirector" -> DEFAULT_AUDIO_DIRECTOR_PROMPT
-            else -> V4Prompts.DEFAULT_STAGE1_PROMPT
+            else -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S1
         }
 
         /**
@@ -250,7 +247,7 @@ BGM 建议缺段从值集补全。
 
         val initial = raBuild.getBuild(bookKey, sourceKey, chapterIndex)
         val reanalysisBase = initial?.takeIf { force && it.state == RaChapterState.IDENTITY_READY }
-        val queues = cards.queues()
+        val queues = queuesProvider.snapshot()
         val cfg = configStore.load()
         val protectedInput = queues.bind(input.copy(matchesContent = {
             raBuild.canUseGeneration(bookKey, chapterIndex, input.generation) && input.matchesContent()
@@ -295,7 +292,7 @@ BGM 建议缺段从值集补全。
             if (queues.select.isEmpty()) return@withContext fail(CardFailure.NO_MODEL)
             val result = fourStage.scripts(
                 chapters = listOf(text),
-                refs = queues.select.map { it.ref },
+                refs = queues.select,
                 system = cfg.stage1Prompt.ifBlank { FourStagePrompts.DEFAULT_S1 },
                 context = context.copy(kind = AiTaskKind.STAGE1),
             ) { entry ->
@@ -326,6 +323,8 @@ BGM 建议缺段从值集补全。
         if (queues.observations.isEmpty()) return@withContext fail(CardFailure.NO_MODEL)
         var stage2: Stage2Payload? = null
         var observedVoices: List<io.legado.app.help.readaloud.fourstage.VoiceObs> = emptyList()
+        var observedEdges: List<io.legado.app.help.readaloud.fourstage.EdgeObs> = emptyList()
+        var observedRisks: List<io.legado.app.help.readaloud.fourstage.RiskObs> = emptyList()
         var observationModelId = ""
         var extraction: RaChapterBuild? = null
         val known = cardNameHints(bookKey, listOf(text))
@@ -333,13 +332,15 @@ BGM 建议缺段从值集补全。
             chapters = listOf(text),
             scripts = mapOf(chapterIndex to script),
             knownNames = known,
-            refs = queues.observations.map { it.ref },
+            refs = queues.observations,
             system = cfg.stage2Prompt.ifBlank { FourStagePrompts.DEFAULT_S2 },
             context = context.copy(kind = AiTaskKind.STAGE2),
         ) { entry ->
             observationModelId = entry.modelId
             stage2 = entry.payload
             observedVoices = entry.result.voices
+            observedEdges = entry.result.edges
+            observedRisks = entry.result.risks
             val saved = try {
                 withContext(NonCancellable) {
                     commitExtraction(
@@ -446,6 +447,10 @@ BGM 建议缺段从值集补全。
                 val stateProfiles = casting.ensureStateProfiles(
                     bookKey, chapterIndex, chapterLabel,
                     buildVoiceSpecs(observedVoices, speakerKeyToCharacter, script.slices),
+                    contentHash = contentHash,
+                )
+                io.legado.app.help.readaloud.fourstage.ObservationAdapter.persistEdgesAndRisks(
+                    bookKey, observedEdges, observedRisks, keyToCharacter, raCharacters,
                 )
                 val (attributeObs, relationObs) = ObservationAssembly.collectObservations(
                     bookKey, chapterIndex, payload.speakers, keyToCharacter, evidence,
@@ -499,43 +504,6 @@ BGM 建议缺段从值集补全。
             scheduleAudioUpgrade(bookName, bookUrl, resolvedAnalysis, paragraphs, publishedSegments, cfg, protectedInput, context)
         }
         RaPipelineResult(resolvedAnalysis, publishedSegments, false)
-    }
-
-    private suspend fun runSelection(
-        bookKey: String,
-        sourceKey: String,
-        chapterIndex: Int,
-        contentHash: String,
-        generation: Long,
-        fingerprint: String,
-        text: BatchAnalysisRunner.ChapterText,
-        queues: AnswerCardAnalysis.Queues,
-        cfg: AnalysisConfigStore.Config,
-        context: AiSchedulerContext,
-        persist: Boolean,
-        fail: suspend (CardFailure) -> Unit,
-    ): List<RaSegment>? {
-        if (queues.select.isEmpty()) {
-            fail(CardFailure.NO_MODEL)
-            return null
-        }
-        val selection = cards.select(listOf(text), queues, cfg, context) { chapter, segments, receipt ->
-            withContext(NonCancellable) {
-                // 用户强制重析是显式覆盖，不是自动分析的可复用断点：
-                // 结果以 USER_REANALYZE 分析本身复用，禁止回写共享断点污染后续普通分析。
-                if (persist) planA.saveCheckpoint(
-                    bookKey, sourceKey, chapterIndex, contentHash, "SEL_OK", generation,
-                    RESOLVER_VERSION, fingerprint, "", PlanACheckpoints.encodeSegments(segments),
-                    receipt.modelId,
-                )
-            }
-            AnswerCardAnalysis.Publication.ACCEPTED
-        }
-        selection.failures[chapterIndex]?.let {
-            fail(it)
-            return null
-        }
-        return selection.segments[chapterIndex].orEmpty()
     }
 
     /** 观察包落 EXTRACTED；2 的成功结果是身份收敛的唯一输入。 */

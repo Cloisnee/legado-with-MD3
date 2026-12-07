@@ -3,6 +3,37 @@ package io.legado.app.help.readaloud.analysis.v4
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceScope
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceType
 
+/** S1 单句演绎结果：`ref` 是本章首发句号，不是跨章身份。 */
+internal data class LineDirection(
+    val seq: Int,
+    val ref: String,
+    val localKey: String,
+    val name: String,
+    val emotion: String,
+    val instruction: String,
+    val at: String,
+    val narratorCorrection: Boolean = false,
+    val narratorUnconfirmed: Boolean = false,
+)
+
+internal data class LineSpeaker(
+    val localKey: String,
+    val name: String,
+    val surfaces: List<String>,
+    val firstSeq: Int,
+)
+
+internal data class LineDirectionPayload(
+    val lines: List<LineDirection>,
+    val speakers: List<LineSpeaker>,
+    val narratorCorrections: Int,
+) {
+    val seqMap: Map<Int, String>
+        get() = lines.associate { it.seq to it.localKey }
+
+    fun bySeq(seq: Int): LineDirection? = lines.firstOrNull { it.seq == seq }
+}
+
 /** 阶段2 输出：章内说话人（本地卡键）。 */
 data class Stage2Speaker(
     val key: String,

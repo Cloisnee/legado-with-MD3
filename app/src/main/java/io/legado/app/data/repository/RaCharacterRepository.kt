@@ -1,7 +1,6 @@
 package io.legado.app.data.repository
 
 import androidx.room.withTransaction
-import com.google.gson.Gson
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.dao.readaloud.RaBuildDao
 import io.legado.app.data.dao.readaloud.RaCharacterDao
@@ -147,8 +146,8 @@ class RaCharacterRepository(
         database.raPlanADao.upsertEvent(RaIdentityEventEntity(
             id = "promote_" + RaPlanARepository.digest("$characterId|$name|${evidenceIds.sorted()}").take(32),
             bookKey = bookKey, op = "FIELD", localId = decisionId, targetId = characterId,
-            beforeJson = Gson().toJson(mapOf("name" to character.displayName)),
-            afterJson = Gson().toJson(mapOf("name" to name)), evidenceIds = listToJsonArray(evidenceIds),
+            beforeJson = org.json.JSONObject().put("name", character.displayName).toString(),
+            afterJson = org.json.JSONObject().put("name", name).toString(), evidenceIds = listToJsonArray(evidenceIds),
             reason = "有现场强证的主名提案",
         ))
         true
@@ -434,6 +433,10 @@ class RaCharacterRepository(
         dao.updatePortraitPath(characterId, path, System.currentTimeMillis())
     }
 
+    override suspend fun updateStoryStatus(characterId: String, storyStatus: String) = withContext(Dispatchers.IO) {
+        dao.updateStoryStatus(characterId, storyStatus, System.currentTimeMillis())
+    }
+
     override suspend fun updateAttributes(
         characterId: String,
         roleType: String,
@@ -581,7 +584,8 @@ class RaCharacterRepository(
                 }
                 val split = event.copy(id = "split_${event.id}", op = "SPLIT", sourceId = target.id,
                     targetId = created.id, source = "USER", dependencyIds = listToJsonArray(listOf(event.id)),
-                    beforeJson = Gson().toJson(lines.map { it.id }), afterJson = Gson().toJson(mapOf("characterId" to created.id)),
+                    beforeJson = listToJsonArray(lines.map { it.id }),
+                    afterJson = org.json.JSONObject().put("characterId", created.id).toString(),
                     reason = if (confirmDifferent) "拆开挂错来源并确认不同人" else "拆开挂错来源", createdAt = now)
                 ledger.upsertEvent(split)
                 ledger.upsertEvent(event.copy(revertedBy = split.id))
@@ -713,7 +717,7 @@ class RaCharacterRepository(
                     evidenceIds = listToJsonArray(evidenceIds),
                     dependencyIds = listToJsonArray(dependencies),
                     beforeJson = RaJsonCodec.encode(snapshot),
-                    afterJson = Gson().toJson(mapOf("from" to from, "to" to to)),
+                    afterJson = org.json.JSONObject().put("from", from).put("to", to).toString(),
                     source = source.uppercase(),
                     reason = reason,
                     createdAt = now,
@@ -917,6 +921,79 @@ class RaCharacterRepository(
         }
     }
 
+    override suspend fun saveArchiveEntry(
+        bookKey: String,
+        characterId: String,
+        entry: io.legado.app.domain.model.readaloud.v4.RaArchiveEntry,
+    ) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val existing = database.raArchiveDao.entry(entry.id)
+        database.raArchiveDao.upsertEntry(
+            io.legado.app.data.entities.readaloud.RaArchiveEntryEntity(
+                id = entry.id,
+                bookKey = bookKey,
+                characterId = characterId,
+                groupKey = entry.groupKey,
+                title = entry.title,
+                operation = entry.operation,
+                summary = entry.summary,
+                sentencesJson = entry.sentencesJson,
+                periodsJson = entry.periodsJson,
+                grade = entry.grade,
+                state = entry.state,
+                locked = entry.locked,
+                stale = entry.stale,
+                watermarkChapter = entry.watermarkChapter,
+                baseRevision = (existing?.baseRevision ?: 0L) + 1L,
+                updatedBy = entry.updatedBy,
+                createdAt = existing?.createdAt ?: now,
+                updatedAt = now,
+            ),
+        )
+    }
+
+    override suspend fun markArchiveEntriesStale(bookKey: String, characterId: String) =
+        withContext(Dispatchers.IO) {
+            database.raArchiveDao.markCharacterStale(bookKey, characterId, true, System.currentTimeMillis())
+        }
+
+    override suspend fun saveSplitRisk(
+        bookKey: String,
+        characterId: String,
+        candidateCharacterId: String?,
+        surface: String,
+        reason: String,
+        evidenceIds: List<String>,
+    ) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val id = "risk_" + RaPlanARepository.digest(
+            "$bookKey|$characterId|${candidateCharacterId.orEmpty()}|${surface.trim()}",
+        ).take(28)
+        database.raArchiveDao.upsertRisk(
+            io.legado.app.data.entities.readaloud.RaSplitRiskEntity(
+                id = id,
+                bookKey = bookKey,
+                characterId = characterId,
+                candidateCharacterId = candidateCharacterId,
+                surface = surface.trim(),
+                reason = reason.trim(),
+                evidenceIdsJson = listToJsonArray(evidenceIds),
+                status = "OPEN",
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+    }
+
+    override suspend fun splitRisksOf(
+        bookKey: String,
+        characterId: String,
+    ): List<io.legado.app.data.entities.readaloud.RaSplitRiskEntity> = withContext(Dispatchers.IO) {
+        database.raArchiveDao.risksOfBook(bookKey).filter {
+            it.characterId == characterId || it.candidateCharacterId == characterId
+        }
+    }
+
     override suspend fun voiceProfiles(bookKey: String): List<RaVoiceProfile> =
         withContext(Dispatchers.IO) {
             dao.voiceProfilesOfBook(bookKey).map(RaVoiceProfileEntity::toDomain)
@@ -994,6 +1071,9 @@ internal fun RaCharacterAliasEntity.toDomain() = RaCharacterAlias(
     source = source,
     isGeneric = isGeneric,
     firstChapter = firstChapter,
+    aliasType = aliasType,
+    status = status,
+    grade = grade,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -1100,6 +1180,10 @@ internal fun RaRelationObsEntity.toDomain() = RaRelationObservation(
     targetText = targetText,
     fromChapter = fromChapter,
     evidenceId = evidenceId,
+    direction = direction,
+    strength = strength,
+    toChapter = toChapter,
+    grade = grade,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -1113,6 +1197,10 @@ internal fun RaRelationObservation.toEntity() = RaRelationObsEntity(
     targetText = targetText,
     fromChapter = fromChapter,
     evidenceId = evidenceId,
+    direction = direction,
+    strength = strength,
+    toChapter = toChapter,
+    grade = grade,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )

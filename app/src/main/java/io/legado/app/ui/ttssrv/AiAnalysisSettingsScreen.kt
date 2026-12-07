@@ -79,7 +79,6 @@ private enum class PromptTarget(val title: String, val key: String) {
 private fun AnalysisConfigStore.Config.withPrompt(key: String, value: String): AnalysisConfigStore.Config =
     when (key) {
         "stage1" -> copy(stage1Prompt = value)
-        "stage1b" -> copy(stage1bPrompt = value)
         "stage2" -> copy(stage2Prompt = value)
         "resolve" -> copy(resolvePrompt = value)
         "archive" -> copy(archivePrompt = value)
@@ -181,6 +180,12 @@ fun AiAnalysisSettingsScreen(
                         description = "后台一次批量分析的章数上限，不要求凑满 · ${cfg.bgBatchMaxChapters} 章",
                         onClick = { showBgBatch = true },
                     )
+                    TinySwitchSettingItem(
+                        title = "后台整理人物档案（阶段 4）",
+                        description = "开：身份提交后后台异步生成百科综述（绝不阻塞开播）；关：保留旧综述水位并照常展示原始观察",
+                        checked = cfg.archiveEnabled,
+                        onCheckedChange = { v -> update { it.copy(archiveEnabled = v) } },
+                    )
                 }
             }
             item {
@@ -241,12 +246,12 @@ fun AiAnalysisSettingsScreen(
                 SplicedColumnGroup(title = "取文") {
                     TinyClickableSettingItem(
                         title = "前情提要字数",
-                        description = "1B 台词导演取上一章结尾作前情 · ${cfg.prevLimit} 字（0=不取）",
+                        description = "阶段 2 人物观察取上一章结尾作只读前情 · ${cfg.prevLimit} 字（0=不取）",
                         onClick = { showPrev = true },
                     )
                     TinyClickableSettingItem(
                         title = "后续剧情字数",
-                        description = "1B 台词导演取下一章开头作后续 · ${cfg.nextLimit} 字（0=不取）",
+                        description = "阶段 2 人物观察取下一章开头作只读后续 · ${cfg.nextLimit} 字（0=不取）",
                         onClick = { showNext = true },
                     )
                 }
