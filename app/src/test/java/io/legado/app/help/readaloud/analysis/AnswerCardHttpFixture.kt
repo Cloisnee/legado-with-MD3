@@ -112,7 +112,17 @@ object AnswerCardHttpFixture {
         exchange.responseBody.use { it.write(bytes) }
     }
 
-    fun prefix(payload: String): String = compatContent(checkNotNull(request.get()), payload).dropLast(1) + ","
+    fun prefix(payload: String): String {
+        val current = checkNotNull(request.get())
+        val text = compatContent(current, payload)
+        val body = runCatching { JSONObject(text).optJSONObject("chapters") }.getOrNull()
+            ?: return text.dropLast(1) + ","
+        val source = newChapters(current) ?: return text.dropLast(1) + ","
+        val emitted = slotKeys(body)
+        val next = slotKeys(source).firstOrNull { it !in emitted } ?: return text.dropLast(1) + ","
+        // 此帮助函数只造合法前缀；请求末槽绝不抢先发布。
+        return "{\"chapters\":{" + emitted.joinToString(",") { "\"$it\":${body.getJSONObject(it)}" } + ",\"$next\":"
+    }
 
     fun event(delta: String): String = "data: ${JSONObject().put("choices", JSONArray().put(JSONObject().put("index", 0)
         .put("delta", JSONObject().put("content", delta))))}\n\n"
@@ -325,7 +335,22 @@ object AnswerCardHttpFixture {
     private fun newProtocolReply(value: JSONObject, payload: String): String? {
         val chapters = newChapters(value) ?: return null
         val slot = chapters.keys().asSequence().firstOrNull() ?: return null
-        val rows = chapters.optJSONObject(slot)?.optJSONArray("rows") ?: return null
+        val body = chapters.optJSONObject(slot) ?: return null
+        body.optJSONArray("questions")?.let { questions ->
+            val old = runCatching { JSONObject(payload) }.getOrNull()?.optJSONArray("decisions") ?: return payload
+            val decisions = JSONArray()
+            for (i in 0 until old.length()) {
+                val row = old.optJSONObject(i) ?: continue
+                decisions.put(JSONObject().apply {
+                    put("questionId", row.optString("q")); put("verdict", row.optString("verdict"))
+                    put("candidateKey", row.optString("target").lowercase())
+                    put("confidence", row.optDouble("confidence")); put("reason", row.optString("reason"))
+                    put("proofKeys", row.optJSONArray("evidence") ?: JSONArray())
+                })
+            }
+            return JSONObject().put("chapters", JSONObject().put(slot, JSONObject().put("decisions", decisions))).toString()
+        }
+        val rows = body.optJSONArray("rows") ?: return null
         if (rows.length() == 0) return null
         val first = rows.optJSONArray(0) ?: return null
         return if (first.length() >= 3) observationNew(value, chapters, payload)
@@ -458,6 +483,12 @@ object AnswerCardHttpFixture {
             val person = drafts[name] ?: return@forEach
             legacy?.aliases?.get(key).orEmpty().forEach { alias -> if (alias != name) person.aliases.add(alias) }
         }
+        // v1.1反证边必须同槽：旧仅文本object改成原文中实际出现的仅提及端点。
+        legacy?.evidence?.filter { it.optString("type").uppercase() == "CONTRADICTION" }?.forEach { proof ->
+            val rawName = proof.optString("object")
+            val name = legacy.names?.get(rawName) ?: rawName
+            if (name.isNotBlank()) draft(name)
+        }
         val keyByName = LinkedHashMap<String, String>()
         drafts.keys.forEach { name -> keyByName[name] = "L${keyByName.size + 1}" }
         val facts = JSONArray()
@@ -492,13 +523,6 @@ object AnswerCardHttpFixture {
                     if (objectKey != null && objectKey != subjectKey) {
                         edges.put(JSONObject().apply {
                             put("left", subjectKey); put("right", objectKey); put("kind", "DIFFERENT")
-                            put("mode", "叙述"); put("polarity", "肯定"); put("grade", "A"); put("refs", refs)
-                        })
-                    } else if (objectName.isNotBlank() && objectName != subjectName) {
-                        // 客体不在本章人物表：只带原文名称，绝不新建仅提及人。
-                        edges.put(JSONObject().apply {
-                            put("left", subjectKey); put("right", "none"); put("rightName", objectName)
-                            put("kind", "DIFFERENT")
                             put("mode", "叙述"); put("polarity", "肯定"); put("grade", "A"); put("refs", refs)
                         })
                     }
@@ -624,6 +648,18 @@ object AnswerCardHttpFixture {
                 ?.minus(1)?.let { dialogueNames.getOrNull(it) }
             else -> ref.takeIf { it in drafts }
         }
+        card?.optJSONArray("facts")?.objects()?.filter {
+            it.optString("kind").uppercase() in setOf("NOT_SAME", "CONTRADICTION")
+        }?.forEach { fact ->
+            val name = refName(fact.optString("other")) ?: fact.optString("value")
+            if (name.isNotBlank()) draft(name)
+        }
+        card?.optJSONArray("evidence")?.objects()?.filter {
+            it.optString("type").uppercase() == "CONTRADICTION"
+        }?.forEach { proof ->
+            val name = refName(proof.optString("object")) ?: proof.optString("object")
+            if (name.isNotBlank()) draft(name)
+        }
         val keyByName = LinkedHashMap<String, String>()
         drafts.keys.forEach { name -> keyByName[name] = "L${keyByName.size + 1}" }
         val facts = JSONArray()
@@ -648,12 +684,6 @@ object AnswerCardHttpFixture {
                     if (objectKey != null && objectKey != subjectKey) {
                         edges.put(JSONObject().apply {
                             put("left", subjectKey); put("right", objectKey); put("kind", "DIFFERENT")
-                            put("mode", "叙述"); put("polarity", "肯定"); put("grade", "A"); put("refs", refs)
-                        })
-                    } else if (otherName.isNotBlank() && otherName != subjectName) {
-                        edges.put(JSONObject().apply {
-                            put("left", subjectKey); put("right", "none"); put("rightName", otherName)
-                            put("kind", "DIFFERENT")
                             put("mode", "叙述"); put("polarity", "肯定"); put("grade", "A"); put("refs", refs)
                         })
                     }

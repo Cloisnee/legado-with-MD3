@@ -215,4 +215,41 @@ class FourStageRound2FixRoomTest {
         assertTrue(db.raCharacterDao.allCharacters("import-b").isEmpty())
     }
 
+    @Test fun `合法同槽反证不得抢先为前章已证别名创建第三档案`() = runBlocking {
+        val key = "chronology-r2"
+        val resolver = io.legado.app.help.readaloud.analysis.v4.IdentityResolver(characters, WordLibraryRepository(app))
+        val first = RaLocalSpeaker("a1#L1", "a1", "L1", listOf("张三"), "张三", roleType = "核心")
+        val second = RaLocalSpeaker("a2#L1", "a2", "L1", listOf("蒙面客"), "蒙面客", roleType = "核心")
+        val endpoint = RaLocalMention("a2#L2", "a2", "L2", listOf("白衣客"), "白衣客", roleType = "核心")
+        val equal = RaEvidence("e-equal", key, "a1", 1, 0, 0, 8, "张三正是白衣客", RaEvidenceType.ALIAS_EQUAL,
+            subjectLocalId = first.id, objectText = "白衣客", grade = "A", verified = true)
+        val denied = RaEvidence("e-deny", key, "a2", 2, 0, 0, 10, "蒙面客绝不是白衣客", RaEvidenceType.CONTRADICTION,
+            subjectLocalId = second.id, objectText = "白衣客", objectLocalId = endpoint.id,
+            assertion = "DENY", grade = "A", verified = true)
+        val chapters = listOf(
+            io.legado.app.help.readaloud.analysis.v4.IdentityResolver.BatchChapterInput(0, "第1章", listOf(first), listOf(equal), emptyMap()),
+            io.legado.app.help.readaloud.analysis.v4.IdentityResolver.BatchChapterInput(1, "第2章", listOf(second), listOf(denied), emptyMap(), mentions = listOf(endpoint)),
+        )
+        val answers = resolver.prepareBatch(key, chapters, null)
+        resolver.applyBatch(key, chapters, answers)
+        val actors = characters.charactersRaw(key)
+        assertEquals(setOf("张三", "蒙面客"), actors.map { it.displayName }.toSet())
+        assertEquals(setOf("张三", "白衣客"), characters.aliasesOf(actors.single { it.displayName == "张三" }.id).map { it.surface }.toSet())
+    }
+
+    @Test fun `逆序恢复仅提及白衣客在更早实名发话后仍是张三且ID不变`() = runBlocking {
+        val key = "reverse-name-r2"
+        val resolver = io.legado.app.help.readaloud.analysis.v4.IdentityResolver(characters, WordLibraryRepository(app))
+        val mention = characters.ensureCharacter(key, "白衣客", "核心", "未知", "未知", 1, listOf("白衣客"), "ACTIVE", "ai", "default")
+        val speaker = RaLocalSpeaker("a#L1", "a", "L1", listOf("张三"), "张三", roleType = "核心")
+        val proof = RaEvidence("ev_reverse", key, "a", 1, 0, 0, 8, "张三正是白衣客", RaEvidenceType.ALIAS_EQUAL,
+            subjectLocalId = speaker.id, objectText = "白衣客", grade = "A", verified = true)
+        val input = io.legado.app.help.readaloud.analysis.v4.IdentityResolver.BatchChapterInput(0, "第1章", listOf(speaker), listOf(proof))
+        val answers = resolver.prepareBatch(key, listOf(input), null)
+        val result = resolver.applyBatch(key, listOf(input), answers)
+        assertEquals(mention.id, result.getValue(speaker.id).characterId)
+        assertEquals("张三", characters.character(mention.id)?.displayName)
+        assertEquals("batch_proof", characters.aliasesOf(mention.id).single { it.surface == "白衣客" }.source)
+    }
+
 }

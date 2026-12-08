@@ -138,6 +138,9 @@ class ReadAloudBuildCoordinatorRoomTest {
     @Test fun `option B blocks instead of quick fallback when no session starts`() = runBlocking {
         fixture("plan-blocked-model", chapterCount = 1) { f ->
             f.configure(budget = 0, qualify = false)
+            // 无会话阻断实测使用合法最短等待配置；TIMEOUT/0HTTP/禁回退断言不变。
+            assertTrue(f.config.save(f.config.load().copy(waitAnalysisSec = 30)))
+            assertEquals(30, f.config.load().waitAnalysisSec)
             val text = requireNotNull(f.texts.load(f.book, 0, false))
             val outcome = f.prepare(f.book.bookUrl, f.bookKey, f.sourceKey, 0, text.paragraphs)
             assertTrue(outcome is PlanOutcome.Blocked)
@@ -169,6 +172,7 @@ class ReadAloudBuildCoordinatorRoomTest {
                 prevLimit = 0, nextLimit = 0, fallbackDefaultVoice = false, waitAnalysisSec = 30,
             )))
             val text = requireNotNull(f.texts.load(f.book, 0, false))
+            assertEquals(30, f.config.load().waitAnalysisSec)
             val started = System.currentTimeMillis()
             val outcome = f.prepare(f.book.bookUrl, f.bookKey, f.sourceKey, 0, text.paragraphs)
             assertTrue(outcome is PlanOutcome.Blocked)

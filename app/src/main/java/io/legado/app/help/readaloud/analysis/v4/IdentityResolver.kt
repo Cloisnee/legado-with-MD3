@@ -442,6 +442,22 @@ class IdentityResolver(
                     reason = "正文等价证据链接",
                     evidenceIds = evidenceIds,
                 )
+                // 逆序恢复：后章仅提及先建的无声档案，不应永久压过更早章节的实名发话锚。
+                // 仅在尚无发声方案、非用户主名、当前章节更早且具直接双端等价证据时提升；ID不变。
+                if (currentChapter < aliasEqualTarget.firstChapter && !aliasEqualTarget.userEdited &&
+                    characters.voiceProfilesOf(aliasEqualTarget.id).isEmpty() &&
+                    !isGeneric(speaker.primaryName) && !RaNameUtils.looksAnonymous(speaker.primaryName) &&
+                    matched.any { it.grade in setOf("A", "B") && it.support == "DIRECT" &&
+                        RaNameUtils.normalize(it.objectText) == RaNameUtils.normalize(aliasEqualTarget.displayName) &&
+                        RaNameUtils.normalize(speaker.primaryName) in it.quotedSubjects(listOf(speaker.primaryName)) }
+                ) {
+                    if (characters.promoteNameFromEvidence(bookKey, aliasEqualTarget.id, speaker.primaryName,
+                            decisionId, evidenceIds)) {
+                        characters.attachAliases(bookKey, aliasEqualTarget.id, listOf(speaker.primaryName), currentChapter, "ai")
+                        characters.attachAliases(bookKey, aliasEqualTarget.id, listOf(aliasEqualTarget.displayName),
+                            currentChapter, RaCharacterAlias.BATCH_PROOF_SOURCE)
+                    }
+                }
                 if (persistAliases) {
                     // 先登记弱称呼，只有明确引用到的两个称呼才能由正文证明提升。
                     characters.attachAliasesIfAbsent(bookKey, aliasEqualTarget.id, speaker.surfaceNames + speaker.primaryName,
@@ -1264,6 +1280,16 @@ class IdentityResolver(
                 proofHint = key in result.proofHintGroups)
         }
         if (collect == null) {
+            // 先登记本批已解析说话人的合法别名，再为后章仅提及端点建档。
+            // 否则“张三=白衣客；蒙面客不是白衣客”的合法同槽反证，会提前新建第三个白衣客。
+            // 仍携带全部未解析提及作同章竞争者，并保留反证/CANNOT/泛称过滤。
+            val earlySubjects = speakersByChapter + mentionSubjects
+            registerTextAliases(bookKey, earlySubjects, evidenceBySpeaker, out + anchoredMentions, cannotPairs,
+                eligible = earlySubjects.filter { (chapter, speaker) ->
+                    chapter in publishChapters || speaker.characterId != null
+                }.mapTo(HashSet()) { it.second.id },
+                revisions = revisions.keys, recorded = recorded,
+                hintAnchored = proofAnchoredMembers)
             // 仅提及人也要建档：没有 ALIAS_EQUAL 的章节同样要走具名提及解析。
             val mentionResolutions = resolveTextMentions(bookKey, mentions, evidenceBySpeaker, chapterLabels)
             out.putAll(mentionResolutions)

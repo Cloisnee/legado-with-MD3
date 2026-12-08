@@ -971,7 +971,8 @@ class BatchRoomPipelineTest {
                         if (mode == "length") {
                             val full = AnswerCardHttpFixture.compatContent(request,
                                 batchResponse(entry(chapters.first(), "张三", "1" to "B1")))
-                            val partial = full.dropLast(1) + ","
+                            val firstBody = JSONObject(full).getJSONObject("chapters").getJSONObject("c1")
+                            val partial = "{\"chapters\":{\"c1\":$firstBody,\"c2\":"
                             val bytes = (AnswerCardHttpFixture.event(partial) +
                                 AnswerCardHttpFixture.end("length")).toByteArray()
                             exchange.responseHeaders.set("Content-Type", "text/event-stream")

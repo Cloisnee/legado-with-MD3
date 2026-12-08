@@ -77,10 +77,13 @@ class V43RoomRegressionTest {
                         val firstCard = chapters.getJSONObject("c1").toString()
                         val rest = chapters.keys().asSequence().filter { it != "c1" }
                             .joinToString(",") { "\"$it\":${chapters.getJSONObject(it)}" }
-                        output.write(AnswerCardHttpFixture.event("{\"chapters\":{\"c1\":$firstCard").toByteArray())
+                        // 首槽后发送合法且非重复下一键，才满足v1.1安全前缀门禁。
+                        val nextSlot = chapters.keys().asSequence().first { it != "c1" }
+                        val nextPrefix = ",\"$nextSlot\":"
+                        output.write(AnswerCardHttpFixture.event("{\"chapters\":{\"c1\":$firstCard$nextPrefix").toByteArray())
                         output.flush()
                         check(tail.await(90, TimeUnit.SECONDS))
-                        output.write((AnswerCardHttpFixture.event(",$rest}}") +
+                        output.write((AnswerCardHttpFixture.event(rest.removePrefix("\"$nextSlot\":") + "}}") +
                             AnswerCardHttpFixture.end()).toByteArray())
                     }
                 } else {
@@ -516,9 +519,13 @@ class V43RoomRegressionTest {
             }
             val revealId = requireNotNull(f.builds.getBuild(book, "src", 1)?.analysisId)
             if (proof) {
-                val mention = f.builds.localMentions(revealId).single()
+                val mentions = f.builds.localMentions(revealId)
+                assertEquals(if (contradiction) 2 else 1, mentions.size)
+                val mention = mentions.single { it.primaryName == "张三" }
                 assertEquals(actor.id, mention.characterId)
-                val fact = f.builds.evidence(revealId).single { it.type == RaEvidenceType.ALIAS_EQUAL }
+                val equalities = f.builds.evidence(revealId).filter { it.type == RaEvidenceType.ALIAS_EQUAL }
+                assertEquals(if (contradiction) 2 else 1, equalities.size)
+                val fact = equalities.single { it.subjectLocalId == mention.id }
                 assertTrue(fact.verified)
                 assertEquals(RaEvidenceScope.MAIN_TEXT, fact.scope)
                 assertEquals(mention.id, fact.subjectLocalId)
