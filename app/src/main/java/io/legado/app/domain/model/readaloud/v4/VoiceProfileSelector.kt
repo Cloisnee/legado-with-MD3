@@ -27,6 +27,11 @@ data class VoiceRangeSpec(
     @SerialName("fromSlice") val fromSlice: Int = 1,
     @SerialName("toChapter") val toChapter: Int = -1,
     @SerialName("toSlice") val toSlice: Int = -1,
+    /** 仅记录续接资格；绝不因此扩大可播区间。后章仍须 S2 明确同实体同叙事时层。 */
+    @SerialName("continuity") val continuity: String = "scene",
+    @SerialName("narrativeScope") val narrativeScope: String = "现场",
+    @SerialName("lastChapter") val lastChapter: Int = -1,
+    @SerialName("continuedFromChapter") val continuedFromChapter: Int = -1,
 )
 
 /** 旧段落区间兼容结构（零反射，kotlinx.serialization 直接解码）。 */
@@ -52,7 +57,7 @@ object VoiceProfileSelector {
 
     private data class Match(
         val profile: RaVoiceProfile,
-        /** 越小越精确：切片级 = 覆盖切片数；章节级/段落级 = Int.MAX_VALUE。 */
+        /** 越小越精确：切片 < 有限章节 < 开区间 < 全书。 */
         val spanWidth: Int,
     )
 
@@ -69,7 +74,8 @@ object VoiceProfileSelector {
         val matched = profiles
             .filter { it.kind != RaVoiceProfileKind.DEFAULT }
             .mapNotNull { profile ->
-                matchWidth(profile.rangeJson, chapterIndex, paragraphIndex, sliceNo, contentHash)
+                (if (profile.source == "user" && profile.rangeJson.isBlank()) Int.MAX_VALUE - 1
+                else matchWidth(profile.rangeJson, chapterIndex, paragraphIndex, sliceNo, contentHash))
                     ?.let { width -> Match(profile, width) }
             }
         if (matched.isEmpty()) return defaultProfile
@@ -136,7 +142,7 @@ object VoiceProfileSelector {
                             val start = pair[0]
                             val end = pair[1]
                             if (sliceNo in start..end) {
-                                val width = (end - start + 1).coerceAtLeast(1)
+                                val width = (end.toLong() - start + 1).coerceIn(1, 999_999).toInt()
                                 if (best == null || width < best) best = width
                             }
                         }
@@ -150,7 +156,12 @@ object VoiceProfileSelector {
                         (chapterIndex == spec.fromChapter && effSlice >= spec.fromSlice)
                     val beforeEnd = spec.toChapter < 0 || chapterIndex < spec.toChapter ||
                         (chapterIndex == spec.toChapter && (spec.toSlice < 0 || effSlice <= spec.toSlice))
-                    if (afterStart && beforeEnd) Int.MAX_VALUE else null
+                    if (!afterStart || !beforeEnd) null else when {
+                        spec.toChapter >= spec.fromChapter -> (1_000_000L + spec.toChapter - spec.fromChapter + 1)
+                            .coerceAtMost(Int.MAX_VALUE - 3L).toInt()
+                        spec.fromChapter > 0 -> Int.MAX_VALUE - 2
+                        else -> Int.MAX_VALUE - 1
+                    }
                 }
                 else -> {
                     // 兼容既有段落区间 JSON {"from":{"chapter":..,"paragraph":..},"to":{...}}（零反射）。
@@ -174,6 +185,19 @@ object VoiceProfileSelector {
     fun parseChapterRange(text: String): String? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return ""
+        if (trimmed.startsWith("{")) return runCatching {
+            val spec = RaJsonCodec.decode<VoiceRangeSpec>(trimmed)
+            require(spec.mode in setOf("chapters", "slices"))
+            require(spec.fromChapter >= 0 && spec.fromSlice > 0)
+            require(spec.toChapter == -1 || spec.toChapter >= spec.fromChapter)
+            require(spec.toSlice == -1 || spec.toSlice > 0)
+            if (spec.mode == "slices") require(spec.items.isNotEmpty() && spec.items.all { item ->
+                item.chapter >= 0 && item.ranges.isNotEmpty() && item.ranges.all {
+                    it.size == 2 && it[0] > 0 && it[1] >= it[0]
+                }
+            })
+            RaJsonCodec.encode(spec)
+        }.getOrNull()
         val match = Regex("^(\\d+)(?:\\s*-\\s*(\\d+)?)?$").matchEntire(trimmed) ?: return null
         val startChapter = match.groupValues[1].toIntOrNull() ?: return null
         if (startChapter < 1) return null
@@ -194,11 +218,25 @@ object VoiceProfileSelector {
         )
     }
 
+    /** chapters 显示人类区间；精确切片保持 JSON 原值，可直接保存或替换为章节区间。 */
+    fun formatChapterRange(rangeJson: String): String {
+        if (rangeJson.isBlank()) return ""
+        val spec = runCatching { RaJsonCodec.decode<VoiceRangeSpec>(rangeJson) }.getOrNull() ?: return rangeJson
+        if (spec.mode != "chapters" || spec.fromSlice != 1 || spec.toSlice != -1) return rangeJson
+        return when {
+            spec.fromChapter == 0 && spec.toChapter < 0 -> ""
+            spec.toChapter < 0 -> "${spec.fromChapter + 1}-"
+            spec.toChapter == spec.fromChapter -> "${spec.fromChapter + 1}"
+            else -> "${spec.fromChapter + 1}-${spec.toChapter + 1}"
+        }
+    }
+
     fun encodeSliceRange(
         chapterIndex: Int,
         contentHash: String,
         ranges: List<IntRange>,
-    ): String {        val normalized = normalizeRanges(ranges)
+    ): String {
+        val normalized = normalizeRanges(ranges)
         return RaJsonCodec.encode(
             VoiceRangeSpec(
                 mode = "slices",
@@ -231,6 +269,20 @@ object VoiceProfileSelector {
         )
         return RaJsonCodec.encode(current.copy(items = mergedItems.sortedBy { it.chapter }))
     }
+
+    fun recordContinuity(rangeJson: String, chapterIndex: Int, continuity: String, narrativeScope: String): String {
+        val current = RaJsonCodec.decode<VoiceRangeSpec>(rangeJson)
+        // 缺本章显式 apply 的章节从不进入此函数，continues 绝不是全书开区间。
+        return RaJsonCodec.encode(current.copy(continuity = continuity, narrativeScope = narrativeScope, lastChapter = chapterIndex,
+            continuedFromChapter = if (continuity != "scene" && canContinue(rangeJson, chapterIndex, narrativeScope))
+                chapterIndex - 1 else -1))
+    }
+
+    fun canContinue(rangeJson: String, chapterIndex: Int, narrativeScope: String): Boolean = runCatching {
+        val current = RaJsonCodec.decode<VoiceRangeSpec>(rangeJson)
+        current.continuity == "continues" && current.lastChapter == chapterIndex - 1 &&
+            current.narrativeScope == narrativeScope
+    }.getOrDefault(false)
 
     private fun normalizeRanges(ranges: List<IntRange>): List<List<Int>> {
         if (ranges.isEmpty()) return emptyList()

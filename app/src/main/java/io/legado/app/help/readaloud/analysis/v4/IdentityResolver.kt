@@ -1447,6 +1447,7 @@ class IdentityResolver(
         if (pending.isEmpty()) return emptyMap()
         val out = LinkedHashMap<ArbitrationKey, IdentityAnswer>()
         val archive = characters.recallIndex(bookKey)
+        val constraints = cannotPairs(bookKey)
         val projector = cards ?: return emptyMap()
         val aliases = archive.names.filterNot { it.isGeneric || it.source == RaCharacterAlias.BATCH_LINK_SOURCE }
             .groupBy({ it.characterId }, { it.normalized }).mapValues { it.value.toSet() }
@@ -1460,6 +1461,13 @@ class IdentityResolver(
                     contextText = item.contextText,
                     candidates = item.candidates.map { projector.build(it.character, archive) },
                     independentNames = aliases,
+                    cannotPairs = constraints,
+                    cannotCharacterIds = (listOfNotNull(item.speaker.characterId) + archive.names.filter {
+                        !it.isGeneric && it.source != RaCharacterAlias.BATCH_LINK_SOURCE &&
+                            it.normalized == RaNameUtils.normalize(item.speaker.primaryName)
+                    }.map { it.characterId }).flatMap { own ->
+                        constraints.mapNotNull { (a, b) -> when (own) { a -> b; b -> a; else -> null } }
+                    }.toSet(),
                     candidateEvidence = item.candidates.associate { candidate ->
                         val name = candidate.character.id
                         val words = aliases[name].orEmpty()

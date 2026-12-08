@@ -229,7 +229,6 @@ internal object ExtractionSnapshot {
                 put("left", edge.left); put("right", edge.right); put("kind", edge.kind)
                 put("mode", edge.mode); put("polarity", edge.polarity); put("grade", edge.grade)
                 put("scope", edge.scope); put("refs", packRanges(edge.refs))
-                edge.external?.let { put("external", it) }
             })
         }
     }
@@ -241,7 +240,6 @@ internal object ExtractionSnapshot {
                 left = o.optString("left"), right = o.optString("right"), kind = o.optString("kind"),
                 mode = o.optString("mode", "叙述"), polarity = o.optString("polarity", "肯定"),
                 grade = o.optString("grade", "C"), refs = parseRanges(o.optJSONArray("refs")),
-                external = o.optString("external").takeIf { it.isNotBlank() && !o.isNull("external") },
                 scope = o.optString("scope", "现场"),
             )
         }

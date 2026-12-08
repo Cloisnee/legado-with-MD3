@@ -71,7 +71,7 @@ interface RaArchiveDao {
      * 避免失败任务忙转打爆服务商。
      */
     @Query(
-        "select * from ra_archive_task where status = 'PENDING' " +
+        "select * from ra_archive_task where (status = 'PENDING' and updatedAt <= :now) " +
             "or (status = 'FAILED' and updatedAt + (case when attempts > 8 then 8 else attempts end) * 30000 <= :now) " +
             "order by updatedAt limit :limit",
     )
@@ -101,6 +101,9 @@ interface RaArchiveDao {
     suspend fun deleteTasksOfBook(bookKey: String)
 
     // ---------------- ra_split_risk ----------------
+
+    @Query("select * from ra_split_risk where id = :id limit 1")
+    suspend fun risk(id: String): RaSplitRiskEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRisk(row: RaSplitRiskEntity)

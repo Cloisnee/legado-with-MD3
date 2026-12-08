@@ -20,7 +20,8 @@ class RaVoiceAuditionRepository(
     }
 
     private val centerRepo by lazy { TtsServerCenterRepository(app) }
-    private val player by lazy { MediaPlayer() }
+    private val playerLock = Any()
+    private var player: MediaPlayer? = null
 
     suspend fun audition(voiceTag: String, text: String): Outcome {
         if (voiceTag.isBlank()) return Outcome.Failed("该方案未设置声线")
@@ -40,10 +41,13 @@ class RaVoiceAuditionRepository(
         }
         return try {
             withContext(Dispatchers.IO) {
-                player.reset()
-                player.setDataSource(path)
-                player.prepare()
-                player.start()
+                synchronized(playerLock) {
+                    val current = player ?: MediaPlayer().also { player = it }
+                    current.reset()
+                    current.setDataSource(path)
+                    current.prepare()
+                    current.start()
+                }
             }
             Outcome.Playing
         } catch (e: Exception) {
@@ -52,6 +56,10 @@ class RaVoiceAuditionRepository(
     }
 
     fun release() {
-        runCatching { player.release() }
+        synchronized(playerLock) {
+            val current = player
+            player = null
+            runCatching { current?.release() }
+        }
     }
 }

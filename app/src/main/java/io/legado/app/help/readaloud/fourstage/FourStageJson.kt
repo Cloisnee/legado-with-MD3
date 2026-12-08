@@ -98,7 +98,7 @@ object FourStageJson {
             if (i >= text.length || text[i] == '}') break
             if (text[i] != '"') break
             val keyEnd = stringEnd(text, i) ?: break
-            val slot = text.substring(i + 1, keyEnd - 1)
+            val slot = runCatching { JSONObject("{${text.substring(i, keyEnd)}:0}").keys().next() }.getOrNull() ?: break
             i = keyEnd
             while (i < text.length && text[i].isWhitespace()) i++
             if (i >= text.length || text[i] != ':') break
@@ -113,7 +113,7 @@ object FourStageJson {
                     if (runCatching { scan(raw).duplicatePaths }.getOrDefault(emptyList()).isNotEmpty()) {
                         duplicateKeys.add(slot)
                     }
-                    out[slot] = ClosedSlot(slot, body, raw, hasFollowingSlot(text, end + 1))
+                    out[slot] = ClosedSlot(slot, body, raw, hasFollowingSlot(text, end + 1, seenSlots, duplicateSlots))
                 }
             }
             i = end + 1
@@ -122,12 +122,20 @@ object FourStageJson {
     }
 
     /** 闭合槽后是否已有下一个合法章槽键（说明当前槽只是前缀而非末槽）。 */
-    private fun hasFollowingSlot(text: String, from: Int): Boolean {
+    private fun hasFollowingSlot(text: String, from: Int, seenSlots: Set<String>, duplicateSlots: MutableSet<String>): Boolean {
         var i = from
         while (i < text.length && (text[i].isWhitespace() || text[i] == ',')) i++
         if (i >= text.length || text[i] != '"') return false
         val keyEnd = stringEnd(text, i) ?: return false
-        return SLOT_KEY.matches(text.substring(i + 1, keyEnd - 1))
+        val nextKey = runCatching { JSONObject("{${text.substring(i, keyEnd)}:0}").keys().next() }.getOrNull()
+            ?: return false
+        if (nextKey in seenSlots) {
+            duplicateSlots.add(nextKey)
+            return false
+        }
+        var afterKey = keyEnd
+        while (afterKey < text.length && text[afterKey].isWhitespace()) afterKey++
+        return SLOT_KEY.matches(nextKey) && afterKey < text.length && text[afterKey] == ':'
     }
 
     private fun stringEnd(text: String, start: Int): Int? {

@@ -87,10 +87,12 @@ class RaBookMaintenanceRepository(
         // 1) 删除前冻结受管资产与全部 URL：identity 删除后仍能按快照完成清理。
         val bookUrls = runCatching { buildDao.identitiesOf(bookKey).map { it.bookUrl }.toSet() }
             .getOrDefault(emptySet())
-        // 2) 取消在途 owner（S4 与批量音频合成），避免删除后继续写。
+        // 2) gateway 先递增删除代次并清库；任何文件清理之前，迟到发布资格已经撤销。
+        buildGateway.deleteBook(bookKey, bookName)
+        // 3) 主动取消全部音频 owner 与 S4（generation 才是最终屏障）。
         runCatching { io.legado.app.help.readaloud.fourstage.RaArchiveService.cancelInFlightGlobal() }
         io.legado.app.help.readaloud.playback.AudioSynthRegistry.cancelBook(bookKey)
-        // 3) 文件清理：失败逐项记录，不静默吞；目录不存在视为已清理。
+        // 4) 文件清理：失败逐项记录，不静默吞；目录不存在视为已清理。
         val errors = ArrayList<String>()
         if (!audioCache.deleteBook(bookKey)) errors.add("音频缓存目录删除失败")
         bookUrls.forEach { url ->
@@ -99,8 +101,6 @@ class RaBookMaintenanceRepository(
         }
         val portraits = File(File(TtsDirProvider.baseDir(app), "data/portraits"), bookKey)
         if (portraits.exists() && !portraits.deleteRecursively()) errors.add("寸照目录删除失败")
-        // 4) 身份/分析删除（上游书架删书语义不变）。
-        buildGateway.deleteBook(bookKey, bookName)
         if (errors.isNotEmpty()) {
             io.legado.app.constant.AppLog.putAnalysis("【档案维护】$bookName 删除清理未完成（可重试）：${errors.joinToString("；")}")
         }
@@ -191,6 +191,8 @@ class RaBookMaintenanceRepository(
                 }
                 var imported = 0
                 database.withTransaction {
+                    validatePackage(packageData)
+                    packageData.books.forEach { validateBook(it) }
                     packageData.books.forEach { book ->
                         val portraitTargets = stagedPortraits[book.bookKey].orEmpty()
                             .associate { (_, dst) -> dst.nameWithoutExtension to dst.absolutePath }
@@ -296,8 +298,8 @@ class RaBookMaintenanceRepository(
             row[8] == 'W'.code.toByte() && row[9] == 'E'.code.toByte() &&
             row[10] == 'B'.code.toByte() && row[11] == 'P'.code.toByte()
         ) {
-            // 既有 WebP 金样使用最小 RIFF/WEBP 头；PNG/JPEG 已做真实结构校验。
-            return true
+            val size = webpDimensions(row) ?: return false
+            return size.first > 0 && size.second > 0 && size.first.toLong() * size.second <= MAX_PORTRAIT_PIXELS
         }
         return false
     }
@@ -308,6 +310,11 @@ class RaBookMaintenanceRepository(
             ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
             ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
             (bytes[offset + 3].toInt() and 0xFF)
+    }
+
+    private fun readUInt16Be(bytes: ByteArray, offset: Int): Int {
+        if (offset < 0 || offset + 2 > bytes.size) return -1
+        return ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)
     }
 
     private fun readIntLe16(bytes: ByteArray, offset: Int): Int {
@@ -331,15 +338,15 @@ class RaBookMaintenanceRepository(
             if (bytes[i].toInt() and 0xFF != 0xFF) { i++; continue }
             val marker = bytes[i + 1].toInt() and 0xFF
             i += 2
-            if (marker == 0xD8 || marker == 0xD9) continue
+            if (marker == 0xD8 || marker == 0xD9 || marker in 0xD0..0xD7 || marker == 0x01) continue
             if (marker == 0xDA) return null
             if (i + 2 > bytes.size) return null
-            val length = readIntBe(bytes, i)
+            val length = readUInt16Be(bytes, i)
             if (length < 2 || i + length > bytes.size) return null
             if (marker in setOf(0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF)) {
                 if (length < 7) return null
-                val height = readIntBe(bytes, i + 3)
-                val width = readIntBe(bytes, i + 5)
+                val height = readUInt16Be(bytes, i + 3)
+                val width = readUInt16Be(bytes, i + 5)
                 return if (width > 0 && height > 0) width to height else null
             }
             i += length
@@ -350,6 +357,8 @@ class RaBookMaintenanceRepository(
     /** WebP VP8/VP8L/VP8X 头宽高解析。 */
     private fun webpDimensions(bytes: ByteArray): Pair<Int, Int>? {
         if (bytes.size < 30) return null
+        fun le32(offset: Int): Long = (0..3).fold(0L) { n, i -> n or ((bytes[offset + i].toLong() and 255) shl (8 * i)) }
+        if (le32(4) + 8 != bytes.size.toLong() || le32(16) < 5 || le32(16) + 20 > bytes.size) return null
         val chunk = String(bytes, 12, 4, Charsets.US_ASCII)
         return when (chunk) {
             "VP8X" -> {
@@ -430,7 +439,6 @@ class RaBookMaintenanceRepository(
     }
 
     private suspend fun importBook(book: ExportBookV5, portraitPaths: Map<String, String>) {
-        validateBook(book)
         book.identities.forEach { buildDao.upsertIdentity(it) }
         book.builds.forEach { buildDao.upsertBuild(it) }
         book.analyses.forEach { buildDao.upsertAnalysis(it) }
@@ -462,6 +470,46 @@ class RaBookMaintenanceRepository(
         book.splitRisks.forEach { database.raArchiveDao.upsertRisk(it) }
     }
 
+    /** 同包全局主键先对账；不允许后一本 REPLACE 前一本，任何错误首次写库前拒收。 */
+    private fun validatePackage(data: ExportPackageV5) {
+        require(data.books.map { it.bookKey }.distinct().size == data.books.size) { "资产包含重复 bookKey" }
+        val owners = HashMap<Pair<String, String>, String>()
+        fun register(book: String, table: String, keys: List<String>) {
+            require(keys.distinct().size == keys.size && keys.none(String::isBlank)) { "$table 存在重复或空主键" }
+            keys.forEach { key ->
+                val previous = owners.put(table to key, book)
+                require(previous == null || previous == book) { "$table 主键跨书冲突：$key" }
+            }
+        }
+        data.books.forEach { b ->
+            val book = b.bookKey
+            register(book, "identities", b.identities.map { it.bookUrl })
+            register(book, "characters", b.characters.map { it.id })
+            register(book, "analyses", b.analyses.map { it.id })
+            register(book, "segments", b.segments.map { it.id })
+            register(book, "localSpeakers", b.localSpeakers.map { it.id })
+            register(book, "localMentions", b.localMentions.map { it.id })
+            register(book, "evidence", b.evidence.map { it.id })
+            register(book, "attributes", b.attributes.map { it.id })
+            register(book, "relations", b.relations.map { it.id })
+            register(book, "links", b.links.map { it.id })
+            register(book, "decisions", b.decisions.map { it.id })
+            register(book, "voiceProfiles", b.voiceProfiles.map { it.id })
+            register(book, "directionPlans", b.directionPlans.map { it.id })
+            register(book, "archiveEntries", b.archiveEntries.map { it.id })
+            register(book, "userOverrides", b.userOverrides.map { it.id })
+            register(book, "identityEvents", b.identityEvents.map { it.id })
+            register(book, "splitRisks", b.splitRisks.map { it.id })
+            register(book, "redirects", b.redirects.map { it.fromCharacterId })
+            register(book, "slices", b.slices.map { "${it.analysisId}|${it.sliceNo}" })
+            register(book, "directionLines", b.directionLines.map { "${it.planId}|${it.segmentId}" })
+            register(book, "builds", b.builds.map { "$book|${it.sourceKey}|${it.chapterIndex}" })
+            register(book, "aliases", b.aliases.map { "$book|${it.characterId}|${it.normalized}" })
+            register(book, "overrides", b.overrides.map { "$book|${it.chapterIndex}|${it.paragraphIndex}|${it.textHash}" })
+            register(book, "archiveTasks", b.archiveTasks.map { "$book|${it.characterId}" })
+        }
+    }
+
     /** Complete validation precedes the first write, on the same Room transaction as the import. */
     private suspend fun validateBook(data: ExportBookV5) {
         val book = data.bookKey
@@ -478,10 +526,10 @@ class RaBookMaintenanceRepository(
         val decisions = index(data.decisions, "裁决", RaIdentityDecisionEntity::id)
         val slices = data.slices.associateBy { it.analysisId to it.sliceNo }
         checkRow(slices.size == data.slices.size && data.slices.all { it.bookKey == book && it.analysisId in analyses }, "切片")
-        val archiveChars = data.archiveEntries.mapTo(HashSet()) { it.characterId }
         checkRow(data.archiveEntries.all { it.bookKey == book && it.characterId in characters } &&
             data.archiveTasks.all { it.bookKey == book && it.characterId in characters } &&
-            data.splitRisks.all { it.bookKey == book && it.characterId in characters }, "档案归档")
+            data.splitRisks.all { it.bookKey == book && it.characterId in characters &&
+                (it.candidateCharacterId == null || it.candidateCharacterId in characters) }, "档案归档")
         val events = index(data.identityEvents, "档案事件", RaIdentityEventEntity::id)
         val plans = index(data.directionPlans, "演绎计划", RaDirectionPlanEntity::id)
         fun actor(id: String?) = id == null || id in characters
@@ -513,6 +561,18 @@ class RaBookMaintenanceRepository(
         for (row in data.archiveEntries) checkRow(
             database.raArchiveDao.entry(row.id)?.bookKey?.let { it == book } != false, "档案条目主键",
         )
+        for (row in data.userOverrides) checkRow(
+            database.raPlanADao.overrideById(row.id)?.bookKey?.let { it == book } != false, "用户覆盖主键")
+        for (row in data.identityEvents) checkRow(
+            database.raPlanADao.eventById(row.id)?.bookKey?.let { it == book } != false, "档案事件主键")
+        for (row in data.splitRisks) checkRow(
+            database.raArchiveDao.risk(row.id)?.bookKey?.let { it == book } != false, "分裂风险主键")
+        for (row in data.redirects) {
+            val live = characterDao.redirect(row.fromCharacterId)
+            checkRow(live == null || characterDao.character(live.fromCharacterId)?.bookKey == book, "重定向主键")
+        }
+        for (row in data.slices) checkRow(database.raArchiveDao.slicesOfAnalysis(row.analysisId)
+            .all { it.bookKey == book }, "切片主键")
         for (row in data.characters) checkRow(row.bookKey == book &&
             characterDao.character(row.id)?.bookKey?.let { it == book } != false, "人物")
         for (row in data.localSpeakers) checkRow(actor(row.characterId) && row.analysisId in analyses, "发话人")
@@ -543,9 +603,14 @@ class RaBookMaintenanceRepository(
             }
         }
         for (row in data.voiceProfiles) checkRow(row.bookKey == book && row.characterId in characters, "发声方案")
-        for (row in data.overrides) checkRow(row.bookKey == book && actor(row.characterId), "逐句覆盖")
+        for (row in data.overrides) checkRow(row.bookKey == book && actor(row.characterId) &&
+            (row.voiceProfileId == null || data.voiceProfiles.any {
+                it.id == row.voiceProfileId && it.characterId == row.characterId
+            }), "逐句覆盖")
         for (row in data.userOverrides) checkRow(row.bookKey == book && row.subjectKey in characters, "用户覆盖")
         for (row in data.identityEvents) checkRow(row.bookKey == book &&
+            (row.sourceId.isBlank() || row.sourceId in characters) &&
+            (row.targetId.isBlank() || row.targetId in characters) &&
             (row.revertedBy.isEmpty() || row.revertedBy in events) && jsonArrayToList(row.dependencyIds).all { it in events }, "档案事件")
         for (row in data.directionPlans) checkRow(row.bookKey == book && row.module == "LINE_PERFORMANCE" &&
             analyses[row.analysisId]?.chapterIndex == row.chapterIndex, "演绎计划")
@@ -558,8 +623,26 @@ class RaBookMaintenanceRepository(
         }
         for (row in data.identityEvents) {
             if (row.op == "MERGE" && row.beforeJson.isNotBlank()) {
-                runCatching { RaJsonCodec.decode<MergeSnapshot>(row.beforeJson) }
+                val snapshot = runCatching { RaJsonCodec.decode<MergeSnapshot>(row.beforeJson) }
                     .getOrElse { throw IllegalArgumentException("书籍 $book：合并快照损坏（${row.id}）") }
+                checkRow(snapshot.format == "ra-merge-snapshot" && snapshot.version == 1, "合并快照版本")
+                suspend fun ownsActor(id: String?) = id == null ||
+                    characters[id]?.bookKey == book || characterDao.character(id)?.bookKey == book
+                suspend fun ownsAnalysis(id: String) = analyses[id]?.bookKey == book ||
+                    buildDao.getAnalysisById(id)?.bookKey == book
+                for (v in snapshot.aliases + snapshot.toAliases) checkRow(v.bookKey == book && ownsActor(v.characterId), "快照别名")
+                for (v in snapshot.attributes) checkRow(v.bookKey == book && ownsActor(v.characterId) &&
+                    (v.evidenceId.isBlank() || evidence[v.evidenceId]?.bookKey == book || buildDao.evidenceRow(v.evidenceId)?.bookKey == book), "快照属性")
+                for (v in snapshot.relations) checkRow(v.bookKey == book && ownsActor(v.characterId) && ownsActor(v.targetCharacterId), "快照关系")
+                for (v in snapshot.voiceProfiles + snapshot.toVoiceProfiles) checkRow(v.bookKey == book && ownsActor(v.characterId), "快照声线")
+                for (v in snapshot.overrides) checkRow(v.bookKey == book && ownsActor(v.characterId) &&
+                    (v.voiceProfileId == null || data.voiceProfiles.any { it.id == v.voiceProfileId && it.characterId == v.characterId } ||
+                        characterDao.voiceProfile(v.voiceProfileId)?.let { it.bookKey == book && it.characterId == v.characterId } == true), "快照逐句覆盖")
+                for (v in snapshot.localSpeakers) checkRow(ownsAnalysis(v.analysisId) && ownsActor(v.characterId) &&
+                    buildDao.localSpeaker(v.id)?.let { ownsAnalysis(it.analysisId) } != false, "快照发话人")
+                for (v in snapshot.localMentions) checkRow(ownsAnalysis(v.analysisId) && ownsActor(v.characterId) &&
+                    buildDao.localMention(v.id)?.let { ownsAnalysis(it.analysisId) } != false, "快照仅提及")
+                for (v in snapshot.segments) checkRow(segments[v.id]?.bookKey == book || buildDao.segment(v.id)?.bookKey == book, "快照台词")
             }
         }
         for (local in database.raPlanADao.overridesOfBook(book).filter { it.locked || it.deleted }) {

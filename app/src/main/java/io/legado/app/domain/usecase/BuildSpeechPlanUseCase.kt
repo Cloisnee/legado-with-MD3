@@ -55,7 +55,10 @@ class BuildSpeechPlanUseCase(
             val profile = if (useMultiSpeaker && role != SpeechRoleType.Narrator) {
                 // 04 §B.3：AI 历史绑定只是候选方案，绝不绕过 5 级选择器；
                 // 用户锁定区间 > AI 已核区间 > 本人 DEFAULT，由选择器统一裁决。
-                VoiceProfileSelector.select(
+                characterProfiles.firstOrNull {
+                    segment.source == io.legado.app.domain.model.readaloud.SpeechResolutionSource.User &&
+                        !segment.voiceProfileId.isNullOrBlank() && it.id == segment.voiceProfileId
+                } ?: VoiceProfileSelector.select(
                     profiles = characterProfiles,
                     chapterIndex = segment.chapterIndex,
                     paragraphIndex = segment.paragraphIndex,

@@ -784,8 +784,8 @@ class FourStageEndToEndRoomTest {
         // 写合法 WebP 寸照文件
         val portraitFile = File(File(com.github.jing332.compat.fs.TtsDirProvider.baseDir(app), "data/portraits/$bk"), "${b.id}.webp")
         portraitFile.parentFile?.mkdirs()
-        val fakeWebp = byteArrayOf(0x52, 0x49, 0x46, 0x46, 0x04, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20)
-        portraitFile.writeBytes(fakeWebp)
+        val validWebp = java.util.Base64.getDecoder().decode("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA")
+        portraitFile.writeBytes(validWebp)
         characters.setPortraitPath(b.id, portraitFile.absolutePath)
 
         // 手动合并 a -> b（写入 @Serializable MergeSnapshot）
@@ -818,7 +818,7 @@ class FourStageEndToEndRoomTest {
             val (ok1, msg1) = maint2.importBooksJson(ByteArrayInputStream(out.toByteArray()))
             assertTrue(msg1, ok1)
             assertTrue("导入后应恢复寸照文件", portraitFile.isFile)
-            assertArrayEquals(fakeWebp, portraitFile.readBytes())
+            assertArrayEquals(validWebp, portraitFile.readBytes())
 
             // 二次导入幂等
             val (ok2, msg2) = maint2.importBooksJson(ByteArrayInputStream(out.toByteArray()))
@@ -839,7 +839,7 @@ class FourStageEndToEndRoomTest {
             assertTrue(legacyMsg.contains("不兼容"))
 
             val badMagic = jsonText.replace(
-                java.util.Base64.getEncoder().encodeToString(fakeWebp),
+                java.util.Base64.getEncoder().encodeToString(validWebp),
                 java.util.Base64.getEncoder().encodeToString("NOT_AN_IMAGE_AT_ALL".toByteArray()),
             )
             val (badOk, _) = maint2.importBooksJson(ByteArrayInputStream(badMagic.toByteArray()))

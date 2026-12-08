@@ -1052,7 +1052,7 @@ fun CharacterDetailRouteScreen(
                                         SmallPlainButton(
                                             onClick = {
                                                 rangeEditTarget = profile
-                                                rangeEditDraft = profile.rangeJson
+                                                rangeEditDraft = io.legado.app.domain.model.readaloud.v4.VoiceProfileSelector.formatChapterRange(profile.rangeJson)
                                                 showRangeDialog = true
                                             },
                                             icon = Icons.Default.Edit,

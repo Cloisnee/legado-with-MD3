@@ -185,8 +185,8 @@ internal class FourStageRunner(
                         // 任何重复章槽或槽内重复键都让整份响应注定失败：不得先提交“前缀”。
                         if (scan.duplicateSlots.isNotEmpty() || scan.duplicateKeys.isNotEmpty()) return@completeValidated
                         scan.slots.forEach { (slot, closed) ->
-                            // 请求内末槽必须等传输正常终态；非末槽一旦闭合即为合法前缀，可立即提交。
-                            if (slot == slotMap.keys.last()) return@forEach
+                            // 末槽等正常终态；前缀必须已见下一个合法且不重复的槽键。
+                            if (!closed.prefix || slot == slotMap.keys.last()) return@forEach
                             val pair = slotMap[slot] ?: return@forEach
                             val chapterIndex = pair.first.chapterIndex
                             if (chapterIndex in accepted || !progressKeys.add(slot)) return@forEach
@@ -306,7 +306,7 @@ internal class FourStageRunner(
                         // 任何重复章槽或槽内重复键都让整份响应注定失败：不得先提交“前缀”。
                         if (scan.duplicateSlots.isNotEmpty() || scan.duplicateKeys.isNotEmpty()) return@completeValidated
                         scan.slots.forEach { (slot, closed) ->
-                            if (slot == slotMap.keys.last()) return@forEach
+                            if (!closed.prefix || slot == slotMap.keys.last()) return@forEach
                             val pair = slotMap[slot] ?: return@forEach
                             val chapterIndex = pair.first.chapterIndex
                             if (chapterIndex in accepted || !progressKeys.add(slot)) return@forEach

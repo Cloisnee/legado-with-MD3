@@ -11,6 +11,7 @@ internal object VoiceStateBinder {
         voices: List<VoiceObs>,
         speakerToCharacter: Map<String, String>,
         slices: List<ChapterSlice>,
+        evidence: List<io.legado.app.domain.model.readaloud.v4.RaEvidence> = emptyList(),
     ): List<VoiceCastingService.VoiceStateSpec> {
         if (voices.isEmpty()) return emptyList()
         val paragraphBySlice = slices.associate { it.sliceNo to it.paragraphIndex }
@@ -29,6 +30,24 @@ internal object VoiceStateBinder {
                 applyParagraphFrom = paragraphs.min(),
                 applyParagraphTo = paragraphs.max(),
                 applySlices = voice.apply,
+                evidenceIds = evidence.filter { e ->
+                    e.type == io.legado.app.domain.model.readaloud.v4.RaEvidenceType.VOICE_STATE &&
+                        e.subjectLocalId.substringAfterLast('#') == voice.sub &&
+                        e.objectText.substringBefore('|') == voice.label &&
+                        slices.any { slice -> voice.refs.any { slice.sliceNo in it } &&
+                            slice.paragraphIndex == e.paragraphIndex && slice.start == e.start }
+                }.map { it.id }.distinct().ifEmpty {
+                    // 无 Room 上下文的纯协议调用仍可追溯到稳定切片；生产传入本章已构建证物。
+                    voice.refs.flatMap { range -> range.mapNotNull { no ->
+                        slices.firstOrNull { it.sliceNo == no }?.let {
+                            "slice_" + io.legado.app.domain.model.readaloud.SpeechIdentity.cachedBodyHash(
+                                "$characterId|${it.sliceNo}|${it.paragraphIndex}|${it.start}|${it.text}",
+                            ).take(32)
+                        }
+                    } }
+                },
+                continuity = voice.continuity,
+                narrativeScope = voice.scope,
             )
         }
     }

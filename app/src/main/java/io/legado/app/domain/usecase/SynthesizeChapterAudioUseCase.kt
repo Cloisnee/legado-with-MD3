@@ -50,6 +50,7 @@ class SynthesizeChapterAudioUseCase(
         onProgress: suspend (processed: Int, total: Int) -> Unit = { _, _ -> },
         speechRateOverride: Int? = null,
     ): Result = withContext(Dispatchers.IO) {
+        val generation = raBuild.generation()
         val summary = catalog.booksWithData().firstOrNull { it.name == book || it.bookKey == book }
         if (summary == null) {
             AppLog.putAudio("【音频缓存】批量合成跳过：未找到书籍 $book")
@@ -86,7 +87,10 @@ class SynthesizeChapterAudioUseCase(
             followSys = settings.ttsFollowSys,
             ttsSpeechRate = settings.ttsSpeechRate,
         )
-        audioCache.ensureMeta(summary.bookKey, summary.bookUrl, summary.name, summary.author)
+        if (!raBuild.publishIfGeneration(summary.bookKey, chapterIndex, generation) {
+                audioCache.ensureMeta(summary.bookKey, summary.bookUrl, summary.name, summary.author)
+                true
+            }) return@withContext Result(0, 0, 0)
         // 在途 owner：删书/清整本缓存时主动取消，避免迟到发布。
         val owner = currentCoroutineContext()[kotlinx.coroutines.Job]
         if (owner != null) {
@@ -95,7 +99,6 @@ class SynthesizeChapterAudioUseCase(
                 io.legado.app.help.readaloud.playback.AudioSynthRegistry.unregister(summary.bookKey, owner)
             }
         }
-        val generation = raBuild.generation()
         val synthesizer = TtsServerSynthesizer(audioCache.appContext())
         var done = 0
         var failed = 0
@@ -182,9 +185,10 @@ class SynthesizeChapterAudioUseCase(
                     runCatching { temp.delete() }
                     return@withContext Result(done, failed, skipped, files, skippedOtherEngine)
                 }
-                file.parentFile?.mkdirs()
-                val published = runCatching { temp.renameTo(file) }.getOrDefault(false) ||
-                    runCatching { temp.copyTo(file, overwrite = true); temp.delete(); true }.getOrDefault(false)
+                val published = raBuild.publishIfGeneration(summary.bookKey, chapterIndex, generation) {
+                    file.parentFile?.mkdirs()
+                    temp.renameTo(file)
+                }
                 if (!published) {
                     failed++
                     runCatching { temp.delete() }

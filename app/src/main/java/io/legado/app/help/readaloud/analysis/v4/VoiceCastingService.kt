@@ -36,6 +36,8 @@ class VoiceCastingService(
         val applyParagraphTo: Int,
         val applySlices: List<IntRange> = emptyList(),
         val evidenceIds: List<String> = emptyList(),
+        val continuity: String = "scene",
+        val narrativeScope: String = "现场",
     ) {
         fun applies(sliceNo: Int): Boolean = applySlices.any { sliceNo in it }
     }
@@ -85,8 +87,14 @@ class VoiceCastingService(
                     val updatedRange = if (spec.applySlices.isNotEmpty()) {
                         VoiceProfileSelector.appendSliceRange(found.rangeJson, chapterIndex, contentHash, spec.applySlices)
                     } else found.rangeJson
-                    val updated = if (updatedRange != found.rangeJson) {
-                        found.copy(rangeJson = updatedRange, updatedAt = now).also {
+                    val recordedRange = VoiceProfileSelector.recordContinuity(updatedRange, chapterIndex,
+                        spec.continuity, spec.narrativeScope)
+                    val priorEvidence = runCatching { org.json.JSONArray(found.evidenceIdsJson) }.getOrNull()
+                    val evidenceIds = ((0 until (priorEvidence?.length() ?: 0)).mapNotNull { priorEvidence?.optString(it) } + spec.evidenceIds).distinct()
+                    val evidenceJson = org.json.JSONArray(evidenceIds).toString()
+                    val updated = if (!found.locked && (recordedRange != found.rangeJson || evidenceJson != found.evidenceIdsJson)) {
+                        found.copy(rangeJson = recordedRange, evidenceIdsJson = evidenceJson,
+                            updatedAt = now).also {
                             characters.saveVoiceProfile(it)
                         }
                     } else found
@@ -128,11 +136,11 @@ class VoiceCastingService(
                     castingKey = castingKey,
                     voiceTag = selected,
                     voiceEntryId = tagEntries[selected]?.first.orEmpty(),
-                    rangeJson = range,
+                    rangeJson = VoiceProfileSelector.recordContinuity(range, chapterIndex, spec.continuity, spec.narrativeScope),
                     locked = false,
                     source = "auto",
                     stateKey = stateKey,
-                    evidenceIdsJson = spec.evidenceIds.joinToString(",", "[", "]") { "\"$it\"" },
+                    evidenceIdsJson = org.json.JSONArray(spec.evidenceIds).toString(),
                     createdAt = now,
                     updatedAt = now,
                 )

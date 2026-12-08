@@ -465,6 +465,7 @@ data class RaSegmentOverride(
     val textHash: String,
     val characterId: String? = null,
     val narrator: Boolean = false,
+    val voiceProfileId: String? = null,
 )
 
 /** 1A/1B 的可恢复断点（只服务未完成的同一正文/协议版本）。 */

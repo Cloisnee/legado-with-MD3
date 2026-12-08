@@ -57,6 +57,10 @@ interface RaBuildGateway {
 
     fun canUseGeneration(bookKey: String, chapterIndex: Int, generation: Long): Boolean
 
+    /** 文件 rename 与删除代次递增互斥；生产仓库持同一 deletionLock。 */
+    fun publishIfGeneration(bookKey: String, chapterIndex: Int, generation: Long, publish: () -> Boolean): Boolean =
+        canUseGeneration(bookKey, chapterIndex, generation) && publish()
+
     fun canResolveBookUrl(bookUrl: String, generation: Long): Boolean
 
     /**
@@ -185,6 +189,7 @@ interface RaBuildGateway {
         textHash: String,
         characterId: String?,
         narrator: Boolean,
+        voiceProfileId: String? = null,
     )
 
     suspend fun deleteChapters(

@@ -88,16 +88,13 @@ data class Stage2Payload(
     val evidence: List<Stage2Evidence>,
 )
 
-internal fun Stage2Evidence.strongAction(): Boolean {
-    if (grade !in setOf("A", "B")) return false
-    if (mode in setOf("传闻", "推测", "模仿", "未知")) return false
-    if (storyScope == "想象" || storyScope == "未知") return false
-    return when (type) {
-        RaEvidenceType.ALIAS_EQUAL -> polarity == "肯定"
-        RaEvidenceType.CONTRADICTION -> true
-        else -> false
-    }
-}
+internal fun Stage2Evidence.strongAction(): Boolean =
+    type in setOf(RaEvidenceType.ALIAS_EQUAL, RaEvidenceType.CONTRADICTION) &&
+        io.legado.app.help.readaloud.fourstage.isStrongAction(
+            grade, polarity, mode, storyScope,
+            hasRefs = quote.isNotBlank() && end > start,
+            requireAffirm = type == RaEvidenceType.ALIAS_EQUAL,
+        )
 
 /** Apply only verified chapter evidence, with the identity constraints at the point of publication. */
 internal fun Stage2Payload.mergeSpeakers(

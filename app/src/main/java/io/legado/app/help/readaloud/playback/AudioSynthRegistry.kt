@@ -25,6 +25,9 @@ object AudioSynthRegistry {
     }
 
     fun cancelBook(bookKey: String) {
-        inFlight.remove(bookKey)?.forEach { job -> runCatching { job.cancel() } }
+        inFlight.remove(bookKey)?.let { jobs ->
+            val snapshot = synchronized(jobs) { jobs.toList() }
+            snapshot.forEach { job -> runCatching { job.cancel() } }
+        }
     }
 }

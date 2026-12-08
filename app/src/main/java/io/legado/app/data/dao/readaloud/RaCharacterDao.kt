@@ -289,7 +289,7 @@ interface RaCharacterDao {
     @Query("update ra_voice_profile set locked = :locked, updatedAt = :updatedAt where id = :id")
     suspend fun updateVoiceProfileLocked(id: String, locked: Boolean, updatedAt: Long)
 
-    @Query("update ra_voice_profile set rangeJson = :rangeJson, updatedAt = :updatedAt where id = :id")
+    @Query("update ra_voice_profile set rangeJson = :rangeJson, source = 'user', updatedAt = :updatedAt where id = :id")
     suspend fun updateVoiceProfileRange(id: String, rangeJson: String, updatedAt: Long)
 
     @Query("update ra_voice_profile set characterId = :toCharacterId, updatedAt = :updatedAt where characterId = :fromCharacterId")

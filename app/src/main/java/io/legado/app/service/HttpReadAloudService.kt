@@ -132,6 +132,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         val chapterTitle: String,
         val queue: ReadAloudPlaybackQueue,
         val contentList: List<String>,
+        val generation: Long,
     )
 
     private val exoPlayer: ExoPlayer by lazy {
@@ -645,6 +646,9 @@ class HttpReadAloudService : BaseReadAloudService(),
             downloadTaskActiveLock.withLock {
                 ensureActive()
 
+                val audioBookKey = activeBookKey
+                val audioChapter = readerReadAloudChapter?.chapterIndex ?: ReadBook.durChapterIndex
+                val audioGeneration = raBuild.generation()
                 // M1-B 播放门：本章计划（本行声效终态查询用；null=无计划层→不设门）
                 val gatePlan = chapterSoundscape
 
@@ -679,42 +683,46 @@ class HttpReadAloudService : BaseReadAloudService(),
                     } else if (!cacheFile.isValidAudio()) {
                         val t0 = System.currentTimeMillis()
                         val failReason = runCatching {
-                            when (routedVoice.engineType) {
-                                ReadAloudVoice.ENGINE_SYSTEM -> synthesizeWithRetry(cueLabel, speakText) {
-                                    val config = runCatching {
-                                        GSON.fromJson(
+                            io.legado.app.help.readaloud.playback.AudioCachePublisher.synthesize(
+                                raBuild, audioBookKey, audioChapter, audioGeneration, cacheFile,
+                            ) { partFile ->
+                                when (routedVoice.engineType) {
+                                    ReadAloudVoice.ENGINE_SYSTEM -> synthesizeWithRetry(cueLabel, speakText) {
+                                        val config = runCatching {
+                                            GSON.fromJson(
+                                                routedVoice.traitsJson,
+                                                SystemTtsVoiceConfig::class.java,
+                                            )
+                                        }.getOrNull() ?: SystemTtsVoiceConfig()
+                                        // 全局语速已改为播放端变速, 系统合成只使用音色自带语速, 避免叠加
+                                        if (systemTtsFileSynthesizer.synthesize(
+                                                routedVoice.engineId,
+                                                routedVoice.speakerId,
+                                                speakText,
+                                                partFile,
+                                                config.speechRate ?: 1f,
+                                                config.pitch ?: 1f,
+                                            )
+                                        ) null else "系统TTS合成失败"
+                                    }
+
+                                    ReadAloudVoice.ENGINE_TTS_SERVER -> synthesizeWithRetry(cueLabel, speakText) {
+                                        // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
+                                        // 情绪按冻结计划下发（角色“平静”原样保留）；插件经 ttsrv.tts.emotion 读取
+                                        val outcome = ttsServerSynthesizer.synthesize(
                                             routedVoice.traitsJson,
-                                            SystemTtsVoiceConfig::class.java,
-                                        )
-                                    }.getOrNull() ?: SystemTtsVoiceConfig()
-                                    // 全局语速已改为播放端变速, 系统合成只使用音色自带语速, 避免叠加
-                                    if (systemTtsFileSynthesizer.synthesize(
-                                            routedVoice.engineId,
-                                            routedVoice.speakerId,
                                             speakText,
-                                            cacheFile,
-                                            config.speechRate ?: 1f,
-                                            config.pitch ?: 1f,
+                                            partFile,
+                                            ttsSynthTimeoutMs,
+                                            emotion = ReadAloudEmotion.forPlugin(cueEmotion),
+                                            instruction = cue?.instruction.orEmpty(),
+                                            maxWatermarkRetry = readAloudSettings.watermarkRetry,
                                         )
-                                    ) null else "系统TTS合成失败"
-                                }
+                                        if (outcome.ok) null else (outcome.reason ?: "未知原因")
+                                    }
 
-                                ReadAloudVoice.ENGINE_TTS_SERVER -> synthesizeWithRetry(cueLabel, speakText) {
-                                    // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
-                                    // 情绪按阅读侧口径下发（旁白/平静不发）；插件经 ttsrv.tts.emotion 读取
-                                    val outcome = ttsServerSynthesizer.synthesize(
-                                        routedVoice.traitsJson,
-                                        speakText,
-                                        cacheFile,
-                                        ttsSynthTimeoutMs,
-                                        emotion = ReadAloudEmotion.forPlugin(cueEmotion),
-                                        instruction = cue?.instruction.orEmpty(),
-                                        maxWatermarkRetry = readAloudSettings.watermarkRetry,
-                                    )
-                                    if (outcome.ok) null else (outcome.reason ?: "未知原因")
+                                    else -> "不支持的引擎类型: ${routedVoice.engineType}"
                                 }
-
-                                else -> "不支持的引擎类型: ${routedVoice.engineType}"
                             }
                         }.onFailure {
                             when (it) {
@@ -727,6 +735,10 @@ class HttpReadAloudService : BaseReadAloudService(),
                             return@execute
                         }.getOrNull()
                         if (failReason == null) {
+                            raBuild.publishIfGeneration(audioBookKey, audioChapter, audioGeneration) {
+                                ReadBook.book?.let { audioCache.ensureMeta(audioBookKey, it.bookUrl, it.name, it.author) }
+                                true
+                            }
                             chapterNew++
                             AppLog.putAudio(
                                 "【音频缓存·${chapterTag()}】已缓存 $cueLabel " +
@@ -737,7 +749,6 @@ class HttpReadAloudService : BaseReadAloudService(),
                             loudness.measureAsync(routedVoice, cacheFile)
                         } else {
                             // 失败不落缓存（避免「失败」被当成「已合成」）；播放时用临时静音占位
-                            runCatching { cacheFile.delete() }
                             AppLog.putAudio(
                                 "【音频缓存·${chapterTag()}】合成失败→静音占位 $cueLabel: $failReason | ${snippet(speakText)}"
                             )
@@ -806,6 +817,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         book: Book,
         chapter: BookChapter,
     ): PreDownloadChapter? {
+        val audioGeneration = raBuild.generation()
         val content = BookHelp.getContent(book, chapter) ?: return null
         val contentProcessor = ContentProcessor.get(book.name, book.origin)
         val displayTitle = chapter.getDisplayTitle(
@@ -868,14 +880,14 @@ class HttpReadAloudService : BaseReadAloudService(),
             // 多角色关闭：沿用旧的单声线预合成，不生成多角色队列。
             val contentList = listOf(displayTitle.trim()).filter { it.isNotEmpty() } +
                 readAloudChapter.readAloudParagraphs().map { it.text.replace(Regex("[袮祢꧁\\uFFFC]"), " ") }
-            return PreDownloadChapter(book.name, bookKey, chapter.index, displayTitle, ReadAloudPlaybackQueue.Empty, contentList)
+            return PreDownloadChapter(book.name, bookKey, chapter.index, displayTitle, ReadAloudPlaybackQueue.Empty, contentList, audioGeneration)
         }
         val queue = runCatching {
             ReadAloudPlaybackQueue.from(items)
                 .withChapterTitle(displayTitle, ReadAloudPlaybackQueue.narratorVoiceOf(items))
         }.getOrDefault(ReadAloudPlaybackQueue.Empty)
         val contentList = queue.cues.map { it.text }
-        return PreDownloadChapter(book.name, bookKey, chapter.index, displayTitle, queue, contentList)
+        return PreDownloadChapter(book.name, bookKey, chapter.index, displayTitle, queue, contentList, audioGeneration)
     }
 
     /** 预合成只消费所传书籍快照对应的已解析正文。 */
@@ -1073,22 +1085,26 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
         if (cacheFile.isValidAudio()) return CueSyncResult(CueSyncOutcome.Cached)
         val failReason = runCatching {
-            when (routedVoice.engineType) {
-                ReadAloudVoice.ENGINE_TTS_SERVER -> {
-                    // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
-                    val outcome = ttsServerSynthesizer.synthesize(
-                        routedVoice.traitsJson,
-                        speakText,
-                        cacheFile,
-                        ttsSynthTimeoutMs,
-                        emotion = ReadAloudEmotion.forPlugin(cue?.emotion),
-                        instruction = cue?.instruction.orEmpty(),
-                        maxWatermarkRetry = readAloudSettings.watermarkRetry,
-                    )
-                    if (outcome.ok) null else (outcome.reason ?: "未知原因")
-                }
+            io.legado.app.help.readaloud.playback.AudioCachePublisher.synthesize(
+                raBuild, prepared.bookKey, prepared.chapterIndex, prepared.generation, cacheFile,
+            ) { partFile ->
+                when (routedVoice.engineType) {
+                    ReadAloudVoice.ENGINE_TTS_SERVER -> {
+                        // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
+                        val outcome = ttsServerSynthesizer.synthesize(
+                            routedVoice.traitsJson,
+                            speakText,
+                            partFile,
+                            ttsSynthTimeoutMs,
+                            emotion = ReadAloudEmotion.forPlugin(cue?.emotion),
+                            instruction = cue?.instruction.orEmpty(),
+                            maxWatermarkRetry = readAloudSettings.watermarkRetry,
+                        )
+                        if (outcome.ok) null else (outcome.reason ?: "未知原因")
+                    }
 
-                else -> "不支持的引擎类型: ${routedVoice.engineType}"
+                    else -> "不支持的引擎类型: ${routedVoice.engineType}"
+                }
             }
         }.getOrElse {
             when (it) {
@@ -1097,8 +1113,12 @@ class HttpReadAloudService : BaseReadAloudService(),
             }
         }
         if (failReason != null) {
-            runCatching { cacheFile.delete() }
             return CueSyncResult(CueSyncOutcome.Failed, failReason)
+        }
+        raBuild.publishIfGeneration(prepared.bookKey, prepared.chapterIndex, prepared.generation) {
+            val book = ReadBook.book
+            audioCache.ensureMeta(prepared.bookKey, book?.bookUrl.orEmpty(), prepared.book, book?.author.orEmpty())
+            true
         }
         // B11 响度均衡：合成完成 → 异步测量并学习（按声线聚合；失败静默）
         loudness.measureAsync(routedVoice, cacheFile)
@@ -1121,13 +1141,6 @@ class HttpReadAloudService : BaseReadAloudService(),
             audioCache.titleFile(key, chapterIndex, hash)
         } else {
             audioCache.cueFile(key, chapterIndex, segIndex, hash)
-        }
-        file.parentFile?.mkdirs()
-        val live = ReadBook.book
-        if (live != null) {
-            runCatching {
-                audioCache.ensureMeta(key, live.bookUrl, live.name, live.author)
-            }
         }
         return file
     }

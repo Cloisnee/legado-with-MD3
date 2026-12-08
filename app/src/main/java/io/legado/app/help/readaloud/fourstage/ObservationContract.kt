@@ -87,8 +87,6 @@ data class EdgeObs(
     val polarity: String = "肯定",
     val grade: String = "C",
     val refs: List<IntRange> = emptyList(),
-    /** 客体在本章无人物条目时只保留原文名称（不建角色）。 */
-    val external: String? = null,
     val scope: String = "现场",
 )
 
@@ -387,11 +385,7 @@ object ObservationContract {
             val left = o.optString("left").trim()
             val right = o.optString("right").trim()
             val kind = o.optString("kind").trim().uppercase()
-            val external = if (right in guardedPeople) null else
-                o.optString("rightName").trim().ifBlank { o.optString("value").trim() }
-                    .takeIf { it.isNotEmpty() && kind in setOf("SAME", "DIFFERENT") }
-            if (left !in guardedPeople || (right !in guardedPeople && external == null) ||
-                (right == left && right.isNotEmpty()) ||
+            if (left !in guardedPeople || right !in guardedPeople || right == left ||
                 kind !in setOf("SAME", "DIFFERENT", "SHARES_BODY", "IMPERSONATES")
             ) {
                 issues.add("OBS_BAD_EDGE[$i]")
@@ -403,7 +397,6 @@ object ObservationContract {
                     polarity(o.optString("polarity", "肯定")),
                     normalizeGrade(o.optString("grade", "C"), issues, "edge:$i"),
                     ranges(o.optJSONArray("refs"), n, issues, "edge:$i"),
-                    external,
                     scope(o.optString("scope", "现场")),
                 ),
             )
@@ -451,9 +444,7 @@ object ObservationContract {
                     o.optString("targetDesc"), apply, refs,
                     o.optString("continuity", "scene").takeIf { it in setOf("scene", "continues", "ends") } ?: "scene",
                     grade, modeValue, polarityValue, scopeValue,
-                    eligibleForCasting = refs.isNotEmpty() && grade in setOf("A", "B") &&
-                        polarityValue == "肯定" &&
-                        modeValue !in setOf("传闻", "推测", "模仿") && scopeValue != "想象",
+                    eligibleForCasting = isStrongAction(grade, polarityValue, modeValue, scopeValue, refs.isNotEmpty()),
                 ),
             )
         }
@@ -548,3 +539,12 @@ object ObservationContract {
         return optString(key).trim().takeIf { it.isNotEmpty() && it != "null" }
     }
 }
+
+/** 02 §3.4：所有身份强动作（边、别名、精确索引、合并）共用准入，不接受未知轴。 */
+internal fun isStrongAction(
+    grade: String?, polarity: String, mode: String, scope: String,
+    hasRefs: Boolean, requireAffirm: Boolean = true,
+): Boolean = grade in setOf("A", "B") && hasRefs &&
+    mode !in setOf("传闻", "推测", "模仿", "未知") &&
+    scope !in setOf("想象", "未知") &&
+    (if (requireAffirm) polarity == "肯定" else polarity in setOf("肯定", "否定"))

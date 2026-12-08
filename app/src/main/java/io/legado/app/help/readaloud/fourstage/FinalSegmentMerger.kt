@@ -1,5 +1,9 @@
 package io.legado.app.help.readaloud.fourstage
 
+import io.legado.app.domain.model.readaloud.SpeechResolutionSource
+import io.legado.app.domain.model.readaloud.spanOverrideKey
+import io.legado.app.domain.model.readaloud.v4.RaSegmentOverride
+import io.legado.app.utils.MD5Utils
 import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.v4.RaSegment
@@ -23,14 +27,32 @@ internal object FinalSegmentMerger {
     fun merge(
         segments: List<RaSegment>,
         directions: LineDirectionPayload? = null,
+        overrides: List<RaSegmentOverride> = emptyList(),
     ): List<RaSegment> {
-        if (segments.size < 2) return segments
         val bySeq = directions?.lines?.associateBy { it.seq }.orEmpty()
         fun emotion(s: RaSegment) = if (s.roleType == SpeechRoleType.Narrator) "" else bySeq[s.seq]?.emotion.orEmpty()
         fun instruction(s: RaSegment) = if (s.roleType == SpeechRoleType.Narrator) "" else bySeq[s.seq]?.instruction.orEmpty()
 
-        val out = ArrayList<RaSegment>(segments.size)
-        for (segment in segments) {
+        val protected = overrides.associateBy { it.paragraphIndex to it.textHash }
+        val effective = segments.map { segment ->
+            val override = protected[segment.paragraphIndex to segment.spanOverrideKey()]
+                ?: protected[segment.paragraphIndex to MD5Utils.md5Encode16(segment.text)]
+                ?: return@map segment
+            when {
+                override.narrator -> segment.copy(roleType = SpeechRoleType.Narrator,
+                    characterId = null, localSpeakerId = null, surfaceName = "", seq = 0,
+                    voiceProfileId = null, source = SpeechResolutionSource.User)
+                else -> segment.copy(
+                    characterId = override.characterId ?: segment.characterId,
+                    roleType = if (override.characterId != null && segment.roleType == SpeechRoleType.Narrator)
+                        SpeechRoleType.Character else segment.roleType,
+                    voiceProfileId = override.voiceProfileId,
+                    source = SpeechResolutionSource.User,
+                )
+            }
+        }
+        val out = ArrayList<RaSegment>(effective.size)
+        for (segment in effective) {
             val prev = out.lastOrNull()
             if (prev != null && canMerge(prev, segment, emotion(prev), emotion(segment),
                     instruction(prev), instruction(segment))) {
@@ -50,6 +72,7 @@ internal object FinalSegmentMerger {
         prevInstruction: String,
         nextInstruction: String,
     ): Boolean {
+        if (prev.source == SpeechResolutionSource.User || next.source == SpeechResolutionSource.User) return false
         if (prev.paragraphIndex != next.paragraphIndex) return false
         if (prev.roleType != next.roleType) return false
         if (prev.characterId != next.characterId) return false

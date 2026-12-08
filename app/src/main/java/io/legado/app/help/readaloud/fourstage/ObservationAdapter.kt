@@ -93,6 +93,7 @@ internal object ObservationAdapter {
                         state = state,
                         direction = fact.direction.orEmpty(),
                         strength = fact.strength.orEmpty(),
+                        refsJson = encodeRefs(fact.refs),
                     ),
                 )
             }
@@ -108,38 +109,41 @@ internal object ObservationAdapter {
             refs: List<IntRange>,
         ) {
             if (value == "未知" || refs.isEmpty()) return
-            val range = refs.first()
-            val slice = sliceByNo[range.first] ?: return
-            evidence.add(
-                Stage2Evidence(
-                    type = RaEvidenceType.ATTRIBUTE,
-                    kind = kind,
-                    subjectKey = person.key,
-                    objectKey = null,
-                    objectText = value,
-                    chapter = chapterIndex + 1,
-                    paragraphIndex = slice.paragraphIndex,
-                    start = slice.start,
-                    end = slice.end,
-                    quote = slice.text,
-                    verified = true,
-                    support = "DIRECT",
-                    assertion = "AFFIRM",
-                    anchorsJson = JSONObject().apply {
-                        put("at", "p${slice.paragraphIndex + 1}")
-                        put("quote", slice.text)
-                        put("kind", kind)
-                        put("group", "IDENTITY")
-                        put("grade", grade ?: "A")
-                        put("state", state)
-                        put("scope", "现场")
-                        put("mode", "叙述")
-                        put("polarity", "肯定")
-                    }.let { "[$it]" },
-                    mode = "叙述", polarity = "肯定", storyScope = "现场",
-                    grade = grade ?: "A", state = state,
-                ),
-            )
+            for (range in refs) {
+                val slice = sliceByNo[range.first] ?: continue
+                val direct = grade in setOf("A", "B") && state != "冲突" && state != "存疑"
+                evidence.add(
+                    Stage2Evidence(
+                        type = RaEvidenceType.ATTRIBUTE,
+                        kind = kind,
+                        subjectKey = person.key,
+                        objectKey = null,
+                        objectText = value,
+                        chapter = chapterIndex + 1,
+                        paragraphIndex = slice.paragraphIndex,
+                        start = slice.start,
+                        end = slice.end,
+                        quote = slice.text,
+                        verified = direct,
+                        support = if (direct) "DIRECT" else "INFERRED",
+                        assertion = "AFFIRM",
+                        refsJson = encodeRefs(refs),
+                        anchorsJson = JSONObject().apply {
+                            put("at", "p${slice.paragraphIndex + 1}")
+                            put("quote", slice.text)
+                            put("kind", kind)
+                            put("group", "IDENTITY")
+                            put("grade", grade ?: "C")
+                            put("state", state)
+                            put("scope", "现场")
+                            put("mode", "叙述")
+                            put("polarity", "肯定")
+                        }.let { "[$it]" },
+                        mode = "叙述", polarity = "肯定", storyScope = "现场",
+                        grade = grade ?: "C", state = state,
+                    ),
+                )
+            }
         }
         for (person in people) {
             addIdentityFact(person, "GENDER", person.gender.value, person.gender.state,
@@ -152,12 +156,10 @@ internal object ObservationAdapter {
             val slice = sliceByNo[range.first] ?: continue
             val rightPerson = people.firstOrNull { it.key == edge.right }
             val leftPerson = people.firstOrNull { it.key == edge.left }
-            val target = edge.external ?: rightPerson?.name.orEmpty()
+            val target = rightPerson?.name.orEmpty()
             val objectKey = rightPerson?.key
-            val strong = edge.grade in setOf("A", "B") &&
-                edge.mode !in setOf("传闻", "推测", "模仿", "未知") &&
-                edge.scope != "想象" && edge.scope != "未知" &&
-                (edge.kind != "SAME" || edge.polarity == "肯定")
+            val strong = isStrongAction(edge.grade, edge.polarity, edge.mode, edge.scope,
+                edge.refs.isNotEmpty(), requireAffirm = edge.kind == "SAME")
             when (edge.kind) {
                 "SAME" -> {
                     if (!strong) continue
@@ -175,13 +177,13 @@ internal object ObservationAdapter {
                                 put("mode", edge.mode); put("polarity", edge.polarity); put("scope", edge.scope)
                             }}]",
                             mode = edge.mode, polarity = edge.polarity, storyScope = edge.scope,
-                            grade = edge.grade, state = "已确认",
+                            grade = edge.grade, state = "已确认", refsJson = encodeRefs(edge.refs),
                         ),
                     )
                     // ALIAS_EQUAL 是对称的：只给左端点记证物会让右端点另行建档/漏记 BATCH_PROOF 别名。
                     // 两端都在本章人物表时补一条同源同锚的镜像证物，是否同人仍由原文谓词双端核验。
                     val mirror = leftPerson?.name.orEmpty()
-                    if (leftPerson != null && edge.external == null && mirror.isNotEmpty() && mirror != target) {
+                    if (leftPerson != null && mirror.isNotEmpty() && mirror != target) {
                         evidence.add(
                             Stage2Evidence(
                                 type = RaEvidenceType.ALIAS_EQUAL, kind = "ALIAS_EQUAL", subjectKey = edge.right,
@@ -196,7 +198,7 @@ internal object ObservationAdapter {
                                     put("mode", edge.mode); put("polarity", edge.polarity); put("scope", edge.scope)
                                 }}]",
                                 mode = edge.mode, polarity = edge.polarity, storyScope = edge.scope,
-                                grade = edge.grade, state = "已确认",
+                                grade = edge.grade, state = "已确认", refsJson = encodeRefs(edge.refs),
                             ),
                         )
                     }
@@ -217,7 +219,7 @@ internal object ObservationAdapter {
                                 put("mode", edge.mode); put("polarity", edge.polarity); put("scope", edge.scope)
                             }}]",
                             mode = edge.mode, polarity = edge.polarity, storyScope = edge.scope,
-                            grade = edge.grade, state = "已确认",
+                            grade = edge.grade, state = "已确认", refsJson = encodeRefs(edge.refs),
                         ),
                     )
                 }
@@ -229,9 +231,7 @@ internal object ObservationAdapter {
         // 客体未必是本槽人物（如旁白揭示“张三就是青衣客”），既有证据链接口按 objectText 处理。
         for (person in people) {
             for (alias in person.aliases) {
-                if (alias.grade !in setOf("A", "B") || alias.polarity != "肯定") continue
-                if (alias.mode in setOf("传闻", "推测", "模仿")) continue
-                if (alias.refs.isEmpty()) continue
+                if (!isStrongAction(alias.grade, alias.polarity, alias.mode, "现场", alias.refs.isNotEmpty())) continue
                 if (people.any { it !== person && it.name == alias.surface }) continue
                 for (range in alias.refs) {
                     val slice = sliceByNo[range.first] ?: continue
@@ -264,9 +264,25 @@ internal object ObservationAdapter {
                                 put("scope", "现场")
                             }.let { "[$it]" },
                             mode = alias.mode, polarity = alias.polarity, grade = alias.grade, state = "已确认",
+                            refsJson = encodeRefs(alias.refs),
                         ),
                     )
                 }
+            }
+        }
+        // 声态的原文 refs 必须同其他证物一起持久化；方案持有真实 RaEvidence 主键。
+        for (voice in result.voices.filter { it.eligibleForCasting }) {
+            for (range in voice.refs) {
+                val slice = sliceByNo[range.first] ?: continue
+                evidence.add(Stage2Evidence(
+                    type = RaEvidenceType.VOICE_STATE, kind = "VOICE_STATE", subjectKey = voice.sub,
+                    objectKey = null, objectText = voice.label, detail = voice.targetDesc,
+                    chapter = chapterIndex + 1, paragraphIndex = slice.paragraphIndex,
+                    start = slice.start, end = slice.end, quote = slice.text,
+                    verified = true, support = "DIRECT", assertion = "AFFIRM",
+                    grade = voice.grade, mode = voice.mode, polarity = voice.polarity,
+                    storyScope = voice.scope, refsJson = encodeRefs(voice.refs),
+                ))
             }
         }
         return Stage2Payload(
@@ -286,20 +302,22 @@ internal object ObservationAdapter {
         )
     }
 
+    private fun encodeRefs(refs: List<IntRange>): String =
+        org.json.JSONArray(refs.map { listOf(it.first, it.last) }).toString()
+
     private fun PersonObs.toStage2Speaker() = Stage2Speaker(
         key = key,
         name = name,
         // 强动作门禁同样约束精确身份索引：D 级/传闻/推测/模仿/否定/无引用别名只留观察，
         // 绝不作为 exactTargets / uniqueAliasTarget 的直接身份锚。
         aliases = aliases.filter {
-            it.grade in setOf("A", "B") && it.polarity == "肯定" &&
-                it.mode !in setOf("传闻", "推测", "模仿", "未知") && it.refs.isNotEmpty()
+            isStrongAction(it.grade, it.polarity, it.mode, "现场", it.refs.isNotEmpty())
         }.map { it.surface }.filter { it != name },
         roleType = if (key == "L_PENDING") "路人" else roleType,
         gender = gender.value,
         ageBand = age.value,
-        genderSource = if (gender.state == "已确认") "explicit" else "inferred",
-        ageSource = if (age.state == "已确认") "explicit" else "inferred",
+        genderSource = if (gender.state == "已确认" && gender.grade in setOf("A", "B")) "explicit" else "inferred",
+        ageSource = if (age.state == "已确认" && age.grade in setOf("A", "B")) "explicit" else "inferred",
     )
 
     /**
@@ -316,6 +334,7 @@ internal object ObservationAdapter {
         val now = System.currentTimeMillis()
         for (edge in edges) {
             if (edge.kind != "SHARES_BODY" && edge.kind != "IMPERSONATES") continue
+            if (!isStrongAction(edge.grade, edge.polarity, edge.mode, edge.scope, edge.refs.isNotEmpty())) continue
             val leftId = keyToCharacter[edge.left] ?: continue
             val rightId = keyToCharacter[edge.right] ?: continue
             if (leftId == rightId) continue

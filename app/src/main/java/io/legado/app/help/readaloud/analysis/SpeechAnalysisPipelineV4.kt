@@ -119,7 +119,7 @@ class SpeechAnalysisPipelineV4(
         fun defaultPrompt(key: String): String = when (key) {
             "stage1" -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S1
             "stage2" -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S2
-            "resolve" -> V4Prompts.DEFAULT_RESOLVE_PROMPT
+            "resolve" -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S3
             "archive" -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S4
             "audioDirector" -> DEFAULT_AUDIO_DIRECTOR_PROMPT
             else -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S1
@@ -463,7 +463,7 @@ BGM 建议缺段从值集补全。
                 casting.ensureDefaultProfiles(bookKey, characters, chapterLabel)
                 val stateProfiles = casting.ensureStateProfiles(
                     bookKey, chapterIndex, chapterLabel,
-                    buildVoiceSpecs(observedVoices, speakerKeyToCharacter, script.slices),
+                    buildVoiceSpecs(observedVoices, speakerKeyToCharacter, script.slices, evidence),
                     contentHash = contentHash,
                 )
                 io.legado.app.help.readaloud.fourstage.ObservationAdapter.persistEdgesAndRisks(
@@ -479,6 +479,7 @@ BGM 建议缺段从值集补全。
                         stateProfiles,
                     ),
                     directions,
+                    overrides = raBuild.overrides(bookKey, chapterIndex),
                 )
                 val publication = raBuild.saveAnalysisBundle(
                     analysis = resolvedAnalysis,
@@ -655,8 +656,9 @@ BGM 建议缺段从值集补全。
         voices: List<io.legado.app.help.readaloud.fourstage.VoiceObs>,
         speakerToCharacter: Map<String, String>,
         slices: List<io.legado.app.help.readaloud.fourstage.ChapterSlice>,
+        evidence: List<io.legado.app.domain.model.readaloud.v4.RaEvidence>,
     ): List<VoiceCastingService.VoiceStateSpec> =
-        io.legado.app.help.readaloud.fourstage.VoiceStateBinder.specs(voices, speakerToCharacter, slices)
+        io.legado.app.help.readaloud.fourstage.VoiceStateBinder.specs(voices, speakerToCharacter, slices, evidence)
 
     private fun bindVoiceStates(
         segments: List<RaSegment>,

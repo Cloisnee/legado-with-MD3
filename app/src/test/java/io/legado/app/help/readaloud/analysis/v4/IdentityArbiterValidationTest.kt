@@ -54,6 +54,7 @@ class IdentityArbiterValidationTest {
             objectText = "沈孤鸿",
             scope = RaEvidenceScope.MAIN_TEXT,
             verified = true,
+            grade = "A",
         )
         val candidateEvidence = RaEvidence(
             id = "ev2",
@@ -68,6 +69,7 @@ class IdentityArbiterValidationTest {
             objectText = "沈孤鸿",
             scope = RaEvidenceScope.MAIN_TEXT,
             verified = true,
+            grade = "A",
         )
         return IdentityQuestion(
             key = "Q1",
@@ -128,4 +130,22 @@ class IdentityArbiterValidationTest {
         val outcome = validateIdentityDecisions("""{"decisions":[]}""", listOf(question()))
         assertEquals(RaVerdict.UNKNOWN, outcome.data!!.single().verdict)
     }
+    @Test
+    fun `v11 cannot wins and wrong candidate anchor never merges`() {
+        val q = question().copy(cannotCharacterIds = setOf("chr_1"))
+        val raw = """{"chapters":{"c1":{"decisions":[{"questionId":"Q1","verdict":"SAME","candidateKey":"k1","proofKeys":["p1","p2"],"confidence":0.99}]}}}"""
+        assertEquals(RaVerdict.UNKNOWN, validateIdentityDecisions(raw, listOf(q)).data!!.single().verdict)
+        val unanchored = question().copy(independentNames = mapOf("chr_1" to setOf("李四")), candidateEvidence = emptyMap())
+        assertEquals(RaVerdict.UNKNOWN, validateIdentityDecisions(raw.replace(",\"p2\"", ""), listOf(unanchored)).data!!.single().verdict)
+    }
+
+    @Test
+    fun `v11 duplicate verdict and absent chapter decisions reject envelope`() {
+        val good = """{"chapters":{"c1":{"decisions":[{"questionId":"Q1","verdict":"SAME","candidateKey":"k1","proofKeys":["p1","p2"],"confidence":0.99}]}}}"""
+        val duplicate = good.replace("\"verdict\":\"SAME\"", "\"verdict\":\"UNKNOWN\",\"verdict\":\"SAME\"")
+        assertNull(validateIdentityDecisions(duplicate, listOf(question())).data)
+        assertNull(validateIdentityDecisions("""{"chapters":{}}""", listOf(question())).data)
+        assertEquals(RaVerdict.SAME, validateIdentityDecisions(good, listOf(question())).data!!.single().verdict)
+    }
+
 }

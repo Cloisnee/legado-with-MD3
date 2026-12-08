@@ -374,6 +374,20 @@ class CharacterDetailCrudUiTest {
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("发声方案"))
         compose.waitForIdle()
 
+        compose.onAllNodesWithContentDescription("编辑生效区间").onFirst().performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and hasText("2-3")).fetchSemanticsNode()
+        compose.onNodeWithText("保存").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("编辑生效区间").fetchSemanticsNodes().isEmpty()
+        }
+        assertEquals("2-3", VoiceProfileSelector.formatChapterRange(runBlocking {
+            characters.voiceProfilesOf(characterId).first { it.id == disguise.id }.rangeJson
+        }))
+        awaitDetailLoaded()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("发声方案"))
+        compose.waitForIdle()
+
         // 新增方案弹窗：填写名称 → 取消（不产生半成品方案）
         compose.onNodeWithText("新增方案").performClick()
         compose.waitForIdle()

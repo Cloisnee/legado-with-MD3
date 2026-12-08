@@ -11,6 +11,10 @@ data class ResolveQuestion(
     /** 用户最新 CANNOT 锁定的 characterId 集合。 */
     val cannotCharacterIds: Set<String> = emptySet(),
     val userIds: Set<String> = emptySet(),
+    /** 生产解码器分别检验 SAME / DIFFERENT 的本章主体强证。 */
+    val proofsByVerdict: Map<String, Set<String>> = emptyMap(),
+    /** 各候选可作为双端锚点的 proofKey；非空 map 时 SAME 必须命中本候选。 */
+    val candidateAnchors: Map<String, Set<String>> = emptyMap(),
 )
 
 data class ResolveDecision(
@@ -37,50 +41,33 @@ object ResolveContract {
         val body = chapters.optJSONObject(slot) ?: throw ObservationRejected("RESOLVE_WRONG_SLOT")
         val arr = body.optJSONArray("decisions") ?: throw ObservationRejected("RESOLVE_NO_DECISIONS")
         if (duplicates.isNotEmpty()) throw ObservationRejected("RESOLVE_DUPLICATE_KEY:${duplicates.first()}")
-        val out = ArrayList<ResolveDecision>()
-        val seen = HashSet<String>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val questionId = o.optString("questionId").trim()
-            val question = questions[questionId] ?: continue
-            if (!seen.add(questionId)) continue
+        val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+            .groupBy { it.optString("questionId").trim() }
+        val out = questions.map { (questionId, question) ->
+            val o = rows[questionId]?.singleOrNull()
+                ?: return@map ResolveDecision(questionId, "UNKNOWN", null, emptyList(), 0f,
+                    "缺答或重复题号", degraded = true)
             val rawVerdict = o.optString("verdict").trim().uppercase()
-            val candidateKey = o.optString("candidateKey").trim().takeIf { it != "null" && it.isNotEmpty() }
-            val proofKeys = buildList {
-                val p = o.optJSONArray("proofKeys") ?: return@buildList
-                for (j in 0 until p.length()) add(p.optString(j).trim())
-            }
-            val confidence = o.optDouble("confidence", -1.0).toFloat()
-            val reason = o.optString("reason").trim()
-            var verdict = rawVerdict.takeIf { it in setOf("SAME", "DIFFERENT") } ?: "UNKNOWN"
-            var chosen = candidateKey?.let { question.candidates[it] }
+            val candidateKey = (o.opt("candidateKey") as? String)?.trim()?.lowercase()
+            val proofKeys = o.optJSONArray("proofKeys")?.let { p ->
+                (0 until p.length()).map { p.optString(it).trim().lowercase() }
+            }.orEmpty()
+            val confidence = (o.opt("confidence") as? Number)?.toFloat() ?: -1f
+            val chosen = candidateKey?.let { question.candidates[it] }
             val validProof = proofKeys.isNotEmpty() && proofKeys.all { it in question.proofs }
-            val hasStrong = proofKeys.any { question.proofs[it] == true }
-            if (verdict != "UNKNOWN") {
-                val violatesCannot = verdict == "SAME" && chosen in question.cannotCharacterIds
-                val valid = chosen != null && validProof && hasStrong &&
-                    confidence.isFinite() && confidence in 0f..1f && confidence >= 0.75f &&
-                    !violatesCannot && chosen !in question.userIds
-                if (!valid) {
-                    verdict = "UNKNOWN"
-                    chosen = null
-                }
-            }
-            out.add(
-                ResolveDecision(
-                    questionId = questionId,
-                    verdict = verdict,
-                    candidateCharacterId = chosen,
-                    proofKeys = proofKeys.filter { it in question.proofs },
-                    confidence = confidence.takeIf { it.isFinite() } ?: 0f,
-                    reason = reason,
-                    degraded = verdict != rawVerdict,
-                ),
+            val hasStrong = if (question.proofsByVerdict.isEmpty()) proofKeys.any { question.proofs[it] == true }
+                else proofKeys.any { it in question.proofsByVerdict[rawVerdict].orEmpty() }
+            val anchored = rawVerdict != "SAME" || question.candidateAnchors.isEmpty() ||
+                proofKeys.any { it in question.candidateAnchors[candidateKey].orEmpty() }
+            val valid = rawVerdict in VERDICTS && rawVerdict != "UNKNOWN" && chosen != null &&
+                validProof && hasStrong && anchored && confidence.isFinite() && confidence in 0f..1f &&
+                confidence >= 0.75f && (rawVerdict != "SAME" || chosen !in question.cannotCharacterIds) &&
+                chosen !in question.userIds
+            ResolveDecision(
+                questionId, if (valid) rawVerdict else "UNKNOWN", if (valid) chosen else null,
+                proofKeys.filter { it in question.proofs }, if (valid) confidence else 0f,
+                o.optString("reason").take(200), degraded = !valid && rawVerdict != "UNKNOWN",
             )
-        }
-        // 缺题安全降级，绝不伪造 SAME/DIFFERENT。
-        questions.keys.filter { it !in seen }.forEach { id ->
-            out.add(ResolveDecision(id, "UNKNOWN", null, emptyList(), 0f, "模型漏题", degraded = true))
         }
         return out
     }

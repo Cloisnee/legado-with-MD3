@@ -52,6 +52,12 @@ interface RaPlanADao {
     )
     suspend fun override(bookKey: String, subjectKey: String, fieldKey: String): RaUserOverrideEntity?
 
+    @Query("select * from ra_user_override where id = :id limit 1")
+    suspend fun overrideById(id: String): RaUserOverrideEntity?
+
+    @Query("select * from ra_identity_event where id = :id limit 1")
+    suspend fun eventById(id: String): RaIdentityEventEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertOverride(entity: RaUserOverrideEntity)
 

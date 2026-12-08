@@ -1,7 +1,6 @@
 package io.legado.app.data.repository
 
 import androidx.room.withTransaction
-import com.google.gson.Gson
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.dao.readaloud.RaBuildDao
 import io.legado.app.data.dao.readaloud.RaCharacterDao
@@ -89,6 +88,11 @@ class RaBuildRepository(
         generation >= maxOf(since.wholeBook, since.chapters[chapterIndex] ?: 0L,
             since.rollbackFloors.floorEntry(chapterIndex)?.value ?: 0L)
     }
+
+    override fun publishIfGeneration(bookKey: String, chapterIndex: Int, generation: Long, publish: () -> Boolean): Boolean =
+        synchronized(deletionLock) {
+            canUseGeneration(bookKey, chapterIndex, generation) && publish()
+        }
 
     override fun canResolveBookUrl(bookUrl: String, generation: Long): Boolean = synchronized(deletionLock) {
         generation >= (deletedUrls[bookUrl] ?: 0L)
@@ -302,7 +306,7 @@ class RaBuildRepository(
                 if (oldSlices.isNotEmpty()) {
                     database.raArchiveDao.upsertSlices(
                         oldSlices.map { row ->
-                            row.copy(analysisId = id, bookKey = sourceKey)
+                            row.copy(analysisId = id, bookKey = bookKey)
                         },
                     )
                 }
@@ -572,11 +576,15 @@ class RaBuildRepository(
             val character = characterDao.character(attr.characterId) ?: return@forEach
             if (character.bookKey != book) return@forEach
             val state = attr.state.ifBlank { if (attr.grade == "A") "已确认" else "推定" }
-            val grade = attr.grade.ifBlank { "A" }
-            if (attr.key == "gender" && attr.value in setOf("男", "女") && attr.value != character.gender) {
+            val grade = attr.grade
+            fun rank(value: String) = when (value) { "A" -> 4; "B" -> 3; "C" -> 2; "D" -> 1; else -> 0 }
+            if (grade !in setOf("A", "B") || state in setOf("冲突", "存疑")) return@forEach
+            val oldValue = if (attr.key == "gender") character.gender else character.ageBand
+            val oldGrade = if (attr.key == "gender") character.genderGrade else character.ageGrade
+            if (oldValue != "未知" && rank(grade) < rank(oldGrade)) return@forEach
+            if (attr.key == "gender" && attr.value in setOf("男", "女")) {
                 characterDao.updateGenderFacts(attr.characterId, attr.value, state, grade, now)
-            } else if (attr.key == "ageBand" && attr.value in setOf("幼年", "少年", "青年", "中年", "老年") &&
-                attr.value != character.ageBand
+            } else if (attr.key == "ageBand" && attr.value in setOf("幼年", "少年", "青年", "中年", "老年")
             ) {
                 characterDao.updateAgeFacts(attr.characterId, attr.value, state, grade, now)
             }
@@ -737,11 +745,17 @@ class RaBuildRepository(
             localSpeakerId = null,
             surfaceName = "",
             seq = 0,
+            voiceProfileId = null,
             source = SpeechResolutionSource.User,
         )
         override.characterId != null -> copy(
             roleType = if (roleType == SpeechRoleType.Narrator) SpeechRoleType.Character else roleType,
             characterId = override.characterId,
+            voiceProfileId = override.voiceProfileId,
+            source = SpeechResolutionSource.User,
+        )
+        override.voiceProfileId != null && roleType != SpeechRoleType.Narrator -> copy(
+            voiceProfileId = override.voiceProfileId,
             source = SpeechResolutionSource.User,
         )
         else -> this
@@ -848,6 +862,7 @@ class RaBuildRepository(
                     textHash = entity.textHash,
                     characterId = entity.characterId,
                     narrator = entity.narrator,
+                    voiceProfileId = entity.voiceProfileId,
                 )
             }
         }
@@ -867,6 +882,7 @@ class RaBuildRepository(
         textHash: String,
         characterId: String?,
         narrator: Boolean,
+        voiceProfileId: String?,
     ) = withContext(Dispatchers.IO) {
         database.withTransaction {
             val override = RaSegmentOverrideEntity(
@@ -876,6 +892,7 @@ class RaBuildRepository(
                 textHash = textHash,
                 characterId = characterId,
                 narrator = narrator,
+                voiceProfileId = if (narrator) null else voiceProfileId,
                 updatedAt = System.currentTimeMillis(),
             )
             dao.upsertOverride(override)

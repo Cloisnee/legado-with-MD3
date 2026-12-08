@@ -412,6 +412,7 @@ class AiSpeechClient(
         var errMsg: String? = null
         var finishReason = ""
         var normalEnd = false
+        var abnormalFinish = false
         while (true) {
             // callTimeout 之外的兜底：SSE keep-alive 持续来行时也要有总时限。
             if (System.currentTimeMillis() > deadline) {
@@ -425,7 +426,7 @@ class AiSpeechClient(
                     if (mode != 1) continue
                     val payload = line.substring(5).trim()
                     if (payload == "[DONE]") {
-                        normalEnd = true
+                        if (!abnormalFinish) normalEnd = true
                         continue
                     }
                     if (payload.isEmpty()) continue
@@ -433,19 +434,22 @@ class AiSpeechClient(
                     chunk.optJSONArray("choices")?.optJSONObject(0)
                         ?.optString("finish_reason").orEmpty().takeIf { it.isNotEmpty() }?.let {
                             finishReason = it
-                            if (isNormalFinish(it)) normalEnd = true
+                            if (isNormalFinish(it) && !abnormalFinish) normalEnd = true
+                            else { abnormalFinish = true; normalEnd = false }
                         }
                     chunk.optJSONObject("delta")?.optString("stop_reason").orEmpty()
                         .takeIf { it.isNotEmpty() }?.let {
                             finishReason = it
-                            if (isNormalFinish(it)) normalEnd = true
+                            if (isNormalFinish(it) && !abnormalFinish) normalEnd = true
+                            else { abnormalFinish = true; normalEnd = false }
                         }
                     chunk.optJSONArray("candidates")?.optJSONObject(0)
                         ?.optString("finishReason").orEmpty().takeIf { it.isNotEmpty() }?.let {
                             finishReason = it
-                            if (isNormalFinish(it)) normalEnd = true
+                            if (isNormalFinish(it) && !abnormalFinish) normalEnd = true
+                            else { abnormalFinish = true; normalEnd = false }
                         }
-                    if (chunk.optString("type") == "message_stop") normalEnd = true
+                    if (chunk.optString("type") == "message_stop" && !abnormalFinish) normalEnd = true
                     if (chunk.has("error")) {
                         val detail = chunk.optJSONObject("error")
                         val errorCode = listOf(detail?.optString("code"), detail?.optString("type"),
@@ -493,7 +497,7 @@ class AiSpeechClient(
             }
             // 02 §1：流式成功必须见到协议正常终止（stop/end_turn/[DONE] 等），
             // 裸 EOF 不能当成正常完成，否则末槽/单章会被抢先提交。
-            if (!normalEnd) throw java.io.IOException("流式响应缺少正常终止标记")
+            if (abnormalFinish || !normalEnd) throw java.io.IOException("流式响应异常终止：${finishReason.ifBlank { "缺少正常终止标记" }}")
             sse.toString().takeIf { it.isNotBlank() }
         } else {
             extractContent(protocol, plain.toString())

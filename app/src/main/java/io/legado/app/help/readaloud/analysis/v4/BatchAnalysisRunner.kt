@@ -638,7 +638,7 @@ class BatchAnalysisRunner(
                         val keyToCharacter = speakers.associate { it.localKey to requireNotNull(it.characterId) }
                         val stateProfiles = casting.ensureStateProfiles(
                             bookKey, item.text.chapterIndex, chapterLabels[item.text.chapterIndex] ?: "后台",
-                            VoiceStateBinder.specs(item.voices, keyToCharacter, item.slices),
+                            VoiceStateBinder.specs(item.voices, keyToCharacter, item.slices, item.evidence),
                             contentHash = item.text.contentHash,
                         )
                         val segments = io.legado.app.help.readaloud.fourstage.FinalSegmentMerger.merge(
@@ -648,6 +648,7 @@ class BatchAnalysisRunner(
                                 stateProfiles,
                             ),
                             item.directions,
+                            overrides = raBuild.overrides(bookKey, item.text.chapterIndex),
                         )
                         check(segments.none { it.roleType != SpeechRoleType.Narrator &&
                             (it.seq <= 0 || it.localSpeakerId == null || it.characterId == null) })
