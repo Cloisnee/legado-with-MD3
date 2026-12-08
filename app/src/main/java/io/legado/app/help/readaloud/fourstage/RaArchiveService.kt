@@ -204,7 +204,11 @@ class RaArchiveService(
                         proofs.add(Proof(pKey, group, e))
                     }
                 }
-                if (proofs.isEmpty()) return@mapNotNull null
+                if (proofs.isEmpty()) {
+                    dao.updateTask(task.bookKey, actor.id, "DONE", task.attempts, "无有效待整理证物", claimNow)
+                    skippedLocked = true
+                    return@mapNotNull null
+                }
                 val locked = cfgArchiveLockedKeys(entries)
                 val baseRevisions = entries.associate { it.id to it.baseRevision }
                 // 原子领取：并发发布入口只能有一个把 PENDING/FAILED 改成 RUNNING。

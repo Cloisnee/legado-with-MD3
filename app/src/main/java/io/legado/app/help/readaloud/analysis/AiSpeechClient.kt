@@ -432,32 +432,32 @@ class AiSpeechClient(
                     if (payload.isEmpty()) continue
                     val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: continue
                     chunk.optJSONArray("choices")?.optJSONObject(0)
-                        ?.optString("finish_reason").orEmpty().takeIf { it.isNotEmpty() }?.let {
+                        ?.optNonNullString("finish_reason").orEmpty().takeIf { it.isNotEmpty() }?.let {
                             finishReason = it
                             if (isNormalFinish(it) && !abnormalFinish) normalEnd = true
                             else { abnormalFinish = true; normalEnd = false }
                         }
-                    chunk.optJSONObject("delta")?.optString("stop_reason").orEmpty()
+                    chunk.optJSONObject("delta")?.optNonNullString("stop_reason").orEmpty()
                         .takeIf { it.isNotEmpty() }?.let {
                             finishReason = it
                             if (isNormalFinish(it) && !abnormalFinish) normalEnd = true
                             else { abnormalFinish = true; normalEnd = false }
                         }
                     chunk.optJSONArray("candidates")?.optJSONObject(0)
-                        ?.optString("finishReason").orEmpty().takeIf { it.isNotEmpty() }?.let {
+                        ?.optNonNullString("finishReason").orEmpty().takeIf { it.isNotEmpty() }?.let {
                             finishReason = it
                             if (isNormalFinish(it) && !abnormalFinish) normalEnd = true
                             else { abnormalFinish = true; normalEnd = false }
                         }
-                    if (chunk.optString("type") == "message_stop" && !abnormalFinish) normalEnd = true
-                    if (chunk.has("error")) {
+                    if (chunk.optNonNullString("type") == "message_stop" && !abnormalFinish) normalEnd = true
+                    if (chunk.has("error") && !chunk.isNull("error")) {
                         val detail = chunk.optJSONObject("error")
-                        val errorCode = listOf(detail?.optString("code"), detail?.optString("type"),
-                            detail?.optString("status"), detail?.optString("message")).joinToString(" ").lowercase()
+                        val errorCode = listOf(detail?.optNonNullString("code"), detail?.optNonNullString("type"),
+                            detail?.optNonNullString("status"), detail?.optNonNullString("message")).joinToString(" ").lowercase()
                         if (detail?.optInt("code") == 429 || detail?.optInt("status") == 429 ||
                             listOf("rate_limit", "rate limit", "resource_exhausted", "too many requests").any { it in errorCode }
                         ) throw RateLimitedException("流式限流: ${errorCode.take(160)}")
-                        errMsg = chunk.optJSONObject("error")?.optString("message")
+                        errMsg = chunk.optJSONObject("error")?.optNonNullString("message")
                             ?.takeIf { it.isNotBlank() } ?: chunk.opt("error")?.toString().orEmpty()
                         continue
                     }
@@ -466,12 +466,12 @@ class AiSpeechClient(
                             appendGoogleChunk(sse, chunk)
                         }
                         "claude" -> {
-                            when (chunk.optString("type")) {
+                            when (chunk.optNonNullString("type")) {
                                 "content_block_delta" -> {
-                                    val t = chunk.optJSONObject("delta")?.optString("text").orEmpty()
+                                    val t = chunk.optJSONObject("delta")?.optNonNullString("text").orEmpty()
                                     sse.append(t)
                                 }
-                                "error" -> errMsg = chunk.optJSONObject("error")?.optString("message")
+                                "error" -> errMsg = chunk.optJSONObject("error")?.optNonNullString("message")
                                     ?.takeIf { it.isNotBlank() } ?: "stream error"
                             }
                         }
@@ -504,18 +504,22 @@ class AiSpeechClient(
         }
     }
 
+    /** Android JSONObject.NULL 的 optString 是字面 "null"，不能作为正文或终态。 */
+    private fun JSONObject.optNonNullString(key: String): String =
+        if (isNull(key)) "" else optString(key, "").orEmpty()
+
     private fun isNormalFinish(reason: String): Boolean =
         reason.trim().lowercase() in setOf("stop", "end_turn", "stop_sequence", "complete", "completed")
 
     /** openai 风格分片：choices[0].delta.content 累加；个别网关发整段 message.content 时替换 */
     private fun appendOpenAiChunk(acc: StringBuilder, chunk: JSONObject) {
         val ch0 = chunk.optJSONArray("choices")?.optJSONObject(0) ?: return
-        val msgContent = ch0.optJSONObject("message")?.optString("content").orEmpty()
+        val msgContent = ch0.optJSONObject("message")?.optNonNullString("content").orEmpty()
         if (msgContent.isNotEmpty()) {
             acc.setLength(0)
             acc.append(msgContent)
         }
-        val delta = ch0.optJSONObject("delta")?.optString("content").orEmpty()
+        val delta = ch0.optJSONObject("delta")?.optNonNullString("content").orEmpty()
         if (delta.isNotEmpty()) {
             acc.append(delta)
         }
@@ -526,8 +530,9 @@ class AiSpeechClient(
         val parts = chunk.optJSONArray("candidates")?.optJSONObject(0)
             ?.optJSONObject("content")?.optJSONArray("parts") ?: return
         for (i in 0 until parts.length()) {
-            val t = parts.optJSONObject(i)?.optString("text").orEmpty()
-            acc.append(t)
+            val part = parts.optJSONObject(i) ?: continue
+            if (part.optBoolean("thought", false)) continue
+            acc.append(part.optNonNullString("text"))
         }
     }
 
@@ -535,13 +540,18 @@ class AiSpeechClient(
     private fun extractContent(protocol: String, body: String): String? {
         val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
         val text = when (protocol) {
-            "google" -> root.optJSONArray("candidates")?.optJSONObject(0)
-                ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)
-                ?.optString("text")
-            "claude" -> root.optJSONArray("content")?.optJSONObject(0)?.optString("text")
+            "google" -> buildString {
+                val parts = root.optJSONArray("candidates")?.optJSONObject(0)
+                    ?.optJSONObject("content")?.optJSONArray("parts") ?: return@buildString
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    if (!part.optBoolean("thought", false)) append(part.optNonNullString("text"))
+                }
+            }
+            "claude" -> root.optJSONArray("content")?.optJSONObject(0)?.optNonNullString("text")
             // 03 §1：严禁把思考字段 reasoning_content 混入正文，只取可见正文 content。
             else -> root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                ?.optString("content")
+                ?.optNonNullString("content")
         }
         return text?.takeIf { it.isNotBlank() }
     }

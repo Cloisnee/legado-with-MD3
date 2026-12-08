@@ -605,7 +605,7 @@ class RaBookMaintenanceRepository(
         for (row in data.voiceProfiles) checkRow(row.bookKey == book && row.characterId in characters, "发声方案")
         for (row in data.overrides) checkRow(row.bookKey == book && actor(row.characterId) &&
             (row.voiceProfileId == null || data.voiceProfiles.any {
-                it.id == row.voiceProfileId && it.characterId == row.characterId
+                it.id == row.voiceProfileId && (row.characterId == null || it.characterId == row.characterId)
             }), "逐句覆盖")
         for (row in data.userOverrides) checkRow(row.bookKey == book && row.subjectKey in characters, "用户覆盖")
         for (row in data.identityEvents) checkRow(row.bookKey == book &&
@@ -636,8 +636,8 @@ class RaBookMaintenanceRepository(
                 for (v in snapshot.relations) checkRow(v.bookKey == book && ownsActor(v.characterId) && ownsActor(v.targetCharacterId), "快照关系")
                 for (v in snapshot.voiceProfiles + snapshot.toVoiceProfiles) checkRow(v.bookKey == book && ownsActor(v.characterId), "快照声线")
                 for (v in snapshot.overrides) checkRow(v.bookKey == book && ownsActor(v.characterId) &&
-                    (v.voiceProfileId == null || data.voiceProfiles.any { it.id == v.voiceProfileId && it.characterId == v.characterId } ||
-                        characterDao.voiceProfile(v.voiceProfileId)?.let { it.bookKey == book && it.characterId == v.characterId } == true), "快照逐句覆盖")
+                    (v.voiceProfileId == null || data.voiceProfiles.any { it.id == v.voiceProfileId && (v.characterId == null || it.characterId == v.characterId) } ||
+                        characterDao.voiceProfile(v.voiceProfileId)?.let { it.bookKey == book && (v.characterId == null || it.characterId == v.characterId) } == true), "快照逐句覆盖")
                 for (v in snapshot.localSpeakers) checkRow(ownsAnalysis(v.analysisId) && ownsActor(v.characterId) &&
                     buildDao.localSpeaker(v.id)?.let { ownsAnalysis(it.analysisId) } != false, "快照发话人")
                 for (v in snapshot.localMentions) checkRow(ownsAnalysis(v.analysisId) && ownsActor(v.characterId) &&
