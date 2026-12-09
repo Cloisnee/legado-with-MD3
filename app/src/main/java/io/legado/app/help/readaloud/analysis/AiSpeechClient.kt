@@ -589,7 +589,7 @@ suspend fun AiModelRepository.queueRefs(key: String): List<AiSpeechClient.ModelR
         "synthAmb" -> cfg.stages.synthAmb
         else -> emptyList()
     }
-    return ids.mapNotNull { id -> cfg.models.firstOrNull { it.id == id && it.enabled } }
+    return ids.mapNotNull { id -> cfg.models.firstOrNull { it.id == id && (it.enabled || it.testOk == true) && it.testOk != false } }
         .mapNotNull { m ->
             val p = cfg.providers.firstOrNull { it.id == m.providerId && it.enabled }
             if (p == null) null else AiSpeechClient.ModelRef(m, p)

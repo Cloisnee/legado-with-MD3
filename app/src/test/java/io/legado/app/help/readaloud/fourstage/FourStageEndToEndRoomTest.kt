@@ -61,7 +61,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 四阶段剧本与人物档案 v1.1 端到端实证套件（N02～N08, N11～N13, N19～N22, N27～N30, N35～N43, N45～N46）。
- * 全程真实 Room 114、真实本地 HTTP/SSE 服务端、真实 Rhino 插件、真实音频文件与零反射导出导入。
+ * 全程真实 Room 115、真实本地 HTTP/SSE 服务端、真实 Rhino 插件、真实音频文件与零反射导出导入。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
@@ -297,7 +297,7 @@ class FourStageEndToEndRoomTest {
     // ---------------- N05 / N08 / N12：12 成对符号 + 46 格软修 + 同义词表 ----------------
 
     @Test
-    fun `N05 preserves all 12 paired symbol families intact and aligns fragIndex with QuoteSpeechRules`() {
+    fun `N05 protects all paired symbol families without cutting nonDialogue blocks and aligns fragIndex`() {
         val text = "引：“甲！乙？”‘丙！丁。’「戊，己！」『庚；辛。』（壬！癸）" +
             "【子，丑】｛寅；卯｝〔辰！巳〕［午，未］《申！酉》〈戌？亥〉〖干！支〗尾。"
         val paras = paragraphs(text)
@@ -307,10 +307,16 @@ class FourStageEndToEndRoomTest {
         assertTrue(slices.any { it.text == "“甲！乙？”" })
         assertTrue(slices.any { it.text == "「戊，己！」" })
         assertTrue(slices.any { it.text == "『庚；辛。』" })
-        assertTrue(slices.any { it.text == "（壬！癸）" })
-        assertTrue(slices.any { it.text == "【子，丑】" })
-        assertTrue(slices.any { it.text == "《申！酉》" })
-        assertTrue(slices.any { it.text == "〖干！支〗" })
+        assertTrue(slices.none { it.text == "（壬！癸）" })
+        assertTrue(slices.any { "（壬！癸）" in it.text })
+        // 【】 is only a dialogue delimiter at a dialogue location, not after an annotation.
+        assertTrue(slices.none { it.text == "【子，丑】" })
+        assertTrue(slices.any { "【子，丑】" in it.text })
+        assertTrue(slices.none { it.text == "《申！酉》" || it.text == "〖干！支〗" })
+        assertTrue(slices.any { "《申！酉》" in it.text && "〖干！支〗" in it.text })
+        for ((a, b) in listOf('（' to '）', '｛' to '｝', '〔' to '〕', '［' to '］', '《' to '》', '〈' to '〉', '〖' to '〗')) {
+            assertTrue(slices.filter { a in it.text || b in it.text }.all { a in it.text && b in it.text })
+        }
         // 逐字无损拼接
         assertEquals(text, slices.joinToString("") { it.text })
     }
@@ -348,7 +354,7 @@ class FourStageEndToEndRoomTest {
     }
 
     @Test
-    fun `N12 normalizes English subKind synonyms and isolates bad leaves without rejecting chapter`() {
+    fun `N12 sparse detail groups preserve free text and isolate invalid evidence leaves`() {
         val raw = """
         {"chapters":{"c1":{
           "people":[{"key":"L1","name":"柳砚","roleType":"核心","says":[2],"mentions":[1],
@@ -362,11 +368,10 @@ class FourStageEndToEndRoomTest {
           "edges":[],"risks":[],"voices":[]
         }}}
         """.trimIndent()
-        val obs = ObservationContract.decode(raw, "c1", 2, mapOf(2 to "柳砚"))
-        assertEquals(2, obs.facts.size)
-        assertEquals("职业", obs.facts[0].subKind)
-        assertEquals("武器道具", obs.facts[1].subKind)
-        assertTrue(obs.issues.any { it.contains("OBS_REF_OUT_OF_RANGE") })
+        val obs = ObservationContract.decode(FourStageV12Fixture.upgrade(raw), "c1", 2, mapOf(2 to "柳砚"))
+        assertEquals(listOf("渡口掌柜"), obs.people.single().details.identity.map { it.value })
+        assertEquals(listOf("铁尺"), obs.people.single().details.ability.map { it.value })
+        assertTrue(obs.issues.any { it.contains("OBS_DETAIL_NO_VALID_EVIDENCE") })
     }
 
     // ---------------- N13 / N19 / N20 / N21 / N22：金样多声线 + 多魂分档 + 真实 Rhino 双频音频 ----------------
@@ -415,7 +420,7 @@ class FourStageEndToEndRoomTest {
         server.createContext("/chat/completions") { ex ->
             val req = JSONObject(ex.requestBody.bufferedReader().use { it.readText() })
             val isS2 = AnswerCardHttpFixture.isPlainObservation(req)
-            val content = if (isS2) s2Reply else s1Reply
+            val content = if (isS2) FourStageV12Fixture.upgrade(s2Reply) else s1Reply
             val body = JSONObject().put("choices", JSONArray().put(
                 JSONObject().put("message", JSONObject().put("content", content)),
             )).toString().toByteArray()
@@ -448,10 +453,13 @@ class FourStageEndToEndRoomTest {
             val liuyan = allActors.single { it.displayName == "柳砚" }
             val yihun = allActors.single { it.displayName == "异魂" }
             assertNotEquals(liuyan.id, yihun.id)
-            assertEquals("未知", yihun.gender)
-            assertEquals("未知", yihun.ageBand)
+            assertEquals("男", yihun.gender)
+            assertEquals("青年", yihun.ageBand)
             assertTrue(characters.linksOfBook(bk).any { it.kind == RaLinkKind.SHARES_BODY })
-            assertEquals(1, characters.splitRisksOf(bk, liuyan.id).size)
+            val risks = characters.splitRisksOf(bk, liuyan.id)
+            assertEquals(2, risks.size)
+            assertTrue(risks.any { it.reason.contains("附身共体") })
+            assertTrue(risks.any { it.reason.contains("待核查身份") })
 
             // 3. 给柳砚的 DEFAULT 和 DISGUISE 方案绑定两种可区分音色，并校验去重 stateKey
             val profiles = characters.voiceProfilesOf(liuyan.id)

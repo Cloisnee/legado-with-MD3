@@ -1,0 +1,118 @@
+{
+  "version": "slicer_v3",
+  "description": "切片器 v3 与 FinalSegmentMerger 旁白合并金样（覆盖用户真机反馈①与12类边界）",
+  "cases": [
+    {
+      "id": "SLICER_01_USER_REAL",
+      "desc": "用户真机原句：句中修饰引号不得单独切块，全段4片；同段全旁白在FinalSegmentMerger合成1条可播段",
+      "input": "男主看到把自己从头到尾变成栾芊芊的替身女配，在“眸中闪过三分阴狠，四分怀念，二点五分嘲讽和零点五分复杂”后，把替身女配留在了身边，开始“心灰意冷”的跟替身女配日夜爆炒。",
+      "expectedSlices": [
+        "男主看到把自己从头到尾变成栾芊芊的替身女配，",
+        "在“眸中闪过三分阴狠，四分怀念，二点五分嘲讽和零点五分复杂”后，",
+        "把替身女配留在了身边，",
+        "开始“心灰意冷”的跟替身女配日夜爆炒。"
+      ],
+      "allNarratorMergedCount": 1
+    },
+    {
+      "id": "SLICER_02_LEAD_DIALOGUE",
+      "desc": "段首对白 + 逗号 + 说话人 + 逗号 + 第二段对白",
+      "input": "“123”，张三，“555”",
+      "expectedSlices": [
+        "“123”，",
+        "张三，",
+        "“555”"
+      ]
+    },
+    {
+      "id": "SLICER_03_COLON_DIALOGUE",
+      "desc": "说话人 + 冒号/逗号 + 对白",
+      "input": "张三说道：“444”",
+      "expectedSlices": [
+        "张三说道：",
+        "“444”"
+      ]
+    },
+    {
+      "id": "SLICER_04_STANDALONE_DIALOGUE",
+      "desc": "独占一段的对白",
+      "input": "“456。”",
+      "expectedSlices": [
+        "“456。”"
+      ]
+    },
+    {
+      "id": "SLICER_05_BOOK_TITLE_AND_PAREN",
+      "desc": "非对白成对符号《》与（）绝不单切，保持在所在句子内",
+      "input": "穿书成为《少女偶像小逃妻》里（炮灰）女配，她冷笑一声。",
+      "expectedSlices": [
+        "穿书成为《少女偶像小逃妻》里（炮灰）女配，",
+        "她冷笑一声。"
+      ]
+    },
+    {
+      "id": "SLICER_06_SPEECH_VERB_NO_COLON",
+      "desc": "网文作者漏冒号：说话动词紧贴引号仍单独切块",
+      "input": "张三喊道“救命啊！”然后转身就跑。",
+      "expectedSlices": [
+        "张三喊道",
+        "“救命啊！”",
+        "然后转身就跑。"
+      ]
+    },
+    {
+      "id": "SLICER_07_SIMILE_INLINE_QUOTE",
+      "desc": "比喻句中修饰引号不单切",
+      "input": "他就像“死了”一般瘫在地上。",
+      "expectedSlices": [
+        "他就像“死了”一般瘫在地上。"
+      ]
+    },
+    {
+      "id": "SLICER_08_NESTED_QUOTES",
+      "desc": "同类嵌套引号整体成片不提前截断",
+      "input": "张三说：“他当时骂我“废物”呢。”",
+      "expectedSlices": [
+        "张三说：",
+        "“他当时骂我“废物”呢。”"
+      ]
+    },
+    {
+      "id": "SLICER_09_IDIOM_NARRATOR_MERGE",
+      "desc": "带冒号俗语虽单切，但S1全标旁白时FinalSegmentMerger必须合并为1条可播旁白",
+      "input": "俗话说：“人为财死。”他摇了摇头。",
+      "expectedSlices": [
+        "俗话说：",
+        "“人为财死。”",
+        "他摇了摇头。"
+      ],
+      "allNarratorMergedCount": 1
+    },
+    {
+      "id": "SLICER_10_CHARACTER_DIALOGUE_NOT_MERGED",
+      "desc": "角色引号对白不与相邻旁白合并，也不与其他角色对白合并",
+      "input": "张三说：“出去。”“快滚！”",
+      "expectedSlices": [
+        "张三说：",
+        "“出去。”",
+        "“快滚！”"
+      ],
+      "characterQuoteRemainsSeparate": true
+    },
+    {
+      "id": "SLICER_11_LEADING_FULLWIDTH_SPACE_HIGHLIGHT",
+      "desc": "段首全角空格：切片与原文定位不破坏原索引，高亮UI渲染必须自动跳过段首全角/半角空白",
+      "input": "\u3000\u3000宫理醒来时，只觉得整条右臂一阵钻心剧痛。",
+      "expectedHighlightStart": 2
+    },
+    {
+      "id": "SLICER_12_PURE_PUNCT_GUARD",
+      "desc": "段首纯标点并入后片，整段纯标点返回空列表",
+      "inputs": [
+        {"text": "”。他说完就走了。", "expected": ["”。他说完就走了。"]},
+        {"text": "。”", "expected": []},
+        {"text": "他走了。”", "expected": ["他走了。”"]}
+      ]
+    }
+  ]
+}

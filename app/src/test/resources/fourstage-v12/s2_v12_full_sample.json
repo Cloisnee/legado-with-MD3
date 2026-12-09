@@ -1,0 +1,161 @@
+{
+  "chapters": {
+    "c1": {
+      "people": [
+        {
+          "id": "L1",
+          "kind": "说话人",
+          "roleType": "核心",
+          "says": [4, 5, 9, 12, 16, 19],
+          "mentions": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 18, 19],
+          "base": {
+            "name": {
+              "value": "张三",
+              "ev": { "A": [1, 2, 3, 4, 9] }
+            },
+            "aliases": [
+              {
+                "value": "小张",
+                "type": "昵称",
+                "ev": { "A": [2, 4, 10, 11], "B": [5], "C": [6, 7] }
+              },
+              {
+                "value": "阿三",
+                "type": "绰号",
+                "ev": { "A": [10] }
+              }
+            ],
+            "gender": { "value": "男", "ev": { "A": [1, 3] } },
+            "age": { "value": "青年", "ev": { "B": [1, 8] } }
+          },
+          "details": {
+            "identity": [{ "value": "青云中学语文老师", "ev": { "A": [2, 6] } }],
+            "appearance": [{ "value": "身高180cm，身材偏瘦", "ev": { "A": [3] } }],
+            "behavior": [{ "value": "思考或无奈时喜欢轻声叹气", "ev": { "A": [7, 11] } }],
+            "ability": [{ "value": "口才出众、舌灿莲花", "ev": { "B": [9] } }],
+            "relations": [{ "target": "李四", "targetId": "L2", "relation": "朋友", "ev": { "A": [5, 10] } }],
+            "psychology": [{ "value": "目标是成为世界第一名师", "ev": { "A": [12] } }],
+            "actions": [
+              { "value": "认真备课并完成上午授课", "ev": { "A": [2, 4] } },
+              { "value": "下课后向李四吐槽校长抠门", "ev": { "A": [9, 10] } }
+            ]
+          },
+          "other": {
+            "splitRisks": [
+              {
+                "target": "张五",
+                "targetId": "L3",
+                "kind": "附身共体",
+                "reason": "张五是附身在张三体内的独立意识，不可合并为同一人物",
+                "ev": { "A": [14, 15] }
+              }
+            ],
+            "voiceChanges": [
+              {
+                "kind": "伪装",
+                "target": "李四",
+                "targetId": "L2",
+                "targetGender": "男",
+                "targetAge": "中年",
+                "targetRoleType": "核心",
+                "lines": [4, 5, 9],
+                "continuity": "scene",
+                "ev": { "A": [3, 4] }
+              },
+              {
+                "kind": "回忆",
+                "target": "小张三",
+                "targetId": null,
+                "targetGender": "男",
+                "targetAge": "幼年",
+                "targetRoleType": "核心",
+                "lines": [16],
+                "continuity": "scene",
+                "ev": { "A": [15, 16] }
+              },
+              {
+                "kind": "成长",
+                "target": "老张",
+                "targetId": null,
+                "targetGender": "男",
+                "targetAge": "老年",
+                "targetRoleType": "核心",
+                "lines": [19],
+                "continuity": "continues",
+                "ev": { "A": [18, 19] }
+              }
+            ]
+          }
+        },
+        {
+          "id": "L2",
+          "kind": "说话人",
+          "roleType": "核心",
+          "says": [10],
+          "mentions": [3, 4, 5, 10],
+          "base": {
+            "name": { "value": "李四", "ev": { "A": [5, 10] } },
+            "aliases": [{ "value": "老李", "type": "昵称", "ev": { "A": [10] } }],
+            "gender": { "value": "男", "ev": { "B": [10] } },
+            "age": { "value": "中年", "ev": { "D": [5] } }
+          },
+          "details": {
+            "identity": [{ "value": "青云中学同事", "ev": { "B": [10] } }],
+            "appearance": [{ "value": "戴金丝眼镜", "ev": { "A": [10] } }],
+            "behavior": [{ "value": "听人吐槽时习惯推眼镜微笑", "ev": { "A": [10] } }],
+            "ability": [{ "value": "熟悉学校行政内情", "ev": { "C": [10] } }],
+            "relations": [{ "target": "张三", "targetId": "L1", "relation": "朋友", "ev": { "A": [5, 10] } }],
+            "psychology": [{ "value": "对校长的克扣也心存不满", "ev": { "C": [10] } }],
+            "actions": [{ "value": "在办公室附和张三一起吐槽校长", "ev": { "A": [10] } }]
+          },
+          "other": {
+            "splitRisks": [
+              {
+                "target": "张三",
+                "targetId": "L1",
+                "kind": "冒名顶替",
+                "reason": "第4至9行系张三模仿李四发声，真李四为独立实体",
+                "ev": { "A": [3, 4] }
+              }
+            ],
+            "voiceChanges": []
+          }
+        },
+        {
+          "id": "L3",
+          "kind": "被提及人",
+          "roleType": "核心",
+          "says": [],
+          "mentions": [14, 15],
+          "base": {
+            "name": { "value": "张五", "ev": { "A": [14] } },
+            "aliases": [{ "value": "附身者", "type": "剧情身份", "ev": { "A": [14, 15] } }],
+            "gender": { "value": "男", "ev": { "D": [14] } },
+            "age": { "value": "中年", "ev": { "D": [14] } }
+          },
+          "details": {
+            "identity": [{ "value": "寄宿在张三体内的外来残魂", "ev": { "A": [14, 15] } }],
+            "appearance": [],
+            "behavior": [],
+            "ability": [{ "value": "可在识海内传音干扰宿主", "ev": { "A": [15] } }],
+            "relations": [{ "target": "张三", "targetId": "L1", "relation": "附身寄生", "ev": { "A": [14, 15] } }],
+            "psychology": [{ "value": "企图伺机夺舍占据肉身", "ev": { "C": [15] } }],
+            "actions": [{ "value": "在张三识海内发声提醒共体契约", "ev": { "A": [15] } }]
+          },
+          "other": {
+            "splitRisks": [
+              {
+                "target": "张三",
+                "targetId": "L1",
+                "kind": "附身共体",
+                "reason": "与张三共用同一肉身，但属独立意识，需独立建档",
+                "ev": { "A": [14, 15] }
+              }
+            ],
+            "voiceChanges": []
+          }
+        }
+      ]
+    }
+  }
+}

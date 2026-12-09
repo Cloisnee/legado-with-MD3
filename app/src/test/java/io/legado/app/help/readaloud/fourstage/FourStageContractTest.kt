@@ -88,49 +88,49 @@ class FourStageContractTest {
 
     @Test
     fun `S2 七大类与结构化音色解析`() {
-        val json = """
-        {"chapters":{"c1":{
-          "people":[{"key":"L1","name":"柳砚","roleType":"核心","says":[4,6],"mentions":[1],
-            "aliases":[{"surface":"掌柜","type":"头衔","refs":[[1,1]],"grade":"A","mode":"叙述","polarity":"肯定"}],
-            "gender":{"value":"男","state":"推定","grade":"C","refs":[[7,7]]},
-            "age":{"value":"未知","state":"存疑","grade":null,"refs":[]}}],
-          "facts":[{"key":"F1","sub":"L1","group":"IDENTITY","subKind":"职业","value":"渡口掌柜",
-            "other":null,"grade":"A","refs":[[1,1]]}],
-          "edges":[],"risks":[],
-          "voices":[{"sub":"L1","kind":"DISGUISE","label":"变声器老者音","targetGender":"男",
-            "targetAgeBand":"老年","targetRoleType":"核心","apply":[[4,4]],"refs":[[3,3],[5,5]],
-            "continuity":"scene","grade":"A","mode":"叙述","polarity":"肯定","scope":"现场"}]
-        }}}
-        """.trimIndent()
-        val s1 = mapOf(4 to "掌柜", 6 to "柳砚")
-        val result = ObservationContract.decode(json, "c1", 11, s1)
-        assertEquals(1, result.people.size)
-        assertEquals("男", result.people[0].gender.value)
-        assertEquals("未知", result.people[0].age.value)
-        assertEquals(ObsGroup.IDENTITY, result.facts[0].group)
-        assertTrue(result.voices[0].eligibleForCasting)
+        val raw = javaClass.classLoader!!.getResource("fourstage-v12/s2_v12_full_sample.json")!!.readText()
+        val result = ObservationContract.decode(raw, "c1", 19, mapOf(4 to "张三", 5 to "张三", 9 to "张三", 10 to "李四", 12 to "张三", 16 to "张三", 19 to "张三"))
+        val person = result.people.first { it.id == "L1" }
+        assertEquals("男", person.base.gender.value)
+        assertEquals("青年", person.base.age.value)
+        assertTrue(person.details.identity.isNotEmpty())
+        assertTrue(person.details.appearance.isNotEmpty())
+        assertTrue(person.details.behavior.isNotEmpty())
+        assertTrue(person.details.ability.isNotEmpty())
+        assertTrue(person.details.relations.isNotEmpty())
+        assertTrue(person.details.psychology.isNotEmpty())
+        assertTrue(person.details.actions.isNotEmpty())
+        assertTrue(result.voices.any { it.eligibleForCasting })
         assertFalse(result.noUsableFacts)
     }
 
     @Test
-    fun `S2 性别缺失留未知且不写默认男青年`() {
-        val json = """{"chapters":{"c1":{"people":[{"key":"L1","name":"阿竹","says":[1],"mentions":[]}],
-            "facts":[],"edges":[],"risks":[],"voices":[]}}}"""
-        val result = ObservationContract.decode(json, "c1", 1, mapOf(1 to "阿竹"))
-        assertEquals("未知", result.people[0].gender.value)
-        assertEquals("未知", result.people[0].age.value)
-        assertTrue(result.issues.any { it.startsWith("OBS_GENDER_MISSING") })
+    fun `S2 性别缺失拒收而耗尽兜底不写未知`() {
+        val raw = javaClass.classLoader!!.getResource("fourstage-v12/s2_v12_full_sample.json")!!.readText()
+        val root = org.json.JSONObject(raw)
+        root.getJSONObject("chapters").getJSONObject("c1").getJSONArray("people").getJSONObject(0)
+            .getJSONObject("base").getJSONObject("gender").put("value", "未知")
+        val error = runCatching { ObservationContract.decode(root.toString(), "c1", 19, mapOf(4 to "张三", 5 to "张三", 9 to "张三", 10 to "李四", 12 to "张三", 16 to "张三", 19 to "张三")) }.exceptionOrNull()
+        assertTrue(error is ObservationRejected)
+        assertTrue(error!!.message!!.contains("OBS_UNKNOWN_GENDER_OR_AGE"))
+        val fallback = ObservationContract.decode(root.toString(), "c1", 19, mapOf(4 to "张三", 5 to "张三", 9 to "张三", 10 to "李四", 12 to "张三", 16 to "张三", 19 to "张三"), allowBaseFallback = true)
+        val gender = fallback.people.first().base.gender
+        assertEquals("男", gender.value)
+        assertEquals("D", gender.ev.grade)
     }
 
     @Test
-    fun `S2 关系端点缺失隔离单叶`() {
-        val json = """{"chapters":{"c1":{"people":[{"key":"L1","name":"甲","says":[1],"mentions":[]}],
-            "facts":[{"key":"F1","sub":"L1","group":"RELATION","subKind":"敌对","value":"敌对",
-              "other":"L9","grade":"A","refs":[[1,1]]}],
-            "edges":[],"risks":[],"voices":[]}}}"""
-        val result = ObservationContract.decode(json, "c1", 1, mapOf(1 to "甲"))
-        assertTrue(result.facts.isEmpty())
-        assertTrue(result.issues.any { it.startsWith("OBS_RELATION_ENDPOINT") })
+    fun `S2 关系端点缺失不造悬垂身份但保留关系文本`() {
+        val raw = javaClass.classLoader!!.getResource("fourstage-v12/s2_v12_full_sample.json")!!.readText()
+        val root = org.json.JSONObject(raw)
+        val relations = root.getJSONObject("chapters").getJSONObject("c1").getJSONArray("people").getJSONObject(0)
+            .getJSONObject("details").getJSONArray("relations")
+        relations.getJSONObject(0).put("targetId", "L99").put("target", "未登场对手")
+        val result = ObservationContract.decode(root.toString(), "c1", 19, mapOf(4 to "张三", 5 to "张三", 9 to "张三", 10 to "李四", 12 to "张三", 16 to "张三", 19 to "张三"))
+        val rel = result.people.first().details.relations.first()
+        assertEquals(null, rel.targetId)
+        assertEquals("未登场对手", rel.target)
+        assertTrue(result.people.none { it.id == "L99" })
     }
 
     @Test

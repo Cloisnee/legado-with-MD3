@@ -3,6 +3,7 @@ package io.legado.app.data.entities.readaloud
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Entity(
@@ -15,18 +16,18 @@ import kotlinx.serialization.Serializable
 )
 @Serializable
 data class RaBookIdentityEntity(
-    val bookUrl: String,
-    val bookKey: String,
-    val sourceKey: String,
+    @SerialName("bookUrl") val bookUrl: String,
+    @SerialName("bookKey") val bookKey: String,
+    @SerialName("sourceKey") val sourceKey: String,
     /** ROOM114：书名/作者/章节短名快照；下架后角色与剧本页照常展示真实名称。 */
     @ColumnInfo(defaultValue = "")
-    val bookName: String = "",
+    @SerialName("bookName") val bookName: String = "",
     @ColumnInfo(defaultValue = "")
-    val author: String = "",
+    @SerialName("author") val author: String = "",
     @ColumnInfo(defaultValue = "{}")
-    val chapterLabelsJson: String = "{}",
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("chapterLabelsJson") val chapterLabelsJson: String = "{}",
+    @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
 )
 
 @Entity(
@@ -38,19 +39,19 @@ data class RaBookIdentityEntity(
 )
 @Serializable
 data class RaChapterBuildEntity(
-    val bookKey: String,
-    val sourceKey: String,
-    val chapterIndex: Int,
+    @SerialName("bookKey") val bookKey: String,
+    @SerialName("sourceKey") val sourceKey: String,
+    @SerialName("chapterIndex") val chapterIndex: Int,
     @ColumnInfo(defaultValue = "")
-    val contentHash: String = "",
-    val state: String,
-    val analysisId: String? = null,
+    @SerialName("contentHash") val contentHash: String = "",
+    @SerialName("state") val state: String,
+    @SerialName("analysisId") val analysisId: String? = null,
     @ColumnInfo(defaultValue = "")
-    val failReason: String = "",
+    @SerialName("failReason") val failReason: String = "",
     @ColumnInfo(defaultValue = "0")
-    val attempts: Int = 0,
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("attempts") val attempts: Int = 0,
+    @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
 )
 
 @Entity(
@@ -66,22 +67,22 @@ data class RaChapterBuildEntity(
 )
 @Serializable
 data class RaChapterAnalysisEntity(
-    val id: String,
-    val bookKey: String,
-    val sourceKey: String,
-    val chapterIndex: Int,
-    val contentHash: String,
-    val resolverVersion: String,
-    val status: String,
+    @SerialName("id") val id: String,
+    @SerialName("bookKey") val bookKey: String,
+    @SerialName("sourceKey") val sourceKey: String,
+    @SerialName("chapterIndex") val chapterIndex: Int,
+    @SerialName("contentHash") val contentHash: String,
+    @SerialName("resolverVersion") val resolverVersion: String,
+    @SerialName("status") val status: String,
     @ColumnInfo(defaultValue = "FOREGROUND")
-    val origin: String = "FOREGROUND",
-    val batchId: String? = null,
+    @SerialName("origin") val origin: String = "FOREGROUND",
+    @SerialName("batchId") val batchId: String? = null,
     @ColumnInfo(defaultValue = "")
-    val modelId: String = "",
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("modelId") val modelId: String = "",
+    @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
     @ColumnInfo(defaultValue = "")
-    val observationJson: String = "",
+    @SerialName("observationJson") val observationJson: String = "",
 )
 
 @Entity(
@@ -95,39 +96,39 @@ data class RaChapterAnalysisEntity(
 )
 @Serializable
 data class RaSegmentEntity(
-    val id: String,
-    val analysisId: String,
-    val bookKey: String,
-    val chapterIndex: Int,
-    val paragraphIndex: Int,
-    val start: Int,
-    val end: Int,
-    val chapterPosition: Int,
-    val text: String,
-    val roleType: String,
+    @SerialName("id") val id: String,
+    @SerialName("analysisId") val analysisId: String,
+    @SerialName("bookKey") val bookKey: String,
+    @SerialName("chapterIndex") val chapterIndex: Int,
+    @SerialName("paragraphIndex") val paragraphIndex: Int,
+    @SerialName("start") val start: Int,
+    @SerialName("end") val end: Int,
+    @SerialName("chapterPosition") val chapterPosition: Int,
+    @SerialName("text") val text: String,
+    @SerialName("roleType") val roleType: String,
     @ColumnInfo(defaultValue = "0")
-    val seq: Int = 0,
-    val localSpeakerId: String? = null,
-    val characterId: String? = null,
+    @SerialName("seq") val seq: Int = 0,
+    @SerialName("localSpeakerId") val localSpeakerId: String? = null,
+    @SerialName("characterId") val characterId: String? = null,
     @ColumnInfo(defaultValue = "")
-    val surfaceName: String = "",
+    @SerialName("surfaceName") val surfaceName: String = "",
     @ColumnInfo(defaultValue = "0")
-    val confidence: Float = 0f,
+    @SerialName("confidence") val confidence: Float = 0f,
     @ColumnInfo(defaultValue = "rule")
-    val source: String = "rule",
+    @SerialName("source") val source: String = "rule",
     @ColumnInfo(defaultValue = "")
-    val voiceEffect: String = "",
+    @SerialName("voiceEffect") val voiceEffect: String = "",
     /** ROOM114：S1 全章切片号双向映射（合并朗读段保留组成编号）。 */
     @ColumnInfo(defaultValue = "0")
-    val sliceNoStart: Int = 0,
+    @SerialName("sliceNoStart") val sliceNoStart: Int = 0,
     @ColumnInfo(defaultValue = "0")
-    val sliceNoEnd: Int = 0,
+    @SerialName("sliceNoEnd") val sliceNoEnd: Int = 0,
     @ColumnInfo(defaultValue = "[]")
-    val sliceNosJson: String = "[]",
+    @SerialName("sliceNosJson") val sliceNosJson: String = "[]",
     /** 本句已决/用户覆盖的非默认声线方案 ID（可空）。 */
-    val voiceProfileId: String? = null,
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("voiceProfileId") val voiceProfileId: String? = null,
+    @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
 )
 
 @Entity(
@@ -141,23 +142,23 @@ data class RaSegmentEntity(
 )
 @Serializable
 data class RaLocalSpeakerEntity(
-    val id: String,
-    val analysisId: String,
-    val localKey: String,
+    @SerialName("id") val id: String,
+    @SerialName("analysisId") val analysisId: String,
+    @SerialName("localKey") val localKey: String,
     /** JSON 字符串数组 */
-    val surfaceNames: String,
-    val primaryName: String,
+    @SerialName("surfaceNames") val surfaceNames: String,
+    @SerialName("primaryName") val primaryName: String,
     @ColumnInfo(defaultValue = "")
-    val roleType: String = "",
+    @SerialName("roleType") val roleType: String = "",
     @ColumnInfo(defaultValue = "")
-    val gender: String = "",
+    @SerialName("gender") val gender: String = "",
     @ColumnInfo(defaultValue = "")
-    val ageBand: String = "",
-    val batchEntityId: String? = null,
-    val characterId: String? = null,
-    val resolution: String,
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("ageBand") val ageBand: String = "",
+    @SerialName("batchEntityId") val batchEntityId: String? = null,
+    @SerialName("characterId") val characterId: String? = null,
+    @SerialName("resolution") val resolution: String,
+    @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
 )
 
 @Entity(
@@ -170,23 +171,23 @@ data class RaLocalSpeakerEntity(
 )
 @Serializable
 data class RaLocalMentionEntity(
-    val id: String,
-    val analysisId: String,
-    val localKey: String,
+    @SerialName("id") val id: String,
+    @SerialName("analysisId") val analysisId: String,
+    @SerialName("localKey") val localKey: String,
     /** JSON 字符串数组 */
-    val surfaceNames: String,
-    val primaryName: String,
+    @SerialName("surfaceNames") val surfaceNames: String,
+    @SerialName("primaryName") val primaryName: String,
     @ColumnInfo(defaultValue = "")
-    val roleType: String = "",
+    @SerialName("roleType") val roleType: String = "",
     @ColumnInfo(defaultValue = "")
-    val gender: String = "",
+    @SerialName("gender") val gender: String = "",
     @ColumnInfo(defaultValue = "")
-    val ageBand: String = "",
-    val batchEntityId: String? = null,
-    val characterId: String? = null,
-    val resolution: String,
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("ageBand") val ageBand: String = "",
+    @SerialName("batchEntityId") val batchEntityId: String? = null,
+    @SerialName("characterId") val characterId: String? = null,
+    @SerialName("resolution") val resolution: String,
+    @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
 )
 
 @Entity(
@@ -201,59 +202,59 @@ data class RaLocalMentionEntity(
 )
 @Serializable
 data class RaEvidenceEntity(
-    val id: String,
-    val bookKey: String,
-    val analysisId: String,
-    val sourceChapter: Int,
-    val paragraphIndex: Int,
-    val start: Int,
-    val end: Int,
-    val excerpt: String,
-    val type: String,
+    @SerialName("id") val id: String,
+    @SerialName("bookKey") val bookKey: String,
+    @SerialName("analysisId") val analysisId: String,
+    @SerialName("sourceChapter") val sourceChapter: Int,
+    @SerialName("paragraphIndex") val paragraphIndex: Int,
+    @SerialName("start") val start: Int,
+    @SerialName("end") val end: Int,
+    @SerialName("excerpt") val excerpt: String,
+    @SerialName("type") val type: String,
     @ColumnInfo(defaultValue = "")
-    val subjectLocalId: String = "",
+    @SerialName("subjectLocalId") val subjectLocalId: String = "",
     @ColumnInfo(defaultValue = "")
-    val objectText: String = "",
+    @SerialName("objectText") val objectText: String = "",
     @ColumnInfo(defaultValue = "MAIN_TEXT")
-    val scope: String = "MAIN_TEXT",
+    @SerialName("scope") val scope: String = "MAIN_TEXT",
     @ColumnInfo(defaultValue = "1")
-    val verified: Boolean = true,
+    @SerialName("verified") val verified: Boolean = true,
     @ColumnInfo(defaultValue = "")
-    val objectLocalId: String = "",
+    @SerialName("objectLocalId") val objectLocalId: String = "",
     /** 定位方式：EXACT / REALIGNED / NORMALIZED / UNLOCATED */
     @ColumnInfo(defaultValue = "EXACT")
-    val locator: String = "EXACT",
+    @SerialName("locator") val locator: String = "EXACT",
     /** 陈述意义：AFFIRM / DENY / UNCERTAIN */
     @ColumnInfo(defaultValue = "AFFIRM")
-    val assertion: String = "AFFIRM",
+    @SerialName("assertion") val assertion: String = "AFFIRM",
     /** 发布分级：DIRECT / REPORTED / INFERRED / CONTESTED / DISCARDED */
     @ColumnInfo(defaultValue = "DIRECT")
-    val support: String = "DIRECT",
+    @SerialName("support") val support: String = "DIRECT",
     /** 多锚 JSON：[{"at":"p1","quote":"..."}]，主列保留第一锚坐标 */
     @ColumnInfo(defaultValue = "[]")
-    val anchorsJson: String = "[]",
+    @SerialName("anchorsJson") val anchorsJson: String = "[]",
     /** ROOM114：S2 七大类 + 中文 subKind + 单轴 A/B/C/D + 闭区间编号。 */
     @ColumnInfo(defaultValue = "")
-    val groupKey: String = "",
+    @SerialName("groupKey") val groupKey: String = "",
     @ColumnInfo(defaultValue = "")
-    val subKind: String = "",
+    @SerialName("subKind") val subKind: String = "",
     @ColumnInfo(defaultValue = "C")
-    val grade: String = "C",
+    @SerialName("grade") val grade: String = "C",
     @ColumnInfo(defaultValue = "推定")
-    val state: String = "推定",
+    @SerialName("state") val state: String = "推定",
     @ColumnInfo(defaultValue = "叙述")
-    val mode: String = "叙述",
+    @SerialName("mode") val mode: String = "叙述",
     @ColumnInfo(defaultValue = "肯定")
-    val polarity: String = "肯定",
+    @SerialName("polarity") val polarity: String = "肯定",
     @ColumnInfo(defaultValue = "现场")
-    val storyScope: String = "现场",
+    @SerialName("storyScope") val storyScope: String = "现场",
     @ColumnInfo(defaultValue = "[]")
-    val refsJson: String = "[]",
+    @SerialName("refsJson") val refsJson: String = "[]",
     /** 跨重析稳定抑制键（不随临时 localId/analysisId 漂移）。 */
     @ColumnInfo(defaultValue = "")
-    val semanticKey: String = "",
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("semanticKey") val semanticKey: String = "",
+    @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
 )
 
 @Entity(
@@ -263,15 +264,15 @@ data class RaEvidenceEntity(
 )
 @Serializable
 data class RaSegmentOverrideEntity(
-    val bookKey: String,
-    val chapterIndex: Int,
-    val paragraphIndex: Int,
-    val textHash: String,
-    val characterId: String? = null,
+    @SerialName("bookKey") val bookKey: String,
+    @SerialName("chapterIndex") val chapterIndex: Int,
+    @SerialName("paragraphIndex") val paragraphIndex: Int,
+    @SerialName("textHash") val textHash: String,
+    @SerialName("characterId") val characterId: String? = null,
     @ColumnInfo(defaultValue = "0")
-    val narrator: Boolean = false,
+    @SerialName("narrator") val narrator: Boolean = false,
     /** ROOM114：单句级声线覆盖（最高优先级，可空）。 */
-    val voiceProfileId: String? = null,
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("voiceProfileId") val voiceProfileId: String? = null,
+    @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
 )

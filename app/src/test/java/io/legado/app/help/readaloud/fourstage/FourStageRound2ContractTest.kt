@@ -23,34 +23,32 @@ class FourStageRound2ContractTest {
         assertEquals("SAME", ResolveContract.decode(example, "c1", questions).single().verdict)
     }
 
-    @Test fun `唯一强动作门禁排除所有未知和弱证据轴`() {
-        assertTrue(isStrongAction("A", "肯定", "叙述", "现场", true))
-        for (mode in listOf("传闻", "推测", "模仿", "未知")) {
-            assertFalse(isStrongAction("A", "肯定", mode, "现场", true))
+    @Test fun `唯一强动作门禁仅认A与B证据且弱级不能发身份强锚`() {
+        assertTrue(isStrongGrade("A")); assertTrue(isStrongGrade("B"))
+        for (grade in listOf("C", "D", "未知", "")) {
+            assertFalse(isStrongGrade(grade))
+            assertFalse(hasStrongEvidence(EvidenceMap(mapOf(grade to listOf(1)))))
         }
-        for (scope in listOf("想象", "未知")) assertFalse(isStrongAction("A", "肯定", "叙述", scope, true))
-        for (grade in listOf("C", "D")) assertFalse(isStrongAction(grade, "肯定", "叙述", "现场", true))
-        assertFalse(isStrongAction("A", "肯定", "叙述", "现场", false))
-        assertFalse(isStrongAction("A", "否定", "叙述", "现场", true))
-        assertTrue(isStrongAction("A", "否定", "叙述", "现场", true, requireAffirm = false))
+        assertTrue(hasStrongEvidence(EvidenceMap(mapOf("B" to listOf(1)))))
+        assertFalse(hasStrongEvidence(EvidenceMap(mapOf("A" to emptyList()))))
     }
 
-    @Test fun `事实与身份保留原始离散完整闭区间且D级存疑不发DIRECT`() {
+    @Test fun `事实与身份保留平铺离散行号且D级存疑不发DIRECT`() {
         val paragraphs = listOf(CanonicalSpeechParagraph(0, "第一句。第二句。第三句。第四句。", 0))
         val slices = ChapterSlicer.slice(paragraphs)
         assertEquals(4, slices.size)
         val lines = slices.map { ScriptLine(it.sliceNo, "张三", "平静", "自然朗读") }
-        val result = ObservationResult(
-            people = listOf(PersonObs("L1", "张三", "核心", says = listOf(1, 2, 3, 4),
-                gender = GenderObs("女", "存疑", "D", listOf(1..3, 4..4)))),
-            facts = listOf(FactObs("F1", "L1", ObsGroup.IDENTITY, "职业", "掌柜", grade = "A", refs = listOf(1..3, 4..4))),
-            edges = emptyList(), risks = emptyList(), voices = emptyList(),
-            issues = emptyList(),
-        )
+        val refs = listOf(1, 2, 3, 4)
+        val result = ObservationResult(listOf(PersonObsV2("L1", "说话人", "核心", refs, emptyList(),
+            BaseObs(OptObs("张三", EvidenceMap(mapOf("A" to refs))), emptyList(),
+                OptObs("女", EvidenceMap(mapOf("D" to refs))), OptObs("青年", EvidenceMap(mapOf("C" to refs)))),
+            DetailsObs(identity = listOf(OptObs("掌柜", EvidenceMap(mapOf("A" to refs))))))))
         val payload = ObservationAdapter.toStage2Payload(result, ScriptAssembly.assemble(paragraphs, slices, lines), slices, 0)
         val gender = payload.evidence.filter { it.kind == "GENDER" }
-        assertEquals(2, gender.size)
-        assertTrue(gender.all { !it.verified && it.support == "INFERRED" && it.refsJson == "[[1,3],[4,4]]" })
-        assertTrue(payload.evidence.filter { it.kind == "职业" }.all { it.refsJson == "[[1,3],[4,4]]" })
+        assertEquals(4, gender.size)
+        assertTrue(gender.all { !it.verified && it.support == "INFERRED" && it.refsJson == "[1,2,3,4]" })
+        val facts = payload.evidence.filter { it.kind == "职业身份" }
+        assertEquals(4, facts.size)
+        assertTrue(facts.all { it.refsJson == "[1,2,3,4]" && it.objectText == "掌柜" })
     }
 }

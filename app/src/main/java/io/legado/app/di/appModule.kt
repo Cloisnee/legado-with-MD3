@@ -184,6 +184,7 @@ import io.legado.app.help.readaloud.analysis.v4.AiIdentityArbiter
 import io.legado.app.help.readaloud.analysis.v4.CharacterCardProjector
 import io.legado.app.help.readaloud.analysis.v4.IdentityArbiter
 import io.legado.app.help.readaloud.analysis.v4.IdentityResolver
+import io.legado.app.help.readaloud.fourstage.RaArchiveProposalExecutor
 import io.legado.app.help.readaloud.analysis.v4.VoiceCastingService
 import io.legado.app.help.readaloud.playback.SpeechVoiceResolver
 import io.legado.app.help.readaloud.playback.SpeechVoiceSource
@@ -433,6 +434,7 @@ val appModule = module {
         )
     }
     singleOf(::VoiceCastingService)
+    singleOf(::RaArchiveProposalExecutor)
     singleOf(::ReadAloudAudioCacheRepository)
     singleOf(::LoudnessNormalizer)
     singleOf(::SynthesizeChapterAudioUseCase)

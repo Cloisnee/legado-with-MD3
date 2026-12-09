@@ -4,7 +4,7 @@ import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.help.readaloud.analysis.QuoteSpeechRules
 
 /**
- * S1 全章切片：直接复用 QuoteSpeechRules.splitToUnits()，12 组成对符号整体成片，
+ * S1 全章切片：直接复用 QuoteSpeechRules.splitToUnits()，仅对白位置的五组引号单切，非对白括号保护内部标点但不单切，
  * 裸文字按 [，。！？；：…—] 断片；全章连续编号 1..N，永久保存
  * (paragraphIndex, fragIndex, start, end)，与声景导演 (para, frag) 1:1 对齐。
  */
@@ -19,7 +19,7 @@ data class ChapterSlice(
 
 object ChapterSlicer {
 
-    const val VERSION = "slicer_v2"
+    const val VERSION = "slicer_v3"
 
     fun slice(paragraphs: List<CanonicalSpeechParagraph>): List<ChapterSlice> {
         val out = ArrayList<ChapterSlice>()

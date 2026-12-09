@@ -20,14 +20,8 @@ class WordLibraryRepository(private val app: Application) : GenericNameClassifie
         const val SPECIAL_WORDS_FILE = "special_words.json"
 
         /** 裸属词（脚本 BARE_CLASS_WORDS 原样迁入）。 */
-        private val BARE_WORDS = setOf(
-            "你", "我", "他", "她", "祂", "它", "有人", "一人", "众人", "大家", "路人", "陌生人",
-            "男人", "女人", "男孩", "女孩", "少年", "少女", "青年", "老人", "孩子", "大人", "姑娘",
-            "小伙子", "老太太", "老先生", "先生", "女士", "大哥", "大姐", "大嫂", "老板", "掌柜的",
-            "店小二", "师父", "师傅", "师兄", "师弟", "师姐", "师妹", "小姐", "公子", "夫人", "老爷",
-            "少爷", "丫鬟", "侍卫", "士兵", "捕快", "书生", "郎中", "车夫", "猎人", "樵夫", "将军",
-            "王爷", "公主", "太子", "陛下", "太监", "宫女", "嬷嬷", "道长", "和尚", "尼姑", "掌柜", "小二",
-        )
+        private val BARE_WORDS = io.legado.app.domain.model.readaloud.v4.RaNameUtils.bareClassNames
+
 
         /** 特殊类词（系统播报等）。 */
         private val SPECIAL_WORDS = setOf(

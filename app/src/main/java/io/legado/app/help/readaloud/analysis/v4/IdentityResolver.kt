@@ -168,7 +168,7 @@ class IdentityResolver(
         contextBySpeaker: Map<String, String> = emptyMap(),
         context: AiSchedulerContext? = null,
     ): ChapterResult {
-        val answers = prepareChapter(bookKey, chapterIndex, chapterLabel, speakers, evidence, contextBySpeaker, context)
+        val answers = prepareChapter(bookKey, chapterIndex, chapterLabel, speakers, evidence, contextBySpeaker, context, mentions)
         return bookLock(bookKey).withLock {
             applyChapter(bookKey, chapterIndex, speakers, mentions, evidence, contextBySpeaker, answers,
                 chapterLabel)
@@ -199,10 +199,11 @@ class IdentityResolver(
         evidence: List<RaEvidence>,
         contextBySpeaker: Map<String, String>,
         context: AiSchedulerContext?,
+        mentions: List<RaLocalMention> = emptyList(),
     ): Map<ArbitrationKey, IdentityAnswer> {
         if (arbiter == null || speakers.isEmpty()) return emptyMap()
         val pending = ArrayList<Pending>()
-        applyChapter(bookKey, chapterIndex, speakers, emptyList(), evidence, contextBySpeaker, emptyMap(),
+        applyChapter(bookKey, chapterIndex, speakers, mentions, evidence, contextBySpeaker, emptyMap(),
             collect = pending, chapterLabels = mapOf(chapterIndex to chapterLabel))
         return decideAll(bookKey, chapterLabel.ifBlank { "第${chapterIndex + 1}章" }, pending, context)
     }
@@ -241,18 +242,23 @@ class IdentityResolver(
         val cannotPairs = cannotPairs(bookKey)
         fun isCannot(a: String, b: String): Boolean = pairOf(a, b) in cannotPairs
         val occupancy = initialOccupancy.mapValuesTo(HashMap()) { it.value.toMutableSet() }
+        // 预占位不依赖处理顺序；按真实 local id 记录所有权，避免同名独立主体互相借位。
+        val preOwners = HashMap<Pair<Int, String>, MutableSet<String>>()
         fun chaptersOf(speaker: RaLocalSpeaker): Set<Int> = speakerChapters[speaker.localKey] ?: setOf(chapterIndex)
         fun occupied(speaker: RaLocalSpeaker): Set<String> =
-            chaptersOf(speaker).flatMap { occupancy[it].orEmpty() }.toSet()
+            chaptersOf(speaker).flatMap { chapter ->
+                occupancy[chapter].orEmpty() + preOwners.filter { (key, owners) ->
+                    key.first == chapter && owners.any { it != speaker.id }
+                }.keys.map { it.second }
+            }.toSet()
         val claimed = HashMap<String, String>()
         fun blocked(speaker: RaLocalSpeaker): Set<String> = rejectedAnchors[speaker.localKey].orEmpty() +
             separateFrom[speaker.localKey].orEmpty().mapNotNull(claimed::get)
         fun isAllowed(speaker: RaLocalSpeaker, targetId: String): Boolean =
-            targetId !in blocked(speaker) && chaptersOf(speaker).none { targetId in occupancy[it].orEmpty() }
+            targetId !in blocked(speaker) && targetId !in occupied(speaker)
         // 已核验等价证据链强于 bkey 名称分离：只保留显式拒绝与同章占用两道约束。
         fun isFreeForProof(speaker: RaLocalSpeaker, targetId: String): Boolean =
-            targetId !in rejectedAnchors[speaker.localKey].orEmpty() &&
-                chaptersOf(speaker).none { targetId in occupancy[it].orEmpty() }
+            targetId !in rejectedAnchors[speaker.localKey].orEmpty() && targetId !in occupied(speaker)
         fun claim(speaker: RaLocalSpeaker, targetId: String) {
             claimed[speaker.localKey] = targetId
             chaptersOf(speaker).forEach { occupancy.getOrPut(it) { HashSet() }.add(targetId) }
@@ -270,6 +276,18 @@ class IdentityResolver(
         val speakersToResolve = if (persistAliases) speakers.map {
             it.withoutProofObjects(evidenceBySubject[it.id].orEmpty())
         } else speakers
+        val preSubjects = speakersToResolve + mentions.map { it.toSpeakerForLookup() }
+        for (subject in preSubjects) {
+            if (subject.roleType == "路人" || subject.primaryName.isBlank() || isGeneric(subject.primaryName)) continue
+            val proofs = evidenceBySubject[subject.id].orEmpty().filter { it.verified && it.scope == RaEvidenceScope.MAIN_TEXT }
+            val target = exactTargets(bookKey, subject, proofs.objectsOf(RaEvidenceType.CONTRADICTION), nameHints)
+                .filter { candidate -> candidate.id !in blocked(subject) &&
+                    (subject.characterId == null || !isCannot(subject.characterId, candidate.id)) }
+                .singleOrNull() ?: continue
+            chaptersOf(subject).forEach { chapter ->
+                preOwners.getOrPut(chapter to target.id) { HashSet() }.add(subject.id)
+            }
+        }
         // 与 applyBatch 对齐：在给说话人建档之前，先让本文已核验 ALIAS_EQUAL 的仅提及人
         // 锚定既有 ACTIVE 实体并登记正文别名，保证前台单章与后台批次在同等证据下结果一致。
         val recorded = HashSet<Triple<String, String, String>>()
@@ -284,6 +302,8 @@ class IdentityResolver(
                 evidenceBySubject,
                 chapterLabels = mapOf(chapterIndex to chapterLabels[chapterIndex].orEmpty()),
                 create = false,
+                occupancy = occupancy,
+                preOwners = preOwners,
             )
         } else emptyMap()
         if (collect == null && persistAliases && anchoredMentions.isNotEmpty()) {
@@ -508,7 +528,8 @@ class IdentityResolver(
             ) {
                 val target = exactTargets.first()
                 if (collect == null && equalities.isNotEmpty()) {
-                    mergeProofCharacters(bookKey, speaker, target, equalities, contradictions, cannotPairs, currentChapter)
+                    mergeProofCharacters(bookKey, speaker, target, equalities, contradictions, cannotPairs, currentChapter,
+                        occupied(speaker))
                 }
                 claim(speaker, target.id)
                 if (collect != null) return@forEach
@@ -695,7 +716,8 @@ class IdentityResolver(
 
         val mentionResolutions = if (collect == null && persistAliases) {
             resolveTextMentions(bookKey, mentions.map { chapterIndex to it }, evidenceBySubject,
-                chapterLabels = mapOf(chapterIndex to chapterLabels[chapterIndex].orEmpty()))
+                chapterLabels = mapOf(chapterIndex to chapterLabels[chapterIndex].orEmpty()),
+                occupancy = occupancy, preOwners = preOwners)
         } else emptyMap()
         if (collect == null && persistAliases && evidence.any { it.type == RaEvidenceType.ALIAS_EQUAL }) {
             val byId = speakers.mapNotNull { speaker -> resolutions[speaker.localKey]?.let { speaker.id to it } }.toMap()
@@ -726,19 +748,30 @@ class IdentityResolver(
         evidence: Map<String, List<RaEvidence>>,
         chapterLabels: Map<Int, String> = emptyMap(),
         create: Boolean = true,
+        occupancy: MutableMap<Int, MutableSet<String>> = HashMap(),
+        preOwners: Map<Pair<Int, String>, Set<String>> = emptyMap(),
     ): Map<String, Resolution> = buildMap {
         for ((chapter, mention) in mentions) {
             val proofs = evidence[mention.id].orEmpty().filter { it.verified && it.scope == RaEvidenceScope.MAIN_TEXT &&
                 it.sourceChapter == chapter + 1 }
             val speaker = mention.toSpeakerForLookup().withoutProofObjects(evidence[mention.id].orEmpty())
             val contradictions = proofs.objectsOf(RaEvidenceType.CONTRADICTION)
+            val equalities = speaker.textEqualities(proofs)
+            suspend fun available(target: RaCharacter): Boolean {
+                val others = preOwners[chapter to target.id].orEmpty() - mention.id
+                if (target.id !in occupancy[chapter].orEmpty() && others.isEmpty()) return true
+                // 仅指向该目标的本章强等价原文可共享身份；名字相像不算例外。
+                return equalities.any { proof -> proof.grade in setOf("A", "B") && proof.assertion == "AFFIRM" &&
+                    RaNameUtils.normalize(proof.objectText) == RaNameUtils.normalize(target.displayName) }
+            }
             val aliasTarget = if (proofs.any { it.type == RaEvidenceType.ALIAS_EQUAL }) {
                 uniqueAliasTarget(bookKey, speaker.surfaceNames + speaker.primaryName, contradictions)
-                    ?.takeIf { it.status == RaCharacterStatus.ACTIVE }
+                    ?.takeIf { it.status == RaCharacterStatus.ACTIVE && available(it) }
             } else null
             if (aliasTarget != null) {
                 attachLinkedAliases(bookKey, aliasTarget.id, speaker.surfaceNames + speaker.primaryName, chapter)
                 put(mention.id, Resolution(aliasTarget.id, RaResolution.RESOLVED, false))
+                occupancy.getOrPut(chapter) { HashSet() }.add(aliasTarget.id)
                 continue
             }
             // 具名仅提及人：建立可追溯档案（不抽声线、不占发声池），日后首次发声沿用同一 characterId。
@@ -747,7 +780,7 @@ class IdentityResolver(
             val primary = names.firstOrNull() ?: continue
             if (isGeneric(primary) || RaNameUtils.looksAnonymous(primary)) continue
             val exact = namedCharacters(bookKey, names)
-                .filter { it.status == RaCharacterStatus.ACTIVE && it.id !in contradictionIds(bookKey, contradictions) }
+                .filter { it.status == RaCharacterStatus.ACTIVE && it.id !in contradictionIds(bookKey, contradictions) && available(it) }
             val target = when {
                 exact.size == 1 -> exact.first()
                 exact.size > 1 || !create -> null
@@ -756,7 +789,7 @@ class IdentityResolver(
                         .getOrDefault(emptyList())
                         .firstOrNull { provisional ->
                             RaNameUtils.normalize(provisional.displayName) == RaNameUtils.normalize(primary) &&
-                                contradictionIds(bookKey, contradictions).none { it == provisional.id }
+                                contradictionIds(bookKey, contradictions).none { it == provisional.id } && available(provisional)
                         }
                     reused ?: characters.ensureCharacter(
                         bookKey = bookKey,
@@ -776,6 +809,7 @@ class IdentityResolver(
             if (target != null) {
                 attachLinkedAliases(bookKey, target.id, names, chapter)
                 put(mention.id, Resolution(target.id, RaResolution.RESOLVED, false))
+                occupancy.getOrPut(chapter) { HashSet() }.add(target.id)
             }
         }
     }
@@ -1104,6 +1138,10 @@ class IdentityResolver(
         val separateFrom = HashMap<String, Set<String>>()
         val groupBySpeaker = groups.flatMap { (key, members) -> members.map { it.second.id to key } }.toMap()
         val proofAnchoredMembers = HashSet<String>()
+        val mentionOccupancy = HashMap<Int, MutableSet<String>>()
+        speakersByChapter.forEach { (chapter, speaker) ->
+            independentTargets[speaker.id]?.let { target -> mentionOccupancy.getOrPut(chapter) { HashSet() }.add(target) }
+        }
 
         suspend fun assign(
             key: String,
@@ -1291,7 +1329,11 @@ class IdentityResolver(
                 revisions = revisions.keys, recorded = recorded,
                 hintAnchored = proofAnchoredMembers)
             // 仅提及人也要建档：没有 ALIAS_EQUAL 的章节同样要走具名提及解析。
-            val mentionResolutions = resolveTextMentions(bookKey, mentions, evidenceBySpeaker, chapterLabels)
+            speakersByChapter.forEach { (chapter, speaker) ->
+                out[speaker.id]?.characterId?.let { mentionOccupancy.getOrPut(chapter) { HashSet() }.add(it) }
+            }
+            val mentionResolutions = resolveTextMentions(bookKey, mentions, evidenceBySpeaker, chapterLabels,
+                occupancy = mentionOccupancy)
             out.putAll(mentionResolutions)
             if (evidenceBySpeaker.values.any { evidence -> evidence.any { it.type == RaEvidenceType.ALIAS_EQUAL } }) {
                 val proofOwners = recorded.mapTo(HashSet()) { it.first }
@@ -1562,6 +1604,7 @@ class IdentityResolver(
         contradictions: List<String>,
         cannotPairs: Set<Pair<String, String>>,
         chapterIndex: Int,
+        occupied: Set<String>,
     ) {
         val targetId = runCatching { characters.finalCharacterId(target.id) }.getOrDefault(target.id)
         val targetCharacter = characters.character(targetId) ?: return
@@ -1573,6 +1616,9 @@ class IdentityResolver(
             val ownerId = runCatching { characters.finalCharacterId(owner.id) }.getOrDefault(owner.id)
             if (ownerId == targetId || owner.status != RaCharacterStatus.ACTIVE) continue
             if (pairOf(ownerId, targetId) in cannotPairs) continue
+            // 本章另一个独立主体已经锁定该档案，不得借合并历史证据绕过预占用。
+            if (ownerId in occupied || proof.type != RaEvidenceType.ALIAS_EQUAL ||
+                !proof.verified || proof.grade !in setOf("A", "B")) continue
             runCatching {
                 characters.mergeCharactersAsAi(
                     ownerId, targetId, "正文等价证据确认同人",

@@ -76,6 +76,8 @@ import io.legado.app.data.entities.readaloud.RaBookIdentityEntity
 import io.legado.app.data.entities.readaloud.RaChapterAnalysisEntity
 import io.legado.app.data.entities.readaloud.RaChapterBuildEntity
 import io.legado.app.data.entities.readaloud.RaChapterSliceEntity
+import io.legado.app.data.entities.readaloud.RaArchiveCorrectionTaskEntity
+import io.legado.app.data.entities.readaloud.RaArchiveProposalEntity
 import io.legado.app.data.entities.readaloud.RaArchiveEntryEntity
 import io.legado.app.data.entities.readaloud.RaArchiveTaskEntity
 import io.legado.app.data.entities.readaloud.RaSplitRiskEntity
@@ -120,7 +122,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 114,
+    version = 115,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -147,7 +149,8 @@ val appDb by lazy {
         RaStageCheckpointEntity::class, RaUserOverrideEntity::class, RaIdentityEventEntity::class,
         // ROOM114 · 四阶段剧本与人物档案
         RaChapterSliceEntity::class, RaArchiveEntryEntity::class,
-        RaArchiveTaskEntity::class, RaSplitRiskEntity::class],
+        RaArchiveTaskEntity::class, RaSplitRiskEntity::class,
+        RaArchiveCorrectionTaskEntity::class, RaArchiveProposalEntity::class],
     views = [BookSourcePart::class],
     autoMigrations = [
         AutoMigration(from = 43, to = 44),

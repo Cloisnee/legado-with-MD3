@@ -306,4 +306,7 @@ interface RaCharacterDao {
 
     @Query("delete from ra_voice_profile where bookKey = :bookKey")
     suspend fun deleteVoiceProfilesOfBook(bookKey: String)
+    @Query("delete from ra_relation_obs where id = :id")
+    suspend fun deleteRelationById(id: String)
+
 }

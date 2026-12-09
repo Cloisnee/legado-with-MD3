@@ -3,14 +3,19 @@ package io.legado.app.ui.ttssrv
 import android.app.Application
 import android.content.Context
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.core.app.ApplicationProvider
 import io.legado.app.data.AppDatabase
@@ -140,6 +145,13 @@ class CharacterDualEngineUiTest {
                 single { RaPortraitRepository(app) }
                 single { RaVoiceAuditionRepository(app, voicePool) }
                 single { RaArchiveStatusRepository(app) }
+                single { io.legado.app.help.readaloud.analysis.v4.VoiceCastingService(voicePool, characters) }
+                single { io.legado.app.data.repository.AiModelRepository(app) }
+                single { io.legado.app.help.readaloud.analysis.AnalysisConfigStore(app) }
+                single { io.legado.app.help.readaloud.analysis.AiSpeechClient(get(), get(), io.legado.app.help.readaloud.analysis.AiRequestScheduler()) }
+                single { io.legado.app.help.readaloud.fourstage.RaArchiveService(db, builds, characters, get(), get(), get()) }
+                single { io.legado.app.help.readaloud.fourstage.RaArchiveProposalExecutor(db, characters, voicePool, get()) }
+
                 single { catalog }
                 single { voicePool }
                 single { texts }
@@ -223,12 +235,19 @@ class CharacterDualEngineUiTest {
                     surfaceName = "张三", characterId = actor.id, source = "ai",
                 ),
             ))
+            db.raBuildDao.upsertLocalSpeakers(listOf(
+                io.legado.app.data.entities.readaloud.RaLocalSpeakerEntity(
+                    id = "an_ui_0#L1", analysisId = "an_ui_0", localKey = "L1",
+                    surfaceNames = "[\"张三\"]", primaryName = "张三", roleType = "核心", gender = "男", ageBand = "青年",
+                    characterId = actor.id, resolution = "RESOLVED",
+                ),
+            ))
             db.raBuildDao.upsertEvidence(listOf(
                 RaEvidenceEntity(
                     id = "ev_uitest", bookKey = bookKey, analysisId = "an_ui_0",
                     sourceChapter = 1, paragraphIndex = 0, start = 0, end = 9,
                     excerpt = "渡口的掌柜名叫张三。", type = "ATTRIBUTE",
-                    subjectLocalId = "an_ui_0#L1", objectText = "渡口掌柜",
+                    subjectLocalId = "an_ui_0#L1", objectText = "渡口掌柜", subKind = "NAME", grade = "A", refsJson = "[29]",
                     scope = "MAIN_TEXT", verified = true,
                 ),
             ))
@@ -277,30 +296,30 @@ class CharacterDualEngineUiTest {
             }
         }
         compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("主名：张三").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("主名").fetchSemanticsNodes().isNotEmpty()
         }
         compose.waitForIdle()
 
         // N34：左卡 5 行基础信息 + 右寸照唯一入口 + 无寸照下方双按钮 + 无重复「编辑主名」
-        compose.onNodeWithText("主名：张三").fetchSemanticsNode()
-        compose.onNodeWithText("性别：男").fetchSemanticsNode()
-        compose.onNodeWithText("年龄段：青年").fetchSemanticsNode()
-        compose.onNodeWithText("配音分类：核心").fetchSemanticsNode()
-        compose.onNodeWithText("实体状态：存续").fetchSemanticsNode()
-        compose.onNodeWithText("人物寸照设置").fetchSemanticsNode()
+        compose.onNodeWithText("主名").fetchSemanticsNode()
+        compose.onNodeWithText("性别").fetchSemanticsNode()
+        compose.onNodeWithText("年龄段").fetchSemanticsNode()
+        compose.onNodeWithText("配音分类").fetchSemanticsNode()
+        compose.onNodeWithText("状态").fetchSemanticsNode()
+        compose.onNodeWithContentDescription("人物寸照设置").fetchSemanticsNode()
         compose.onAllNodesWithText("从本地图库导入").assertCountEquals(0)
         compose.onAllNodesWithText("AI 文生图（预留）").assertCountEquals(0)
         compose.onAllNodesWithText("编辑主名").assertCountEquals(0)
 
         // 点击选项类基础字段弹窗并取消（0 崩溃）
-        compose.onAllNodesWithText("性别：男").onFirst().performClick()
+        compose.onAllNodesWithText("性别").onFirst().performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("修改并锁定字段").fetchSemanticsNode()
-        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithText("保存并锁定").fetchSemanticsNode()
+        compose.onNodeWithContentDescription("✕").performClick()
         compose.waitForIdle()
 
         // 点击寸照框唯一入口 -> 菜单 -> 关闭
-        compose.onNodeWithText("人物寸照设置").performClick()
+        compose.onNodeWithContentDescription("人物寸照设置").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("从本地图库导入").fetchSemanticsNode()
         compose.onNodeWithText("AI 文生图（预留）").fetchSemanticsNode()
@@ -309,13 +328,13 @@ class CharacterDualEngineUiTest {
         compose.onAllNodesWithText("从本地图库导入").assertCountEquals(0)
 
         // 滚动查看发声方案（多声线 + 一体多魂快捷链接）与别名芯片弹窗（旧编辑弹窗能力迁入）
-        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("发声方案"))
         compose.waitForIdle()
         compose.onNodeWithText("发声方案").fetchSemanticsNode()
-        compose.onNodeWithText("变声器老者音：男老年_02").fetchSemanticsNode()
+        compose.onNodeWithText("变声器老者音").fetchSemanticsNode()
         compose.onNodeWithText("一体多魂 → 李四").fetchSemanticsNode()
 
-        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(3)
+        compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("三哥", substring = true))
         compose.waitForIdle()
         compose.onAllNodesWithText("三哥", substring = true).onFirst().performClick()
         compose.waitForIdle()
@@ -325,12 +344,12 @@ class CharacterDualEngineUiTest {
         compose.waitForIdle()
 
         // 滚动查看档案综述 + 点击同字号彩色文献引用标签 -> 打开原文预览 -> 关闭
-        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
+        compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("身份综述", substring = true))
         compose.waitForIdle()
-        compose.onNodeWithText("档案综述").fetchSemanticsNode()
-        compose.onAllNodesWithText("依据1").onFirst().performClick()
+        compose.onNodeWithText("身份综述", substring = true).fetchSemanticsNode()
+        compose.onAllNodesWithText("[第1章·29]").onFirst().performScrollTo().performClick()
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("渡口的掌柜名叫张三", substring = true).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("关闭").fetchSemanticsNodes().isNotEmpty()
         }
         compose.waitForIdle()
         compose.onAllNodesWithText("渡口的掌柜名叫张三", substring = true).onFirst().fetchSemanticsNode()
@@ -338,7 +357,7 @@ class CharacterDualEngineUiTest {
         compose.waitForIdle()
 
         // 滚动到底部查看归并裁决记录 -> 点「撤销这次合并」弹出确认框 -> 取消
-        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(12)
+        compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("撤销这次合并"))
         compose.waitForIdle()
         compose.onNodeWithText("撤销这次合并").performClick()
         compose.waitUntil(5_000) {

@@ -19,6 +19,7 @@ import io.legado.app.domain.model.readaloud.v4.RaAttributeObservation
 import io.legado.app.domain.model.readaloud.v4.RaCharacter
 import io.legado.app.domain.model.readaloud.v4.RaArchiveOverride
 import io.legado.app.domain.model.readaloud.v4.RaCharacterRecall
+import io.legado.app.domain.model.readaloud.v4.anchorsMetadata
 import io.legado.app.domain.model.readaloud.v4.RaPlanKey
 import io.legado.app.domain.model.readaloud.v4.overrideKey
 import io.legado.app.domain.model.readaloud.v4.RaCharacterAlias
@@ -88,7 +89,19 @@ class RaCharacterRepository(
 
     override suspend fun attributesOf(characterId: String): List<RaAttributeObservation> =
         withContext(Dispatchers.IO) {
-            dao.attributesOf(characterId).map(RaAttributeObsEntity::toDomain)
+            val actor = dao.character(characterId) ?: return@withContext emptyList()
+            val evidence = buildDao.currentEvidenceOfBook(actor.bookKey).map(RaEvidenceEntity::toDomain)
+            dao.attributesOf(characterId).map { row ->
+                val domain = row.toDomain()
+                val first = evidence.firstOrNull { it.id == row.evidenceId }
+                val factKey = first?.anchorsMetadata()?.optString("factKey").orEmpty()
+                val proofs = if (factKey.isBlank()) listOfNotNull(first) else evidence.filter {
+                    it.subjectLocalId == first?.subjectLocalId && it.anchorsMetadata()?.optString("factKey") == factKey
+                }
+                val grade = listOf("A", "B", "C", "D").firstOrNull { grade -> proofs.any { it.grade == grade } }.orEmpty()
+                domain.copy(grade = grade, state = first?.state.orEmpty(), refsJson = first?.refsJson ?: "[]",
+                    evidenceIdsJson = org.json.JSONArray(proofs.map { it.id }).toString())
+            }
         }
 
     override suspend fun relationsOf(characterId: String): List<RaRelationObservation> =
@@ -222,11 +235,11 @@ class RaCharacterRepository(
             bookKey = bookKey,
             displayName = effectiveName,
             roleType = roleType.ifBlank { "核心" },
-            // v1.1：原文未给出性别/年龄时留「未知」，绝不拿配音默认值污染档案。
-            gender = gender.trim().takeIf { it in setOf("男", "女") } ?: "未知",
-            ageBand = ageBand.trim().takeIf { it in setOf("幼年", "少年", "青年", "中年", "老年") } ?: "未知",
-            genderState = if (gender.isBlank() || gender == "未知") "存疑" else "推定",
-            ageState = if (ageBand.isBlank() || ageBand == "未知") "存疑" else "推定",
+            // v1.2 最终写入边界：只允许固定枚举，极端容错只留 D 级默认值。
+            gender = gender.trim().takeIf { it in setOf("男", "女") } ?: "男",
+            ageBand = ageBand.trim().takeIf { it in setOf("幼年", "少年", "青年", "中年", "老年") } ?: "青年",
+            genderState = "推定", genderGrade = "D",
+            ageState = "推定", ageGrade = "D",
             status = status,
             firstChapter = chapterIndex,
             lastChapter = chapterIndex,
@@ -258,7 +271,7 @@ class RaCharacterRepository(
                     ),
                 )
             }
-            if (gender.isNotBlank() && attributeSource != "default") {
+            if (gender in setOf("男", "女") && attributeSource != "default") {
                 dao.insertAttribute(
                     RaAttributeObsEntity(
                         id = "att_${entity.id}_gender_$chapterIndex",
@@ -273,7 +286,7 @@ class RaCharacterRepository(
                     ),
                 )
             }
-            if (ageBand.isNotBlank() && attributeSource != "default") {
+            if (ageBand in setOf("幼年", "少年", "青年", "中年", "老年") && attributeSource != "default") {
                 dao.insertAttribute(
                     RaAttributeObsEntity(
                         id = "att_${entity.id}_age_$chapterIndex",
@@ -448,7 +461,7 @@ class RaCharacterRepository(
         if (roleType.isNotBlank() && roleType != character.roleType) {
             dao.updateRoleType(characterId, roleType, now)
         }
-        if (gender.isNotBlank() && gender != character.gender) {
+        if (gender in setOf("男", "女") && gender != character.gender) {
             dao.updateGender(characterId, gender, now)
             dao.insertAttribute(
                 RaAttributeObsEntity(
@@ -464,7 +477,7 @@ class RaCharacterRepository(
                 ),
             )
         }
-        if (ageBand.isNotBlank() && ageBand != character.ageBand) {
+        if (ageBand in setOf("幼年", "少年", "青年", "中年", "老年") && ageBand != character.ageBand) {
             dao.updateAgeBand(characterId, ageBand, now)
             dao.insertAttribute(
                 RaAttributeObsEntity(

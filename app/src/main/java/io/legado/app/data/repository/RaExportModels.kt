@@ -1,5 +1,7 @@
 package io.legado.app.data.repository
 
+import io.legado.app.data.entities.readaloud.RaArchiveCorrectionTaskEntity
+import io.legado.app.data.entities.readaloud.RaArchiveProposalEntity
 import io.legado.app.data.entities.readaloud.RaArchiveEntryEntity
 import io.legado.app.data.entities.readaloud.RaArchiveTaskEntity
 import io.legado.app.data.entities.readaloud.RaAttributeObsEntity
@@ -65,6 +67,8 @@ data class ExportBookV5(
     @SerialName("directionLines") val directionLines: List<RaDirectionLineEntity> = emptyList(),
     @SerialName("archiveEntries") val archiveEntries: List<RaArchiveEntryEntity> = emptyList(),
     @SerialName("archiveTasks") val archiveTasks: List<RaArchiveTaskEntity> = emptyList(),
+    @SerialName("archiveCorrectionTasks") val archiveCorrectionTasks: List<RaArchiveCorrectionTaskEntity> = emptyList(),
+    @SerialName("archiveProposals") val archiveProposals: List<RaArchiveProposalEntity> = emptyList(),
     @SerialName("splitRisks") val splitRisks: List<RaSplitRiskEntity> = emptyList(),
     @SerialName("portraits") val portraits: List<ExportPortraitV5> = emptyList(),
 )

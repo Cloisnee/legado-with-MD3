@@ -1,95 +1,72 @@
 package io.legado.app.help.readaloud.fourstage
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/**
- * 06_观察字段表 61 项的可执行矩阵（属性类 41 项逐项过 S2 合同解析）。
- *
- * 其余 20 项为结构字段（实体/别名/性别年龄/关系端点与方向/计数与证据链），
- * 由 FourStageContractTest 的 S2 结构化用例与审核对抗套件 p02/p03/p18/s04/d01 覆盖。
- */
+/** v1.2 replaces the old 61 subcodes with seven sparse groups; free-text facts stay verbatim. */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = android.app.Application::class, manifest = Config.NONE, sdk = [35])
 class ObservationFieldMatrixTest {
-
-    private val attributeFields = linkedMapOf(
-        ObsGroup.IDENTITY to listOf(
-            "剧情状态", "性别", "年龄", "籍贯出身", "职业", "势力组织", "社会阶层", "伪装身份",
-        ),
-        ObsGroup.APPEARANCE to listOf(
-            "身高体型", "面部特征", "标志特征", "穿着配饰", "体貌矛盾",
-        ),
-        ObsGroup.BEHAVIOR to listOf(
-            "自称习惯", "口头禅", "称呼习惯", "说话方式", "习惯动作", "行为模式", "道具共现",
-        ),
-        ObsGroup.RELATION to listOf(
-            "关系类型", "关系方向", "关系强度", "起止章节", "关系依据", "家族区分",
-        ),
-        ObsGroup.TIMELINE to listOf(
-            "关键事件", "状态变更", "在场人物", "首次登场", "末次登场",
-        ),
-        ObsGroup.ABILITY to listOf(
-            "技能特长", "武器道具", "财物经济", "人脉资源", "弱点把柄",
-        ),
-        ObsGroup.PSYCHOLOGY to listOf(
-            "核心目标", "恐惧顾忌", "秘密", "立场倾向", "心理变化",
-        ),
+    private val groups = linkedMapOf(
+        "identity" to ObsGroup.IDENTITY, "appearance" to ObsGroup.APPEARANCE,
+        "behavior" to ObsGroup.BEHAVIOR, "ability" to ObsGroup.ABILITY,
+        "relations" to ObsGroup.RELATION, "psychology" to ObsGroup.PSYCHOLOGY,
+        "actions" to ObsGroup.TIMELINE,
     )
 
-    private fun total() = attributeFields.values.sumOf { it.size }
-
-    @Test
-    fun `all attribute fields normalize to the 06 group`() {
-        var count = 0
-        for ((group, fields) in attributeFields) {
-            for (field in fields) {
-                assertEquals("$field 应归入 $group", group, ObservationContract.normalizeSubKind(field)?.first)
-                count++
-            }
+    @Test fun `all seven sparse groups map to storage without reviving 61 subcodes`() {
+        assertEquals(7, groups.size)
+        for (group in groups.values) assertEquals(group, ObsGroup.of(group.storage))
+        for (old in listOf("职业", "OCCUPATION", "武器道具", "WEAPON", "年龄", "关系方向")) {
+            assertNull("old subcode must not return: $old", ObservationContract.normalizeSubKind(old))
         }
-        assertEquals(41, count)
-        assertEquals(41, total())
+        assertEquals(ObsGroup.IDENTITY, ObservationContract.normalizeSubKind("职业身份")!!.first)
+        assertEquals(ObsGroup.ABILITY, ObservationContract.normalizeSubKind("个人能力")!!.first)
     }
 
-    @Test
-    fun `all attribute fields decode into typed facts with refs and grade`() {
-        val facts = ArrayList<String>()
-        var index = 0
-        for ((group, fields) in attributeFields) {
-            for (field in fields) {
-                index++
-                val other = if (group == ObsGroup.RELATION) """"other":"L2",""" else ""
-                val direction = if (group == ObsGroup.RELATION) """"direction":"双向",""" else ""
-                val strength = if (group == ObsGroup.RELATION) """"strength":"强",""" else ""
-                facts.add(
-                    """{"key":"F$index","sub":"L1","group":"${group.name}","subKind":"$field",""" +
-                        """"value":"值$index",$other$direction$strength"grade":"A","refs":[[1,1]]}""",
-                )
-            }
+    @Test fun `every sparse group preserves free text flat refs and all grades through the adapter`() {
+        val root = JSONObject(javaClass.classLoader!!.getResource("fourstage-v12/s2_v12_full_sample.json")!!.readText())
+        val person = root.getJSONObject("chapters").getJSONObject("c1").getJSONArray("people").getJSONObject(0)
+        val details = JSONObject()
+        for ((key, _) in groups) {
+            details.put(key, JSONArray().apply {
+                for ((index, grade) in listOf("A", "B", "C", "D").withIndex()) {
+                    val ev = JSONObject().put(grade, JSONArray(listOf(index + 1, index + 5)))
+                    put(if (key == "relations") JSONObject().put("target", "李四").put("targetId", "L2")
+                        .put("relation", "$key-$grade-自由关系").put("ev", ev)
+                    else JSONObject().put("value", "$key-$grade-自由长描述原样保留").put("ev", ev))
+                }
+            })
         }
-        val json = """{"chapters":{"c1":{"people":[""" +
-            """{"key":"L1","name":"张三","roleType":"核心","says":[1],"mentions":[]},""" +
-            """{"key":"L2","name":"李四","roleType":"核心","says":[],"mentions":[1]}""" +
-            """],"facts":[${facts.joinToString(",")}],"edges":[],"risks":[],"voices":[]}}}"""
-        val result = ObservationContract.decode(json, "c1", 3, mapOf(1 to "张三"))
-
-        assertEquals(total(), result.facts.size)
-        val expected = attributeFields.flatMap { (group, fields) -> fields.map { it to group } }
-            .toMap()
-        for (fact in result.facts) {
-            assertEquals(expected[fact.subKind], fact.group)
-            assertEquals(listOf(1..1), fact.refs)
-            assertEquals("A", fact.grade)
+        person.put("details", details)
+        val s1 = (1..19).associateWith { if (it == 10) "李四" else "张三" }
+        val result = ObservationContract.decode(root.toString(), "c1", 19, s1)
+        val first = result.people.first { it.id == "L1" }
+        assertEquals(4, first.details.identity.size)
+        assertEquals(4, first.details.relations.size)
+        assertEquals("L2", first.details.relations.first().targetId)
+        val paragraphs = (1..19).map { CanonicalSpeechParagraph(it - 1, "原文第${it}行。", 0) }
+        val slices = ChapterSlicer.slice(paragraphs)
+        val lines = slices.map { ScriptLine(it.sliceNo, s1.getValue(it.sliceNo), "平静", "自然朗读") }
+        val payload = ObservationAdapter.toStage2Payload(result, ScriptAssembly.assemble(paragraphs, slices, lines), slices, 0)
+        val detailRows = payload.evidence.filter { it.subjectKey == "L1" && it.kind in setOf(
+            "职业身份", "外观特征", "行为语言", "个人能力", "社会关系", "心理目标", "本章动线") }
+        assertEquals(7 * 4 * 2, detailRows.size)
+        for (group in groups.values) {
+            val rows = detailRows.filter { JSONArray(it.anchorsJson).getJSONObject(0).getString("group") == group.storage }
+            assertEquals(8, rows.size)
+            assertEquals(setOf("A", "B", "C", "D"), rows.map { it.grade }.toSet())
+            assertTrue(rows.all { JSONArray(it.refsJson).length() == 2 })
         }
-        val relation = result.facts.first { it.subKind == "关系方向" }
-        assertEquals("双向", relation.direction)
-        assertEquals("强", relation.strength)
-        assertEquals("L2", relation.other)
-        assertTrue(result.issues.none { it.startsWith("OBS_BAD_") || it.startsWith("OBS_EMPTY_") })
+        val rel = detailRows.first { it.kind == "社会关系" }
+        assertEquals("L2", rel.objectKey)
+        assertEquals("李四", rel.objectText)
+        assertEquals("relations-A-自由关系", rel.detail)
     }
 }

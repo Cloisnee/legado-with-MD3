@@ -164,8 +164,10 @@ private fun validateFourStageDecisions(raw: String, questions: List<IdentityQues
             val e = exhibit.row
             return exhibit.owner == null && e.subjectLocalId == q.speaker.id && e.verified &&
                 e.scope == RaEvidenceScope.MAIN_TEXT && e.support == "DIRECT" &&
-                io.legado.app.help.readaloud.fourstage.isStrongAction(e.grade, e.polarity, e.mode,
-                    e.storyScope, e.excerpt.isNotBlank() && e.end > e.start, requireAffirm = verdict == "SAME") &&
+                io.legado.app.help.readaloud.fourstage.isStrongGrade(e.grade) &&
+                e.mode !in setOf("传闻", "推测", "模仿") && e.storyScope == "现场" &&
+                e.excerpt.isNotBlank() && e.end > e.start &&
+                (verdict != "SAME" || e.polarity == "肯定") &&
                 (verdict == "SAME" && e.type == RaEvidenceType.ALIAS_EQUAL && e.assertion == "AFFIRM" ||
                     verdict == "DIFFERENT" && e.type == RaEvidenceType.CONTRADICTION && e.assertion == "DENY")
         }

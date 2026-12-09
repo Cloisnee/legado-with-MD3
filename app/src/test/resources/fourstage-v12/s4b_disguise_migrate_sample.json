@@ -1,0 +1,62 @@
+{
+  "description": "阶段4B 跨章订正金样：张三自第3章至第10章冒充李四，第11章撕面具揭晓",
+  "request": {
+    "chapters": {
+      "c1": {
+        "tasks": [
+          {
+            "taskKey": "t_chr_zs",
+            "actorName": "张三",
+            "triggers": ["SPLIT_RISK:冒名顶替"],
+            "proofs": [
+              { "proofKey": "p1", "chapter": 11, "grade": "A", "excerpt": "剑锋划过脸颊，一张精致的人皮面具应声而落，露出的竟是张三冷峻的脸！" },
+              { "proofKey": "p2", "chapter": 11, "grade": "A", "excerpt": "长老骇然失色：“从第3章入宗起，一直跟在我们身边的‘李四’，全都是你张三假扮的？！”" }
+            ],
+            "peers": [
+              {
+                "peerKey": "k1",
+                "name": "李四",
+                "chapters": [
+                  { "ch": 1, "brief": "城东初见，老实本分" },
+                  { "ch": 2, "brief": "启程赴宗门途中失联" },
+                  { "ch": 3, "brief": "入宗拜师" },
+                  { "ch": 4, "brief": "深夜潜入藏经阁，用毒针封住守阁弟子哑穴" },
+                  { "ch": 10, "brief": "大殿对峙前夕" },
+                  { "ch": 12, "brief": "真李四在城郊地牢获救" }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "expectedResponse": {
+    "chapters": {
+      "c1": {
+        "proposals": [
+          {
+            "taskKey": "t_chr_zs",
+            "kind": "DISGUISE_MIGRATE",
+            "peerKey": "k1",
+            "fromChapter": 3,
+            "toChapter": 10,
+            "voiceStrategy": "REUSE_PEER_VOICE",
+            "voiceLabel": "伪装：李四",
+            "targetGender": "男",
+            "targetAgeBand": "中年",
+            "targetRoleType": "核心",
+            "proofKeys": ["p1", "p2"],
+            "reason": "第11章A级原文明示张三自第3章入宗起假扮李四潜伏至第10章，建议将李四第3至第10章经历迁入张三并挂载沿用李四声线的伪装方案，真李四第1-2章及第12章保持不动。"
+          }
+        ]
+      }
+    }
+  },
+  "expectedPostApplyInvariants": {
+    "lisiUntouchedChapters": [0, 1, 11],
+    "migratedToZhangsanChapters": [2, 3, 9],
+    "zhangsanNewDisguiseVoiceTagEqualsLisiDefault": true,
+    "revertedRestoresExactPreState": true
+  }
+}

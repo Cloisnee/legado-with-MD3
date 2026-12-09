@@ -1149,6 +1149,8 @@ class RaBuildRepository(
             database.raArchiveDao.deleteSlicesOfBook(bookKey)
             database.raArchiveDao.deleteEntriesOfBook(bookKey)
             database.raArchiveDao.deleteTasksOfBook(bookKey)
+            database.raArchiveDao.deleteCorrectionTasksOfBook(bookKey)
+            database.raArchiveDao.deleteProposalsOfBook(bookKey)
             database.raArchiveDao.deleteRisksOfBook(bookKey)
             characters.forEach { characterDao.deleteCharacter(it.id) }
             dao.allBuildsOf(bookKey).forEach {

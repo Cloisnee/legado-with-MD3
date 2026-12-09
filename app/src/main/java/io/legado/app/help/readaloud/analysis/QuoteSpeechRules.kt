@@ -16,7 +16,7 @@ package io.legado.app.help.readaloud.analysis
 object QuoteSpeechRules {
 
     /** 话语判定用包裹对："" '' 「」 『』 【】 */
-    private val JUDGE_PAIRS: Map<Char, Char> = mapOf(
+    private val DIALOGUE_PAIRS: Map<Char, Char> = mapOf(
         '\u201C' to '\u201D',
         '\u2018' to '\u2019',
         '\u300C' to '\u300D',
@@ -24,15 +24,16 @@ object QuoteSpeechRules {
         '\u3010' to '\u3011',
     )
 
-    /** 切块用成对符号（复刻脚本 QUOTE_PAIRS：成对块整体成片，不切开） */
-    private val SPLIT_PAIRS: Map<Char, Char> = buildMap {
-        put('\u201C', '\u201D'); put('\u2018', '\u2019')
-        put('\u300C', '\u300D'); put('\u300E', '\u300F')
-        put('\uFF08', '\uFF09'); put('\u3010', '\u3011')
-        put('\uFF5B', '\uFF5D'); put('\u3014', '\u3015')
-        put('\uFF3B', '\uFF3D'); put('\u300A', '\u300B')
-        put('\u3008', '\u3009'); put('\u3016', '\u3017')
-    }
+    /** 非对白括号只保护内部标点，从不独立成片。 */
+    private val NON_DIALOGUE_PAIRS: Map<Char, Char> = mapOf(
+        '《' to '》', '〈' to '〉', '（' to '）', '〔' to '〕',
+        '｛' to '｝', '［' to '］', '〖' to '〗',
+    )
+
+    private val DIALOGUE_LEAD_PUNCTS = setOf(
+        '：', '，', '。', '！', '？', '；', '—', '…', ':', ',', '.', '!', '?', ';',
+        '”', '’', '」', '』', '】',
+    )
 
     /** 切块断片符号：脚本 [，。！？；：…] 基础上补 —（破折号） */
     private val CHUNK_FLUSH: Set<Char> = setOf(
@@ -79,7 +80,7 @@ object QuoteSpeechRules {
         val spans = ArrayList<IntRange>()
         var i = 0
         while (i < text.length) {
-            val close = JUDGE_PAIRS[text[i]]
+            val close = DIALOGUE_PAIRS[text[i]]
             if (close == null) {
                 i++
                 continue
@@ -111,7 +112,7 @@ object QuoteSpeechRules {
         return spans
     }
 
-    /** 段落 → 有序单元：成对符号块整体成片；裸文字在 [，。！？；：…—] 处断片（标点随片尾）；纯标点片并入前片 */
+    /** 段落 → 有序单元：仅对白位置的五组引号单切，其他包裹块融在原片；裸文字在 [，。！？；：…—] 处断片（标点随片尾）；纯标点片并入前片 */
     fun splitToUnits(text: String): List<SplitUnit> {
         val units = ArrayList<SplitUnit>()
         var bufStart = 0
@@ -128,16 +129,17 @@ object QuoteSpeechRules {
             }
         }
         while (i < text.length) {
-            val close = SPLIT_PAIRS[text[i]]
+            val open = text[i]
+            val close = DIALOGUE_PAIRS[open] ?: NON_DIALOGUE_PAIRS[open]
             if (close != null) {
-                flush(i)
-                // 同类嵌套深度匹配：外层引号内嵌同型引号时，必须等到真正闭合，
-                // 不能被内层第一个闭合符提前截断（v1.1 金样加固）。
-                val nestedEnd = matchEnd(text, i, text[i], close)
-                val end = if (nestedEnd == -1) text.length else nestedEnd
-                units.add(SplitUnit(i, end))
+                val end = matchEnd(text, i, open, close).takeIf { it >= 0 } ?: text.length
+                if (open in DIALOGUE_PAIRS && shouldSplitDialogueBlock(text, i, end)) {
+                    flush(i)
+                    units.add(SplitUnit(i, end))
+                    bufStart = end
+                }
+                // 修饰引号、书名及括号整体融在缓冲片中；内部逗号不触发 flush。
                 i = end
-                bufStart = i
             } else {
                 i++
                 if (CHUNK_FLUSH.contains(text[i - 1])) {
@@ -167,19 +169,35 @@ object QuoteSpeechRules {
     /** B31：是否为「成对符号块」（首尾恰为一对成对符号；阶段1组装：引号包裹的话语独立成条） */
     fun isWrappedBlock(text: String): Boolean {
         if (text.length < 2) return false
-        val close = SPLIT_PAIRS[text.first()] ?: return false
+        val close = (DIALOGUE_PAIRS[text.first()] ?: NON_DIALOGUE_PAIRS[text.first()]) ?: return false
         return text.last() == close
     }
 
     /** B31：显示用——去掉首尾成对符号（未闭合则只去前引号；非包裹块原样返回） */
     fun unwrapOuterBlock(text: String): String {
         if (text.length < 2) return text
-        val close = SPLIT_PAIRS[text.first()] ?: return text
+        val close = (DIALOGUE_PAIRS[text.first()] ?: NON_DIALOGUE_PAIRS[text.first()]) ?: return text
         val body = text.substring(1)
         return if (body.isNotEmpty() && body.last() == close) body.substring(0, body.length - 1) else body
     }
 
     // ---------------- 内部 ----------------
+
+    private fun shouldSplitDialogueBlock(text: String, openIdx: Int, closeEndExclusive: Int): Boolean {
+        var p = openIdx - 1
+        while (p >= 0 && (text[p].isWhitespace() || text[p] == '\u3000')) p--
+        if (p < 0) {
+            val closed = closeEndExclusive > openIdx + 1 &&
+                text[closeEndExclusive - 1] == DIALOGUE_PAIRS[text[openIdx]]
+            val inner = text.substring(openIdx + 1, closeEndExclusive - if (closed) 1 else 0)
+            val after = nextSignificant(text, closeEndExclusive)?.first
+            return !(after in DEFINITION_AFTER && inner.length <= 6 && inner.none { it in SENTENCE_ENDERS })
+        }
+        if (text[p] in DIALOGUE_LEAD_PUNCTS) return true
+        val window = text.substring((p + 1 - 12).coerceAtLeast(0), p + 1)
+        return SIMILE_WORDS.none { it in window } && IDIOM_FRAMES.none { it in window } &&
+            SPEECH_VERBS.any { window.trimEnd().endsWith(it) }
+    }
 
     private fun matchEnd(text: String, start: Int, open: Char, close: Char): Int {
         var depth = 1

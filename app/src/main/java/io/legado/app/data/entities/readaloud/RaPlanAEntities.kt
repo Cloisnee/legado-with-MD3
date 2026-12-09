@@ -3,6 +3,7 @@ package io.legado.app.data.entities.readaloud
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
@@ -22,24 +23,24 @@ import kotlinx.serialization.Serializable
 )
 @Serializable
 data class RaStageCheckpointEntity(
-    val id: String,
-    val bookKey: String,
-    val sourceKey: String,
-    val chapterIndex: Int,
-    val contentHash: String,
+    @SerialName("id") val id: String,
+    @SerialName("bookKey") val bookKey: String,
+    @SerialName("sourceKey") val sourceKey: String,
+    @SerialName("chapterIndex") val chapterIndex: Int,
+    @SerialName("contentHash") val contentHash: String,
     /** SEL_OK / LINES_OK */
-    val stage: String,
+    @SerialName("stage") val stage: String,
     @ColumnInfo(defaultValue = "0")
-    val generation: Long = 0L,
-    val semanticVersion: String,
-    val inputFingerprint: String,
+    @SerialName("generation") val generation: Long = 0L,
+    @SerialName("semanticVersion") val semanticVersion: String,
+    @SerialName("inputFingerprint") val inputFingerprint: String,
     @ColumnInfo(defaultValue = "")
-    val parentDigest: String = "",
-    val payloadJson: String,
+    @SerialName("parentDigest") val parentDigest: String = "",
+    @SerialName("payloadJson") val payloadJson: String,
     @ColumnInfo(defaultValue = "")
-    val modelId: String = "",
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("modelId") val modelId: String = "",
+    @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
 )
 
 /**
@@ -56,22 +57,22 @@ data class RaStageCheckpointEntity(
 )
 @Serializable
 data class RaUserOverrideEntity(
-    val id: String,
-    val bookKey: String,
-    val subjectKey: String,
-    val fieldKey: String,
+    @SerialName("id") val id: String,
+    @SerialName("bookKey") val bookKey: String,
+    @SerialName("subjectKey") val subjectKey: String,
+    @SerialName("fieldKey") val fieldKey: String,
     @ColumnInfo(defaultValue = "")
-    val value: String = "",
+    @SerialName("value") val value: String = "",
     @ColumnInfo(defaultValue = "0")
-    val deleted: Boolean = false,
+    @SerialName("deleted") val deleted: Boolean = false,
     @ColumnInfo(defaultValue = "0")
-    val locked: Boolean = false,
+    @SerialName("locked") val locked: Boolean = false,
     @ColumnInfo(defaultValue = "user")
-    val source: String = "user",
+    @SerialName("source") val source: String = "user",
     @ColumnInfo(defaultValue = "1")
-    val revision: Long = 1L,
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("revision") val revision: Long = 1L,
+    @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
 )
 
 /**
@@ -88,32 +89,32 @@ data class RaUserOverrideEntity(
 )
 @Serializable
 data class RaIdentityEventEntity(
-    val id: String,
-    val bookKey: String,
+    @SerialName("id") val id: String,
+    @SerialName("bookKey") val bookKey: String,
     /** MERGE / SPLIT / ATTACH / FIELD / REVERT */
-    val op: String,
+    @SerialName("op") val op: String,
     @ColumnInfo(defaultValue = "")
-    val localId: String = "",
+    @SerialName("localId") val localId: String = "",
     @ColumnInfo(defaultValue = "")
-    val sourceId: String = "",
+    @SerialName("sourceId") val sourceId: String = "",
     @ColumnInfo(defaultValue = "")
-    val targetId: String = "",
+    @SerialName("targetId") val targetId: String = "",
     @ColumnInfo(defaultValue = "[]")
-    val evidenceIds: String = "[]",
+    @SerialName("evidenceIds") val evidenceIds: String = "[]",
     @ColumnInfo(defaultValue = "[]")
-    val dependencyIds: String = "[]",
+    @SerialName("dependencyIds") val dependencyIds: String = "[]",
     @ColumnInfo(defaultValue = "{}")
-    val beforeJson: String = "{}",
+    @SerialName("beforeJson") val beforeJson: String = "{}",
     @ColumnInfo(defaultValue = "{}")
-    val afterJson: String = "{}",
+    @SerialName("afterJson") val afterJson: String = "{}",
     /** AUTO / USER / IMPORT */
     @ColumnInfo(defaultValue = "AUTO")
-    val source: String = "AUTO",
+    @SerialName("source") val source: String = "AUTO",
     @ColumnInfo(defaultValue = "1")
-    val revision: Long = 1L,
+    @SerialName("revision") val revision: Long = 1L,
     @ColumnInfo(defaultValue = "")
-    val revertedBy: String = "",
+    @SerialName("revertedBy") val revertedBy: String = "",
     @ColumnInfo(defaultValue = "")
-    val reason: String = "",
-    val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("reason") val reason: String = "",
+    @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
 )

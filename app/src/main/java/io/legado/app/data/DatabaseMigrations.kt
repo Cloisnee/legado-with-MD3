@@ -24,6 +24,7 @@ object DatabaseMigrations {
             migration_102_103, migration_105_106, migration_106_107, migration_107_108,
             migration_108_109, migration_109_110, migration_110_111, migration_111_112, migration_112_113,
             migration_113_114,
+            migration_114_115,
         )
     }
 
@@ -755,6 +756,18 @@ object DatabaseMigrations {
      * 113 → 114：四阶段剧本与人物档案。新增切片/归档表与观察/角色/声线列；
      * 全部新列带 SQLite DEFAULT，不重建任何上游表，不启用破坏性迁移。
      */
+    val migration_114_115 = object : Migration(114, 115) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS `ra_archive_correction_task` (`bookKey` TEXT NOT NULL, `characterId` TEXT NOT NULL, `triggersJson` TEXT NOT NULL DEFAULT '[]', `peerIdsJson` TEXT NOT NULL DEFAULT '[]', `inputDigest` TEXT NOT NULL DEFAULT '', `watermarkChapter` INTEGER NOT NULL DEFAULT -1, `status` TEXT NOT NULL DEFAULT 'PENDING', `attempts` INTEGER NOT NULL DEFAULT 0, `lastError` TEXT NOT NULL DEFAULT '', `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`bookKey`, `characterId`))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_archive_correction_task_status_updatedAt` ON `ra_archive_correction_task` (`status`, `updatedAt`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_archive_correction_task_bookKey_status` ON `ra_archive_correction_task` (`bookKey`, `status`)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS `ra_archive_proposal` (`id` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `characterId` TEXT NOT NULL, `peerCharacterId` TEXT, `kind` TEXT NOT NULL, `fromChapter` INTEGER NOT NULL DEFAULT -1, `toChapter` INTEGER NOT NULL DEFAULT -1, `voiceStrategy` TEXT NOT NULL DEFAULT 'NONE', `voiceLabel` TEXT NOT NULL DEFAULT '', `targetGender` TEXT NOT NULL DEFAULT '', `targetAgeBand` TEXT NOT NULL DEFAULT '', `targetRoleType` TEXT NOT NULL DEFAULT '核心', `evidenceIdsJson` TEXT NOT NULL DEFAULT '[]', `reason` TEXT NOT NULL DEFAULT '', `status` TEXT NOT NULL DEFAULT 'PENDING', `appliedEventId` TEXT NOT NULL DEFAULT '', `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_archive_proposal_bookKey_characterId_status` ON `ra_archive_proposal` (`bookKey`, `characterId`, `status`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_archive_proposal_bookKey_peerCharacterId_status` ON `ra_archive_proposal` (`bookKey`, `peerCharacterId`, `status`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_archive_proposal_bookKey_status` ON `ra_archive_proposal` (`bookKey`, `status`)")
+        }
+    }
+
     val migration_113_114 = object : Migration(113, 114) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("ALTER TABLE `ra_book_identity` ADD COLUMN `bookName` TEXT NOT NULL DEFAULT ''")

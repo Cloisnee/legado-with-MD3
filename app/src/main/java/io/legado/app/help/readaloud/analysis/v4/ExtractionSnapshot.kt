@@ -6,6 +6,7 @@ import io.legado.app.domain.model.readaloud.v4.RaLocalSpeaker
 import io.legado.app.domain.model.readaloud.v4.RaSegment
 import io.legado.app.domain.model.readaloud.v4.observationKind
 import io.legado.app.help.readaloud.fourstage.ChapterSlice
+import io.legado.app.help.readaloud.fourstage.ObservationContract
 import io.legado.app.help.readaloud.fourstage.EdgeObs
 import io.legado.app.help.readaloud.fourstage.RiskObs
 import io.legado.app.help.readaloud.fourstage.VoiceObs
@@ -176,31 +177,21 @@ internal object ExtractionSnapshot {
         }
 
     private fun packVoices(entries: List<VoiceObs>) = JSONArray().apply {
-        entries.forEach { voice ->
-            put(JSONObject().apply {
-                put("sub", voice.sub); put("kind", voice.kind); put("label", voice.label)
-                put("targetGender", voice.targetGender); put("targetAgeBand", voice.targetAgeBand)
-                put("targetRoleType", voice.targetRoleType); put("targetDesc", voice.targetDesc)
-                put("apply", packRanges(voice.apply)); put("refs", packRanges(voice.refs))
-                put("continuity", voice.continuity); put("grade", voice.grade)
-                put("mode", voice.mode); put("polarity", voice.polarity); put("scope", voice.scope)
-                put("eligibleForCasting", voice.eligibleForCasting)
-            })
-        }
+        entries.forEach { v -> put(JSONObject().apply {
+            put("sub", v.sub); put("kind", v.kind); put("label", v.label)
+            put("targetGender", v.targetGender); put("targetAgeBand", v.targetAgeBand)
+            put("targetRoleType", v.targetRoleType); put("targetKey", v.targetKey ?: JSONObject.NULL)
+            put("apply", packRanges(v.apply)); put("ev", v.ev.toJson()); put("continuity", v.continuity)
+        }) }
     }
 
     private fun restoredVoices(arr: JSONArray): List<VoiceObs> =
         (0 until arr.length()).mapNotNull { index ->
             val o = arr.optJSONObject(index) ?: return@mapNotNull null
-            VoiceObs(
-                sub = o.optString("sub"), kind = o.optString("kind"), label = o.optString("label"),
-                targetGender = o.optString("targetGender"), targetAgeBand = o.optString("targetAgeBand"),
-                targetRoleType = o.optString("targetRoleType"), targetDesc = o.optString("targetDesc"),
-                apply = parseRanges(o.optJSONArray("apply")), refs = parseRanges(o.optJSONArray("refs")),
-                continuity = o.optString("continuity", "scene"), grade = o.optString("grade", "C"),
-                mode = o.optString("mode", "叙述"), polarity = o.optString("polarity", "肯定"),
-                scope = o.optString("scope", "现场"), eligibleForCasting = o.optBoolean("eligibleForCasting"),
-            )
+            VoiceObs(o.getString("sub"), o.getString("kind"), o.getString("label"),
+                o.getString("targetGender"), o.getString("targetAgeBand"), o.getString("targetRoleType"),
+                (o.opt("targetKey") as? String), parseRanges(o.optJSONArray("apply")),
+                ObservationContract.evidence(o.optJSONObject("ev"), Int.MAX_VALUE), o.getString("continuity"))
         }
 
     private fun packSlices(entries: List<ChapterSlice>) = JSONArray().apply {
@@ -224,45 +215,26 @@ internal object ExtractionSnapshot {
         }
 
     private fun packEdges(entries: List<EdgeObs>) = JSONArray().apply {
-        entries.forEach { edge ->
-            put(JSONObject().apply {
-                put("left", edge.left); put("right", edge.right); put("kind", edge.kind)
-                put("mode", edge.mode); put("polarity", edge.polarity); put("grade", edge.grade)
-                put("scope", edge.scope); put("refs", packRanges(edge.refs))
-            })
-        }
+        entries.forEach { e -> put(JSONObject().apply {
+            put("left", e.left); put("right", e.right); put("kind", e.kind); put("ev", e.ev.toJson())
+        }) }
     }
-
-    private fun restoredEdges(arr: JSONArray): List<EdgeObs> =
-        (0 until arr.length()).mapNotNull { index ->
-            val o = arr.optJSONObject(index) ?: return@mapNotNull null
-            EdgeObs(
-                left = o.optString("left"), right = o.optString("right"), kind = o.optString("kind"),
-                mode = o.optString("mode", "叙述"), polarity = o.optString("polarity", "肯定"),
-                grade = o.optString("grade", "C"), refs = parseRanges(o.optJSONArray("refs")),
-                scope = o.optString("scope", "现场"),
-            )
-        }
-
+    private fun restoredEdges(arr: JSONArray): List<EdgeObs> = (0 until arr.length()).mapNotNull { index ->
+        val o = arr.optJSONObject(index) ?: return@mapNotNull null
+        EdgeObs(o.getString("left"), o.getString("right"), o.getString("kind"),
+            ObservationContract.evidence(o.optJSONObject("ev"), Int.MAX_VALUE))
+    }
     private fun packRisks(entries: List<RiskObs>) = JSONArray().apply {
-        entries.forEach { risk ->
-            put(JSONObject().apply {
-                put("left", risk.left); put("right", risk.right ?: JSONObject.NULL)
-                put("surface", risk.surface); put("reason", risk.reason); put("refs", packRanges(risk.refs))
-            })
-        }
+        entries.forEach { r -> put(JSONObject().apply {
+            put("left", r.left); put("right", r.right ?: JSONObject.NULL); put("surface", r.surface)
+            put("reason", r.reason); put("kind", r.kind); put("ev", r.ev.toJson())
+        }) }
     }
-
-    private fun restoredRisks(arr: JSONArray): List<RiskObs> =
-        (0 until arr.length()).mapNotNull { index ->
-            val o = arr.optJSONObject(index) ?: return@mapNotNull null
-            RiskObs(
-                left = o.optString("left"),
-                right = o.optString("right").takeIf { it.isNotBlank() && !o.isNull("right") },
-                surface = o.optString("surface"), reason = o.optString("reason"),
-                refs = parseRanges(o.optJSONArray("refs")),
-            )
-        }
+    private fun restoredRisks(arr: JSONArray): List<RiskObs> = (0 until arr.length()).mapNotNull { index ->
+        val o = arr.optJSONObject(index) ?: return@mapNotNull null
+        RiskObs(o.getString("left"), o.opt("right") as? String, o.getString("surface"), o.getString("reason"),
+            ObservationContract.evidence(o.optJSONObject("ev"), Int.MAX_VALUE), o.getString("kind"))
+    }
 
     private fun packRanges(ranges: List<IntRange>) = JSONArray().apply {
         ranges.forEach { range -> put(JSONArray().put(range.first).put(range.last)) }

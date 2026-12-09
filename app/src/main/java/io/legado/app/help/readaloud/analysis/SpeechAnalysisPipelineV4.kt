@@ -113,7 +113,7 @@ class SpeechAnalysisPipelineV4(
 
     companion object {
         /** 四阶段普通 JSON 协议版本；旧严格答题卡分析（v4.4-planA.1）不复用。 */
-        const val RESOLVER_VERSION = "v4.5-fourstage.1"
+        const val RESOLVER_VERSION = "v4.6-fourstage.2"
 
         /** AI 分析设置中的可编辑判断口径。返回协议不由用户提示控制。 */
         fun defaultPrompt(key: String): String = when (key) {
@@ -121,6 +121,7 @@ class SpeechAnalysisPipelineV4(
             "stage2" -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S2
             "resolve" -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S3
             "archive" -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S4
+            "archiveCorrection" -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S4_CORRECTION
             "audioDirector" -> DEFAULT_AUDIO_DIRECTOR_PROMPT
             else -> io.legado.app.help.readaloud.fourstage.FourStagePrompts.DEFAULT_S1
         }
@@ -400,6 +401,7 @@ BGM 建议缺段从值集补全。
             ObservationAssembly.buildEvidence(analysisId, bookKey, prepared.evidence),
             ObservationAssembly.buildContextBySpeaker(paragraphs, appliedSegments, prepared.seqMap, preparedSpeakers),
             context.copy(kind = AiTaskKind.RESOLVE),
+            ObservationAssembly.buildLocalMentions(analysisId, prepared.mentions),
         )
         val now = System.currentTimeMillis()
         val analysis = RaAnalysis(
@@ -467,7 +469,7 @@ BGM 建议缺段从值集补全。
                     contentHash = contentHash,
                 )
                 io.legado.app.help.readaloud.fourstage.ObservationAdapter.persistEdgesAndRisks(
-                    bookKey, observedEdges, observedRisks, keyToCharacter, raCharacters,
+                    bookKey, observedEdges, observedRisks, keyToCharacter, raCharacters, evidence,
                 )
                 val (attributeObs, relationObs) = ObservationAssembly.collectObservations(
                     bookKey, chapterIndex, payload.speakers, keyToCharacter, evidence,

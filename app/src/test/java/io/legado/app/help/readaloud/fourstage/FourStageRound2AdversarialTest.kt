@@ -37,8 +37,8 @@ import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Immutable Round 2 audit assertions promoted to repository regression (class name only changed).
- * Every assertion encodes a v1.1 contract invariant from 02/03/04/05/07;
+ * Round 2 safety assertions, with historical inputs projected by the test-only v1.2 fixture.
+ * Every safety assertion is preserved; obsolete mode axes are conservatively mapped to D;
  * never modifies repository sources or lowers assertions.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -89,10 +89,10 @@ class FourStageRound2AdversarialTest {
         facts: List<JSONObject> = emptyList(),
         edges: List<JSONObject> = emptyList(),
         voices: List<JSONObject> = emptyList(),
-    ) = JSONObject().put("chapters", JSONObject().put("c1", JSONObject().apply {
+    ) = FourStageV12Fixture.upgrade(JSONObject().put("chapters", JSONObject().put("c1", JSONObject().apply {
         put("people", JSONArray(people)); put("facts", JSONArray(facts))
         put("edges", JSONArray(edges)); put("risks", JSONArray()); put("voices", JSONArray(voices))
-    })).toString()
+    })).toString())
 
     private fun ref(url: String): AiSpeechClient.ModelRef = AiSpeechClient.ModelRef(
         model = AiModelEntry("m", "p", "m", "m", requestAttempts = 1, validateRetries = 0),
@@ -167,7 +167,7 @@ class FourStageRound2AdversarialTest {
         val lines = ScriptContract.decode("""{"chapters":{"c1":{"lines":{"1":["张三","平静","自然朗读"]}}}}""", "c1", 1).lines
         val assembly = ScriptAssembly.assemble(text.paragraphs, slices, lines)
         val payload = ObservationAdapter.toStage2Payload(res, assembly, slices, 0)
-        println("R2-02 edges=${res.edges} aliasModes=${res.people.flatMap { it.aliases }.map { it.mode }} verifiedEv=${payload.evidence.filter { it.verified }}")
+        println("R2-02 edges=${res.edges} aliasGrades=${res.people.flatMap { it.base.aliases }.map { it.ev.grade }} verifiedEv=${payload.evidence.filter { it.verified }}")
         assertTrue("02 §3.4#5 forbids edge right outside current people", res.edges.isEmpty())
         assertTrue("illegal mode alias must not emit verified ALIAS_EQUAL", payload.evidence.none { it.verified && it.objectText == "王五" })
     }
@@ -181,7 +181,7 @@ class FourStageRound2AdversarialTest {
         db.raArchiveDao.upsertRisk(RaSplitRiskEntity(id = "risk_shared", bookKey = "bookB", characterId = chB.id, surface = "老李", reason = "B书原风险"))
 
         // Craft valid v5 package for Book A reusing the same primary keys
-        val chA = RaCharacterEntity(id = "chr_a1", bookKey = "bookA", displayName = "张三", status = "ACTIVE", firstChapter = 0, lastChapter = 0)
+        val chA = RaCharacterEntity(id = "chr_a1", bookKey = "bookA", displayName = "张三", gender = "男", ageBand = "青年", status = "ACTIVE", firstChapter = 0, lastChapter = 0)
         val pkg = ExportPackageV5(
             books = listOf(
                 ExportBookV5(
@@ -215,7 +215,7 @@ class FourStageRound2AdversarialTest {
                 toAliases = emptyList(), toVoiceProfiles = emptyList(), overrides = emptyList(), fromStatus = "ACTIVE",
             ),
         )
-        val chA = RaCharacterEntity(id = "chr_a2", bookKey = "bookA", displayName = "甲", status = "ACTIVE", firstChapter = 0, lastChapter = 0)
+        val chA = RaCharacterEntity(id = "chr_a2", bookKey = "bookA", displayName = "甲", gender = "男", ageBand = "青年", status = "ACTIVE", firstChapter = 0, lastChapter = 0)
         val pkgSnap = ExportPackageV5(
             books = listOf(
                 ExportBookV5(
@@ -228,8 +228,8 @@ class FourStageRound2AdversarialTest {
         val (okSnap, msgSnap) = maintenance.importBooksJson(ByteArrayInputStream(RaJsonCodec.encode(pkgSnap).toByteArray()))
         val pkgDupBook = ExportPackageV5(
             books = listOf(
-                ExportBookV5(bookKey = "bookDup", characters = listOf(RaCharacterEntity(id = "chr_d1", bookKey = "bookDup", displayName = "一", status = "ACTIVE", firstChapter = 0, lastChapter = 0))),
-                ExportBookV5(bookKey = "bookDup", characters = listOf(RaCharacterEntity(id = "chr_d2", bookKey = "bookDup", displayName = "二", status = "ACTIVE", firstChapter = 0, lastChapter = 0))),
+                ExportBookV5(bookKey = "bookDup", characters = listOf(RaCharacterEntity(id = "chr_d1", bookKey = "bookDup", displayName = "一", gender = "男", ageBand = "青年", status = "ACTIVE", firstChapter = 0, lastChapter = 0))),
+                ExportBookV5(bookKey = "bookDup", characters = listOf(RaCharacterEntity(id = "chr_d2", bookKey = "bookDup", displayName = "二", gender = "男", ageBand = "青年", status = "ACTIVE", firstChapter = 0, lastChapter = 0))),
             ),
         )
         val (okDup, msgDup) = maintenance.importBooksJson(ByteArrayInputStream(RaJsonCodec.encode(pkgDupBook).toByteArray()))
@@ -250,7 +250,7 @@ class FourStageRound2AdversarialTest {
             0x08, 0x00, 0x08, 0x00, 0x08, 0x01, 0x01, 0x11, 0x00, // 8x8
             0xFF.toByte(), 0xD9.toByte(), // EOI
         )
-        val chJ = RaCharacterEntity(id = "chr_jpg", bookKey = "bookJpg", displayName = "图甲", status = "ACTIVE", firstChapter = 0, lastChapter = 0)
+        val chJ = RaCharacterEntity(id = "chr_jpg", bookKey = "bookJpg", displayName = "图甲", gender = "男", ageBand = "青年", status = "ACTIVE", firstChapter = 0, lastChapter = 0)
         val pkgJpg = ExportPackageV5(
             books = listOf(
                 ExportBookV5(
@@ -263,7 +263,7 @@ class FourStageRound2AdversarialTest {
         val (okJpg, msgJpg) = maintenance.importBooksJson(ByteArrayInputStream(RaJsonCodec.encode(pkgJpg).toByteArray()))
 
         val fakeWebp = "RIFF\u0000\u0000\u0000\u0000WEBP".toByteArray(Charsets.ISO_8859_1)
-        val chW = RaCharacterEntity(id = "chr_webp", bookKey = "bookWebp", displayName = "图乙", status = "ACTIVE", firstChapter = 0, lastChapter = 0)
+        val chW = RaCharacterEntity(id = "chr_webp", bookKey = "bookWebp", displayName = "图乙", gender = "男", ageBand = "青年", status = "ACTIVE", firstChapter = 0, lastChapter = 0)
         val pkgWebp = ExportPackageV5(
             books = listOf(
                 ExportBookV5(
@@ -512,9 +512,8 @@ class FourStageRound2AdversarialTest {
         val voice = VoiceObs(
             sub = "L1", kind = "DISGUISE", label = "老者变声",
             targetGender = "男", targetAgeBand = "老年", targetRoleType = "核心",
-            targetDesc = "沙哑老者", apply = listOf(1..1), refs = listOf(1..1),
-            continuity = "continues", grade = "A", mode = "叙述", polarity = "肯定", scope = "现场",
-            eligibleForCasting = true,
+            targetKey = null, apply = listOf(1..1), ev = EvidenceMap(mapOf("A" to listOf(1))),
+            continuity = "continues",
         )
         val slices = listOf(ChapterSlice(1, 0, 1, 0, 5, "“老夫来了”"))
         val specs = VoiceStateBinder.specs(listOf(voice), mapOf("L1" to "chr_1"), slices)
@@ -558,7 +557,7 @@ class FourStageRound2AdversarialTest {
         val out = ByteArrayOutputStream()
         bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
         val png = out.toByteArray()
-        val ch = RaCharacterEntity(id = "chr_ok", bookKey = "bookOk", displayName = "正常人", status = "ACTIVE", firstChapter = 0, lastChapter = 0)
+        val ch = RaCharacterEntity(id = "chr_ok", bookKey = "bookOk", displayName = "正常人", gender = "男", ageBand = "青年", status = "ACTIVE", firstChapter = 0, lastChapter = 0)
         val pkg = ExportPackageV5(
             books = listOf(
                 ExportBookV5(

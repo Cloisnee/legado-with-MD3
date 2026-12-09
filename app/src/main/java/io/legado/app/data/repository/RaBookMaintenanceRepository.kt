@@ -1,5 +1,7 @@
 package io.legado.app.data.repository
 
+import io.legado.app.help.readaloud.fourstage.isOwnedByBook
+
 import androidx.room.withTransaction
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.dao.readaloud.RaBuildDao
@@ -433,6 +435,8 @@ class RaBookMaintenanceRepository(
             slices = database.raArchiveDao.slicesOfBook(bookKey),
             archiveEntries = database.raArchiveDao.entriesOfBook(bookKey),
             archiveTasks = database.raArchiveDao.tasksOfBook(bookKey),
+            archiveCorrectionTasks = database.raArchiveDao.correctionTasksOfBook(bookKey),
+            archiveProposals = database.raArchiveDao.proposalsOfBook(bookKey),
             splitRisks = database.raArchiveDao.risksOfBook(bookKey),
             portraits = portraits,
         )
@@ -467,6 +471,8 @@ class RaBookMaintenanceRepository(
         }
         book.archiveEntries.forEach { database.raArchiveDao.upsertEntry(it) }
         book.archiveTasks.forEach { database.raArchiveDao.upsertTask(it) }
+        book.archiveCorrectionTasks.forEach { database.raArchiveDao.upsertCorrectionTask(it) }
+        book.archiveProposals.forEach { database.raArchiveDao.upsertProposal(it) }
         book.splitRisks.forEach { database.raArchiveDao.upsertRisk(it) }
     }
 
@@ -497,6 +503,8 @@ class RaBookMaintenanceRepository(
             register(book, "voiceProfiles", b.voiceProfiles.map { it.id })
             register(book, "directionPlans", b.directionPlans.map { it.id })
             register(book, "archiveEntries", b.archiveEntries.map { it.id })
+            register(book, "archiveProposals", b.archiveProposals.map { it.id })
+            register(book, "archiveCorrectionTasks", b.archiveCorrectionTasks.map { "$book|${it.characterId}" })
             register(book, "userOverrides", b.userOverrides.map { it.id })
             register(book, "identityEvents", b.identityEvents.map { it.id })
             register(book, "splitRisks", b.splitRisks.map { it.id })
@@ -536,6 +544,11 @@ class RaBookMaintenanceRepository(
         fun local(id: String, analysis: String? = null): Boolean =
             (speakers[id]?.analysisId ?: mentions[id]?.analysisId)?.let { analysis == null || analysis == it } == true
         fun proofs(ids: String) = jsonArrayToList(ids).all { it in evidence }
+        for (row in data.archiveCorrectionTasks) checkRow(row.bookKey == book && row.characterId in characters &&
+            jsonArrayToList(row.peerIdsJson).all { it in characters && it != row.characterId }, "跨章订正任务")
+        for (row in data.archiveProposals) checkRow(row.bookKey == book && row.characterId in characters &&
+            actor(row.peerCharacterId) && row.peerCharacterId != row.characterId && proofs(row.evidenceIdsJson) &&
+            database.raArchiveDao.proposal(row.id)?.bookKey?.let { it == book } != false, "跨章订正提案")
         val redirects = index(data.redirects, "重定向", RaCharacterRedirectEntity::fromCharacterId)
         for (row in data.identities) checkRow(row.bookKey == book &&
             buildDao.getIdentity(row.bookUrl)?.bookKey?.let { it == book } != false, "书源")
@@ -573,7 +586,8 @@ class RaBookMaintenanceRepository(
         }
         for (row in data.slices) checkRow(database.raArchiveDao.slicesOfAnalysis(row.analysisId)
             .all { it.bookKey == book }, "切片主键")
-        for (row in data.characters) checkRow(row.bookKey == book &&
+        for (row in data.characters) checkRow(row.bookKey == book && row.gender in setOf("男", "女") &&
+            row.ageBand in setOf("幼年", "少年", "青年", "中年", "老年") &&
             characterDao.character(row.id)?.bookKey?.let { it == book } != false, "人物")
         for (row in data.localSpeakers) checkRow(actor(row.characterId) && row.analysisId in analyses, "发话人")
         for (row in data.localMentions) checkRow(actor(row.characterId) && row.analysisId in analyses, "仅提及")
@@ -644,6 +658,35 @@ class RaBookMaintenanceRepository(
                     buildDao.localMention(v.id)?.let { ownsAnalysis(it.analysisId) } != false, "快照仅提及")
                 for (v in snapshot.segments) checkRow(segments[v.id]?.bookKey == book || buildDao.segment(v.id)?.bookKey == book, "快照台词")
             }
+        }
+        for (row in data.identityEvents.filter { it.op == "PROPOSAL_APPLY" }) {
+            val snap = runCatching { RaJsonCodec.decode<io.legado.app.help.readaloud.fourstage.ProposalApplySnapshot>(row.beforeJson) }
+                .getOrElse { throw IllegalArgumentException("书籍 $book：订正快照损坏") }
+            checkRow(snap.isOwnedByBook(database, book, characters.keys, analyses.keys), "订正快照完整归属")
+            checkRow(snap.format == "ra-proposal-snapshot" && snap.version == 1 &&
+                data.archiveProposals.any { it.id == snap.proposalId && it.characterId in characters } &&
+                snap.targetCharacterId in characters && actor(snap.peerCharacterId), "订正快照版本与归属")
+            for (v in snap.characters) checkRow(v.bookKey == book && v.id in characters &&
+                characterDao.character(v.id)?.bookKey?.let { it == book } != false, "订正快照人物")
+            for (v in snap.delegatedAliases) checkRow(v.bookKey == book && v.characterId in characters, "订正拆回别名")
+            for (v in snap.delegatedProfiles) checkRow(v.bookKey == book && v.characterId in characters, "订正拆回声线")
+            for (v in snap.delegatedLinks) checkRow(v.bookKey == book && v.aCharacterId in characters && v.bCharacterId in characters, "订正拆回身份边")
+            for (v in snap.delegatedRedirects) checkRow(v.fromCharacterId in characters && v.toCharacterId in characters, "订正拆回重定向")
+            for (v in snap.delegatedEvents) checkRow(v.bookKey == book && (v.sourceId.isBlank() || v.sourceId in characters) &&
+                (v.targetId.isBlank() || v.targetId in characters), "订正拆回事件")
+            for (v in snap.segments) checkRow(v.bookKey == book && v.analysisId in analyses && actor(v.characterId) &&
+                buildDao.segment(v.id)?.bookKey?.let { it == book } != false, "订正快照台词")
+            for (v in snap.attributes) checkRow(v.bookKey == book && v.characterId in characters &&
+                (v.evidenceId.isBlank() || v.evidenceId in evidence) &&
+                characterDao.attribute(v.id)?.bookKey?.let { it == book } != false, "订正快照观察")
+            for (v in snap.relations) checkRow(v.bookKey == book && v.characterId in characters && actor(v.targetCharacterId) &&
+                characterDao.relation(v.id)?.bookKey?.let { it == book } != false, "订正快照关系")
+            for (v in snap.createdVoiceProfiles) checkRow(v.bookKey == book && v.characterId in characters &&
+                characterDao.voiceProfile(v.id)?.bookKey?.let { it == book } != false, "订正快照声线")
+            for (v in snap.localSpeakers) checkRow(v.analysisId in analyses && actor(v.characterId) &&
+                buildDao.localSpeaker(v.id)?.analysisId?.let { it in analyses } != false, "订正快照发话人")
+            for (v in snap.localMentions) checkRow(v.analysisId in analyses && actor(v.characterId) &&
+                buildDao.localMention(v.id)?.analysisId?.let { it in analyses } != false, "订正快照提及人")
         }
         for (local in database.raPlanADao.overridesOfBook(book).filter { it.locked || it.deleted }) {
             val row = incoming[local.subjectKey to local.fieldKey]

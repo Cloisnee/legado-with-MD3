@@ -300,8 +300,8 @@ internal val RaEvidence.observationKind: String
     get() = anchorsMetadata()?.optString("kind")?.takeIf(String::isNotBlank) ?: type.storageValue
 
 internal fun String.attributeKey(): String = when (this) {
-    "GENDER", "性别" -> "gender"
-    "AGE", "年龄" -> "ageBand"
+    "GENDER" -> "gender"
+    "AGE" -> "ageBand"
     "ATTRIBUTE" -> "identity"
     else -> lowercase(java.util.Locale.ROOT)
 }
@@ -348,7 +348,7 @@ data class RaCharacter(
     val displayName: String,
     val roleType: String = "核心",
     val gender: String = "男",
-    val ageBand: String = "男青年",
+    val ageBand: String = "青年",
     val status: RaCharacterStatus = RaCharacterStatus.ACTIVE,
     val firstChapter: Int = 0,
     val lastChapter: Int = 0,
@@ -517,6 +517,7 @@ data class RaAttributeObservation(
     val value: String,
     val fromChapter: Int,
     val evidenceId: String = "",
+    val evidenceIdsJson: String = "[]",
     /** explicit / inferred / user / default */
     val source: String,
     val confidence: Float = 1f,

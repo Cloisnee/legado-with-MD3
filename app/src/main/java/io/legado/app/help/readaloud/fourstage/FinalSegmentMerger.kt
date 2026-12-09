@@ -12,17 +12,14 @@ import org.json.JSONArray
 
 /**
  * 02 §2.4：原始切片永久 1..N 不合并；只有经过 S2 归一 + S3 实体 + 声线方案 + 用户覆盖后，
- * 才在最终组装层把“同段、相邻、无引号、同人物/旁白、同声线、同情绪/指导”的切片合并成
+ * 才在最终组装层把“同段、相邻、同人物/旁白、同声线、同情绪/指导”（角色对白另保留引号边界）的切片合并成
  * 一条可播段，并在 sliceNosJson 保留完整双向映射。
  *
  * 该合并绝不改动 ra_chapter_slice；任何证据仍可按原始 sliceNo 100% 回取原文。
  */
 internal object FinalSegmentMerger {
 
-    private val QUOTE_CHARS = setOf(
-        '“', '”', '‘', '’', '「', '」', '『', '』', '（', '）', '【', '】',
-        '｛', '｝', '〔', '〕', '［', '］', '《', '》', '〈', '〉', '〖', '〗',
-    )
+    private val DIALOGUE_QUOTE_CHARS = setOf('“', '”', '‘', '’', '「', '」', '『', '』', '【', '】')
 
     fun merge(
         segments: List<RaSegment>,
@@ -79,8 +76,9 @@ internal object FinalSegmentMerger {
         if (prev.voiceProfileId != next.voiceProfileId) return false
         if (prev.sliceNoEnd <= 0 || next.sliceNoStart != prev.sliceNoEnd + 1) return false
         if (prevEmotion != nextEmotion || prevInstruction != nextInstruction) return false
-        // 引号对白本身是完整一句，独立成段；只合并同段连续无引号切片。
-        if (prev.text.any { it in QUOTE_CHARS } || next.text.any { it in QUOTE_CHARS }) return false
+        // 角色对白保留引号边界；连续旁白不因书名、修饰引号或俗语碎成多条音频。
+        if (prev.roleType != SpeechRoleType.Narrator &&
+            (prev.text.any { it in DIALOGUE_QUOTE_CHARS } || next.text.any { it in DIALOGUE_QUOTE_CHARS })) return false
         if (prev.text.isBlank() || next.text.isBlank()) return false
         return true
     }

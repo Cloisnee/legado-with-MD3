@@ -38,6 +38,8 @@ class VoiceCastingService(
         val evidenceIds: List<String> = emptyList(),
         val continuity: String = "scene",
         val narrativeScope: String = "现场",
+        val targetCharacterId: String? = null,
+        val targetName: String = "",
     ) {
         fun applies(sliceNo: Int): Boolean = applySlices.any { sliceNo in it }
     }
@@ -56,19 +58,9 @@ class VoiceCastingService(
         if (specs.isEmpty()) return emptyMap()
         return bookLocks.getOrPut(bookKey) { Mutex() }.withLock {
             val existing = characters.voiceProfiles(bookKey).toMutableList()
-            val used = existing.mapNotNull { it.voiceTag.takeIf(String::isNotBlank) }.toMutableSet()
             val groups = runCatching { voicePool.loadActiveVoiceGroups() }.getOrDefault(emptyList())
             val tagEntries = runCatching { voicePool.loadActivePoolTagEntries() }.getOrDefault(emptyMap())
-            fun poolTags(roletype: String): List<String> =
-                groups.filter { it.effectiveRoleType() == roletype && it.tags.isNotEmpty() }
-                    .flatMap(VoiceGroupInfo::tags).distinct()
-            fun pick(candidates: List<String>): String {
-                if (candidates.isEmpty()) return ""
-                val fresh = candidates.filter { it !in used }
-                val selected = if (fresh.isNotEmpty()) fresh.random() else candidates.random()
-                used.add(selected)
-                return selected
-            }
+            val allocator = BalancedVoicePool(groups, existing)
             val out = LinkedHashMap<VoiceStateSpec, String>()
             val seen = HashMap<String, RaVoiceProfile>()
             val now = System.currentTimeMillis()
@@ -102,25 +94,19 @@ class VoiceCastingService(
                     seen[key] = updated
                     return@forEach
                 }
-                val plan = VoiceCastingMapping.map(roleType, gender, age)
-                val directPrefix = VoiceCastingMapping.tagPrefix(roleType, gender, age)
-                var selected = if (plan.unknownGender) "" else pick(poolTags(roleType).filter { it.startsWith(directPrefix) })
-                if (selected.isBlank() && !plan.unknownGender && plan.fallbackPrefix != null) {
-                    val fbRole = plan.fallbackPrefix.substringBefore('/', roleType)
-                    val fbBand = plan.fallbackPrefix.substringAfter('/', plan.fallbackPrefix)
-                    val fbPrefix = if (fbRole == "路人") "路人$fbBand" else fbBand
-                    selected = pick(poolTags(fbRole).filter { it.startsWith(fbPrefix) })
-                }
-                if (selected.isBlank() && roleType == "路人" && !plan.unknownGender) {
-                    // 路人池空：退核心池同年龄段（04B §2）
-                    selected = pick(poolTags("核心").filter { it.startsWith(plan.castingAgeBand) })
-                }
-                // 04 §B.1：池为空时明确标记缺配并回退本人 DEFAULT，不假装抽到目标声线。
-                val castingKey = if (selected.isBlank()) {
-                    "missing:$roleType|$gender|$age"
-                } else {
-                    "$roleType|$gender|$age"
-                }
+                val targetId = spec.targetCharacterId ?: if (kind == RaVoiceProfileKind.DISGUISE && spec.targetName.isNotBlank()) {
+                    val normalized = io.legado.app.domain.model.readaloud.v4.RaNameUtils.normalize(spec.targetName)
+                    val direct = characters.charactersRaw(bookKey).filter { it.status.storageValue == "ACTIVE" &&
+                        io.legado.app.domain.model.readaloud.v4.RaNameUtils.normalize(it.displayName) == normalized }.map { it.id }
+                    val aliases = characters.charactersByAliases(bookKey, listOf(normalized))
+                        .filter { !it.isGeneric }.map { it.characterId }
+                    (direct + aliases).distinct().filter { it != spec.characterId }.singleOrNull()
+                } else null
+                val peer = if (kind == RaVoiceProfileKind.DISGUISE) targetId?.let { peerId ->
+                    existing.firstOrNull { it.characterId == peerId && it.kind == RaVoiceProfileKind.DEFAULT && it.voiceTag.isNotBlank() }
+                } else null
+                val selected = peer?.voiceTag ?: allocator.pick(roleType, gender, age)
+                val castingKey = "$roleType|$gender|$age"
                 val range = if (spec.applySlices.isNotEmpty()) {
                     VoiceProfileSelector.encodeSliceRange(chapterIndex, contentHash, spec.applySlices)
                 } else {
@@ -135,7 +121,8 @@ class VoiceCastingService(
                     label = spec.label.ifBlank { kind.storageValue },
                     castingKey = castingKey,
                     voiceTag = selected,
-                    voiceEntryId = tagEntries[selected]?.first.orEmpty(),
+                    voiceEntryId = peer?.voiceEntryId ?: tagEntries[selected]?.first.orEmpty(),
+                    voiceRevision = peer?.voiceRevision ?: 0,
                     rangeJson = VoiceProfileSelector.recordContinuity(range, chapterIndex, spec.continuity, spec.narrativeScope),
                     locked = false,
                     source = "auto",
@@ -203,50 +190,12 @@ class VoiceCastingService(
 
         val groups = runCatching { voicePool.loadActiveVoiceGroups() }.getOrDefault(emptyList())
         val tagEntries = runCatching { voicePool.loadActivePoolTagEntries() }.getOrDefault(emptyMap())
-        val used = existing.mapNotNull { it.voiceTag.takeIf(String::isNotBlank) }.toMutableSet()
-
-        fun poolTags(roletype: String): List<String> =
-            groups.filter { it.effectiveRoleType() == roletype && it.tags.isNotEmpty() }
-                .flatMap(VoiceGroupInfo::tags)
-                .distinct()
-
-        fun pickRandom(candidates: List<String>): String {
-            val fresh = candidates.filter { it !in used }
-            val selected = if (fresh.isNotEmpty()) fresh.random() else candidates.random()
-            used.add(selected)
-            return selected
-        }
-
+        val allocator = BalancedVoicePool(groups, existing)
         fun castFor(character: RaCharacter): Pair<String, String> {
-            val roleType = character.roleType.ifBlank { "核心" }
-            val plan = VoiceCastingMapping.map(roleType, character.gender, character.ageBand)
-            if (groups.isEmpty()) {
-                return "" to if (plan.unknownGender) UNKNOWN_GENDER_CASTING_KEY else "$roleType|${character.gender}|${character.ageBand}"
-            }
-            if (plan.unknownGender) {
-                val fallbackTags = poolTags("默认对话").filter { it.startsWith(plan.fallbackKey) }
-                val tag = fallbackTags.takeIf { it.isNotEmpty() }?.random().orEmpty()
-                return tag to UNKNOWN_GENDER_CASTING_KEY
-            }
-            val directPrefix = VoiceCastingMapping.tagPrefix(roleType, character.gender, character.ageBand)
-            var selected = poolTags(roleType).filter { it.startsWith(directPrefix) }
-                .takeIf { it.isNotEmpty() }?.let(::pickRandom).orEmpty()
-            if (selected.isBlank() && plan.fallbackPrefix != null) {
-                val fbRole = plan.fallbackPrefix.substringBefore('/', roleType)
-                val fbBand = plan.fallbackPrefix.substringAfter('/', plan.fallbackPrefix)
-                val fbPrefix = if (fbRole == "路人") "路人$fbBand" else fbBand
-                selected = poolTags(fbRole).filter { it.startsWith(fbPrefix) }
-                    .takeIf { it.isNotEmpty() }?.let(::pickRandom).orEmpty()
-            }
-            if (selected.isBlank() && roleType == "路人") {
-                selected = poolTags("核心").filter { it.startsWith(plan.castingAgeBand) }
-                    .takeIf { it.isNotEmpty() }?.let(::pickRandom).orEmpty()
-            }
-            if (selected.isBlank()) {
-                val fallbackTags = poolTags("默认对话").filter { it.startsWith(plan.fallbackKey) }
-                selected = fallbackTags.takeIf { it.isNotEmpty() }?.random().orEmpty()
-            }
-            return selected to "$roleType|${character.gender}|${character.ageBand}"
+            val tag = allocator.pick(character.roleType, character.gender, character.ageBand)
+            val key = if (character.gender !in setOf("男", "女")) UNKNOWN_GENDER_CASTING_KEY
+                else "${character.roleType}|${character.gender}|${character.ageBand}"
+            return tag to key
         }
 
         val now = System.currentTimeMillis()
@@ -302,5 +251,23 @@ class VoiceCastingService(
 
     companion object {
         const val UNKNOWN_GENDER_CASTING_KEY = "fallback:unknown_gender"
+    }
+}
+
+/** 实际调用的纯分配器；默认方案与变声方案共享同一“最少次数”规则。 */
+internal class BalancedVoicePool(groups: List<VoiceGroupInfo>, existing: List<RaVoiceProfile>) {
+    private val tags = groups.groupBy { it.effectiveRoleType() }.mapValues { (_, rows) -> rows.flatMap { it.tags }.distinct() }
+    private val usage = existing.filter { it.voiceTag.isNotBlank() }.groupingBy { it.voiceTag }.eachCount().toMutableMap()
+    fun pick(roleType: String, gender: String, age: String): String {
+        for ((pool, prefix) in VoiceCastingMapping.fallbackPools(roleType, gender, age)) {
+            val candidates = tags[pool].orEmpty().filter { it.startsWith(prefix) }
+            if (candidates.isEmpty()) continue
+            val min = candidates.minOf { usage[it] ?: 0 }
+            val selected = candidates.filter { (usage[it] ?: 0) == min }.random()
+            usage[selected] = min + 1
+            return selected
+        }
+        // 未配置任何声线时交由既有默认对话播放兜底，不编造不可解析的 voiceTag。
+        return ""
     }
 }

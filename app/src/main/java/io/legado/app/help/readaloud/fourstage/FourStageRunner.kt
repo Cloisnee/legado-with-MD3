@@ -285,6 +285,7 @@ internal class FourStageRunner(
             val prompt = observationPrompt(slots, knownNames, prevLimit, nextLimit)
             var usedModel = refs.firstOrNull()?.model?.name.orEmpty()
             var lastFailure = ""
+            var lastInvalidBase: String? = null
             val progress = Channel<ObservedChapter>(Channel.UNLIMITED)
             val progressJob = launch(Dispatchers.IO) {
                 for (entry in progress) runCatching { onAccepted(entry) }
@@ -336,19 +337,31 @@ internal class FourStageRunner(
                         lastFailure = reason
                         pending.size > 1 && splittable(reason)
                     },
-                    validate = { raw -> decodeObservations(raw, slotMap, usedModel) },
+                    validate = { raw ->
+                        decodeObservations(raw, slotMap, usedModel).also { outcome ->
+                            if (outcome.data == null && "OBS_UNKNOWN_GENDER_OR_AGE" in outcome.failReason) lastInvalidBase = raw
+                        }
+                    },
                 )
             } finally {
                 progress.close()
                 progressJob.join()
             }
             val remaining = pending.filter { it.chapterIndex !in accepted }
+            if (decoded == null && lastInvalidBase != null && "OBS_UNKNOWN_GENDER_OR_AGE" in lastFailure) {
+                val repaired = decodeObservations(lastInvalidBase!!, slotMap, usedModel, allowBaseFallback = true).data
+                repaired.orEmpty().forEach { (index, entry) ->
+                    if (index !in accepted) { accepted[index] = entry; onAccepted(entry) }
+                }
+            }
             if (decoded == null) {
+                val stillMissing = remaining.filter { it.chapterIndex !in accepted }
+                if (stillMissing.isEmpty()) return
                 if (remaining.size > 1 && splittable(lastFailure)) {
                     split(remaining).forEach { part -> attemptBatch(part, round, hint) }
                     return
                 }
-                remaining.forEach { failures[it.chapterIndex] = lastFailure.ifBlank { "OBS_NO_RESPONSE" } }
+                stillMissing.forEach { failures[it.chapterIndex] = lastFailure.ifBlank { "OBS_NO_RESPONSE" } }
                 return
             }
             decoded.forEach { (chapterIndex, entry) ->
@@ -425,7 +438,7 @@ internal class FourStageRunner(
                 })
             }
             val roster = JSONArray()
-            knownNames[text.chapterIndex].orEmpty().take(24).forEach { name ->
+            knownNames[text.chapterIndex].orEmpty().take(12).forEach { name ->
                 roster.put(JSONObject().put("name", name))
             }
             chapters.put(slot.key, JSONObject().apply {
@@ -475,6 +488,7 @@ internal class FourStageRunner(
         raw: String,
         slotMap: Map<String, Pair<BatchAnalysisRunner.ChapterText, ScriptChapter>>,
         modelId: String,
+        allowBaseFallback: Boolean = false,
     ): ValidateOutcome<Map<Int, ObservedChapter>> {
         val out = LinkedHashMap<Int, ObservedChapter>()
         val bad = ArrayList<String>()
@@ -482,7 +496,7 @@ internal class FourStageRunner(
             val (text, script) = pair
             try {
                 val speakers = script.lines.associate { it.sliceNo to it.speaker }
-                val result = ObservationContract.decode(raw, slot, script.slices.size, speakers)
+                val result = ObservationContract.decode(raw, slot, script.slices.size, speakers, allowBaseFallback)
                 val payload = ObservationAdapter.toStage2Payload(
                     result, script.assembly, script.slices, text.chapterIndex,
                 )

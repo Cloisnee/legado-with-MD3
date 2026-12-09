@@ -429,6 +429,11 @@ object AnswerCardHttpFixture {
     }
 
     private fun observationNew(value: JSONObject, chapters: JSONObject, payload: String): String {
+        return io.legado.app.help.readaloud.fourstage.FourStageV12Fixture.upgrade(
+            historicalObservation(value, chapters, payload))
+    }
+
+    private fun historicalObservation(value: JSONObject, chapters: JSONObject, payload: String): String {
         val raw = runCatching { JSONObject(payload) }.getOrNull()
         if (raw != null && raw.optJSONObject("chapters")?.keys()?.asSequence()?.any { slot ->
                 val body = raw.getJSONObject("chapters").getJSONObject(slot)

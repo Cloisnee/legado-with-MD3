@@ -150,7 +150,7 @@ class FourStageRound2FixRoomTest {
         val actor = characters.ensureCharacter("voice-r2", "张三", "核心", "男", "青年", 0, emptyList(), "ACTIVE", "ai", "explicit")
         val slices = listOf(ChapterSlice(1, 0, 1, 0, 3, "变声了"))
         val voice = VoiceObs("L1", "DISGUISE", "老者", "男", "老年", "核心",
-            apply = listOf(1..1), refs = listOf(1..1), continuity = "continues", grade = "A", eligibleForCasting = true)
+            targetKey = null, apply = listOf(1..1), ev = EvidenceMap(mapOf("A" to listOf(1))), continuity = "continues")
         val ev = RaEvidence("ev_voice", "voice-r2", "a", 1, 0, 0, 3, "变声了", RaEvidenceType.VOICE_STATE,
             subjectLocalId = "a#L1", objectText = "老者|")
         val spec = VoiceStateBinder.specs(listOf(voice), mapOf("L1" to actor.id), slices, listOf(ev)).single()
@@ -206,7 +206,7 @@ class FourStageRound2FixRoomTest {
     }
 
     @Test fun `单包跨两书全局主键碰撞必须首次写入前整批拒绝`() = runBlocking {
-        val a = RaCharacterEntity("same-character", "import-a", "甲", status = "ACTIVE", firstChapter = 0, lastChapter = 0)
+        val a = RaCharacterEntity("same-character", "import-a", "甲", gender = "男", ageBand = "青年", status = "ACTIVE", firstChapter = 0, lastChapter = 0)
         val b = a.copy(bookKey = "import-b", displayName = "乙")
         val json = RaJsonCodec.encode(ExportPackageV5(books = listOf(
             ExportBookV5("import-a", characters = listOf(a)), ExportBookV5("import-b", characters = listOf(b)))))

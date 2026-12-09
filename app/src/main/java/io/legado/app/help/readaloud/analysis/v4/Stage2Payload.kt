@@ -90,11 +90,9 @@ data class Stage2Payload(
 
 internal fun Stage2Evidence.strongAction(): Boolean =
     type in setOf(RaEvidenceType.ALIAS_EQUAL, RaEvidenceType.CONTRADICTION) &&
-        io.legado.app.help.readaloud.fourstage.isStrongAction(
-            grade, polarity, mode, storyScope,
-            hasRefs = quote.isNotBlank() && end > start,
-            requireAffirm = type == RaEvidenceType.ALIAS_EQUAL,
-        )
+        io.legado.app.help.readaloud.fourstage.isStrongGrade(grade) &&
+        mode !in setOf("传闻", "推测", "模仿") && storyScope == "现场" &&
+        quote.isNotBlank() && end > start && (type != RaEvidenceType.ALIAS_EQUAL || polarity == "肯定")
 
 /** Apply only verified chapter evidence, with the identity constraints at the point of publication. */
 internal fun Stage2Payload.mergeSpeakers(

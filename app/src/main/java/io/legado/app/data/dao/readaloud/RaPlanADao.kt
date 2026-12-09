@@ -61,8 +61,6 @@ interface RaPlanADao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertOverride(entity: RaUserOverrideEntity)
 
-    @Query("delete from ra_user_override where bookKey = :bookKey and subjectKey = :subjectKey and fieldKey = :fieldKey")
-    suspend fun deleteOverride(bookKey: String, subjectKey: String, fieldKey: String)
 
     @Query("delete from ra_user_override where bookKey = :bookKey")
     suspend fun deleteOverridesOfBook(bookKey: String)
@@ -81,4 +79,7 @@ interface RaPlanADao {
 
     @Query("delete from ra_identity_event where bookKey = :bookKey")
     suspend fun deleteEventsOfBook(bookKey: String)
+    @Query("delete from ra_identity_event where bookKey = :bookKey and id = :id")
+    suspend fun deleteEvent(bookKey: String, id: String)
+
 }

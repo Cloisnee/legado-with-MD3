@@ -116,6 +116,7 @@ object AudioSynthPlatforms {
         val ok: Boolean,
         val latencyMs: Long,
         val message: String,
+        val category: String = if (ok) AiModelTestCategory.PASS else AiModelTestCategory.classify(0, message),
     )
 
     private val JSON_TYPE = "application/json".toMediaType()
@@ -238,21 +239,13 @@ object AudioSynthPlatforms {
 
     private fun classify(code: Int, body: String, start: Long): ProbeResult {
         val latency = System.currentTimeMillis() - start
-        val lower = body.lowercase()
+        val result = AiModelTestCategory.response(code, body, latency)
+        // 只有专用免生成端点的参数错误可证明鉴权成功；额度/限流绝不冒充已通过。
         return when {
-            code == 401 -> ProbeResult(false, latency, "Key 无效（HTTP 401）")
-            lower.contains("authentication_error") ||
-                lower.contains("invalid_api_key") ||
-                lower.contains("unauthorized") -> ProbeResult(false, latency, "Key 无效（HTTP $code）")
-
-            code in 200..299 -> ProbeResult(true, latency, "Key 探测通过（HTTP $code）")
-            code in 400..499 -> ProbeResult(
-                true,
-                latency,
-                "Key 探测通过（HTTP $code；正式生成以实际返回为准）",
-            )
-
-            else -> ProbeResult(false, latency, "响应异常：HTTP $code")
+            result.ok -> ProbeResult(true, latency, "Key 探测通过（HTTP $code）", AiModelTestCategory.PASS)
+            code == 400 && result.category == AiModelTestCategory.OTHER ->
+                ProbeResult(true, latency, "Key 探测通过（HTTP $code；正式生成以实际返回为准）", AiModelTestCategory.PASS)
+            else -> ProbeResult(false, latency, result.message, result.category)
         }
     }
 }

@@ -3,6 +3,7 @@ package io.legado.app.help.readaloud.fourstage
 import androidx.room.withTransaction
 import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDatabase
+import io.legado.app.data.entities.readaloud.RaArchiveCorrectionTaskEntity
 import io.legado.app.data.entities.readaloud.RaArchiveEntryEntity
 import io.legado.app.data.entities.readaloud.RaArchiveTaskEntity
 import io.legado.app.data.entities.readaloud.RaSplitRiskEntity
@@ -94,6 +95,7 @@ class RaArchiveService(
                 )
             }
         }
+        enqueueCorrectionSignals(bookKey, chapterIndex)
     }
 
     /** 删除/撤销证物时标记受影响综述过期并重新入队（03 §4 撤证联动）。 */
@@ -152,7 +154,17 @@ class RaArchiveService(
     }
 
     /** 低优先级消费：每批最多 6 个人物任务；[contextOverride] 让 S4 继承父会话 fence/控制链。 */
-    suspend fun processPending(contextOverride: AiSchedulerContext? = null): Boolean = withContext(Dispatchers.IO) {
+    suspend fun processPending(contextOverride: AiSchedulerContext? = null): Boolean {
+        val a = try { processPendingSummaries(contextOverride) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) { AppLog.putAnalysis("【四阶段·S4A】失败：${error.javaClass.simpleName}"); false }
+        if (!configStore.load().archiveEnabled || contextOverride?.fence?.reason != null ||
+            contextOverride?.canDispatch?.invoke() == false) return a
+        val b = processPendingCorrections(contextOverride)
+        return a || b
+    }
+
+    private suspend fun processPendingSummaries(contextOverride: AiSchedulerContext?): Boolean = withContext(Dispatchers.IO) {
         val cfg = configStore.load()
         if (!cfg.archiveEnabled) return@withContext false
         val refs = models.queueRefs("archive")
@@ -375,7 +387,7 @@ class RaArchiveService(
                     }
                 }
             }
-            AppLog.putAnalysis("【四阶段·S4】档案更新完成：任务 ${tasks.size}、条目 ${decoded.size}")
+            AppLog.putAnalysis("【四阶段·S4A】百科更新完成：任务 ${tasks.size}、条目 ${decoded.size}")
             true
         } finally {
             // 正常提交、被新章 supersede 的任务不动；取消/关闭/父 fence/抛错立即释放本次租约。
@@ -392,6 +404,194 @@ class RaArchiveService(
             }
         }
     }
+
+    /** 只收三类反转线索，无定时扫章、无信号零任务。 */
+    private suspend fun enqueueCorrectionSignals(book: String, chapter: Int) = database.withTransaction {
+        val people = characters.charactersRaw(book).filter { it.status.storageValue != "MERGED" }
+        val local = database.raBuildDao.localSpeakersOfBook(book).associateBy { it.id }
+        val analyses = database.raBuildDao.allAnalysesOf(book).associateBy { it.id }
+        val risks = dao.risksOfBook(book)
+        val links = characters.linksOfBook(book)
+        val decisions = database.raCharacterDao.decisionsOfBook(book)
+        for (actor in people) {
+            val proofs = build.evidenceOfCharacter(book, actor.id, 800)
+            val current = proofs.filter { it.sourceChapter == chapter + 1 && it.scope == RaEvidenceScope.MAIN_TEXT }
+            val triggers = LinkedHashSet<String>()
+            val peers = LinkedHashSet<String>()
+            risks.filter { it.status == "OPEN" && (it.characterId == actor.id || it.candidateCharacterId == actor.id) &&
+                it.evidenceIdsJson.let(::jsonIds).any { id -> current.any { it.id == id } } }.forEach {
+                triggers.add("SPLIT_RISK:${it.reason.substringBefore('：')}")
+                peers.add(if (it.characterId == actor.id) it.candidateCharacterId.orEmpty() else it.characterId)
+            }
+            links.filter { it.kind.storageValue in setOf("SHARES_BODY", "IMPERSONATES") &&
+                (it.aCharacterId == actor.id || it.bCharacterId == actor.id) }.forEach { link ->
+                if (current.any { it.subKind == "分裂风险" }) {
+                    triggers.add("SPLIT_RISK:${link.kind.storageValue}")
+                    peers.add(if (link.aCharacterId == actor.id) link.bCharacterId else link.aCharacterId)
+                }
+            }
+            current.filter { it.type == RaEvidenceType.VOICE_STATE && isStrongGrade(it.grade) &&
+                ("成长" in it.objectText || "换躯壳" in it.objectText || "continues" in it.objectText) }.forEach {
+                triggers.add("VOICE_SHIFT:${it.objectText.substringAfter('|')}")
+            }
+            for (proof in current.filter { isStrongGrade(it.grade) && it.subKind in setOf("GENDER", "AGE") }) {
+                if (proofs.any { old -> old.sourceChapter < proof.sourceChapter && isStrongGrade(old.grade) &&
+                    old.subKind == proof.subKind && old.objectText != proof.objectText }) triggers.add("CONFLICT:${proof.subKind}")
+            }
+            decisions.filter { d -> d.verdict == "UNKNOWN" && local[d.localSpeakerId]?.characterId == actor.id &&
+                analyses[local[d.localSpeakerId]?.analysisId]?.chapterIndex == chapter && jsonIds(d.candidateIds).isNotEmpty() }.forEach {
+                triggers.add("CONFLICT:UNKNOWN"); peers.addAll(jsonIds(it.candidateIds))
+            }
+            if (triggers.isNotEmpty()) enqueueCorrection(book, actor.id, chapter, triggers, peers)
+        }
+    }
+
+    suspend fun enqueueManualCorrection(bookKey: String, characterId: String) = database.withTransaction {
+        val actor = characters.character(characterId)?.takeIf { it.bookKey == bookKey && it.status.storageValue != "MERGED" }
+            ?: return@withTransaction
+        enqueueCorrection(bookKey, actor.id, actor.lastChapter, setOf("MANUAL_CHECK"), emptySet())
+    }
+
+    private suspend fun enqueueCorrection(book: String, actor: String, chapter: Int,
+        triggers: Set<String>, candidates: Set<String>) {
+        val mergeSources = database.raPlanADao.events(book, Int.MAX_VALUE).filter {
+            it.op == "MERGE" && it.targetId == actor && it.revertedBy.isBlank()
+        }.map { it.sourceId }.toSet()
+        val people = database.raCharacterDao.allCharacters(book).filter { it.id != actor && it.roleType != "路人" &&
+            (it.status == "ACTIVE" || it.id in mergeSources) }
+        val allowed = people.mapTo(HashSet()) { it.id }
+        val peers = LinkedHashSet<String>()
+        peers.addAll(candidates.filter { it in allowed })
+        peers.addAll(mergeSources.filter { it in allowed })
+        dao.risksOfBook(book).filter { it.characterId == actor || it.candidateCharacterId == actor }.forEach {
+            (if (it.characterId == actor) it.candidateCharacterId else it.characterId)?.takeIf { it in allowed }?.let(peers::add)
+        }
+        characters.linksOfBook(book).filter { it.aCharacterId == actor || it.bCharacterId == actor }.forEach {
+            val peer = if (it.aCharacterId == actor) it.bCharacterId else it.aCharacterId
+            if (peer in allowed) peers.add(peer)
+        }
+        characters.relationsOf(actor).mapNotNull { it.targetCharacterId }.filter { it in allowed }.forEach(peers::add)
+        val prior = dao.correctionTask(book, actor)
+        val signals = (jsonIds(prior?.triggersJson ?: "[]") + triggers).distinct()
+        val selected = peers.take(6)
+        val digest = SpeechIdentity.cachedBodyHash("$book|$actor|$chapter|$signals|$selected|${characters.character(actor)?.identityRevision}")
+        if (prior?.inputDigest == digest && prior.status in setOf("DONE", "RUNNING", "PENDING")) return
+        dao.upsertCorrectionTask(RaArchiveCorrectionTaskEntity(book, actor, JSONArray(signals).toString(),
+            JSONArray(selected).toString(), digest, maxOf(chapter, prior?.watermarkChapter ?: -1)))
+    }
+
+    suspend fun processPendingCorrections(contextOverride: AiSchedulerContext? = null): Boolean = withContext(Dispatchers.IO) {
+        val cfg = configStore.load()
+        if (!cfg.archiveEnabled || contextOverride?.fence?.reason != null || contextOverride?.canDispatch?.invoke() == false) return@withContext false
+        val refs = models.queueRefs("archive")
+        if (refs.isEmpty()) return@withContext false
+        val now = System.currentTimeMillis()
+        dao.reclaimCorrections(now, now - RUNNING_LEASE_MS)
+        val due = dao.dueCorrectionTasks(4, now)
+        if (due.isEmpty()) return@withContext false
+        var completed = 0
+        var proposalsCount = 0
+        for (task in due) {
+            if (!configStore.load().archiveEnabled || contextOverride?.fence?.reason != null || contextOverride?.canDispatch?.invoke() == false) break
+            val claimAt = System.currentTimeMillis()
+            if (dao.claimCorrectionTask(task.bookKey, task.characterId, task.inputDigest, claimAt) == 0) continue
+            var finished = false
+            try {
+                val actor = characters.character(task.characterId)?.takeIf { it.bookKey == task.bookKey && it.status.storageValue != "MERGED" }
+                    ?: continue
+                val authority = database.raPlanADao.overridesOfBook(task.bookKey)
+                val revoked = authority.filter { it.deleted }.mapTo(HashSet()) { it.fieldKey }
+                val proofs = build.evidenceOfCharacter(task.bookKey, actor.id, 800).filter {
+                    it.scope == RaEvidenceScope.MAIN_TEXT && it.semanticOverrideKeys().none(revoked::contains)
+                }.takeLast(120)
+                if (proofs.none { isStrongGrade(it.grade) }) {
+                    dao.upsertCorrectionTask(task.copy(status = "DONE", lastError = "无有效 A/B 订正证据", updatedAt = claimAt))
+                    finished = true; continue
+                }
+                val proofMap = proofs.mapIndexed { i, p -> "p${i + 1}" to p }.toMap()
+                val mergeSources = database.raPlanADao.events(task.bookKey, Int.MAX_VALUE).filter {
+                    it.op == "MERGE" && it.targetId == actor.id && it.revertedBy.isBlank()
+                }.map { it.sourceId }.toSet()
+                val peers = jsonIds(task.peerIdsJson).mapNotNull { characters.character(it) }
+                    .filter { it.bookKey == task.bookKey && it.id != actor.id &&
+                        (it.status.storageValue == "ACTIVE" || it.id in mergeSources) }.take(6)
+                val peerMap = LinkedHashMap<String, CorrectionPeer>()
+                val peerRows = JSONArray()
+                peers.forEachIndexed { index, peer ->
+                    val observations = characters.attributesOf(peer.id)
+                    val chapters = (observations.map { it.fromChapter } + database.raBuildDao.segmentsOfCharacter(peer.id).map { it.chapterIndex }).toSet()
+                    val key = "k${index + 1}"
+                    peerMap[key] = CorrectionPeer(peer.id, chapters)
+                    val briefs = JSONArray()
+                    chapters.sorted().takeLast(40).forEach { chapter ->
+                        val brief = observations.filter { it.fromChapter == chapter }.take(2).joinToString("；") { it.value }.take(60)
+                        briefs.put(JSONObject().put("ch", chapter + 1).put("brief", brief))
+                    }
+                    peerRows.put(JSONObject().put("peerKey", key).put("name", peer.displayName).put("chapters", briefs))
+                }
+                val key = "t_${actor.id}"
+                val contract = CorrectionTask(key, task.bookKey, actor.id,
+                    proofMap.mapValues { CorrectionProof(it.value.id, it.value.grade) }, peerMap, task.watermarkChapter)
+                val proofRows = JSONArray()
+                proofMap.forEach { (pk, p) -> proofRows.put(JSONObject().put("proofKey", pk).put("chapter", p.sourceChapter)
+                    .put("grade", p.grade).put("excerpt", p.excerpt)) }
+                val body = JSONObject().put("taskKey", key).put("actorName", actor.displayName)
+                    .put("triggers", JSONArray(task.triggersJson)).put("proofs", proofRows).put("peers", peerRows)
+                val prompt = JSONObject().put("chapters", JSONObject().put("c1", JSONObject().put("tasks", JSONArray().put(body)))).toString()
+                val context = contextOverride?.copy(kind = AiTaskKind.ARCHIVE, priority = AiPriority.P4_ENRICH,
+                    bookKey = task.bookKey, chapters = listOf(task.watermarkChapter), preemptible = true)
+                    ?: AiSchedulerContext(AiTaskKind.ARCHIVE, AiPriority.P4_ENRICH, task.bookKey, listOf(task.watermarkChapter), true)
+                val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                var failure = ""
+                if (job != null) inFlight.add(job)
+                val result = try { ai.completeValidated(refs, cfg.archiveCorrectionPrompt.ifBlank { FourStagePrompts.DEFAULT_S4_CORRECTION },
+                    { prompt }, "S4B·跨章订正", context, validate = { raw ->
+                        runCatching { ArchiveCorrectionContract.decode(raw, "c1", mapOf(key to contract)) }.fold(
+                            { ValidateOutcome(it) }, { failure = it.message.orEmpty(); ValidateOutcome(null, failure) })
+                    }) } finally { if (job != null) inFlight.remove(job) }
+                if (!configStore.load().archiveEnabled || context.fence?.reason != null || context.canDispatch?.invoke() == false) continue
+                database.withTransaction {
+                    val liveTask = dao.correctionTask(task.bookKey, actor.id) ?: return@withTransaction
+                    val liveActor = database.raCharacterDao.character(actor.id) ?: return@withTransaction
+                    val currentAuthority = database.raPlanADao.overridesOfBook(task.bookKey)
+                    if (liveTask.status != "RUNNING" || liveTask.updatedAt != claimAt || liveTask.inputDigest != task.inputDigest ||
+                        liveActor.identityRevision != actor.identityRevision || currentAuthority != authority) return@withTransaction
+                    if (result == null) {
+                        dao.upsertCorrectionTask(task.copy(status = "FAILED", attempts = task.attempts + 1,
+                            lastError = failure.ifBlank { "模型队列耗尽" }.take(200), updatedAt = System.currentTimeMillis()))
+                        finished = true; return@withTransaction
+                    }
+                    val liveEvidence = characters.liveEvidence(task.bookKey, proofs.map { it.id }).mapTo(HashSet()) { it.id }
+                    result.forEach { proposal ->
+                        if (jsonIds(proposal.evidenceIdsJson).any { it !in liveEvidence }) return@forEach
+                        val existing = dao.proposal(proposal.id)
+                        if (existing?.status in setOf("APPLIED", "DISMISSED")) return@forEach
+                        dao.upsertProposal(proposal.copy(createdAt = existing?.createdAt ?: proposal.createdAt))
+                        if (existing == null) proposalsCount++
+                    }
+                    dao.upsertCorrectionTask(task.copy(status = "DONE", updatedAt = System.currentTimeMillis()))
+                    completed++; finished = true
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) {
+                dao.upsertCorrectionTask(task.copy(status = "FAILED", attempts = task.attempts + 1,
+                    lastError = error.javaClass.simpleName, updatedAt = System.currentTimeMillis()))
+                finished = true
+            } finally {
+                if (!finished) withContext(NonCancellable) { database.withTransaction {
+                    val live = dao.correctionTask(task.bookKey, task.characterId)
+                    if (live?.status == "RUNNING" && live.updatedAt == claimAt && live.inputDigest == task.inputDigest)
+                        dao.upsertCorrectionTask(task.copy(status = "PENDING", lastError = "在途核查中止", updatedAt = System.currentTimeMillis()))
+                } }
+            }
+        }
+        if (completed > 0) AppLog.putAnalysis("【四阶段·S4B】跨章订正核查完成：任务 $completed、新提案 $proposalsCount")
+        completed > 0
+    }
+
+    private fun jsonIds(json: String): List<String> = runCatching { JSONArray(json).let { a ->
+        (0 until a.length()).mapNotNull { a.opt(it) as? String }
+    } }.getOrDefault(emptyList())
 
     private fun buildPrompt(slot: String, tasks: List<TaskBundle>): String {
         val root = JSONObject()

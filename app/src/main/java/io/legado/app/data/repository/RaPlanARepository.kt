@@ -140,9 +140,6 @@ class RaPlanARepository(
         entity
     }
 
-    suspend fun deleteOverride(bookKey: String, characterId: String, fieldKey: String) =
-        withContext(Dispatchers.IO) { dao.deleteOverride(bookKey, characterId, fieldKey) }
-
     /** 一次用户动作 = 一次覆盖写入 + 一条可审计事件，同一事务。 */
     suspend fun applyUserOverride(
         bookKey: String,
@@ -222,6 +219,14 @@ class RaPlanARepository(
                 updatedAt = now,
             ),
         )
+    }
+
+    suspend fun archiveProposals(bookKey: String, characterId: String) = withContext(Dispatchers.IO) {
+        database.raArchiveDao.proposalsOfCharacter(bookKey, characterId)
+    }
+
+    suspend fun evidenceSummaries(bookKey: String, characterId: String): List<RaEvidence> = withContext(Dispatchers.IO) {
+        database.raBuildDao.archiveEvidence(bookKey, characterId, Int.MAX_VALUE, 0).map { it.toDomain() }
     }
 
     suspend fun evidencePage(bookKey: String, characterId: String, offset: Int, limit: Int): List<RaEvidence> =

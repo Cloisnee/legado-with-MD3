@@ -36,11 +36,13 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -54,7 +56,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
@@ -67,13 +68,15 @@ import io.legado.app.data.repository.AiModelEntry
 import io.legado.app.data.repository.AiModelRepository
 import io.legado.app.data.repository.AiModelsConfig
 import io.legado.app.data.repository.AiProvider
+import io.legado.app.data.repository.AiModelTestCategory
+import io.legado.app.data.repository.AiModelModalityClassifier
+import io.legado.app.data.repository.TestResult
 import io.legado.app.data.repository.AiThinkingMode
 import io.legado.app.data.repository.AudioSynthPlatforms
 import org.koin.compose.koinInject
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.widget.components.ActionItem
-import io.legado.app.ui.widget.components.AdaptiveSwitch
 import io.legado.app.ui.widget.components.AppFloatingActionButton
 import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.ui.widget.components.AppTextField
@@ -117,10 +120,12 @@ fun AiModelManageRouteScreen(onBackClick: () -> Unit) {
     )
 }
 
-private sealed interface TestUi {
+@Stable
+internal sealed interface TestUi {
     data object Untested : TestUi
     data object Testing : TestUi
     data class Pass(val latencyMs: Long) : TestUi
+    data class Warn(val label: String) : TestUi
     data class Fail(val message: String) : TestUi
 }
 
@@ -178,6 +183,9 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
     var libScopeKind by remember { mutableStateOf<String?>(null) }
     val expandedVendors = remember { mutableStateMapOf<String, Boolean>() }
     val vendorQueries = remember { mutableStateMapOf<String, String>() }
+    val showAllModalities = remember { mutableStateMapOf<String, Boolean>() }
+    var errorDetail by remember { mutableStateOf<String?>(null) }
+    var batchProgress by remember { mutableStateOf("") }
     val testInflight = remember { mutableStateMapOf<String, Boolean>() }
 
     // 厂商编辑
@@ -339,24 +347,6 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
         }
     }
 
-    fun setEnabledForSelected(enabled: Boolean) {
-        val c = cfg ?: return
-        val target = when (libCtx) {
-            "vendor" -> c.models
-                .filter { it.providerId in selVendors }
-                .map { it.id }
-                .toSet()
-
-            "model" -> selModels
-            else -> return
-        }
-        if (target.isEmpty()) return
-        scope.launch {
-            repo.setModelsEnabled(target, enabled)
-            reload()
-        }
-    }
-
     fun moveSelectedTopBottom(toTop: Boolean) {
         val c = cfg ?: return
         scope.launch {
@@ -432,7 +422,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                     .onSuccess { list ->
                         val n = repo.addModelsFromProvider(id, list)
                         context.toastOnUi(
-                            if (n > 0) "拉取到 ${list.size} 个模型（默认关闭，按需开启）"
+                            if (n > 0) "拉取到 ${list.size} 个模型（未测试，请先测试通过）"
                             else "拉取成功：无新增（共 ${list.size} 个）"
                         )
                         reload()
@@ -458,30 +448,38 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
         }
     }
 
-    fun testOne(m: AiModelEntry, p: AiProvider) {
+    suspend fun testOneNow(m: AiModelEntry, p: AiProvider) {
+        if (testInflight[m.id] == true) return
         testInflight[m.id] = true
-        scope.launch {
-            val r: Triple<Boolean, Long, String> = if (p.kind == "audio") {
-                // 音频合成平台：走 audio 专属鉴权探测（不产生生成费用）
-                AppLog.putAudio("【合成·测试】${p.name} · ${m.name} → 开始鉴权探测")
-                val pr = AudioSynthPlatforms.probeProvider(p)
-                AppLog.putAudio(
-                    "【合成·测试】${p.name} · ${m.name} → " +
-                        "${if (pr.ok) "通过" else "失败"}（${pr.message} · ${pr.latencyMs}ms）"
-                )
-                Triple(pr.ok, pr.latencyMs, pr.message)
-            } else {
-                val tr = repo.testModel(m, p)
-                Triple(tr.ok, tr.latencyMs, tr.message)
-            }
+        try {
+            val result = if (p.kind == "audio") {
+                val probe = AudioSynthPlatforms.probeProvider(p)
+                AppLog.putAudio("【合成·测试】${p.name} · ${m.name} → " +
+                    "${if (probe.ok) "通过" else "失败"}（${probe.message} · ${probe.latencyMs}ms）")
+                TestResult(probe.ok, probe.latencyMs, probe.message, probe.category)
+            } else repo.testModel(m, p)
+            repo.updateModelTest(m.id, result.ok, result.latencyMs, result.message, result.category)
+            cfg = repo.load()
+        } finally {
             testInflight.remove(m.id)
-            repo.updateModelTest(m.id, r.first, r.second, r.third)
-            context.toastOnUi(
-                if (r.first && p.kind == "audio") "${m.name} 通过 · ${r.second}ms ${r.third}"
-                else if (r.first) "${m.name} 连通 · ${r.second}ms；${r.third}"
-                else "${m.name} 异常：${r.third}"
-            )
-            reload()
+        }
+    }
+
+    fun testOne(m: AiModelEntry, p: AiProvider) {
+        scope.launch { testOneNow(m, p) }
+    }
+
+    fun testSelected() {
+        if (batchProgress.isNotBlank()) return
+        val c = cfg ?: return
+        val selected = c.models.filter { it.id in selModels }
+        scope.launch {
+            try {
+                selected.forEachIndexed { index, model ->
+                    batchProgress = "批量测试 ${index + 1}/${selected.size}"
+                    c.providers.firstOrNull { it.id == model.providerId }?.let { testOneNow(model, it) }
+                }
+            } finally { batchProgress = "" }
         }
     }
 
@@ -613,6 +611,8 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                     selModels = selModels,
                     expandedVendors = expandedVendors,
                     vendorQueries = vendorQueries,
+                    showAllModalities = showAllModalities,
+                    onToggleModalities = { id -> showAllModalities[id] = showAllModalities[id] != true },
                     testInflight = testInflight,
                     contentPaddingTop = padding.calculateTopPadding(),
                     contentPaddingBottom = padding.calculateBottomPadding(),
@@ -653,6 +653,8 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                                     selModels + m.id
                                 }
                             }
+                        } else if (m.testOk == false && !m.testMessage.isNullOrBlank()) {
+                            errorDetail = m.testMessage
                         }
                     },
                     onModelLongClick = { m ->
@@ -668,12 +670,6 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                         }
                     },
                     onQueryChange = { id, q -> vendorQueries[id] = q },
-                    onToggleModelEnabled = { m, enabled ->
-                        scope.launch {
-                            repo.upsertModel(m.copy(enabled = enabled))
-                            reload()
-                        }
-                    },
                     onTestModel = { m, p -> testOne(m, p) },
                 )
 
@@ -728,8 +724,6 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                 val primaryText = if (tab == 0) "删除" else "移除"
                 val secondary = buildList {
                     if (tab == 0 && libCtx == "vendor") {
-                        add(ActionItem("开启所有", Icons.Default.Check) { setEnabledForSelected(true) })
-                        add(ActionItem("关闭所有", Icons.Default.Close) { setEnabledForSelected(false) })
                         val target = cfg?.providers?.firstOrNull { it.id in selVendors }
                         add(ActionItem("编辑服务商", Icons.Default.Edit) {
                             if (selVendors.size == 1 && target != null) {
@@ -747,8 +741,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                         })
                     }
                     if (tab == 0 && libCtx == "model") {
-                        add(ActionItem("开启", Icons.Default.Check) { setEnabledForSelected(true) })
-                        add(ActionItem("关闭", Icons.Default.Close) { setEnabledForSelected(false) })
+                        add(ActionItem(batchProgress.ifBlank { "批量测试" }, Icons.Default.Refresh) { testSelected() })
                     }
                     add(ActionItem("置顶", Icons.Default.VerticalAlignTop) { moveSelectedTopBottom(true) })
                     add(ActionItem("置底", Icons.Default.VerticalAlignBottom) { moveSelectedTopBottom(false) })
@@ -835,6 +828,16 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
             }
         }
     }
+
+    ModelTestErrorDialog(
+        message = errorDetail,
+        onDismiss = { errorDetail = null },
+        onCopy = { text ->
+            context.getSystemService(android.content.ClipboardManager::class.java)
+                ?.setPrimaryClip(android.content.ClipData.newPlainText("模型测试报错", text))
+            context.toastOnUi("已复制报错")
+        },
+    )
 
     // ---------------- 厂商添加/编辑（P1.5：套 RuleEditSheet 模板——顶左 ✕ / 顶右 ⋮ / 右下浮动保存） ----------------
     AppModalBottomSheet(
@@ -954,8 +957,8 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                 val synthTarget = isSynthStage(addKey)
                 var any = false
                 c.providers.forEach { p ->
-                    if (if (synthTarget) p.kind != "audio" else p.kind == "audio") return@forEach
-                    val models = c.models.filter { it.providerId == p.id && it.enabled }
+                    if (if (synthTarget) p.kind != "audio" else p.kind != "chat") return@forEach
+                    val models = c.models.filter { it.providerId == p.id && it.testOk == true }
                     if (models.isNotEmpty()) {
                         any = true
                         AppText(
@@ -989,7 +992,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                 }
                 if (!any) {
                     TinyClickableSettingItem(
-                        title = "没有已开启的模型（先去模型库打开开关）",
+                        title = "暂无已通过测试的模型，请先在「模型库」点击测试通过后再分配",
                         onClick = {},
                     )
                 }
@@ -1181,7 +1184,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
 // ============================================================
 
 @Composable
-private fun ModelLibraryPage(
+internal fun ModelLibraryPage(
     config: AiModelsConfig?,
     listState: LazyListState,
     libActive: Boolean,
@@ -1190,6 +1193,8 @@ private fun ModelLibraryPage(
     selModels: Set<String>,
     expandedVendors: MutableMap<String, Boolean>,
     vendorQueries: MutableMap<String, String>,
+    showAllModalities: MutableMap<String, Boolean>,
+    onToggleModalities: (String) -> Unit,
     testInflight: MutableMap<String, Boolean>,
     contentPaddingTop: androidx.compose.ui.unit.Dp,
     contentPaddingBottom: androidx.compose.ui.unit.Dp,
@@ -1199,7 +1204,6 @@ private fun ModelLibraryPage(
     onModelClick: (AiModelEntry) -> Unit,
     onModelLongClick: (AiModelEntry) -> Unit,
     onQueryChange: (String, String) -> Unit,
-    onToggleModelEnabled: (AiModelEntry, Boolean) -> Unit,
     onTestModel: (AiModelEntry, AiProvider) -> Unit,
 ) {
     LazyColumn(
@@ -1234,8 +1238,9 @@ private fun ModelLibraryPage(
                 item(key = "sec_$vKind") { SectionTitle(vTitle) }
                 kindProviders.forEach { p ->
                     item(key = "vendor_${p.id}") {
-                        val models = config.models.filter { it.providerId == p.id }
-                        val enabledCount = models.count { it.enabled }
+                        val models = config.models.filter { it.providerId == p.id &&
+                            (showAllModalities[p.id] == true || AiModelModalityClassifier.matches(it, p)) }
+                        val passedCount = models.count { it.testOk == true }
                         val expanded = expandedVendors[p.id] == true
                         val vSelActive = libActive && libCtx == "vendor"
                         val vSelected = p.id in selVendors
@@ -1262,7 +1267,7 @@ private fun ModelLibraryPage(
                                 inSelectionMode = vSelActive,
                                 isSelected = vSelected,
                                 trailingAction = {
-                                    CountTag(enabledCount, models.size)
+                                    CountTag(passedCount, models.size)
                                     Icon(
                                         imageVector = Icons.Default.KeyboardArrowDown,
                                         contentDescription = if (expanded) "收起" else "展开",
@@ -1288,7 +1293,19 @@ private fun ModelLibraryPage(
                                 autoFocus = false,
                             )
                         }
-                        val all = config.models.filter { it.providerId == p.id }
+                        val providerModels = config.models.filter { it.providerId == p.id }
+                        val hiddenCount = providerModels.count { !AiModelModalityClassifier.matches(it, p) }
+                        if (hiddenCount > 0) {
+                            item(key = "modality_${p.id}") {
+                                TinyClickableSettingItem(
+                                    title = if (showAllModalities[p.id] == true)
+                                        "已显示全部模型（含 $hiddenCount 个其他类型） · 仅看当前类型"
+                                    else "已隐藏 $hiddenCount 个其他类型模型 · 显示全部",
+                                    onClick = { onToggleModalities(p.id) },
+                                )
+                            }
+                        }
+                        val all = providerModels.filter { showAllModalities[p.id] == true || AiModelModalityClassifier.matches(it, p) }
                         val q = vendorQueries[p.id].orEmpty()
                         val filtered = if (q.isBlank()) {
                             all
@@ -1302,6 +1319,8 @@ private fun ModelLibraryPage(
                             val testState = when {
                                 testInflight[m.id] == true -> TestUi.Testing
                                 m.testOk == true -> TestUi.Pass(m.testLatencyMs ?: 0L)
+                                m.testOk == false && AiModelTestCategory.isWarning(m.effectiveTestCategory) ->
+                                    TestUi.Warn(if (m.effectiveTestCategory == AiModelTestCategory.QUOTA) "余额不足" else "限流")
                                 m.testOk == false -> TestUi.Fail(m.testMessage.orEmpty())
                                 else -> TestUi.Untested
                             }
@@ -1329,24 +1348,26 @@ private fun ModelLibraryPage(
                                         Column {
                                             AppText(m.modelId, style = LegadoTheme.typography.bodySmall,
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            val verdict = m.testMessage?.takeIf { it.isNotBlank() }
+                                            val verdict = m.testMessage?.takeIf { m.testOk != null && it.isNotBlank() }
                                             verdict?.let {
-                                                AppText(it, style = LegadoTheme.typography.bodySmall,
+                                                AppText(if (m.testOk == false) "$it · 点按查看完整原因" else it,
+                                                    color = when {
+                                                        m.testOk == true -> Color(0xFF2E7D32)
+                                                        AiModelTestCategory.isWarning(m.effectiveTestCategory) -> Color(0xFFAD7100)
+                                                        else -> LegadoTheme.colorScheme.error
+                                                    },
+                                                    style = LegadoTheme.typography.bodySmall,
                                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                                             }
                                         }
                                     },
-                                    isEnabled = m.enabled,
+                                    isEnabled = true,
                                     inSelectionMode = mSelActive,
                                     isSelected = mSelected,
                                     trailingAction = if (libActive) null else {
                                         {
                                             TestChip(testState) { onTestModel(m, p) }
-                                            AdaptiveSwitch(
-                                                checked = m.enabled,
-                                                onCheckedChange = { v -> onToggleModelEnabled(m, v) },
-                                                modifier = Modifier.scale(0.8f),
-                                            )
+
                                         }
                                     },
                                 )
@@ -1368,8 +1389,8 @@ private fun ModelLibraryPage(
 }
 
 @Composable
-private fun CountTag(enabled: Int, total: Int) {
-    val active = enabled > 0
+private fun CountTag(passed: Int, total: Int) {
+    val active = passed > 0
     val bg = if (active) {
         LegadoTheme.colorScheme.primary.copy(alpha = 0.16f)
     } else {
@@ -1388,7 +1409,7 @@ private fun CountTag(enabled: Int, total: Int) {
             .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
         AppText(
-            text = "$enabled/$total 已选中",
+            text = "$passed/$total 已通过",
             style = LegadoTheme.typography.labelSmall,
             color = fg,
         )
@@ -1413,7 +1434,7 @@ private fun NumberBadge(number: Int) {
 }
 
 @Composable
-private fun TestChip(state: TestUi, onClick: () -> Unit) {
+internal fun TestChip(state: TestUi, onClick: () -> Unit) {
     val (icon, tint, label) = when (state) {
         is TestUi.Untested -> Triple(
             Icons.Default.RadioButtonUnchecked,
@@ -1433,16 +1454,17 @@ private fun TestChip(state: TestUi, onClick: () -> Unit) {
             "${state.latencyMs}ms",
         )
 
+        is TestUi.Warn -> Triple(Icons.Default.Warning, Color(0xFFAD7100), state.label)
         is TestUi.Fail -> Triple(
             Icons.Default.ErrorOutline,
             Color(0xFFC62828),
-            "异常",
+            "失败",
         )
     }
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = state != TestUi.Testing, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1546,7 +1568,7 @@ private fun AllocationPage(
                             )
                         }
                         if (queue.isNotEmpty()) {
-                            CountTag(queue.size, queue.size)
+                            CountTag(queue.count { byId[it]?.testOk == true }, queue.size)
                         }
                         Icon(
                             imageVector = Icons.Default.KeyboardArrowDown,
@@ -1641,7 +1663,7 @@ private fun AllocationPage(
                             )
                         }
                         if (queue.isNotEmpty()) {
-                            CountTag(queue.size, queue.size)
+                            CountTag(queue.count { byId[it]?.testOk == true }, queue.size)
                         }
                         Icon(
                             imageVector = Icons.Default.KeyboardArrowDown,
@@ -1754,5 +1776,18 @@ private fun SectionTitle(text: String) {
         style = LegadoTheme.typography.titleSmall,
         color = LegadoTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp),
+    )
+}
+@Composable
+internal fun ModelTestErrorDialog(message: String?, onDismiss: () -> Unit, onCopy: (String) -> Unit) {
+    AppAlertDialog(
+        show = message != null,
+        onDismissRequest = onDismiss,
+        title = "完整测试原因",
+        text = message,
+        confirmText = "复制报错",
+        onConfirm = { message?.let(onCopy) },
+        dismissText = "关闭",
+        onDismiss = onDismiss,
     )
 }

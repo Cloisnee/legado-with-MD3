@@ -660,7 +660,7 @@ class BatchAnalysisRunner(
                             mention.characterId?.let { mention.localKey to it }
                         }.toMap()
                         io.legado.app.help.readaloud.fourstage.ObservationAdapter.persistEdgesAndRisks(
-                            bookKey, item.edges, item.risks, allKeys, raCharacters,
+                            bookKey, item.edges, item.risks, allKeys, raCharacters, item.evidence,
                         )
                         val analysis = if (item === itemsById[item.analysisId]) target.analysis else {
                             val snapshot = JSONObject(target.analysis.observationJson)

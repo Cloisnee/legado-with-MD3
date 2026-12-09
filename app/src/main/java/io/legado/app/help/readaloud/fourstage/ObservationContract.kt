@@ -1,550 +1,304 @@
 package io.legado.app.help.readaloud.fourstage
 
+import io.legado.app.domain.model.readaloud.v4.RaNameUtils
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** S2 七大主题大类（彻底替代 36 个英文细码）。 */
+/** 全项目唯一的七组卷宗；基本属性与普通卷宗不共享自由文本键。 */
 enum class ObsGroup(val storage: String) {
-    IDENTITY("IDENTITY"),
-    APPEARANCE("APPEARANCE"),
-    BEHAVIOR("BEHAVIOR"),
-    RELATION("RELATION"),
-    TIMELINE("TIMELINE"),
-    ABILITY("ABILITY"),
-    PSYCHOLOGY("PSYCHOLOGY");
-
+    IDENTITY("IDENTITY"), APPEARANCE("APPEARANCE"), BEHAVIOR("BEHAVIOR"), RELATION("RELATION"),
+    TIMELINE("TIMELINE"), ABILITY("ABILITY"), PSYCHOLOGY("PSYCHOLOGY");
     companion object {
         fun of(raw: String): ObsGroup? = entries.firstOrNull { it.storage == raw.trim().uppercase() }
-            ?: when (raw.trim().uppercase()) {
-                "身份", "基本身份", "身份与阵营" -> IDENTITY
-                "外貌", "体貌", "外貌体貌" -> APPEARANCE
-                "语言", "行为", "语言行为" -> BEHAVIOR
-                "关系", "社会关系" -> RELATION
-                "事件", "轨迹", "事件轨迹" -> TIMELINE
-                "能力", "资源", "能力资源", "能力与资源" -> ABILITY
-                "心理", "动机", "心理动机" -> PSYCHOLOGY
+            ?: when (raw.trim()) {
+                "职业身份", "身份" -> IDENTITY
+                "外观特征", "外貌" -> APPEARANCE
+                "行为语言", "行为" -> BEHAVIOR
+                "社会关系", "关系" -> RELATION
+                "本章动线", "事件" -> TIMELINE
+                "个人能力", "能力" -> ABILITY
+                "心理目标", "心理" -> PSYCHOLOGY
                 else -> null
             }
     }
 }
 
-data class GenderObs(
-    val value: String = "未知",
-    val state: String = "存疑",
-    val grade: String? = null,
-    val refs: List<IntRange> = emptyList(),
+/** 平铺的剧本行号，不接受旧二维区间。 */
+data class EvidenceMap(val byGrade: Map<String, List<Int>> = emptyMap()) {
+    fun lines(grade: String): List<Int> = byGrade[grade].orEmpty()
+    val lines: List<Int> get() = byGrade.values.flatten().distinct().sorted()
+    val grade: String get() = GRADES.firstOrNull { lines(it).isNotEmpty() }.orEmpty()
+    fun plus(other: EvidenceMap): EvidenceMap = EvidenceMap(GRADES.mapNotNull { grade ->
+        (lines(grade) + other.lines(grade)).distinct().sorted().takeIf { it.isNotEmpty() }?.let { grade to it }
+    }.toMap())
+    fun toJson(): JSONObject = JSONObject().apply { byGrade.forEach { (grade, lines) -> put(grade, JSONArray(lines)) } }
+    companion object { val GRADES = listOf("A", "B", "C", "D") }
+}
+fun highestGrade(ev: EvidenceMap): String = ev.grade
+fun isStrongGrade(grade: String): Boolean = grade == "A" || grade == "B"
+fun hasStrongEvidence(ev: EvidenceMap): Boolean = ev.lines("A").isNotEmpty() || ev.lines("B").isNotEmpty()
+
+data class OptObs(val value: String, val ev: EvidenceMap)
+data class AliasObs(val value: String, val type: String = "其他", val ev: EvidenceMap)
+data class BaseObs(val name: OptObs, val aliases: List<AliasObs>, val gender: OptObs, val age: OptObs)
+data class RelationObs(val target: String, val targetId: String?, val relation: String, val ev: EvidenceMap)
+data class SplitRiskObs(val target: String, val targetId: String?, val kind: String, val reason: String, val ev: EvidenceMap)
+data class VoiceChangeObs(
+    val kind: String, val target: String, val targetId: String?, val targetGender: String,
+    val targetAge: String, val targetRoleType: String, val lines: List<Int>, val continuity: String, val ev: EvidenceMap,
 )
-
-data class AgeObs(
-    val value: String = "未知",
-    val state: String = "存疑",
-    val grade: String? = null,
-    val refs: List<IntRange> = emptyList(),
-)
-
-data class AliasObs(
-    val surface: String,
-    val type: String = "其他",
-    val refs: List<IntRange> = emptyList(),
-    val grade: String = "C",
-    val mode: String = "叙述",
-    val polarity: String = "肯定",
-)
-
-data class PersonObs(
-    val key: String,
-    val name: String,
-    val roleType: String,
-    val says: List<Int> = emptyList(),
-    val mentions: List<Int> = emptyList(),
-    val aliases: List<AliasObs> = emptyList(),
-    val gender: GenderObs = GenderObs(),
-    val age: AgeObs = AgeObs(),
-)
-
-data class FactObs(
-    val key: String,
-    val sub: String,
-    val group: ObsGroup,
-    val subKind: String,
-    val value: String,
-    val other: String? = null,
-    val direction: String? = null,
-    val strength: String? = null,
-    val storyTime: String? = null,
-    val scope: String = "现场",
-    val mode: String = "叙述",
-    val polarity: String = "肯定",
-    val grade: String = "C",
-    val refs: List<IntRange> = emptyList(),
-)
-
-data class EdgeObs(
-    val left: String,
-    val right: String,
-    val kind: String,
-    val mode: String = "叙述",
-    val polarity: String = "肯定",
-    val grade: String = "C",
-    val refs: List<IntRange> = emptyList(),
-    val scope: String = "现场",
-)
-
-data class RiskObs(
-    val left: String,
-    val right: String?,
-    val surface: String,
-    val reason: String,
-    val refs: List<IntRange> = emptyList(),
-)
-
-data class VoiceObs(
-    val sub: String,
-    val kind: String,
-    val label: String,
-    val targetGender: String,
-    val targetAgeBand: String,
-    val targetRoleType: String,
-    val targetDesc: String = "",
-    val apply: List<IntRange> = emptyList(),
-    val refs: List<IntRange> = emptyList(),
-    val continuity: String = "scene",
-    val grade: String = "C",
-    val mode: String = "叙述",
-    val polarity: String = "肯定",
-    val scope: String = "现场",
-    /** 是否满足自动换声的 A/B 肯定门槛（由程序判定，不信任模型自报）。 */
-    val eligibleForCasting: Boolean = false,
-)
-
-data class ObservationResult(
-    val people: List<PersonObs>,
-    val facts: List<FactObs>,
-    val edges: List<EdgeObs>,
-    val risks: List<RiskObs>,
-    val voices: List<VoiceObs>,
-    val issues: List<String> = emptyList(),
-    val noUsableFacts: Boolean = false,
-)
-
-class ObservationRejected(message: String) : Exception(message)
-
-object ObservationContract {
-
-    private val KEY = Regex("^[LF][0-9]+$")
-    private val PRONOUNS = setOf("他", "她", "它", "他们", "她们", "我", "你", "您", "我们", "你们", "众人", "有人", "某人")
-    private val GENDERS = setOf("男", "女", "未知")
-    private val AGES = setOf("幼年", "少年", "青年", "中年", "老年", "未知")
-    private val ROLE_TYPES = setOf("核心", "路人", "特殊")
-    private val GRADES = setOf("A", "B", "C", "D")
-    private val MODES = setOf("叙述", "自述", "他述", "对话", "传闻", "推测", "模仿")
-    private val POLARITIES = setOf("肯定", "否定", "存疑", "不确定")
-    private val SCOPES = setOf("现场", "回忆", "原剧情", "想象", "仅提及", "传闻")
-    private val ALIAS_TYPES = setOf("昵称", "排行称谓", "头衔", "绰号", "化名", "剧情身份", "自称", "其他")
-
-    /**
-     * 中文 subKind 同义词表：覆盖 06 表 61 项，并兼容模型误写的英文细码。
-     * key 为规范化（小写、去空格/下划线）后的词。
-     */
-    private val SUBKIND_SYNONYMS: Map<String, Pair<ObsGroup, String>> = buildMap {
-        fun add(group: ObsGroup, canonical: String, vararg aliases: String) {
-            put(canonical.lowercase(), group to canonical)
-            aliases.forEach { put(it.lowercase().replace("_", "").replace(" ", ""), group to canonical) }
-        }
-        // IDENTITY
-        add(ObsGroup.IDENTITY, "剧情状态", "剧情实体状态", "IDENTITYSTATE", "STATUS", "PLOTSTATE")
-        add(ObsGroup.IDENTITY, "性别", "GENDER", "SEX")
-        add(ObsGroup.IDENTITY, "年龄", "AGE", "年龄细节", "AGEDETAIL", "AGE_RANGE")
-        add(ObsGroup.IDENTITY, "籍贯出身", "籍贯", "出身", "ORIGIN", "HOMETOWN", "BIRTHPLACE")
-        add(ObsGroup.IDENTITY, "职业", "身份职业", "身份", "OCCUPATION", "JOB", "ROLE", "PROFESSION")
-        add(ObsGroup.IDENTITY, "势力组织", "组织", "势力", "FACTION", "ORGANIZATION", "AFFILIATION", "CAMP")
-        add(ObsGroup.IDENTITY, "社会阶层", "阶层", "CLASS", "SOCIALCLASS", "SOCIAL_CLASS")
-        add(ObsGroup.IDENTITY, "伪装身份", "化名伪装", "化名", "DISGUISE", "COVER", "FALSE_IDENTITY")
-        // APPEARANCE
-        add(ObsGroup.APPEARANCE, "身高体型", "身高", "体型", "HEIGHT", "BODY", "BUILD", "FIGURE")
-        add(ObsGroup.APPEARANCE, "面部特征", "面容", "FACE", "FACIAL", "FACE_FEATURE")
-        add(ObsGroup.APPEARANCE, "标志特征", "标志", "胎记", "疤痕", "MARK", "FEATURE", "SCAR", "BIRTHMARK")
-        add(ObsGroup.APPEARANCE, "穿着配饰", "惯常穿着", "穿着", "服饰", "OUTFIT", "CLOTHING", "DRESS", "ACCESSORY")
-        add(ObsGroup.APPEARANCE, "体貌矛盾", "矛盾", "CONTRADICTION", "BODY_CONTRADICTION")
-        // BEHAVIOR
-        add(ObsGroup.BEHAVIOR, "自称习惯", "自称", "SELF_REFERENCE", "SELFADDRESS")
-        add(ObsGroup.BEHAVIOR, "口头禅", "口头语", "CATCHPHRASE", "PET_PHRASE")
-        add(ObsGroup.BEHAVIOR, "称呼习惯", "称呼他人", "称呼", "ADDRESSING", "NAMING_HABIT")
-        add(ObsGroup.BEHAVIOR, "说话方式", "语言风格", "SPEECH_STYLE", "WAY_OF_SPEAKING", "TONE")
-        add(ObsGroup.BEHAVIOR, "习惯动作", "动作习惯", "HABIT", "HABITUAL_ACTION", "GESTURE")
-        add(ObsGroup.BEHAVIOR, "行为模式", "行为", "BEHAVIOR_PATTERN", "PATTERN")
-        add(ObsGroup.BEHAVIOR, "道具共现", "语言与道具共现", "PROP", "PROP_COOCCURRENCE")
-        // RELATION
-        add(ObsGroup.RELATION, "关系类型", "关系", "RELATION_TYPE", "RELATIONSHIP")
-        add(ObsGroup.RELATION, "关系方向", "方向", "DIRECTION", "RELATION_DIRECTION")
-        add(ObsGroup.RELATION, "关系强度", "强度", "STRENGTH", "RELATION_STRENGTH")
-        add(ObsGroup.RELATION, "起止章节", "关系期间", "PERIOD", "RELATION_PERIOD")
-        add(ObsGroup.RELATION, "关系依据", "依据", "PROOF", "RELATION_PROOF")
-        add(ObsGroup.RELATION, "家族区分", "同姓家族", "FAMILY", "FAMILY_DISTINGUISH")
-        // TIMELINE
-        add(ObsGroup.TIMELINE, "关键事件", "事件", "EVENT", "KEY_EVENT")
-        add(ObsGroup.TIMELINE, "状态变更", "身份变更", "STATE_CHANGE", "STATUS_CHANGE")
-        add(ObsGroup.TIMELINE, "在场人物", "同场人物", "PEERS", "PRESENCE", "ON_SCENE")
-        add(ObsGroup.TIMELINE, "首次登场", "初登场", "FIRST_APPEARANCE")
-        add(ObsGroup.TIMELINE, "末次登场", "LAST_APPEARANCE")
-        // ABILITY
-        add(ObsGroup.ABILITY, "技能特长", "技能", "SKILL", "TALENT", "SPECIALTY")
-        add(ObsGroup.ABILITY, "武器道具", "武器", "道具", "WEAPON", "ITEM", "TOOL", "PROPERTY")
-        add(ObsGroup.ABILITY, "财物经济", "财物", "经济", "WEALTH", "MONEY", "ECONOMY")
-        add(ObsGroup.ABILITY, "人脉资源", "人脉", "资源", "CONNECTION", "RESOURCE", "NETWORK")
-        add(ObsGroup.ABILITY, "弱点把柄", "弱点", "把柄", "WEAKNESS", "LEVERAGE", "FLAW")
-        // PSYCHOLOGY
-        add(ObsGroup.PSYCHOLOGY, "核心目标", "目标", "欲望", "GOAL", "DESIRE", "MOTIVE")
-        add(ObsGroup.PSYCHOLOGY, "恐惧顾忌", "恐惧", "顾忌", "FEAR", "CONCERN", "WORRY")
-        add(ObsGroup.PSYCHOLOGY, "秘密", "SECRET")
-        add(ObsGroup.PSYCHOLOGY, "立场倾向", "立场", "道德倾向", "STANCE", "MORAL", "ALLEGIANCE")
-        add(ObsGroup.PSYCHOLOGY, "心理变化", "心理转变", "PSYCH_CHANGE", "MENTAL_CHANGE")
-    }
-
-    fun normalizeSubKind(raw: String): Pair<ObsGroup, String>? {
-        val key = raw.trim().lowercase().replace("_", "").replace(" ", "")
-        SUBKIND_SYNONYMS[raw.trim().lowercase()]?.let { return it }
-        SUBKIND_SYNONYMS[key]?.let { return it }
-        val group = ObsGroup.of(raw) ?: return null
-        return group to raw.trim().ifBlank { "其他" }
-    }
-
-    fun decode(raw: String, slot: String, n: Int, s1Speakers: Map<Int, String>): ObservationResult {
-        val (json, duplicates) = try {
-            FourStageJson.decodeObject(raw)
-        } catch (e: JsonShapeException) {
-            throw ObservationRejected("OBS_JSON:${e.message}")
-        }
-        // 02 §1：等价重键（含 Unicode 转义）整章拒收，不能先让 JSONObject 覆盖再继续收叶。
-        if (duplicates.isNotEmpty()) {
-            throw ObservationRejected("OBS_DUPLICATE_KEY:${duplicates.first()}")
-        }
-        val root = try { JSONObject(json) } catch (e: Exception) {
-            throw ObservationRejected("OBS_JSON_PARSE:${e.localizedMessage}")
-        }
-        val chapters = root.optJSONObject("chapters") ?: throw ObservationRejected("OBS_NO_CHAPTERS")
-        val body = chapters.optJSONObject(slot) ?: throw ObservationRejected("OBS_WRONG_SLOT")
-        val peopleArr = body.optJSONArray("people") ?: throw ObservationRejected("OBS_NO_PEOPLE")
-        val factsArr = body.optJSONArray("facts") ?: throw ObservationRejected("OBS_NO_FACTS")
-        val edgesArr = body.optJSONArray("edges") ?: throw ObservationRejected("OBS_NO_EDGES")
-        val risksArr = body.optJSONArray("risks") ?: throw ObservationRejected("OBS_NO_RISKS")
-        val voicesArr = body.optJSONArray("voices") ?: throw ObservationRejected("OBS_NO_VOICES")
-        val issues = ArrayList<String>()
-
-        val people = LinkedHashMap<String, PersonObs>()
-        // 重复 L 键必须两侧都隔离，绝不保留第一个后继续用其 says 认领台词。
-        val personKeyCounts = HashMap<String, Int>()
-        for (i in 0 until peopleArr.length()) {
-            val key = peopleArr.optJSONObject(i)?.optString("key")?.trim().orEmpty()
-            if (key.isNotEmpty()) personKeyCounts[key] = (personKeyCounts[key] ?: 0) + 1
-        }
-        val duplicatePersonKeys = personKeyCounts.filterValues { it > 1 }.keys
-        for (i in 0 until peopleArr.length()) {
-            val o = peopleArr.optJSONObject(i) ?: continue
-            val key = o.optString("key").trim()
-            if (!KEY.matches(key) || !key.startsWith("L")) {
-                issues.add("OBS_BAD_PERSON_KEY[$i]")
-                continue
-            }
-            if (key in duplicatePersonKeys) {
-                issues.add("OBS_DUP_PERSON:$key")
-                continue
-            }
-            if (people.containsKey(key)) {
-                issues.add("OBS_DUP_PERSON:$key")
-                continue
-            }
-            val name = o.optString("name").trim()
-            if (name.isEmpty() || name in PRONOUNS) {
-                issues.add("OBS_BAD_NAME:$key")
-                continue
-            }
-            var roleType = o.optString("roleType").trim()
-            if (roleType !in ROLE_TYPES) {
-                issues.add("OBS_ROLE_DEFAULT:$key")
-                roleType = if (roleType.contains("特殊")) "特殊" else "路人"
-            }
-            val says = ints(o.optJSONArray("says"), n, issues, "says:$key")
-            val mentions = ints(o.optJSONArray("mentions"), n, issues, "mentions:$key")
-            val aliases = buildList {
-                val arr = o.optJSONArray("aliases") ?: JSONArray()
-                for (j in 0 until arr.length()) {
-                    val a = arr.optJSONObject(j) ?: continue
-                    val surface = a.optString("surface").trim()
-                    if (surface.isEmpty()) continue
-                    val type = a.optString("type", "其他").trim().takeIf { it in ALIAS_TYPES } ?: "其他"
-                    val grade = normalizeGrade(a.optString("grade", "C"), issues, "alias")
-                    add(AliasObs(surface, type, ranges(a.optJSONArray("refs"), n, issues, "alias:$surface"),
-                        grade, mode(a.optString("mode", "叙述")), polarity(a.optString("polarity", "肯定"))))
-                }
-            }
-            val gender = parseGender(o.optJSONObject("gender"), n, issues, key)
-            val age = parseAge(o.optJSONObject("age"), n, issues, key)
-            people[key] = PersonObs(key, name, roleType, says, mentions, aliases, gender, age)
-        }
-        // 全旁白章允许本章没有任何人物/提及；有台词时下面的 says 守卫会自动建 L_PENDING。
-
-        // 3. says 守卫：只允许 S1 人物/待辨编号；同一发话号被两组同时认领 → 剔除冲突并转待辨。
-        val dialogueNumbers = s1Speakers.filterValues { it != "旁白" }.keys
-        val claims = HashMap<Int, MutableList<String>>()
-        val guardedPeople = people.mapValues { (key, person) ->
-            val accepted = person.says.filter { no ->
-                if (no !in dialogueNumbers) {
-                    issues.add("OBS_SAYS_NOT_DIALOGUE:$key#$no")
-                    false
-                } else {
-                    claims.getOrPut(no) { ArrayList() }.add(key)
-                    true
-                }
-            }
-            person.copy(says = accepted)
-        }.toMutableMap()
-        claims.filterValues { it.size > 1 }.forEach { (no, keys) ->
-            issues.add("OBS_SAYS_CONFLICT:$no:${keys.joinToString("+")}")
-            keys.forEach { key ->
-                guardedPeople[key]?.let { guardedPeople[key] = it.copy(says = it.says - no) }
-            }
-        }
-        // S1 有合法台词号未被任何 L 覆盖 → 自动建本章临时待辨组保底。
-        val covered = guardedPeople.values.flatMapTo(HashSet()) { it.says }
-        val missing = dialogueNumbers.filter { it !in covered }
-        if (missing.isNotEmpty()) {
-            issues.add("OBS_UNCOVERED_DIALOGUE:${missing.size}")
-            guardedPeople[PENDING_KEY] = PersonObs(
-                key = PENDING_KEY,
-                name = "待辨",
-                roleType = "路人",
-                says = missing,
-            )
-        }
-
-        val facts = ArrayList<FactObs>()
-        val factKeys = HashSet<String>()
-        val factKeyCounts = HashMap<String, Int>()
-        for (i in 0 until factsArr.length()) {
-            val key = factsArr.optJSONObject(i)?.optString("key")?.trim().orEmpty()
-            if (key.isNotEmpty()) factKeyCounts[key] = (factKeyCounts[key] ?: 0) + 1
-        }
-        val duplicateFactKeys = factKeyCounts.filterValues { it > 1 }.keys
-        for (i in 0 until factsArr.length()) {
-            val o = factsArr.optJSONObject(i) ?: continue
-            val key = o.optString("key").trim()
-            if (key in duplicateFactKeys) {
-                issues.add("OBS_DUP_OR_BAD_FACT:$key")
-                continue
-            }
-            if (!KEY.matches(key) || !key.startsWith("F") || !factKeys.add(key)) {
-                issues.add("OBS_DUP_OR_BAD_FACT:${key.ifBlank { i.toString() }}")
-                continue
-            }
-            val sub = o.optString("sub").trim()
-            if (sub !in guardedPeople) {
-                issues.add("OBS_FACT_SUB_MISSING:$key")
-                continue
-            }
-            val groupRaw = o.optString("group").trim()
-            val subKindRaw = o.optString("subKind").trim()
-            val normalized = normalizeSubKind(subKindRaw)
-                ?: ObsGroup.of(groupRaw)?.let { it to subKindRaw.ifBlank { "其他" } }
-            if (normalized == null) {
-                issues.add("OBS_BAD_GROUP:$key")
-                continue
-            }
-            val (group, subKind) = normalized
-            val value = o.optString("value").trim()
-            if (value.isEmpty()) {
-                issues.add("OBS_EMPTY_FACT:$key")
-                continue
-            }
-            var other = o.optStringExt("other")
-            if (group != ObsGroup.RELATION) other = null
-            if (group == ObsGroup.RELATION && (other == null || other !in guardedPeople || other == sub)) {
-                // RELATION 端点必须同槽存在且不能指向自己。
-                issues.add("OBS_RELATION_ENDPOINT:$key")
-                continue
-            }
-            val refs = ranges(o.optJSONArray("refs"), n, issues, "fact:$key")
-            if (refs.isEmpty()) {
-                issues.add("OBS_FACT_NO_REFS:$key")
-                continue
-            }
-            facts.add(
-                FactObs(
-                    key, sub, group, subKind, value, other,
-                    o.optStringExt("direction"), o.optStringExt("strength"), o.optStringExt("storyTime"),
-                    scope(o.optString("scope", "现场")), mode(o.optString("mode", "叙述")),
-                    polarity(o.optString("polarity", "肯定")),
-                    normalizeGrade(o.optString("grade", "C"), issues, "fact:$key"), refs,
-                ),
-            )
-        }
-
-        val edges = ArrayList<EdgeObs>()
-        for (i in 0 until edgesArr.length()) {
-            val o = edgesArr.optJSONObject(i) ?: continue
-            val left = o.optString("left").trim()
-            val right = o.optString("right").trim()
-            val kind = o.optString("kind").trim().uppercase()
-            if (left !in guardedPeople || right !in guardedPeople || right == left ||
-                kind !in setOf("SAME", "DIFFERENT", "SHARES_BODY", "IMPERSONATES")
-            ) {
-                issues.add("OBS_BAD_EDGE[$i]")
-                continue
-            }
-            edges.add(
-                EdgeObs(
-                    left, right, kind, mode(o.optString("mode", "叙述")),
-                    polarity(o.optString("polarity", "肯定")),
-                    normalizeGrade(o.optString("grade", "C"), issues, "edge:$i"),
-                    ranges(o.optJSONArray("refs"), n, issues, "edge:$i"),
-                    scope(o.optString("scope", "现场")),
-                ),
-            )
-        }
-
-        val risks = ArrayList<RiskObs>()
-        for (i in 0 until risksArr.length()) {
-            val o = risksArr.optJSONObject(i) ?: continue
-            val left = o.optString("left").trim()
-            if (left !in guardedPeople) { issues.add("OBS_BAD_RISK[$i]"); continue }
-            val right = o.optStringExt("right")
-            risks.add(RiskObs(left, right?.takeIf { it in guardedPeople }, o.optString("surface"),
-                o.optString("reason"), ranges(o.optJSONArray("refs"), n, issues, "risk:$i")))
-        }
-
-        val voices = ArrayList<VoiceObs>()
-        for (i in 0 until voicesArr.length()) {
-            val o = voicesArr.optJSONObject(i) ?: continue
-            val sub = o.optString("sub").trim()
-            val person = guardedPeople[sub]
-            if (person == null) { issues.add("OBS_VOICE_SUB_MISSING[$i]"); continue }
-            val kind = o.optString("kind").trim().uppercase()
-            if (kind !in setOf("AGE_PERIOD", "DISGUISE", "BODY")) { issues.add("OBS_VOICE_KIND[$i]"); continue }
-            val targetGender = o.optString("targetGender").trim().takeIf { it in GENDERS }
-                ?: person.gender.value.takeIf { it in GENDERS } ?: "未知"
-            val targetAge = o.optString("targetAgeBand").trim().takeIf { it in AGES }
-                ?: person.age.value.takeIf { it in AGES } ?: "未知"
-            val targetRole = o.optString("targetRoleType").trim().takeIf { it in ROLE_TYPES } ?: person.roleType
-            val applyRaw = ranges(o.optJSONArray("apply"), n, issues, "voice:$i")
-            val saysSet = person.says.toSet()
-            // 04 §B / 02 §3.4：apply 必须是本人 says 的子集，只做真实交集，绝不保留越权编号。
-            val apply = mergeRanges(applyRaw.mapNotNull { range ->
-                val hit = range.filter { it in saysSet }
-                if (hit.isEmpty()) null else hit.first()..hit.last()
-            })
-            if (apply.isEmpty()) { issues.add("OBS_VOICE_APPLY_EMPTY[$i]"); continue }
-            val grade = normalizeGrade(o.optString("grade", "C"), issues, "voice:$i")
-            val modeValue = mode(o.optString("mode", "叙述"))
-            val polarityValue = polarity(o.optString("polarity", "肯定"))
-            val scopeValue = scope(o.optString("scope", "现场"))
-            val refs = ranges(o.optJSONArray("refs"), n, issues, "voice:$i")
-            voices.add(
-                VoiceObs(
-                    sub, kind, o.optString("label").ifBlank { "变声方案" }, targetGender, targetAge, targetRole,
-                    o.optString("targetDesc"), apply, refs,
-                    o.optString("continuity", "scene").takeIf { it in setOf("scene", "continues", "ends") } ?: "scene",
-                    grade, modeValue, polarityValue, scopeValue,
-                    eligibleForCasting = isStrongAction(grade, polarityValue, modeValue, scopeValue, refs.isNotEmpty()),
-                ),
-            )
-        }
-        return ObservationResult(
-            guardedPeople.values.toList(), facts, edges, risks, voices, issues,
-            noUsableFacts = facts.isEmpty(),
-        )
-    }
-
-    private const val PENDING_KEY = "L_PENDING"
-
-    private fun parseGender(o: JSONObject?, n: Int, issues: MutableList<String>, key: String): GenderObs {
-        if (o == null) { issues.add("OBS_GENDER_MISSING:$key"); return GenderObs() }
-        val value = o.optString("value").trim().takeIf { it in GENDERS } ?: "未知"
-        if (value == "未知") return GenderObs("未知", "存疑", null, emptyList())
-        return GenderObs(
-            value,
-            o.optString("state", "存疑").takeIf { it in setOf("已确认", "推定", "存疑", "冲突") } ?: "存疑",
-            o.optString("grade").takeIf { it in GRADES },
-            ranges(o.optJSONArray("refs"), n, issues, "gender:$key"),
-        )
-    }
-
-    private fun parseAge(o: JSONObject?, n: Int, issues: MutableList<String>, key: String): AgeObs {
-        if (o == null) { issues.add("OBS_AGE_MISSING:$key"); return AgeObs() }
-        val value = o.optString("value").trim().takeIf { it in AGES } ?: "未知"
-        if (value == "未知") return AgeObs("未知", "存疑", null, emptyList())
-        return AgeObs(
-            value,
-            o.optString("state", "存疑").takeIf { it in setOf("已确认", "推定", "存疑", "冲突") } ?: "存疑",
-            o.optString("grade").takeIf { it in GRADES },
-            ranges(o.optJSONArray("refs"), n, issues, "age:$key"),
-        )
-    }
-
-    private fun ints(arr: JSONArray?, n: Int, issues: MutableList<String>, label: String): List<Int> {
-        if (arr == null) return emptyList()
-        val out = ArrayList<Int>()
-        for (i in 0 until arr.length()) {
-            val value = arr.optInt(i, -1)
-            if (value in 1..n) out.add(value) else issues.add("OBS_REF_OUT_OF_RANGE:$label#$i")
-        }
-        return out.distinct().sorted()
-    }
-
-    fun ranges(arr: JSONArray?, n: Int, issues: MutableList<String>, label: String): List<IntRange> {
-        if (arr == null) return emptyList()
-        val out = ArrayList<IntRange>()
-        for (i in 0 until arr.length()) {
-            val pair = arr.optJSONArray(i)
-            if (pair == null || pair.length() < 2) { issues.add("OBS_REF_SHAPE:$label#$i"); continue }
-            val start = pair.optInt(0, -1)
-            val end = pair.optInt(1, -1)
-            if (start < 1 || end < start || end > n) {
-                issues.add("OBS_REF_OUT_OF_RANGE:$label#$i")
-                continue
-            }
-            out.add(start..end)
-        }
-        return mergeRanges(out)
-    }
-
-    private fun mergeRanges(ranges: List<IntRange>): List<IntRange> {
-        if (ranges.isEmpty()) return ranges
-        val sorted = ranges.sortedBy { it.first }
-        val out = ArrayList<IntRange>()
-        var current = sorted.first()
-        for (range in sorted.drop(1)) {
-            current = if (range.first <= current.last + 1) current.first..maxOf(current.last, range.last)
-            else { out.add(current); range }
-        }
-        out.add(current)
-        return out
-    }
-
-    private fun normalizeGrade(raw: String, issues: MutableList<String>, label: String): String {
-        val grade = raw.trim().uppercase()
-        if (grade in GRADES) return grade
-        issues.add("OBS_BAD_GRADE:$label")
-        return "C"
-    }
-
-    private fun mode(raw: String) = raw.trim().takeIf { it in MODES }
-        ?: if (raw.isBlank()) "叙述" else "未知"
-    private fun polarity(raw: String) = raw.trim().takeIf { it in POLARITIES }
-        ?: if (raw.isBlank()) "肯定" else "存疑"
-    private fun scope(raw: String) = raw.trim().takeIf { it in SCOPES }
-        ?: if (raw.isBlank()) "现场" else "未知"
-
-    private fun JSONObject.optStringExt(key: String): String? {
-        if (!has(key) || isNull(key)) return null
-        return optString(key).trim().takeIf { it.isNotEmpty() && it != "null" }
-    }
+data class DetailsObs(
+    val identity: List<OptObs> = emptyList(), val appearance: List<OptObs> = emptyList(),
+    val behavior: List<OptObs> = emptyList(), val ability: List<OptObs> = emptyList(),
+    val relations: List<RelationObs> = emptyList(), val psychology: List<OptObs> = emptyList(),
+    val actions: List<OptObs> = emptyList(),
+) {
+    fun plus(other: DetailsObs) = DetailsObs(
+        mergeOptions(identity + other.identity), mergeOptions(appearance + other.appearance),
+        mergeOptions(behavior + other.behavior), mergeOptions(ability + other.ability),
+        (relations + other.relations).groupBy { Triple(it.targetId, it.target, it.relation) }.values.map { rows ->
+            rows.first().copy(ev = rows.map { it.ev }.reduce(EvidenceMap::plus))
+        }, mergeOptions(psychology + other.psychology), mergeOptions(actions + other.actions),
+    )
+}
+data class OtherObs(val splitRisks: List<SplitRiskObs> = emptyList(), val voiceChanges: List<VoiceChangeObs> = emptyList())
+data class PersonObsV2(
+    val id: String, val kind: String, val roleType: String, val says: List<Int>, val mentions: List<Int>,
+    val base: BaseObs, val details: DetailsObs = DetailsObs(), val other: OtherObs = OtherObs(),
+) {
+    val key: String get() = id
+    val name: String get() = base.name.value
 }
 
-/** 02 §3.4：所有身份强动作（边、别名、精确索引、合并）共用准入，不接受未知轴。 */
-internal fun isStrongAction(
-    grade: String?, polarity: String, mode: String, scope: String,
-    hasRefs: Boolean, requireAffirm: Boolean = true,
-): Boolean = grade in setOf("A", "B") && hasRefs &&
-    mode !in setOf("传闻", "推测", "模仿", "未知") &&
-    scope !in setOf("想象", "未知") &&
-    (if (requireAffirm) polarity == "肯定" else polarity in setOf("肯定", "否定"))
+/** 以下三个是本地发布/断点投影，不是第二套 AI 响应协议。 */
+data class EdgeObs(val left: String, val right: String, val kind: String, val ev: EvidenceMap)
+data class RiskObs(val left: String, val right: String?, val surface: String, val reason: String, val ev: EvidenceMap, val kind: String)
+data class VoiceObs(
+    val sub: String, val kind: String, val label: String, val targetGender: String, val targetAgeBand: String,
+    val targetRoleType: String, val targetKey: String?, val apply: List<IntRange>, val ev: EvidenceMap,
+    val continuity: String = "scene",
+) {
+    val refs: List<IntRange> get() = ev.lines.map { it..it }
+    val grade: String get() = ev.grade
+    val eligibleForCasting: Boolean get() = hasStrongEvidence(ev) && apply.isNotEmpty()
+}
+data class ObservationResult(val people: List<PersonObsV2>, val issues: List<String> = emptyList()) {
+    val edges: List<EdgeObs> get() = people.flatMap { person -> person.other.splitRisks.mapNotNull { risk ->
+        val target = risk.targetId ?: return@mapNotNull null
+        val kind = when (risk.kind) { "附身共体" -> "SHARES_BODY"; "冒名顶替" -> "IMPERSONATES"; "同名不同人" -> "DIFFERENT"; else -> return@mapNotNull null }
+        EdgeObs(person.id, target, kind, risk.ev)
+    } }
+    val risks: List<RiskObs> get() = people.flatMap { person -> person.other.splitRisks.map {
+        RiskObs(person.id, it.targetId, it.target, it.reason, it.ev, it.kind)
+    } }
+    val voices: List<VoiceObs> get() = people.flatMap { person -> person.other.voiceChanges.map {
+        VoiceObs(person.id, when (it.kind) { "伪装" -> "DISGUISE"; "回忆", "成长" -> "AGE_PERIOD"; else -> "BODY" },
+            if (it.kind == "回忆") "回忆：${it.target}" else it.target, it.targetGender, it.targetAge,
+            it.targetRoleType, it.targetId, it.lines.map { no -> no..no }, it.ev, it.continuity)
+    } }
+    val noUsableFacts: Boolean get() = people.isEmpty()
+}
+class ObservationRejected(message: String) : Exception(message)
+
+private fun mergeOptions(rows: List<OptObs>): List<OptObs> = rows.groupBy { it.value.trim() }.values.map {
+    it.first().copy(ev = it.map(OptObs::ev).reduce(EvidenceMap::plus))
+}
+
+object ObservationContract {
+    private val KEY = Regex("^L[1-9][0-9]*$")
+    private val PRONOUNS = setOf("他", "她", "它", "他们", "她们", "我", "你", "您", "我们", "你们", "众人", "有人", "某人")
+    private val GENDERS = setOf("男", "女")
+    private val AGES = setOf("幼年", "少年", "青年", "中年", "老年")
+    private val ROLES = setOf("核心", "路人", "特殊")
+    private val RISK_KINDS = setOf("附身共体", "冒名顶替", "同名不同人", "疑似分裂")
+
+    /** 固定七组，不再存在 61 项细码/年龄细节同义词回流。 */
+    fun normalizeSubKind(raw: String): Pair<ObsGroup, String>? = ObsGroup.of(raw)?.let { it to raw.trim() }
+
+    fun decode(raw: String, slot: String, n: Int, s1Speakers: Map<Int, String>, allowBaseFallback: Boolean = false): ObservationResult {
+        val (json, duplicates) = FourStageJson.decodeObject(raw)
+        if (duplicates.isNotEmpty()) throw ObservationRejected("OBS_DUPLICATE_KEY:${duplicates.first()}")
+        val root = runCatching { JSONObject(json) }.getOrElse { throw ObservationRejected("OBS_JSON_PARSE") }
+        val body = root.optJSONObject("chapters")?.optJSONObject(slot) ?: throw ObservationRejected("OBS_WRONG_SLOT")
+        val arr = body.optJSONArray("people") ?: throw ObservationRejected("OBS_NO_PEOPLE")
+        // 升级协议后拒绝旧五数组，不保留隐藏兼容解码路径。
+        if (listOf("facts", "edges", "risks", "voices").any(body::has)) throw ObservationRejected("OBS_V12_SCHEMA_REQUIRED")
+        val issues = ArrayList<String>()
+        val rows = (0 until arr.length()).mapNotNull(arr::optJSONObject)
+        val duplicatedIds = rows.groupingBy { it.text("id") }.eachCount().filterValues { it > 1 }.keys
+        val validKeys = rows.map { it.text("id") }.filter { KEY.matches(it) && it !in duplicatedIds }.toSet()
+        val people = rows.mapNotNull { row ->
+            val id = row.text("id")
+            if (id !in validKeys) { issues.add("OBS_DUPLICATE_OR_BAD_ID:$id"); return@mapNotNull null }
+            val base = row.optJSONObject("base") ?: throw ObservationRejected("OBS_NO_BASE:$id")
+            val name = opt(base.optJSONObject("name"), n, "$id.name")
+                ?: throw ObservationRejected("OBS_NAME_MISSING:$id")
+            if (name.value in PRONOUNS || name.value.isBlank()) { issues.add("OBS_INVALID_NAME:$id"); return@mapNotNull null }
+            var gender = opt(base.optJSONObject("gender"), n, "$id.gender")
+            var age = opt(base.optJSONObject("age"), n, "$id.age")
+            val g = normalizeGender(gender?.value.orEmpty())
+            val a = normalizeAge(age?.value.orEmpty())
+            if (g !in GENDERS || a !in AGES) {
+                if (!allowBaseFallback) throw ObservationRejected("OBS_UNKNOWN_GENDER_OR_AGE:$id")
+                val first = (ints(row.optJSONArray("says"), n) + ints(row.optJSONArray("mentions"), n)).minOrNull()
+                    ?: throw ObservationRejected("OBS_NO_BASE_FALLBACK_LINE:$id")
+                val fallback = EvidenceMap(mapOf("D" to listOf(first)))
+                gender = if (g in GENDERS) gender else OptObs("男", fallback)
+                age = if (a in AGES) age else OptObs("青年", fallback)
+                issues.add("OBS_BASE_FALLBACK_D:$id")
+            }
+            if (gender == null || age == null) throw ObservationRejected("OBS_NO_BASE_EVIDENCE:$id")
+            val says = ints(row.optJSONArray("says"), n).filter { s1Speakers[it] != null && s1Speakers[it] != "旁白" }
+            val kind = if (says.isEmpty()) "被提及人" else "说话人"
+            if (row.text("kind") != kind) issues.add("OBS_KIND_REPAIRED:$id")
+            val role = row.text("roleType").takeIf { it in ROLES } ?: throw ObservationRejected("OBS_ROLE_TYPE:$id")
+            val aliases = objects(base.optJSONArray("aliases")).mapNotNull { alias ->
+                val value = alias.text("value")
+                if (value.isBlank() || normalize(value) == normalize(name.value)) return@mapNotNull null
+                val ev = evidence(alias.optJSONObject("ev"), n)
+                if (ev.lines.isEmpty()) { issues.add("OBS_ALIAS_NO_EVIDENCE:$id"); return@mapNotNull null }
+                AliasObs(value, alias.text("type").ifBlank { "其他" }, ev)
+            }
+            val details = row.optJSONObject("details") ?: JSONObject()
+            fun values(key: String) = mergeOptions(objects(details.optJSONArray(key)).mapNotNull {
+                runCatching { opt(it, n, "$id.$key") }.getOrElse {
+                    issues.add("OBS_DETAIL_NO_VALID_EVIDENCE:$id.$key"); null
+                }
+            })
+            val relations = objects(details.optJSONArray("relations")).mapNotNull { rel ->
+                val targetId = rel.text("targetId").takeIf { it in validKeys && it != id }
+                if (rel.text("targetId") == id) { issues.add("OBS_RELATION_SELF:$id"); return@mapNotNull null }
+                val ev = evidence(rel.optJSONObject("ev"), n)
+                val target = rel.text("target")
+                val relation = rel.text("relation")
+                if (target.isBlank() || relation.isBlank() || ev.lines.isEmpty()) return@mapNotNull null
+                RelationObs(target, targetId, relation, ev)
+            }
+            val other = row.optJSONObject("other") ?: JSONObject()
+            val risks = objects(other.optJSONArray("splitRisks")).mapNotNull { risk ->
+                val targetId = risk.text("targetId").takeIf { it in validKeys && it != id }
+                val ev = evidence(risk.optJSONObject("ev"), n)
+                val rk = risk.text("kind")
+                if (rk !in RISK_KINDS || ev.lines.isEmpty() || risk.text("targetId") == id) return@mapNotNull null
+                SplitRiskObs(risk.text("target"), targetId, rk, risk.text("reason"), ev)
+            }
+            val changes = objects(other.optJSONArray("voiceChanges")).mapNotNull { voice ->
+                val vk = voice.text("kind")
+                val ev = evidence(voice.optJSONObject("ev"), n)
+                val vg = normalizeGender(voice.text("targetGender"))
+                val va = normalizeAge(voice.text("targetAge"))
+                if (vk !in setOf("伪装", "回忆", "成长", "换躯壳") || ev.lines.isEmpty() || vg !in GENDERS || va !in AGES) return@mapNotNull null
+                VoiceChangeObs(vk, voice.text("target"), voice.text("targetId").takeIf { it in validKeys && it != id },
+                    vg, va, voice.text("targetRoleType").takeIf { it in ROLES } ?: role,
+                    ints(voice.optJSONArray("lines"), n).filter { it in says },
+                    voice.text("continuity").takeIf { it in setOf("scene", "continues", "ends") } ?: "scene", ev)
+            }
+            PersonObsV2(id, kind, role, says, ints(row.optJSONArray("mentions"), n),
+                BaseObs(name, mergeAliases(aliases, name.value), gender.copy(value = normalizeGender(gender.value)), age.copy(value = normalizeAge(age.value))),
+                DetailsObs(values("identity"), values("appearance"), values("behavior"), values("ability"), relations, values("psychology"), values("actions")),
+                OtherObs(risks, changes))
+        }
+        val claims = people.flatMap { p -> p.says.map { it to p.id } }.groupBy({ it.first }, { it.second })
+        val disputed = claims.filterValues { it.size > 1 }.keys
+        if (disputed.isNotEmpty()) issues.add("OBS_SAYS_CONFLICT:${disputed.sorted()}")
+        val safe = people.map { p ->
+            val says = p.says - disputed
+            p.copy(says = says, kind = if (says.isEmpty()) "被提及人" else "说话人",
+                other = p.other.copy(voiceChanges = p.other.voiceChanges.map { it.copy(lines = it.lines.filter(says::contains)) }))
+        }.toMutableList()
+        val covered = safe.flatMap { it.says }.toSet()
+        val missing = s1Speakers.filter { (line, speaker) -> line in 1..n && speaker != "旁白" && line !in covered }.keys.sorted()
+        if (missing.isNotEmpty()) {
+            val ev = EvidenceMap(mapOf("D" to missing.take(1)))
+            safe.add(PersonObsV2("L_PENDING", "说话人", "路人", missing, emptyList(),
+                BaseObs(OptObs("待辨", ev), emptyList(), OptObs("男", ev), OptObs("青年", ev))))
+        }
+        return ObservationResult(mergeLocalAliasesSafe(safe), issues)
+    }
+
+    fun evidence(o: JSONObject?, n: Int): EvidenceMap {
+        if (o == null) return EvidenceMap()
+        return EvidenceMap(EvidenceMap.GRADES.mapNotNull { grade ->
+            ints(o.optJSONArray(grade), n).takeIf { it.isNotEmpty() }?.let { grade to it }
+        }.toMap())
+    }
+
+    private fun opt(o: JSONObject?, n: Int, label: String): OptObs? {
+        if (o == null) return null
+        val value = o.text("value")
+        val ev = evidence(o.optJSONObject("ev"), n)
+        if (value.isBlank()) return null
+        if (ev.lines.isEmpty()) throw ObservationRejected("OBS_NO_EVIDENCE:$label")
+        return OptObs(value, ev)
+    }
+    private fun ints(a: JSONArray?, n: Int): List<Int> = if (a == null) emptyList() else (0 until a.length())
+        .mapNotNull { index -> (a.opt(index) as? Number)?.let { if (it.toDouble() == it.toInt().toDouble()) it.toInt() else null } }
+        .filter { it in 1..n }.distinct().sorted()
+    private fun objects(a: JSONArray?): List<JSONObject> = if (a == null) emptyList() else (0 until a.length()).mapNotNull(a::optJSONObject)
+    private fun JSONObject.text(key: String): String = (opt(key) as? String)?.trim().orEmpty().takeUnless { it.equals("null", true) }.orEmpty()
+    private fun normalize(value: String) = RaNameUtils.normalize(value)
+    fun normalizeGender(raw: String): String = when (raw.trim()) { "男性", "男人", "男生" -> "男"; "女性", "女人", "女生" -> "女"; else -> raw.trim() }
+    fun normalizeAge(raw: String): String = when (raw.trim()) {
+        "男童", "女童", "儿童", "幼童" -> "幼年"; "少女", "少年男", "少年女" -> "少年"
+        "男青年", "女青年" -> "青年"; "男中年", "女中年" -> "中年"; "男老年", "女老年", "老人" -> "老年"
+        else -> raw.trim()
+    }
+
+    private fun mergeAliases(rows: List<AliasObs>, name: String): List<AliasObs> = rows.filter { normalize(it.value) != normalize(name) }
+        .groupBy { normalize(it.value) }.values.map { it.first().copy(ev = it.map(AliasObs::ev).reduce(EvidenceMap::plus)) }
+
+    /** 先检查整个已聚合组的身份边界，避免 A↔B↔C 链式链接绕过 A/C splitRisk。 */
+    private fun mergeLocalAliasesSafe(input: List<PersonObsV2>): List<PersonObsV2> {
+        val out = input.toMutableList()
+        val origins = input.associate { it.id to mutableSetOf(it.id) }.toMutableMap()
+        val remap = input.associate { it.id to it.id }.toMutableMap()
+        fun root(id: String): String = remap[id]?.let { if (it == id) id else root(it) } ?: id
+        fun boundary(a: PersonObsV2, b: PersonObsV2): Boolean {
+            val aIds = origins.getValue(a.id); val bIds = origins.getValue(b.id)
+            return (a.other.splitRisks.any { r -> r.targetId in bIds || normalize(r.target) == normalize(b.name) } ||
+                b.other.splitRisks.any { r -> r.targetId in aIds || normalize(r.target) == normalize(a.name) })
+        }
+        fun intersects(a: PersonObsV2, b: PersonObsV2): Boolean {
+            if (normalize(a.name) == normalize(b.name)) return true
+            fun match(owner: PersonObsV2, other: PersonObsV2) = owner.base.aliases.any {
+                hasStrongEvidence(it.ev) && normalize(it.value).length >= 2 &&
+                    !RaNameUtils.isBareClassName(it.value) && normalize(it.value) == normalize(other.name) &&
+                    other.roleType != "路人"
+            }
+            return match(a, b) || match(b, a)
+        }
+        var i = 0
+        while (i < out.size) {
+            var j = i + 1
+            while (j < out.size) {
+                val a = out[i]; val b = out[j]
+                if (a.id == "L_PENDING" || b.id == "L_PENDING" || a.roleType == "路人" || b.roleType == "路人" ||
+                    boundary(a, b) || !intersects(a, b) ||
+                    (a.base.gender.value != b.base.gender.value && a.base.gender.ev.grade != "D" && b.base.gender.ev.grade != "D")) { j++; continue }
+                val chooseB = (isStrongGrade(b.base.name.ev.grade) && !isStrongGrade(a.base.name.ev.grade)) ||
+                    (isStrongGrade(b.base.name.ev.grade) == isStrongGrade(a.base.name.ev.grade) && b.name.length > a.name.length)
+                val name = if (chooseB) b.base.name else a.base.name
+                fun stronger(x: OptObs, y: OptObs) = if (EvidenceMap.GRADES.indexOf(y.ev.grade) in 0 until EvidenceMap.GRADES.indexOf(x.ev.grade)) y else x
+                val aliases = a.base.aliases + b.base.aliases + listOf(a.base.name, b.base.name).filter { normalize(it.value) != normalize(name.value) }.map { AliasObs(it.value, "其他", it.ev) }
+                out[i] = a.copy(kind = if (a.says.isNotEmpty() || b.says.isNotEmpty()) "说话人" else "被提及人",
+                    says = (a.says + b.says).distinct().sorted(), mentions = (a.mentions + b.mentions).distinct().sorted(),
+                    base = BaseObs(name, mergeAliases(aliases, name.value), stronger(a.base.gender, b.base.gender), stronger(a.base.age, b.base.age)),
+                    details = a.details.plus(b.details), other = OtherObs(a.other.splitRisks + b.other.splitRisks, a.other.voiceChanges + b.other.voiceChanges))
+                origins.getValue(a.id).addAll(origins.getValue(b.id)); remap[b.id] = a.id
+                out.removeAt(j)
+            }
+            i++
+        }
+        return out.map { person ->
+            person.copy(
+                details = person.details.copy(relations = person.details.relations.map {
+                    it.copy(targetId = it.targetId?.let(::root))
+                }.filter { it.targetId != person.id }),
+                other = person.other.copy(
+                    splitRisks = person.other.splitRisks.map { it.copy(targetId = it.targetId?.let(::root)) },
+                    voiceChanges = person.other.voiceChanges.map { it.copy(targetId = it.targetId?.let(::root)) },
+                ),
+            )
+        }
+    }
+}

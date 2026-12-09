@@ -92,7 +92,16 @@ data class AiModelEntry(
     val testLatencyMs: Long? = null,
     val testMessage: String? = null,
     val testAt: Long = 0L,
+    val testCategory: String? = null,
+    val modality: String = "",
 ) {
+    val effectiveTestCategory: String
+        get() = testCategory ?: when (testOk) {
+            true -> AiModelTestCategory.PASS
+            false -> AiModelTestCategory.classify(0, testMessage.orEmpty())
+            null -> ""
+        }
+
     /** 规范化后的关闭思考方式 */
     val effectiveThinkingMode: String
         get() = AiThinkingMode.normalize(thinkingMode)
@@ -180,6 +189,7 @@ class AiModelRepository(private val app: Application) {
                         providerId = pid,
                         name = tm.name,
                         modelId = tm.modelId,
+                        modality = "audio",
                         enabled = false,
                     )
                 )
@@ -216,14 +226,14 @@ class AiModelRepository(private val app: Application) {
                 val p = arr.optJSONObject(i) ?: continue
                 add(
                     AiProvider(
-                        id = p.optString("id"),
-                        name = p.optString("name"),
-                        baseUrl = p.optString("baseUrl"),
-                        apiKey = p.optString("apiKey"),
-                        protocol = p.optString("protocol", "openai").ifBlank { "openai" },
+                        id = p.optNonNullString("id"),
+                        name = p.optNonNullString("name"),
+                        baseUrl = p.optNonNullString("baseUrl"),
+                        apiKey = p.optNonNullString("apiKey"),
+                        protocol = p.optNonNullString("protocol").ifBlank { "openai" },
                         enabled = p.optBoolean("enabled", true),
-                        kind = p.optString("kind", "chat").ifBlank { "chat" },
-                        platform = p.optString("platform", ""),
+                        kind = p.optNonNullString("kind").ifBlank { "chat" },
+                        platform = p.optNonNullString("platform"),
                         maxConcurrency = p.optInt("maxConcurrency", 1).coerceIn(1, 8),
                     )
                 )
@@ -235,15 +245,15 @@ class AiModelRepository(private val app: Application) {
                 val m = arr.optJSONObject(i) ?: continue
                 add(
                     AiModelEntry(
-                        id = m.optString("id"),
-                        providerId = m.optString("providerId"),
-                        name = m.optString("name"),
-                        modelId = m.optString("modelId"),
+                        id = m.optNonNullString("id"),
+                        providerId = m.optNonNullString("providerId"),
+                        name = m.optNonNullString("name"),
+                        modelId = m.optNonNullString("modelId"),
                         enabled = m.optBoolean("enabled", true),
                         requestAttempts = m.optInt("requestAttempts", 2).coerceIn(1, 5),
                         validateRetries = m.optInt("validateRetries", 2).coerceIn(0, 5),
                         timeoutMs = m.optLong("timeoutMs", 120_000L).coerceIn(5_000L, 600_000L),
-                        thinkingMode = m.optString("thinkingMode", AiThinkingMode.AUTO)
+                        thinkingMode = m.optNonNullString("thinkingMode")
                             .trim().ifBlank { AiThinkingMode.AUTO },
                         testOk = if (m.has("testOk") && !m.isNull("testOk")) {
                             m.optBoolean("testOk")
@@ -255,8 +265,10 @@ class AiModelRepository(private val app: Application) {
                         } else {
                             null
                         },
-                        testMessage = m.optString("testMessage").takeIf { it.isNotBlank() },
+                        testMessage = m.optNonNullString("testMessage").takeIf { it.isNotBlank() },
                         testAt = m.optLong("testAt", 0L),
+                        testCategory = m.optNonNullString("testCategory").takeIf { it.isNotBlank() },
+                        modality = m.optNonNullString("modality"),
                     )
                 )
             }
@@ -315,6 +327,8 @@ class AiModelRepository(private val app: Application) {
                     put("testLatencyMs", m.testLatencyMs ?: JSONObject.NULL)
                     put("testMessage", m.testMessage ?: JSONObject.NULL)
                     put("testAt", m.testAt)
+                    put("testCategory", m.testCategory ?: JSONObject.NULL)
+                    put("modality", m.modality)
                 })
             }
             o.put("models", mArr)
@@ -345,7 +359,7 @@ class AiModelRepository(private val app: Application) {
     private fun AiModelsConfig.cardConfiguration(): Triple<List<AiProvider>, List<AiModelEntry>, AiStageAssignments> {
         val ids = (stages.stage1 + stages.stage2).toSet()
         val active = models.filter { it.id in ids }.map {
-            it.copy(testOk = null, testLatencyMs = null, testMessage = null, testAt = 0)
+            it.copy(testOk = null, testLatencyMs = null, testMessage = null, testAt = 0, testCategory = null)
         }
         val providerIds = active.mapTo(HashSet()) { it.providerId }
         return Triple(providers.filter { it.id in providerIds }, active,
@@ -446,7 +460,7 @@ class AiModelRepository(private val app: Application) {
     // ---------------- 厂商模型拉取 / 测试 / 批量与排序 ----------------
 
     /** 拉取厂商模型列表（openai: GET /models Bearer；google: GET /models?key=；claude: GET /models x-api-key） */
-    suspend fun fetchProviderModels(p: AiProvider): Result<List<String>> =
+    suspend fun fetchProviderModels(p: AiProvider): Result<List<FetchedModel>> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val base = p.baseUrl.trim().trimEnd('/')
@@ -473,7 +487,7 @@ class AiModelRepository(private val app: Application) {
                 }
                 client.newCall(request).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
-                    require(resp.isSuccessful) { "HTTP ${resp.code}: ${body.take(160)}" }
+                    require(resp.isSuccessful) { AiModelTestCategory.response(resp.code, body, 0).message }
                     val root = JSONObject(body)
                     val arr = when {
                         root.has("data") -> root.optJSONArray("data")
@@ -483,10 +497,10 @@ class AiModelRepository(private val app: Application) {
                     buildList {
                         for (i in 0 until arr.length()) {
                             val o = arr.optJSONObject(i) ?: continue
-                            val id = o.optString("id").ifBlank {
-                                o.optString("name").removePrefix("models/")
+                            val id = o.optNonNullString("id").ifBlank {
+                                o.optNonNullString("name").removePrefix("models/")
                             }
-                            if (id.isNotBlank()) add(id)
+                            if (id.isNotBlank()) add(FetchedModel(id, AiModelModalityClassifier.serverHint(o)))
                         }
                     }
                 }
@@ -533,55 +547,40 @@ class AiModelRepository(private val app: Application) {
                 client.newCall(request).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     val latency = System.currentTimeMillis() - start
-                    if (resp.isSuccessful) {
-                        TestResult(ok = true, latencyMs = latency, message = "")
-                    } else {
-                        TestResult(
-                            ok = false,
-                            latencyMs = latency,
-                            message = "HTTP ${resp.code}: ${body.take(140)}",
-                        )
-                    }
+                    AiModelTestCategory.response(resp.code, body, latency)
+                        .let { result -> result.copy(message = result.message.replace(p.apiKey.takeIf { it.isNotBlank() } ?: "\u0000", "<redacted>")) }
                 }
             } catch (e: Exception) {
                 TestResult(
                     ok = false,
                     latencyMs = System.currentTimeMillis() - start,
-                    message = e.localizedMessage ?: e.javaClass.simpleName,
+                    message = "[网络/超时] " + (e.localizedMessage ?: e.javaClass.simpleName)
+                        .replace(p.apiKey.takeIf { it.isNotBlank() } ?: "\u0000", "<redacted>"),
+                    category = AiModelTestCategory.NETWORK,
                 )
             }
         }
 
     /** 批量写入厂商模型（已存在则跳过），返回新增数量 */
-    suspend fun addModelsFromProvider(providerId: String, names: List<String>): Int {
+    suspend fun addModelsFromProvider(providerId: String, names: List<FetchedModel>): Int {
         val cfg = load()
         val existing =
             cfg.models.filter { it.providerId == providerId }.map { it.modelId }.toSet()
-        val toAdd = names.distinct().filterNot { it in existing }
+        val toAdd = names.distinctBy { it.modelId }.filterNot { it.modelId in existing }
         if (toAdd.isEmpty()) return 0
         val now = System.currentTimeMillis()
         val list = cfg.models + toAdd.mapIndexed { i, name ->
             AiModelEntry(
                 id = "m_${now}_$i",
                 providerId = providerId,
-                name = name,
-                modelId = name,
+                name = name.modelId,
+                modelId = name.modelId,
+                modality = name.modalityHint,
                 enabled = false,
             )
         }
         save(cfg.copy(models = list))
         return toAdd.size
-    }
-
-    /** 批量启用/停用（对应"选中/未选中"） */
-    suspend fun setModelsEnabled(ids: Set<String>, enabled: Boolean): Boolean {
-        if (ids.isEmpty()) return false
-        val cfg = load()
-        return save(
-            cfg.copy(
-                models = cfg.models.map { if (it.id in ids) it.copy(enabled = enabled) else it }
-            )
-        )
     }
 
     /** 厂商置顶/置底 */
@@ -619,6 +618,7 @@ class AiModelRepository(private val app: Application) {
         ok: Boolean,
         latencyMs: Long,
         message: String,
+        category: String = if (ok) AiModelTestCategory.PASS else AiModelTestCategory.classify(0, message),
     ): Boolean {
         val cfg = load()
         return save(
@@ -626,9 +626,11 @@ class AiModelRepository(private val app: Application) {
                 models = cfg.models.map {
                     if (it.id == id) {
                         it.copy(
+                            enabled = ok,
                             testOk = ok,
                             testLatencyMs = latencyMs,
-                            testMessage = message,
+                            testCategory = category,
+                            testMessage = message.trim().takeIf { it.isNotBlank() && !it.equals("null", true) },
                             testAt = System.currentTimeMillis(),
                         )
                     } else {
@@ -646,4 +648,9 @@ class AiModelRepository(private val app: Application) {
         .build()
 }
 
-data class TestResult(val ok: Boolean, val latencyMs: Long, val message: String)
+data class TestResult(
+    val ok: Boolean,
+    val latencyMs: Long,
+    val message: String,
+    val category: String = if (ok) AiModelTestCategory.PASS else AiModelTestCategory.OTHER,
+)

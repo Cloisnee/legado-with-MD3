@@ -4,6 +4,8 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import io.legado.app.data.entities.readaloud.RaArchiveCorrectionTaskEntity
+import io.legado.app.data.entities.readaloud.RaArchiveProposalEntity
 import io.legado.app.data.entities.readaloud.RaArchiveEntryEntity
 import io.legado.app.data.entities.readaloud.RaArchiveTaskEntity
 import io.legado.app.data.entities.readaloud.RaChapterSliceEntity
@@ -119,4 +121,31 @@ interface RaArchiveDao {
 
     @Query("delete from ra_split_risk where bookKey = :bookKey")
     suspend fun deleteRisksOfBook(bookKey: String)
+
+    // 4B：独立 dirty / claim / lease / backoff，不借用 4A 状态。
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCorrectionTask(row: RaArchiveCorrectionTaskEntity)
+    @Query("select * from ra_archive_correction_task where bookKey = :book and characterId = :actor")
+    suspend fun correctionTask(book: String, actor: String): RaArchiveCorrectionTaskEntity?
+    @Query("select * from ra_archive_correction_task where bookKey = :book")
+    suspend fun correctionTasksOfBook(book: String): List<RaArchiveCorrectionTaskEntity>
+    @Query("select * from ra_archive_correction_task where (status = 'PENDING' and updatedAt <= :now) or (status = 'FAILED' and updatedAt + min(attempts,8) * 30000 <= :now) order by updatedAt limit :limit")
+    suspend fun dueCorrectionTasks(limit: Int, now: Long): List<RaArchiveCorrectionTaskEntity>
+    @Query("update ra_archive_correction_task set status = 'RUNNING', updatedAt = :now where bookKey = :book and characterId = :actor and inputDigest = :digest and status in ('PENDING','FAILED')")
+    suspend fun claimCorrectionTask(book: String, actor: String, digest: String, now: Long): Int
+    @Query("update ra_archive_correction_task set status = 'PENDING', lastError = '租约过期', updatedAt = :now where status = 'RUNNING' and updatedAt < :cutoff")
+    suspend fun reclaimCorrections(now: Long, cutoff: Long): Int
+    @Query("delete from ra_archive_correction_task where bookKey = :bookKey")
+    suspend fun deleteCorrectionTasksOfBook(bookKey: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProposal(row: RaArchiveProposalEntity)
+    @Query("select * from ra_archive_proposal where id = :id")
+    suspend fun proposal(id: String): RaArchiveProposalEntity?
+    @Query("select * from ra_archive_proposal where bookKey = :bookKey order by createdAt")
+    suspend fun proposalsOfBook(bookKey: String): List<RaArchiveProposalEntity>
+    @Query("select * from ra_archive_proposal where bookKey = :book and (characterId = :actor or peerCharacterId = :actor) order by createdAt desc")
+    suspend fun proposalsOfCharacter(book: String, actor: String): List<RaArchiveProposalEntity>
+    @Query("delete from ra_archive_proposal where bookKey = :bookKey")
+    suspend fun deleteProposalsOfBook(bookKey: String)
 }

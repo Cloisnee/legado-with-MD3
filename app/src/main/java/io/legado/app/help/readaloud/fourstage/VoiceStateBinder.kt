@@ -46,8 +46,10 @@ internal object VoiceStateBinder {
                         }
                     } }
                 },
+                targetCharacterId = voice.targetKey?.let(speakerToCharacter::get),
+                targetName = voice.label,
                 continuity = voice.continuity,
-                narrativeScope = voice.scope,
+                narrativeScope = if (voice.label.startsWith("回忆：")) "回忆" else "现场",
             )
         }
     }

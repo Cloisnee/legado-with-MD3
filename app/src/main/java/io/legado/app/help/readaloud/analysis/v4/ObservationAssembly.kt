@@ -252,36 +252,6 @@ object ObservationAssembly {
     ): Pair<List<RaAttributeObservation>, List<RaRelationObservation>> {
         val attributes = ArrayList<RaAttributeObservation>()
         val relations = ArrayList<RaRelationObservation>()
-        (speakers + mentions).forEach { speaker ->
-            val characterId = keyToCharacter[speaker.key] ?: return@forEach
-            val subject = batchAnalysisId?.let { "$it#${speaker.key}" } ?: characterId
-            if (speaker.genderSource == "inferred" && speaker.gender.isNotBlank()) {
-                attributes.add(
-                    RaAttributeObservation(
-                        id = "att_${subject}_gender_$chapterIndex",
-                        bookKey = bookKey,
-                        characterId = characterId,
-                        key = "gender",
-                        value = speaker.gender,
-                        fromChapter = chapterIndex,
-                        source = speaker.genderSource,
-                    ),
-                )
-            }
-            if (speaker.ageSource == "inferred" && speaker.ageBand.isNotBlank()) {
-                attributes.add(
-                    RaAttributeObservation(
-                        id = "att_${subject}_ageBand_$chapterIndex",
-                        bookKey = bookKey,
-                        characterId = characterId,
-                        key = "ageBand",
-                        value = speaker.ageBand,
-                        fromChapter = chapterIndex,
-                        source = speaker.ageSource,
-                    ),
-                )
-            }
-        }
         evidence.filter { it.scope == RaEvidenceScope.MAIN_TEXT }.forEach { e ->
             val localKey = e.subjectLocalId.substringAfterLast('#')
             val characterId = keyToCharacter[localKey] ?: return@forEach
@@ -322,7 +292,24 @@ object ObservationAssembly {
                 else -> Unit
             }
         }
-        return attributes to relations
+        val proofById = evidence.associateBy { it.id }
+        val groupedAttributes = attributes.groupBy { listOf(it.characterId, it.key, it.value, it.fromChapter) }
+            .map { (key, rows) ->
+                val proofs = rows.mapNotNull { proofById[it.evidenceId] }
+                val best = rows.minByOrNull { row ->
+                    listOf("A", "B", "C", "D").indexOf(row.grade).takeIf { it >= 0 } ?: 4
+                } ?: rows.first()
+                best.copy(id = "att_" + SpeechIdentity.cachedBodyHash(key.joinToString("|")),
+                    evidenceIdsJson = org.json.JSONArray(proofs.map { it.id }.distinct()).toString(),
+                    refsJson = org.json.JSONArray(proofs.flatMap { proof ->
+                        val a = runCatching { org.json.JSONArray(proof.refsJson) }.getOrNull()
+                        (0 until (a?.length() ?: 0)).mapNotNull { a?.opt(it) as? Number }.map(Number::toInt)
+                    }.distinct().sorted()).toString())
+            }
+        val groupedRelations = relations.distinctBy {
+            listOf(it.characterId, it.targetCharacterId, it.targetText, it.relation, it.fromChapter)
+        }
+        return groupedAttributes to groupedRelations
     }
 
     internal fun applyStage2(

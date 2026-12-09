@@ -72,7 +72,8 @@ private enum class PromptTarget(val title: String, val key: String) {
     Stage1("stage1 逐号剧本 提示词", "stage1"),
     Stage2("stage2 归一观察 提示词", "stage2"),
     Resolve("裁决 同人判定 提示词", "resolve"),
-    Archive("stage4 档案综述 提示词", "archive"),
+    Archive("stage4A 档案综述 提示词", "archive"),
+    ArchiveCorrection("stage4B 跨章订正 提示词", "archiveCorrection"),
     AudioDirector("音频导演 提示词", "audioDirector"),
 }
 
@@ -82,6 +83,7 @@ private fun AnalysisConfigStore.Config.withPrompt(key: String, value: String): A
         "stage2" -> copy(stage2Prompt = value)
         "resolve" -> copy(resolvePrompt = value)
         "archive" -> copy(archivePrompt = value)
+        "archiveCorrection" -> copy(archiveCorrectionPrompt = value)
         else -> copy(audioDirectorPrompt = value)
     }
 
@@ -234,6 +236,16 @@ fun AiAnalysisSettingsScreen(
                                 SpeechAnalysisPipelineV4.defaultPrompt(PromptTarget.Archive.key)
                             }
                             promptTarget = PromptTarget.Archive
+                        },
+                    )
+                    TinyClickableSettingItem(
+                        title = PromptTarget.ArchiveCorrection.title,
+                        description = promptDesc(cfg.archiveCorrectionPrompt),
+                        onClick = {
+                            promptDraft = cfg.archiveCorrectionPrompt.ifBlank {
+                                SpeechAnalysisPipelineV4.defaultPrompt(PromptTarget.ArchiveCorrection.key)
+                            }
+                            promptTarget = PromptTarget.ArchiveCorrection
                         },
                     )
                     TinyClickableSettingItem(
