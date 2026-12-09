@@ -523,12 +523,24 @@ class V43RoomRegressionTest {
                 assertEquals(if (contradiction) 2 else 1, mentions.size)
                 val mention = mentions.single { it.primaryName == "张三" }
                 assertEquals(actor.id, mention.characterId)
-                val equalities = f.builds.evidence(revealId).filter { it.type == RaEvidenceType.ALIAS_EQUAL }
-                assertEquals(if (contradiction) 2 else 1, equalities.size)
-                val fact = equalities.single { it.subjectLocalId == mention.id }
-                assertTrue(fact.verified)
-                assertEquals(RaEvidenceScope.MAIN_TEXT, fact.scope)
-                assertEquals(mention.id, fact.subjectLocalId)
+                val proofs = f.builds.evidence(revealId)
+                val equalities = proofs.filter { it.type == RaEvidenceType.ALIAS_EQUAL }
+                if (contradiction) {
+                    // v1.2 splitRisk 对两端称呼绝对隔离：冲突别名只作线索，不准生成同人强锚。
+                    assertTrue(equalities.isEmpty())
+                    val denial = proofs.single { it.type == RaEvidenceType.CONTRADICTION && it.subjectLocalId == mention.id }
+                    assertTrue(denial.verified)
+                    assertEquals("A", denial.grade)
+                    assertEquals(RaEvidenceScope.MAIN_TEXT, denial.scope)
+                    assertEquals("DENY", denial.assertion)
+                    assertTrue(denial.objectLocalId.isNotBlank())
+                } else {
+                    assertEquals(1, equalities.size)
+                    val fact = equalities.single { it.subjectLocalId == mention.id }
+                    assertTrue(fact.verified)
+                    assertEquals(RaEvidenceScope.MAIN_TEXT, fact.scope)
+                    assertEquals(mention.id, fact.subjectLocalId)
+                }
             }
             val play = f.plan(url, book, "src", 2, following.paragraphs, bookName = book).single { it.segment.seq == 1 }
             val aliases = f.people.aliasesOf(actor.id).filter { it.surface == "青衣客" }

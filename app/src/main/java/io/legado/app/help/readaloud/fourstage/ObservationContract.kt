@@ -82,16 +82,21 @@ data class VoiceObs(
     val grade: String get() = ev.grade
     val eligibleForCasting: Boolean get() = hasStrongEvidence(ev) && apply.isNotEmpty()
 }
-data class ObservationResult(val people: List<PersonObsV2>, val issues: List<String> = emptyList()) {
-    val edges: List<EdgeObs> get() = people.flatMap { person -> person.other.splitRisks.mapNotNull { risk ->
+data class ObservationResult(
+    val people: List<PersonObsV2>,
+    val issues: List<String> = emptyList(),
+    /** 本地快链预览不能毁掉提交前重验 CANNOT 所需的原始键；只在本地投影使用。 */
+    val originalPeople: List<PersonObsV2> = people,
+) {
+    val edges: List<EdgeObs> get() = originalPeople.flatMap { person -> person.other.splitRisks.mapNotNull { risk ->
         val target = risk.targetId ?: return@mapNotNull null
         val kind = when (risk.kind) { "附身共体" -> "SHARES_BODY"; "冒名顶替" -> "IMPERSONATES"; "同名不同人" -> "DIFFERENT"; else -> return@mapNotNull null }
         EdgeObs(person.id, target, kind, risk.ev)
     } }
-    val risks: List<RiskObs> get() = people.flatMap { person -> person.other.splitRisks.map {
+    val risks: List<RiskObs> get() = originalPeople.flatMap { person -> person.other.splitRisks.map {
         RiskObs(person.id, it.targetId, it.target, it.reason, it.ev, it.kind)
     } }
-    val voices: List<VoiceObs> get() = people.flatMap { person -> person.other.voiceChanges.map {
+    val voices: List<VoiceObs> get() = originalPeople.flatMap { person -> person.other.voiceChanges.map {
         VoiceObs(person.id, when (it.kind) { "伪装" -> "DISGUISE"; "回忆", "成长" -> "AGE_PERIOD"; else -> "BODY" },
             if (it.kind == "回忆") "回忆：${it.target}" else it.target, it.targetGender, it.targetAge,
             it.targetRoleType, it.targetId, it.lines.map { no -> no..no }, it.ev, it.continuity)
@@ -213,7 +218,7 @@ object ObservationContract {
             safe.add(PersonObsV2("L_PENDING", "说话人", "路人", missing, emptyList(),
                 BaseObs(OptObs("待辨", ev), emptyList(), OptObs("男", ev), OptObs("青年", ev))))
         }
-        return ObservationResult(mergeLocalAliasesSafe(safe), issues)
+        return ObservationResult(mergeLocalAliasesSafe(safe), issues, safe.toList())
     }
 
     fun evidence(o: JSONObject?, n: Int): EvidenceMap {

@@ -658,7 +658,7 @@ class IdentityResolverTest {
                 id = "e1", bookKey = bookKey, analysisId = "a5", sourceChapter = 5,
                 paragraphIndex = 3, start = 0, end = 9, excerpt = "原来张三就是青衣客。",
                 type = RaEvidenceType.ALIAS_EQUAL, subjectLocalId = "a5#M1", objectText = "青衣客",
-                verified = true, assertion = "AFFIRM", support = "DIRECT",
+                verified = true, assertion = "AFFIRM", support = "DIRECT", grade = "A",
                 anchorsJson = """[{"at":"p4","p":3,"start":0,"end":9,"quote":"原来张三就是青衣客。","kind":"ALIAS_EQUAL","subject":"张三"}]""",
             ),
             // ObservationProjection 对 M→s 的对称等价会给发话人补同源同锚证据（生产路径自动生成）。
@@ -666,7 +666,7 @@ class IdentityResolverTest {
                 id = "e2", bookKey = bookKey, analysisId = "a5", sourceChapter = 5,
                 paragraphIndex = 3, start = 0, end = 9, excerpt = "原来张三就是青衣客。",
                 type = RaEvidenceType.ALIAS_EQUAL, subjectLocalId = "a5#L1", objectText = "张三",
-                verified = true, assertion = "AFFIRM", support = "DIRECT",
+                verified = true, assertion = "AFFIRM", support = "DIRECT", grade = "A",
                 anchorsJson = """[{"at":"p4","p":3,"start":0,"end":9,"quote":"原来张三就是青衣客。","kind":"ALIAS_EQUAL","subject":"青衣客"}]""",
             ),
         )

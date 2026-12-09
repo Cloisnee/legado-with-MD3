@@ -143,7 +143,7 @@ class BatchRoomPipelineTest {
             }
             val aid = builds.getBuild("bk", "src", 0)!!.analysisId!!
             assertEquals(2, db.raDirectionDao.lines(requireNotNull(db.raDirectionDao.plan(aid, "LINE_PERFORMANCE")).id).size)
-            assertTrue(builds.evidence(aid).single { it.type.storageValue == "ATTRIBUTE" }.excerpt.startsWith("张三说"))
+            assertTrue(builds.evidence(aid).single { it.type.storageValue == "ATTRIBUTE" && it.objectText == "说话者" }.excerpt.startsWith("张三说"))
             assertEquals(2, requests.get())
             assertNull(serverError.get())
         } finally {
@@ -882,7 +882,10 @@ class BatchRoomPipelineTest {
             assertTrue("边界原文不得进入编号行", rowTexts.none { "前情的甲" in it || "未发送的乙" in it })
             assertTrue("边界原文只能出现在 contextBefore/contextAfter", "前情的甲" in contexts && "未发送的乙" in contexts)
             val analysis = f.builds.getBuild("clean", "src", 2)!!.analysisId!!
-            val evidence = f.builds.evidence(analysis).single()
+            val allEvidence = f.builds.evidence(analysis)
+            // v1.2 新增 name/gender/age 证物；旧断言仍精确检验唯一业务观察且不准混入边界引文。
+            assertTrue(allEvidence.none { "前情的甲" in it.excerpt || "未发送的乙" in it.excerpt })
+            val evidence = allEvidence.single { it.objectText == "说话者" }
             assertTrue(evidence.excerpt.startsWith("青衣客说"))
             assertEquals(RaEvidenceScope.MAIN_TEXT, evidence.scope)
             assertFalse(evidence.verified)

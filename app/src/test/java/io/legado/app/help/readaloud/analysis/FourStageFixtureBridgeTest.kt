@@ -30,7 +30,7 @@ class FourStageFixtureBridgeTest {
     }
 
     @Test
-    fun `new S2 input converts to people facts edges voices`() {
+    fun `new S2 input converts to one person card with preserved details`() {
         val req = request(
             """{"chapters":{"c1":{"rows":[["[1]","旁白","张三说："],["[2]","张三","“到了。”"]]}}}""",
         )
@@ -42,9 +42,17 @@ class FourStageFixtureBridgeTest {
             AnswerCardHttpFixture.compatContent(req, payload)
         }
         val body = JSONObject(out).getJSONObject("chapters").getJSONObject("c1")
-        assertTrue(body.getJSONArray("people").length() >= 1)
-        assertEquals(1, body.getJSONArray("facts").length())
-        assertEquals(0, body.getJSONArray("edges").length())
+        val people = body.getJSONArray("people")
+        assertEquals(1, people.length())
+        val person = people.getJSONObject(0)
+        assertEquals("张三", person.getJSONObject("base").getJSONObject("name").getString("value"))
+        val details = person.getJSONObject("details")
+        assertEquals(1, details.getJSONArray("identity").length())
+        assertEquals("开门者", details.getJSONArray("identity").getJSONObject(0).getString("value"))
+        assertEquals(0, details.getJSONArray("relations").length())
+        assertEquals(0, person.getJSONObject("other").getJSONArray("splitRisks").length())
+        assertEquals(0, person.getJSONObject("other").getJSONArray("voiceChanges").length())
+        assertTrue(listOf("facts", "edges", "risks", "voices").none(body::has))
     }
 
     @Test
@@ -63,12 +71,12 @@ class FourStageFixtureBridgeTest {
         var speaker: JSONObject? = null
         for (i in 0 until people.length()) {
             val person = people.getJSONObject(i)
-            if (person.optString("name") == "张三") mention = person
-            if (person.optString("name") == "李四") speaker = person
+            if (person.getJSONObject("base").getJSONObject("name").optString("value") == "张三") mention = person
+            if (person.getJSONObject("base").getJSONObject("name").optString("value") == "李四") speaker = person
         }
         assertTrue("旁白揭示的仅提及人必须保留", mention != null)
         assertEquals("仅提及人不得发话", 0, mention!!.getJSONArray("says").length())
-        assertEquals("青衣客", mention!!.getJSONArray("aliases").getJSONObject(0).getString("surface"))
+        assertEquals("青衣客", mention!!.getJSONObject("base").getJSONArray("aliases").getJSONObject(0).getString("value"))
         assertTrue("对白说话人必须保留", speaker != null)
         assertEquals(1, speaker!!.getJSONArray("says").length())
     }
@@ -86,10 +94,10 @@ class FourStageFixtureBridgeTest {
         var mention: JSONObject? = null
         for (i in 0 until people.length()) {
             val person = people.getJSONObject(i)
-            if (person.optString("name") == "张三") mention = person
+            if (person.getJSONObject("base").getJSONObject("name").optString("value") == "张三") mention = person
         }
         assertTrue("仅提及人必须保留", mention != null)
         assertEquals("仅提及人不得发话", 0, mention!!.getJSONArray("says").length())
-        assertEquals("青衣客", mention!!.getJSONArray("aliases").getJSONObject(0).getString("surface"))
+        assertEquals("青衣客", mention!!.getJSONObject("base").getJSONArray("aliases").getJSONObject(0).getString("value"))
     }
 }

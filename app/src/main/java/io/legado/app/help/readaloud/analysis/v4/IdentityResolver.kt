@@ -276,7 +276,8 @@ class IdentityResolver(
         val speakersToResolve = if (persistAliases) speakers.map {
             it.withoutProofObjects(evidenceBySubject[it.id].orEmpty())
         } else speakers
-        val preSubjects = speakersToResolve + mentions.map { it.toSpeakerForLookup() }
+        // 提及人不占发话位；同名多说话人只预留给首个确定性锚，后续仍受 occupancy 排斥。
+        val preSubjects = speakersToResolve
         for (subject in preSubjects) {
             if (subject.roleType == "路人" || subject.primaryName.isBlank() || isGeneric(subject.primaryName)) continue
             val proofs = evidenceBySubject[subject.id].orEmpty().filter { it.verified && it.scope == RaEvidenceScope.MAIN_TEXT }
@@ -285,7 +286,7 @@ class IdentityResolver(
                     (subject.characterId == null || !isCannot(subject.characterId, candidate.id)) }
                 .singleOrNull() ?: continue
             chaptersOf(subject).forEach { chapter ->
-                preOwners.getOrPut(chapter to target.id) { HashSet() }.add(subject.id)
+                preOwners.getOrPut(chapter to target.id) { hashSetOf(subject.id) }
             }
         }
         // 与 applyBatch 对齐：在给说话人建档之前，先让本文已核验 ALIAS_EQUAL 的仅提及人
@@ -302,7 +303,7 @@ class IdentityResolver(
                 evidenceBySubject,
                 chapterLabels = mapOf(chapterIndex to chapterLabels[chapterIndex].orEmpty()),
                 create = false,
-                occupancy = occupancy,
+                // 提及锚定只是登记已核验别名，不先占掉随后发话人的位置。
                 preOwners = preOwners,
             )
         } else emptyMap()
@@ -715,7 +716,9 @@ class IdentityResolver(
         }
 
         val mentionResolutions = if (collect == null && persistAliases) {
-            resolveTextMentions(bookKey, mentions.map { chapterIndex to it }, evidenceBySubject,
+            // 早先仅凭本章强等价锚定的提及人已拥有此位置，不能在后置复查时被自己挡开再造档。
+            anchoredMentions + resolveTextMentions(bookKey, mentions.filter { it.id !in anchoredMentions }
+                .map { chapterIndex to it }, evidenceBySubject,
                 chapterLabels = mapOf(chapterIndex to chapterLabels[chapterIndex].orEmpty()),
                 occupancy = occupancy, preOwners = preOwners)
         } else emptyMap()
@@ -761,8 +764,16 @@ class IdentityResolver(
                 val others = preOwners[chapter to target.id].orEmpty() - mention.id
                 if (target.id !in occupancy[chapter].orEmpty() && others.isEmpty()) return true
                 // 仅指向该目标的本章强等价原文可共享身份；名字相像不算例外。
-                return equalities.any { proof -> proof.grade in setOf("A", "B") && proof.assertion == "AFFIRM" &&
-                    RaNameUtils.normalize(proof.objectText) == RaNameUtils.normalize(target.displayName) }
+                return equalities.any { proof -> proof.grade in setOf("A", "B") &&
+                    proof.assertion == "AFFIRM" && proof.support == "DIRECT" &&
+                    (RaNameUtils.normalize(proof.objectText) == RaNameUtils.normalize(target.displayName) ||
+                        others.isNotEmpty() && others.all { owner -> evidence[owner].orEmpty().any { mirror ->
+                            mirror.verified && mirror.scope == RaEvidenceScope.MAIN_TEXT &&
+                                mirror.sourceChapter == chapter + 1 && mirror.type == RaEvidenceType.ALIAS_EQUAL &&
+                                mirror.grade in setOf("A", "B") && mirror.assertion == "AFFIRM" &&
+                                mirror.support == "DIRECT" && mirror.excerpt == proof.excerpt &&
+                                RaNameUtils.normalize(mirror.objectText) == RaNameUtils.normalize(mention.primaryName)
+                        } }) }
             }
             val aliasTarget = if (proofs.any { it.type == RaEvidenceType.ALIAS_EQUAL }) {
                 uniqueAliasTarget(bookKey, speaker.surfaceNames + speaker.primaryName, contradictions)

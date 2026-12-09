@@ -13,6 +13,8 @@ import org.json.JSONObject
 internal object ObservationAdapter {
     fun toStage2Payload(result: ObservationResult, assembly: ScriptAssemblyResult,
         slices: List<ChapterSlice>, chapterIndex: Int): Stage2Payload {
+        // 快链结果是同章预览；发布/断点保存保留原始主体，S3 事务按最新 CANNOT 重验后合流。
+        val people = result.originalPeople
         val byNo = slices.associateBy(ChapterSlice::sliceNo)
         val evidence = ArrayList<Stage2Evidence>()
         fun emit(person: PersonObsV2, kind: String, value: String, ev: EvidenceMap,
@@ -41,7 +43,7 @@ internal object ObservationAdapter {
                 ))
             } }
         }
-        for (p in result.people) {
+        for (p in people) {
             emit(p, "NAME", p.name, p.base.name.ev)
             emit(p, "GENDER", p.base.gender.value, p.base.gender.ev, verifiedIdentity = true)
             emit(p, "AGE", p.base.age.value, p.base.age.ev, verifiedIdentity = true)
@@ -49,7 +51,7 @@ internal object ObservationAdapter {
                 emit(p, "别名", alias.value, alias.ev)
                 // 有身份边界的两端称呼只作线索，绝不能经别名索引反向合流。
                 val protected = p.other.splitRisks.any { normalize(it.target) == normalize(alias.value) } ||
-                    result.people.any { other -> other.id != p.id && normalize(other.name) == normalize(alias.value) &&
+                    people.any { other -> other.id != p.id && normalize(other.name) == normalize(alias.value) &&
                         (p.other.splitRisks.any { it.targetId == other.id } || other.other.splitRisks.any { it.targetId == p.id }) }
                 if (!protected && hasStrongEvidence(alias.ev)) emit(p, "ALIAS_EQUAL", alias.value, alias.ev,
                     type = RaEvidenceType.ALIAS_EQUAL, verifiedIdentity = true)
@@ -77,16 +79,16 @@ internal object ObservationAdapter {
         fun PersonObsV2.speaker() = Stage2Speaker(id, name,
             base.aliases.filter { alias -> hasStrongEvidence(alias.ev) &&
                 other.splitRisks.none { risk -> normalize(risk.target) == normalize(alias.value) } &&
-                result.people.none { peer -> peer.id != id && normalize(peer.name) == normalize(alias.value) &&
+                people.none { peer -> peer.id != id && normalize(peer.name) == normalize(alias.value) &&
                     (other.splitRisks.any { it.targetId == peer.id } || peer.other.splitRisks.any { it.targetId == id }) } }
                 .map(AliasObs::value).filter { it != name },
             roleType, base.gender.value, base.age.value,
             if (hasStrongEvidence(base.gender.ev)) "explicit" else "inferred",
             if (hasStrongEvidence(base.age.ev)) "explicit" else "inferred")
         return Stage2Payload(
-            assembly.seqToSlice.mapValues { (_, sliceNo) -> result.people.firstOrNull { sliceNo in it.says }?.id ?: "L_PENDING" },
-            result.people.filter { it.says.isNotEmpty() }.map { it.speaker() },
-            result.people.filter { it.says.isEmpty() }.map { it.speaker() }, evidence,
+            assembly.seqToSlice.mapValues { (_, sliceNo) -> people.firstOrNull { sliceNo in it.says }?.id ?: "L_PENDING" },
+            people.filter { it.says.isNotEmpty() }.map { it.speaker() },
+            people.filter { it.says.isEmpty() }.map { it.speaker() }, evidence,
         )
     }
 

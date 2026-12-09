@@ -3,6 +3,7 @@ package io.legado.app.help.readaloud.fourstage
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.v4.*
 import io.legado.app.help.readaloud.analysis.v4.ObservationAssembly
+import io.legado.app.help.readaloud.analysis.v4.mergeSpeakers
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -84,6 +85,22 @@ class V12ObservationContractTest {
         assertEquals(1, result.people.size)
         assertEquals(listOf(4, 5, 9, 10, 12, 16, 19), result.people.single().says)
     }
+    @Test fun V15_quickLinkRetainsOriginalKeysForTransactionalCannotRecheck() {
+        val result = decode(localPeople())
+        assertEquals(1, result.people.size)
+        assertEquals(listOf("L1", "L2"), result.originalPeople.map { it.id })
+        val paragraphs = (1..19).map { CanonicalSpeechParagraph(it - 1, "原文第${it}行。", (it - 1) * 10) }
+        val slices = ChapterSlicer.slice(paragraphs)
+        val assembly = ScriptAssembly.assemble(paragraphs, slices, slices.map {
+            ScriptLine(it.sliceNo, sayings[it.sliceNo] ?: "旁白", "平静", "自然朗读")
+        })
+        val payload = ObservationAdapter.toStage2Payload(result, assembly, slices, 0)
+        assertEquals(setOf("L1", "L2"), payload.speakers.map { it.key }.toSet())
+        assertEquals(setOf("L1", "L2"), payload.seqMap.values.toSet())
+        assertEquals(2, payload.mergeSpeakers({ _, _ -> false }).speakers.size)
+        assertEquals(1, payload.mergeSpeakers({ _, _ -> true }).speakers.size)
+    }
+
     @Test fun V15_allFourSplitRisksAbsolutelyForbidLinking() {
         for (risk in listOf("同名不同人", "附身共体", "冒名顶替", "疑似分裂")) {
             assertEquals(risk, 2, decode(localPeople(risk)).people.size)
