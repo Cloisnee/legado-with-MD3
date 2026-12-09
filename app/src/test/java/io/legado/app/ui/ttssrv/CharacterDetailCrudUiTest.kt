@@ -5,10 +5,9 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.hasAnySibling
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -20,7 +19,6 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
@@ -215,7 +213,9 @@ class CharacterDetailCrudUiTest {
             attrs.forEachIndexed { idx, (k, v) ->
                 characters.saveAttribute(RaAttributeObservation(
                     id = "att_ui_$idx", bookKey = bookKey, characterId = actor.id,
-                    key = k, value = v, fromChapter = 0, source = "explicit", evidenceId = "ev_uitest",
+                    key = k, value = v, fromChapter = 0, source = "explicit",
+                    // 籍贯拥有独立证物，不能被身份综述的 ev_uitest 视为已归档。
+                    evidenceId = if (idx == 2) "ev_ui_pending_origin" else "ev_uitest",
                 ))
             }
 
@@ -261,6 +261,13 @@ class CharacterDetailCrudUiTest {
                     excerpt = "渡口的掌柜名叫张三。", type = "ATTRIBUTE",
                     subjectLocalId = "an_ui_0#L1", objectText = "渡口掌柜", subKind = "NAME", grade = "A", refsJson = "[29]",
                     scope = "MAIN_TEXT", verified = true,
+                ),
+                RaEvidenceEntity(
+                    id = "ev_ui_pending_origin", bookKey = bookKey, analysisId = "an_ui_0",
+                    sourceChapter = 1, paragraphIndex = 0, start = 10, end = 21,
+                    excerpt = "张三来自江南渡口。", type = "ATTRIBUTE",
+                    subjectLocalId = "an_ui_0#L1", objectText = "江南渡口", subKind = "籍贯出身",
+                    grade = "A", refsJson = "[31]", scope = "MAIN_TEXT", verified = false,
                 ),
             ))
 
@@ -375,10 +382,10 @@ class CharacterDetailCrudUiTest {
 
         val profilesBefore = runBlocking { characters.voiceProfilesOf(characterId) }
         val disguise = profilesBefore.first { it.kind == RaVoiceProfileKind.DISGUISE }
-        compose.onAllNodesWithText("编辑生效区间").onFirst().performScrollTo().performClick()
+        compose.onNode(hasText("编辑生效区间") and hasClickAction()).performScrollTo().performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
-        compose.onNodeWithText("编辑生效区间").fetchSemanticsNode()
+        compose.onNode(hasText("编辑生效区间") and !hasClickAction()).fetchSemanticsNode()
         compose.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("2-3")
         compose.onNodeWithText("保存").performClick()
         compose.waitUntil(5_000) {
@@ -393,13 +400,13 @@ class CharacterDetailCrudUiTest {
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("发声方案"))
         compose.waitForIdle()
 
-        compose.onAllNodesWithText("编辑生效区间").onFirst().performScrollTo().performClick()
+        compose.onNode(hasText("编辑生效区间") and hasClickAction()).performScrollTo().performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
         compose.onNode(hasSetTextAction() and hasText("2-3")).fetchSemanticsNode()
         compose.onNodeWithText("保存").performClick()
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("编辑生效区间").fetchSemanticsNodes().isEmpty()
+            compose.onAllNodes(hasText("编辑生效区间") and !hasClickAction()).fetchSemanticsNodes().isEmpty()
         }
         assertEquals("2-3", VoiceProfileSelector.formatChapterRange(runBlocking {
             characters.voiceProfilesOf(characterId).first { it.id == disguise.id }.rangeJson
@@ -409,7 +416,7 @@ class CharacterDetailCrudUiTest {
         compose.waitForIdle()
 
         // 新增方案弹窗：填写名称 → 取消（不产生半成品方案）
-        compose.onNodeWithText("＋ 新增变声/成长声线").performClick()
+        compose.onNodeWithText("＋ 新增变声/成长声线").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("新增发声方案").fetchSemanticsNode()
         compose.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("UI新增伪装")
@@ -418,7 +425,7 @@ class CharacterDetailCrudUiTest {
         assertEquals(profilesBefore.size, runBlocking { characters.voiceProfilesOf(characterId) }.size)
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("修改试听文本"))
         compose.waitForIdle()
-        compose.onNodeWithText("修改试听文本").performClick()
+        compose.onNodeWithText("修改试听文本").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("试听文本").onFirst().fetchSemanticsNode()
         compose.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("测试试听句")
@@ -427,14 +434,14 @@ class CharacterDetailCrudUiTest {
 
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("三哥", substring = true))
         compose.waitForIdle()
-        compose.onAllNodesWithText("三哥", substring = true).onFirst().performClick()
+        compose.onAllNodesWithText("三哥", substring = true).onFirst().performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("释放并固定为独立角色").fetchSemanticsNode()
         compose.onNodeWithText("加入裸属词库并移除别名").fetchSemanticsNode()
         compose.onNodeWithText("关闭").performClick()
         compose.waitForIdle()
 
-        compose.onAllNodesWithText("三哥", substring = true).onFirst().performClick()
+        compose.onAllNodesWithText("三哥", substring = true).onFirst().performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("修改别名").performClick()
         compose.waitForIdle()
@@ -455,7 +462,7 @@ class CharacterDetailCrudUiTest {
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("身份综述", substring = true))
         compose.waitForIdle()
         compose.onNodeWithText("身份综述", substring = true).fetchSemanticsNode()
-        compose.onAllNodesWithText("[第1章·29]").onFirst().performClick()
+        compose.onAllNodesWithText("[第1章·29]").onFirst().performScrollTo().performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("关闭").fetchSemanticsNodes().isNotEmpty()
         }
@@ -464,14 +471,14 @@ class CharacterDetailCrudUiTest {
         compose.waitForIdle()
         compose.onAllNodesWithText("他是渡口掌柜，曾守青石桥。").onFirst().fetchSemanticsNode()
 
-        compose.onAllNodesWithText("身份综述", substring = true).onFirst().performClick()
+        compose.onAllNodesWithText("身份综述", substring = true).onFirst().performScrollTo().performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("他是渡口掌柜，曾守青石桥。").assertCountEquals(0)
-        compose.onAllNodesWithText("身份综述", substring = true).onFirst().performClick()
+        compose.onAllNodesWithText("身份综述", substring = true).onFirst().performScrollTo().performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("他是渡口掌柜，曾守青石桥。").onFirst().fetchSemanticsNode()
 
-        compose.onAllNodesWithContentDescription("编辑综述").onFirst().performClick()
+        compose.onAllNodesWithContentDescription("编辑综述").onFirst().performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("编辑档案条目").fetchSemanticsNode()
         compose.onNode(
@@ -491,7 +498,7 @@ class CharacterDetailCrudUiTest {
 
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("身份综述", substring = true))
         compose.waitForIdle()
-        compose.onAllNodesWithContentDescription("解锁综述").onFirst().performClick()
+        compose.onAllNodesWithContentDescription("解锁综述").onFirst().performScrollTo().performClick()
         compose.waitUntil(5_000) {
             compose.waitForIdle()
             runBlocking { characters.archiveEntries(bookKey, characterId).none { it.locked } }
@@ -499,8 +506,8 @@ class CharacterDetailCrudUiTest {
         awaitDetailLoaded()
 
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("待归档新线索", substring = true))
-        compose.onNodeWithText("待归档新线索", substring = true).performClick()
-        compose.onAllNodesWithText("抑制").onFirst().performClick()
+        compose.onNodeWithText("待归档新线索", substring = true).performScrollTo().performClick()
+        compose.onAllNodesWithText("抑制").onFirst().performScrollTo().performClick()
         compose.waitUntil(5_000) {
             compose.waitForIdle()
             runBlocking {
@@ -511,13 +518,13 @@ class CharacterDetailCrudUiTest {
 
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("师兄弟", substring = true))
         compose.waitForIdle()
-        compose.onAllNodesWithText("李四").onFirst().performClick()
+        compose.onAllNodesWithText("李四").onFirst().performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(secondId, openedCharacterId)
 
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("身份综述", substring = true))
         compose.waitForIdle()
-        compose.onAllNodesWithContentDescription("删除综述").onFirst().performClick()
+        compose.onAllNodesWithContentDescription("删除综述").onFirst().performScrollTo().performClick()
         compose.waitUntil(5_000) {
             compose.waitForIdle()
             runBlocking { characters.archiveEntries(bookKey, characterId).isEmpty() }
@@ -527,7 +534,7 @@ class CharacterDetailCrudUiTest {
 
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("撤销这次合并"))
         compose.waitForIdle()
-        compose.onNodeWithText("撤销这次合并").performClick()
+        compose.onNodeWithText("撤销这次合并").performScrollTo().performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("确认恢复独立档案").fetchSemanticsNodes().isNotEmpty()
         }
@@ -537,7 +544,7 @@ class CharacterDetailCrudUiTest {
 
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("青衣客", substring = true))
         compose.waitForIdle()
-        compose.onAllNodesWithText("青衣客", substring = true).onFirst().performClick()
+        compose.onAllNodesWithText("青衣客", substring = true).onFirst().performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("加入裸属词库并移除别名").performClick()
         compose.waitUntil(5_000) {

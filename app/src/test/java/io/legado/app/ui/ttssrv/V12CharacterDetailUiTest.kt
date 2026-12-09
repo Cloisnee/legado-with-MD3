@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
@@ -282,12 +283,12 @@ class V12CharacterDetailUiTest {
         db.close()
     }
 
-    private fun open(engine: String) {
+    private fun open(engine: String, expectedEvidence: Int = 1) {
         val configuration = AppUiConfiguration(appShell = AppShellSettings(composeEngine = engine, themeMode = "1", fontScale = 14))
         compose.setContent { AppTheme(configuration) { CharacterDetailRouteScreen(bookKey, characterId, {}, { _, _, _ -> }, {}) } }
         compose.waitUntil(20_000) { compose.onAllNodesWithText("主名").fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
-        assertEquals(1, runBlocking { db.raBuildDao.archiveEvidence(bookKey, characterId, 40, 0).size })
+        assertEquals(expectedEvidence, runBlocking { db.raBuildDao.archiveEvidence(bookKey, characterId, 40, 0).size })
     }
     private fun scrollTo(text: String) {
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText(text, substring = true))
@@ -361,6 +362,65 @@ class V12CharacterDetailUiTest {
         }).performClick()
         compose.onNodeWithText("[第1章·29]").assertExists()
     }
+    /** V39：真实 Room 证物跨三章、四级，逐项验证等级/章节交集与二级原文。 */
+    private fun rawEvidenceFilterCycle(engine: String) {
+        runBlocking {
+            val identity = db.raBuildDao.identitiesOf(bookKey).single()
+            db.raBuildDao.upsertIdentity(identity.copy(chapterLabelsJson = """{"0":"第1章","1":"第2章","2":"第3章"}"""))
+            val original = db.raBuildDao.evidenceRow("ev_uitest")!!
+            db.raBuildDao.upsertEvidence(listOf(
+                original.copy(id = "ev_filter_b", sourceChapter = 2, grade = "B", refsJson = "[17]", excerpt = "第二章B级证物全文。", verified = false),
+                original.copy(id = "ev_filter_c", sourceChapter = 2, grade = "C", refsJson = "[18]", excerpt = "第二章C级证物全文。", verified = false),
+                original.copy(id = "ev_filter_d", sourceChapter = 3, grade = "D", refsJson = "[19]", excerpt = "第三章D级证物全文。", verified = false),
+            ))
+            characters.saveAttribute(RaAttributeObservation(
+                id = "attr_filter_pending", bookKey = bookKey, characterId = characterId,
+                key = "职业身份", value = "第二章补充身份待归档", fromChapter = 1,
+                source = "inferred", evidenceId = "ev_filter_b", grade = "B", refsJson = "[17]",
+            ))
+        }
+        open(engine, expectedEvidence = 4)
+        scrollTo("身份综述")
+        compose.onNodeWithText("待归档新线索 (1)", substring = true).performScrollTo().assertExists()
+        compose.onNodeWithText("第二章补充身份待归档").assertDoesNotExist()
+        compose.onNodeWithText("待归档新线索 (1)", substring = true).performScrollTo().performClick()
+        compose.onNodeWithText("第二章补充身份待归档").performScrollTo().assertExists()
+        compose.onNodeWithText("待归档新线索 (1)", substring = true).performScrollTo().performClick()
+        compose.onNodeWithText("第二章补充身份待归档").assertDoesNotExist()
+        scrollTo("全部卷宗")
+        compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange))
+            .performScrollToNode(hasText("原始证物库 (4)"))
+        compose.onNodeWithText("原始证物库 (4)").performClick()
+        fun grade(value: String) {
+            compose.onNode(hasText(value) and hasClickAction() and SemanticsMatcher("standalone evidence grade") { node ->
+                node.config.getOrElse(SemanticsProperties.Text) { emptyList() }.singleOrNull()?.text == value
+            }).performScrollTo().performClick()
+            compose.waitForIdle()
+        }
+        val refs = linkedMapOf("A" to "[第1章·29]", "B" to "[第2章·17]", "C" to "[第2章·18]", "D" to "[第3章·19]")
+        for ((g, label) in refs) {
+            grade(g)
+            compose.onNodeWithText(label).performScrollTo().assertExists()
+            refs.values.filter { it != label }.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+        }
+        grade("全部")
+        compose.onNodeWithText("全部章节").performScrollTo().performClick()
+        compose.onNodeWithText("第2章").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("[第2章·17]").performScrollTo().assertExists()
+        compose.onNodeWithText("[第2章·18]").performScrollTo().assertExists()
+        compose.onNodeWithText("[第1章·29]").assertDoesNotExist()
+        compose.onNodeWithText("[第3章·19]").assertDoesNotExist()
+        grade("A")
+        refs.values.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+        grade("B")
+        compose.onNodeWithText("[第2章·17]").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("关闭").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("第二章B级证物全文。\n当前版本不可定位").assertExists()
+        compose.onNodeWithText("关闭").performClick()
+        compose.onNodeWithText("[第2章·17]").assertExists()
+    }
+
     private fun proposalCycle(engine: String) {
         val proposalId = "proposal-ui"
         runBlocking {
@@ -448,4 +508,6 @@ class V12CharacterDetailUiTest {
     @Test fun V40_proposalMiuix() = proposalCycle("miuix")
     @Test fun V35To39_material() = exercise("material")
     @Test fun V35To39_miuix() = exercise("miuix")
+    @Test fun V39_rawChapterAndAllGradeFiltersMaterial() = rawEvidenceFilterCycle("material")
+    @Test fun V39_rawChapterAndAllGradeFiltersMiuix() = rawEvidenceFilterCycle("miuix")
 }
