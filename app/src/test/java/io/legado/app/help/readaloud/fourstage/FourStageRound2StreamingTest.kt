@@ -96,7 +96,8 @@ class FourStageRound2StreamingTest {
         }
     }
     @Test fun `S2重复后槽零提交合法前缀截断只保留c1`() {
-        val body = "{\"people\":[],\"facts\":[],\"edges\":[],\"risks\":[],\"voices\":[]}"
+        // v1.2 合法空卡；重复槽零提交与截断保留前缀的安全断言保持不变。
+        val body = "{\"people\":[]}"
         val first = "{\"chapters\":{\"c1\":$body"
         for (duplicate in listOf(true, false)) {
             val tail = if (duplicate) ",\"c1\":$body,\"c2\":$body}}" else ",\"c2\":{"
