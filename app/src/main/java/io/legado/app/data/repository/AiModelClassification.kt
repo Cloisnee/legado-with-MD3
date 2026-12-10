@@ -48,9 +48,10 @@ object AiModelTestCategory {
                 null -> false
                 is JSONObject -> err.length() > 0
                 is JSONArray -> err.length() > 0
+                is Boolean -> err
                 else -> err.toString().let { it.isNotBlank() && !it.trim().equals("null", ignoreCase = true) }
             }
-            val hasPayload = obj != null && (obj.has("choices") || obj.has("candidates") || obj.has("content"))
+            val hasPayload = obj != null && listOf("choices", "candidates", "content").any { obj.has(it) && !obj.isNull(it) }
             if (!hasError || hasPayload) return TestResult(true, latencyMs, "", PASS)
         }
         val detail = obj?.optJSONObject("error")?.optNonNullString("message")?.takeIf { it.isNotBlank() }

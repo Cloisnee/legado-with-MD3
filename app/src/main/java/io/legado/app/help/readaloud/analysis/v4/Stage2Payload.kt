@@ -104,6 +104,7 @@ internal fun Stage2Payload.mergeSpeakers(
     val equalities = verified.filter { it.type == RaEvidenceType.ALIAS_EQUAL }
     if (speakers.size < 2) return this
     val denials = verified.filter { it.type == RaEvidenceType.CONTRADICTION }
+    val splitRiskBlocks = evidence.filter { it.scope == RaEvidenceScope.MAIN_TEXT && it.kind == "分裂风险" }
     val keys = seqMap.toMutableMap()
     val groups = speakers.associateByTo(LinkedHashMap()) { it.key }
     val remap = speakers.associate { it.key to it.key }.toMutableMap()
@@ -115,12 +116,25 @@ internal fun Stage2Payload.mergeSpeakers(
         return proof.objectKey?.let { remap[it] == to.key } ?: (proof.objectText in to.allNames)
     }
 
+    fun splitBlocked(from: Stage2Speaker, to: Stage2Speaker): Boolean {
+        fun hits(risk: Stage2Evidence, a: Stage2Speaker, b: Stage2Speaker): Boolean {
+            if (remap[risk.subjectKey] != a.key) return false
+            if (risk.objectKey != null && remap[risk.objectKey] == b.key) return true
+            val target = risk.detail.ifBlank {
+                runCatching { org.json.JSONArray(risk.anchorsJson).optJSONObject(0)?.optString("target").orEmpty() }.getOrDefault("")
+            }
+            val norm = RaNameUtils.normalize(target)
+            return norm.isNotEmpty() && b.allNames.any { RaNameUtils.normalize(it) == norm }
+        }
+        return splitRiskBlocks.any { hits(it, from, to) || hits(it, to, from) }
+    }
     fun genderConflict(a: Stage2Speaker, b: Stage2Speaker) =
         a.gender.isNotBlank() && b.gender.isNotBlank() && a.gender != b.gender &&
             a.genderSource == "explicit" && b.genderSource == "explicit"
     fun safe(from: Stage2Speaker, to: Stage2Speaker) =
         from.roleType != "路人" && to.roleType != "路人" && canMerge(from.allNames, to.allNames) &&
-            !genderConflict(from, to) && denials.none { crosses(it, from, to) || crosses(it, to, from) }
+            !genderConflict(from, to) && !splitBlocked(from, to) &&
+            denials.none { crosses(it, from, to) || crosses(it, to, from) }
 
     // Each successful pass eliminates a key. Retain every original key in the remap for
     // evidence and constraints on speakers that have already joined a group.

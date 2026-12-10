@@ -31,6 +31,7 @@ internal object ObservationAdapter {
                     put("sliceNo", no); put("kind", kind); put("group", group.storage)
                     put("grade", grade); put("state", state); put("factKey", factKey)
                     put("ev", ev.toJson()); put("subject", person.name)
+                    if (kind == "分裂风险" && detail.isNotBlank()) put("target", detail)
                 }
                 evidence.add(Stage2Evidence(
                     type = type, kind = kind, subjectKey = person.id, objectKey = targetId,
@@ -68,7 +69,8 @@ internal object ObservationAdapter {
             p.details.relations.forEach { rel -> emit(p, "社会关系", rel.target, rel.ev, ObsGroup.RELATION,
                 RaEvidenceType.RELATION, rel.targetId, rel.relation) }
             p.other.splitRisks.forEach { risk ->
-                emit(p, "分裂风险", "${risk.kind}：${risk.reason}", risk.ev)
+                val safeTargetId = risk.targetId?.takeIf { tid -> people.any { it.id == tid } }
+                emit(p, "分裂风险", "${risk.kind}：${risk.reason}", risk.ev, targetId = safeTargetId, detail = risk.target)
                 if (risk.kind == "同名不同人" && risk.targetId != null && hasStrongEvidence(risk.ev)) {
                     emit(p, "CONTRADICTION", risk.target, risk.ev, type = RaEvidenceType.CONTRADICTION,
                         targetId = risk.targetId, verifiedIdentity = true)
