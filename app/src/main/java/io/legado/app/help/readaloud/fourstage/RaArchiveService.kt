@@ -449,7 +449,9 @@ class RaArchiveService(
     suspend fun enqueueManualCorrection(bookKey: String, characterId: String) = database.withTransaction {
         val actor = characters.character(characterId)?.takeIf { it.bookKey == bookKey && it.status.storageValue != "MERGED" }
             ?: return@withTransaction
-        enqueueCorrection(bookKey, actor.id, actor.lastChapter, setOf("MANUAL_CHECK"), emptySet())
+        val maxBookChapter = database.raBuildDao.allAnalysesOf(bookKey).maxOfOrNull { it.chapterIndex } ?: actor.lastChapter
+        val watermark = maxOf(actor.lastChapter, maxBookChapter)
+        enqueueCorrection(bookKey, actor.id, watermark, setOf("MANUAL_CHECK"), emptySet())
     }
 
     private suspend fun enqueueCorrection(book: String, actor: String, chapter: Int,
@@ -500,7 +502,7 @@ class RaArchiveService(
                 val actor = characters.character(task.characterId)?.takeIf { it.bookKey == task.bookKey && it.status.storageValue != "MERGED" }
                     ?: continue
                 val authority = database.raPlanADao.overridesOfBook(task.bookKey)
-                val revoked = authority.filter { it.deleted }.mapTo(HashSet()) { it.fieldKey }
+                val revoked = authority.filter { it.deleted && it.subjectKey == actor.id }.mapTo(HashSet()) { it.fieldKey }
                 val proofs = build.evidenceOfCharacter(task.bookKey, actor.id, 800).filter {
                     it.scope == RaEvidenceScope.MAIN_TEXT && it.semanticOverrideKeys().none(revoked::contains)
                 }.takeLast(120)

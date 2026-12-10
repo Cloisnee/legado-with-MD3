@@ -120,7 +120,6 @@ internal data class CharacterDetailUiState(
     val events: ImmutableList<RaIdentityEventEntity> = persistentListOf(),
     val voice: RaVoiceProfile? = null,
     val voiceProfiles: ImmutableList<RaVoiceProfile> = persistentListOf(),
-    val hasMore: Boolean = false,
     val loading: Boolean = true,
     val busy: Boolean = false,
     val source: ArchiveSource? = null,
@@ -184,7 +183,6 @@ internal sealed interface ArchiveIntent {
     data class ApplyProposal(val id: String) : ArchiveIntent
     data class DismissProposal(val id: String) : ArchiveIntent
     data class RevertProposal(val eventId: String) : ArchiveIntent
-    data object More : ArchiveIntent
     data class OpenEvidence(val id: String) : ArchiveIntent
     data object CloseEvidence : ArchiveIntent
     data class Edit(val key: String, val value: String, val locked: Boolean = true, val forceMismatch: Boolean = false) : ArchiveIntent
@@ -236,14 +234,16 @@ class CharacterDetailViewModel(
     internal val notices = _notices.asSharedFlow()
     private var loadJob: Job? = null
     private var evidenceJob: Job? = null
-    private var offset = 0
 
     internal fun onIntent(intent: ArchiveIntent) {
         when (intent) {
             is ArchiveIntent.Load -> load(intent.book, intent.id)
             ArchiveIntent.CheckCorrections -> mutate { book, actor ->
                 archiveService.enqueueManualCorrection(book, actor.id)
-                viewModelScope.launch { archiveService.processPendingCorrections() }
+                viewModelScope.launch {
+                    archiveService.processPendingCorrections()
+                    if (_state.value.bookKey == book && _state.value.actor?.id == actor.id) load(book, actor.id)
+                }
                 "已加入跨章核查队列"
             }
             is ArchiveIntent.ApplyProposal -> mutate { book, _ ->
@@ -257,7 +257,6 @@ class CharacterDetailViewModel(
                 require(proposalExecutor.revertProposalEvent(book, intent.eventId)) { "该事件已撤销或无法恢复" }
                 "已完整撤销订正"
             }
-            ArchiveIntent.More -> loadMore()
             is ArchiveIntent.OpenEvidence -> openEvidence(intent.id)
             ArchiveIntent.CloseEvidence -> {
                 evidenceJob?.cancel()
@@ -326,8 +325,8 @@ class CharacterDetailViewModel(
                     bookKey = book,
                     displayName = alias,
                     roleType = "核心",
-                    gender = actor.gender.ifBlank { "未知" },
-                    ageBand = actor.ageBand.ifBlank { "未知" },
+                    gender = actor.gender.ifBlank { "男" },
+                    ageBand = actor.ageBand.ifBlank { "青年" },
                     chapterIndex = actor.lastChapter.coerceAtLeast(0),
                     aliases = emptyList(),
                     status = "ACTIVE",
@@ -594,7 +593,6 @@ class CharacterDetailViewModel(
                     )
                 }
                 val appearances = planA.appearances(book, id)
-                val evidence = planA.evidencePage(book, id, 0, PAGE)
                 val labels = catalog.resolvedChaptersByBookKey(book).mapValues { it.value.shortLabel }
                 val aliases = characters.aliasesOf(id)
                 val profiles = characters.voiceProfilesOf(id).sortedWith(
@@ -629,7 +627,6 @@ class CharacterDetailViewModel(
                     attrs.filter { it.key in setOf("appearance", "身高体型", "面部特征", "标志特征", "穿着配饰") }
                         .take(6).forEach { append("；").append(it.value) }
                 }
-                offset = evidence.size
                 _state.value = CharacterDetailUiState(
                     bookKey = book,
                     actor = actor,
@@ -650,7 +647,7 @@ class CharacterDetailViewModel(
                     aliases = aliases.filter { RaNameUtils.normalize(it.surface) != RaNameUtils.normalize(actor.displayName) }.toImmutableList(),
                     attributes = attrs.toImmutableList(),
                     relations = relations.toImmutableList(),
-                    evidence = evidence.toImmutableList(),
+                    evidence = allEvidence.toImmutableList(),
                     archives = archives.toImmutableList(),
                     splitRisks = characters.splitRisksOf(book, id).toImmutableList(),
                     linkedActors = links.toImmutableList(),
@@ -664,7 +661,6 @@ class CharacterDetailViewModel(
                     distinctAppearances = distinctCount,
                     archiveStatusText = statusText,
                     appearancePromptPreview = appearanceSummary,
-                    hasMore = evidence.size == PAGE,
                     loading = false,
                 )
             } catch (e: CancellationException) {
@@ -672,29 +668,6 @@ class CharacterDetailViewModel(
             } catch (_: Exception) {
                 _state.update { it.copy(loading = false) }
                 _notices.tryEmit("档案读取失败")
-            }
-        }
-    }
-
-    private fun loadMore() {
-        val current = _state.value
-        val actor = current.actor ?: return
-        if (!current.hasMore || current.busy) return
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true) }
-            try {
-                val page = planA.evidencePage(current.bookKey, actor.id, offset, PAGE)
-                if (_state.value.actor?.id == actor.id) {
-                    offset += page.size
-                    _state.update {
-                        it.copy(
-                            evidence = (it.evidence + page).distinctBy(RaEvidence::id).toImmutableList(),
-                            hasMore = page.size == PAGE,
-                        )
-                    }
-                }
-            } finally {
-                _state.update { it.copy(busy = false) }
             }
         }
     }
@@ -782,9 +755,6 @@ class CharacterDetailViewModel(
         }
     }
 
-    private companion object {
-        const val PAGE = 32
-    }
 }
 
 /**
@@ -944,6 +914,7 @@ fun CharacterDetailRouteScreen(
     var selectedTab by rememberSaveable { mutableStateOf("all") }
     var rawChapter by rememberSaveable { mutableStateOf(-1) }
     var rawGrade by rememberSaveable { mutableStateOf("ALL") }
+    var rawVisibleCount by rememberSaveable(state.bookKey, actor?.id, rawChapter, rawGrade) { mutableStateOf(32) }
 
     AppScaffold(
         topBar = {
@@ -1086,7 +1057,7 @@ fun CharacterDetailRouteScreen(
                                         evidenceRefs = state.evidenceRefMap)
                                 }
                                 val coveredIds = entries.flatMap { archiveEvidenceIds(it.sentencesJson) }.toSet()
-                                val pending = rows.filter { it.evidenceId !in coveredIds }
+                                val pending = rows.filter { obs -> observationEvidenceIds(obs).none { it in coveredIds } }
                                 var expanded by rememberSaveable(group.storage) { mutableStateOf(false) }
                                 if (entries.isNotEmpty() && pending.isNotEmpty()) {
                                     Surface(shape = RoundedCornerShape(10.dp), color = LegadoTheme.colorScheme.surfaceContainerHigh,
@@ -1117,12 +1088,13 @@ fun CharacterDetailRouteScreen(
                         RawEvidenceFilters(state, rawChapter, rawGrade,
                             onChapter = { rawChapter = it }, onGrade = { rawGrade = it })
                     }
-                    items(state.evidence.filter { (rawChapter < 0 || it.sourceChapter - 1 == rawChapter) &&
-                        (rawGrade == "ALL" || it.grade == rawGrade) }, key = { "raw_${it.id}" }) { proof ->
+                    val filteredRaw = state.evidence.filter { (rawChapter < 0 || it.sourceChapter - 1 == rawChapter) &&
+                        (rawGrade == "ALL" || it.grade == rawGrade) }
+                    items(filteredRaw.take(rawVisibleCount), key = { "raw_${it.id}" }) { proof ->
                         EvidenceArchiveCard(proof, state.evidenceRefMap[proof.id], onClick = { send(ArchiveIntent.OpenEvidence(proof.id)) })
                     }
-                    if (state.hasMore) item("more") {
-                        TinyClickableSettingItem(title = "加载更多证物", onClick = { send(ArchiveIntent.More) })
+                    if (filteredRaw.size > rawVisibleCount) item("more") {
+                        TinyClickableSettingItem(title = "加载更多证物", onClick = { rawVisibleCount += 32 })
                     }
                 }
                 if ((selectedTab == "all" || selectedTab == "events") && state.events.isNotEmpty()) item("history") {
@@ -1235,15 +1207,19 @@ fun CharacterDetailRouteScreen(
 
     // ---- 别名详情弹窗（修改 / 入词库 / 释放为独立角色 / 抑制删除） ----
     selectedAlias?.let { alias ->
+        val aliasEvidence = state.evidence.filter { it.subKind == "别名" && RaNameUtils.normalize(it.objectText) == alias.normalized }
+        var aliasGrade by remember(alias.normalized) { mutableStateOf(listOf("A", "B", "C", "D").firstOrNull { grade -> aliasEvidence.any { it.grade == grade } } ?: "D") }
         AppAlertDialog(
             show = true,
             title = "别名：${alias.surface}",
-            text = "类型：${alias.aliasType} · 状态：${alias.status} · 等级：${alias.grade} · 来源：${alias.source}",
+            text = "类型：${alias.aliasType} · 状态：${aliasStatusLabel(alias.status)} · 等级：${alias.grade} · 来源：${aliasSourceLabel(alias.source)}",
             onDismissRequest = { selectedAlias = null },
             confirmText = "关闭",
             onConfirm = { selectedAlias = null },
             content = {
                 Column {
+                    FieldEvidence(aliasEvidence, state.evidenceRefMap, aliasGrade, onGrade = { aliasGrade = it },
+                        onEvidence = { send(ArchiveIntent.OpenEvidence(it)) })
                     TinyClickableSettingItem(
                         title = "修改别名",
                         onClick = {

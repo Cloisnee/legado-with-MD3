@@ -82,7 +82,10 @@ class V12AiModelRepositoryTest {
             Triple(401, "unauthorized", "auth"), Triple(404, "model_not_found", "bad_model"),
             Triple(400, "This is image model", "bad_model"), Triple(500, "server broken", "other"),
         )) {
-            http(code, JSONObject().put("error", JSONObject().put("message", detail)).toString()) { p ->
+            http(code, JSONObject().apply {
+                if (code == 200) put("choices", org.json.JSONArray().put(JSONObject().put("message", JSONObject().put("content", detail))))
+                else put("error", JSONObject().put("message", detail))
+            }.toString()) { p ->
                 val result = runBlocking { repo.testModel(a, p) }
                 assertEquals("HTTP $code", category, result.category)
                 assertEquals(code == 200, result.ok)
@@ -126,4 +129,61 @@ class V12AiModelRepositoryTest {
             AiStageAssignments(stage1 = listOf("a", "b"))))
         assertEquals(listOf("a"), repo.queueRefs("stage1").map { it.model.id })
     }
+
+    @Test fun V08_successPayloadAndEmptyErrorsNeverUseFailureKeywords() {
+        val text = "unauthorized not found insufficient quota balance credit"
+        for (body in listOf(
+            JSONObject().put("choices", org.json.JSONArray()).put("error", text).toString(),
+            JSONObject().put("candidates", org.json.JSONArray()).put("usage", text).toString(),
+            JSONObject().put("content", text).put("error", JSONObject.NULL).toString(),
+            "{\"error\":null}", "{\"error\":\"\"}", "{\"error\":{}}", text,
+        )) for (code in listOf(200, 201, 204, 299)) {
+            val result = AiModelTestCategory.response(code, body, 7)
+            assertTrue("$code $body", result.ok)
+            assertEquals(AiModelTestCategory.PASS, result.category)
+            assertEquals("", result.message)
+        }
+        val unknown = AiModelTestCategory.response(200, """{"error":{"message":"upstream unavailable"}}""", 9)
+        assertFalse(unknown.ok); assertEquals(AiModelTestCategory.OTHER, unknown.category)
+        for ((error, category) in listOf("unauthorized" to AiModelTestCategory.AUTH,
+            "quota exhausted" to AiModelTestCategory.QUOTA, "too many requests" to AiModelTestCategory.RATE_LIMIT)) {
+            val result = AiModelTestCategory.response(200, JSONObject().put("error", error).toString(), 9)
+            assertFalse(result.ok); assertEquals(category, result.category)
+        }
+    }
+
+    @Test fun V08_stepfunFalseParameterPassNeverOverridesAuthQuotaRateOrServerError() = runBlocking {
+        for ((code, body, category) in listOf(
+            Triple(401, "unauthorized", AiModelTestCategory.AUTH),
+            Triple(400, "invalid_api_key", AiModelTestCategory.AUTH),
+            Triple(402, "balance", AiModelTestCategory.QUOTA),
+            Triple(404, "quota exhausted", AiModelTestCategory.QUOTA),
+            Triple(429, "too many requests", AiModelTestCategory.RATE_LIMIT),
+            Triple(400, "rate_limit", AiModelTestCategory.RATE_LIMIT),
+            Triple(503, "server unavailable", AiModelTestCategory.OTHER),
+        )) http(code, body) { p -> runBlocking {
+            val result = AudioSynthPlatforms.probe(AudioSynthPlatforms.PLATFORM_STEPFUN, p.baseUrl, "key")
+            assertFalse("$code $body", result.ok); assertEquals(category, result.category)
+        } }
+        http(404, "task not found") { p -> runBlocking {
+            val result = AudioSynthPlatforms.probe(AudioSynthPlatforms.PLATFORM_SENSEAUDIO, p.baseUrl, "key")
+            assertFalse(result.ok); assertEquals(AiModelTestCategory.BAD_MODEL, result.category)
+        } }
+    }
+
+    @Before fun setupAudioHttpDependency() {
+        runCatching { org.koin.core.context.stopKoin() }
+        org.koin.core.context.startKoin { modules(org.koin.dsl.module {
+            single<io.legado.app.domain.gateway.DownloadCacheSettingsGateway> {
+                object : io.legado.app.domain.gateway.DownloadCacheSettingsGateway {
+                    private val flow = kotlinx.coroutines.flow.MutableStateFlow(io.legado.app.domain.model.settings.DownloadCacheSettings())
+                    override val currentSettings get() = flow.value
+                    override val settings: kotlinx.coroutines.flow.Flow<io.legado.app.domain.model.settings.DownloadCacheSettings> = flow
+                    override suspend fun update(transform: (io.legado.app.domain.model.settings.DownloadCacheSettings) -> io.legado.app.domain.model.settings.DownloadCacheSettings) { flow.value = transform(flow.value) }
+                }
+            }
+        }) }
+    }
+    @org.junit.After fun stopAudioHttpDependency() { org.koin.core.context.stopKoin() }
+
 }

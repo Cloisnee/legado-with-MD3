@@ -14,7 +14,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * 用于：
  *  - 模型库「音频合成平台」区内置卡片的种子数据（[AiModelRepository] 首次加载播种）；
  *  - 「保存并拉取模型」：按平台模板生成合成模型条目（ai_models.json 的 models）；
- *  - 「测试」：音频专用鉴权探测（不产生生成费用；401=Key 无效，其余=连通）。
+ *  - 「测试」：音频专用鉴权探测（不产生生成费用；鉴权/额度/限流严格分类，专用端点参数/任务不存在可证明鉴权通过）。
  *
  * 平台口径（2026-09-30 实探；2026-10-01 修正 SenseAudio 端点与 A1）：
  *  - stepfun    阶跃：Gen（音效/环境）限免 + Music（BGM）限免
@@ -124,7 +124,7 @@ object AudioSynthPlatforms {
     /**
      * 鉴权探测（不产生生成费用）：
      *  - HTTP 401 / 响应含 authentication_error|invalid_api_key|unauthorized → Key 无效；
-     *  - 其余任何响应（含 400/404 等参数类错误）→ 视为连通（Key 探测通过）。
+     *  - 额度/限流与 5xx 仍失败；400 参数错误或阶跃 404 假任务不存在仅证明鉴权通过。
      */
     suspend fun probe(platform: String, baseUrl: String, apiKey: String): ProbeResult =
         withContext(Dispatchers.IO) {
@@ -149,7 +149,7 @@ object AudioSynthPlatforms {
                             .post("{\"task_id\":\"probe-not-exist\"}".toRequestBody(JSON_TYPE))
                             .build()
                         val resp = okHttpClient.newCall(req).await()
-                        classify(resp.code, resp.body?.string().orEmpty(), start)
+                        classify(resp.code, resp.body?.string().orEmpty(), start, PLATFORM_STEPFUN)
                     }
 
                     PLATFORM_SENSEAUDIO -> {
@@ -237,13 +237,15 @@ object AudioSynthPlatforms {
         }
     }
 
-    private fun classify(code: Int, body: String, start: Long): ProbeResult {
+    private fun classify(code: Int, body: String, start: Long, platform: String = ""): ProbeResult {
         val latency = System.currentTimeMillis() - start
         val result = AiModelTestCategory.response(code, body, latency)
-        // 只有专用免生成端点的参数错误可证明鉴权成功；额度/限流绝不冒充已通过。
+        // 鉴权/额度/限流严格保留红黄三态；仅假参数/假 task_id 的 400（及阶跃 404 任务不存在）证明鉴权已通过。
         return when {
             result.ok -> ProbeResult(true, latency, "Key 探测通过（HTTP $code）", AiModelTestCategory.PASS)
-            code == 400 && result.category == AiModelTestCategory.OTHER ->
+            result.category in setOf(AiModelTestCategory.AUTH, AiModelTestCategory.QUOTA, AiModelTestCategory.RATE_LIMIT) ->
+                ProbeResult(false, latency, result.message, result.category)
+            code == 400 || (platform == PLATFORM_STEPFUN && code == 404) ->
                 ProbeResult(true, latency, "Key 探测通过（HTTP $code；正式生成以实际返回为准）", AiModelTestCategory.PASS)
             else -> ProbeResult(false, latency, result.message, result.category)
         }

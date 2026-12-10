@@ -61,6 +61,20 @@ internal fun collapseLines(input: List<Int>): String {
     flush()
     return pieces.joinToString(",")
 }
+internal fun observationEvidenceIds(row: RaAttributeObservation): List<String> =
+    runCatching { JSONArray(row.evidenceIdsJson).let { a ->
+        (0 until a.length()).mapNotNull { (a.opt(it) as? String)?.takeIf(String::isNotBlank) }
+    } }.getOrDefault(emptyList()).ifEmpty { listOfNotNull(row.evidenceId.takeIf(String::isNotBlank)) }
+
+internal fun aliasStatusLabel(value: String): String = when (value.uppercase()) {
+    "ACTIVE" -> "生效中"; "CONTESTED" -> "存疑"; "REVOKED", "DELETED", "INACTIVE" -> "已停用"
+    "已合并", "存疑待裁", "已拒绝" -> value; else -> "待确认"
+}
+internal fun aliasSourceLabel(value: String): String = when (value.lowercase()) {
+    "ai" -> "AI提取"; "user" -> "手动添加"; "explicit" -> "原文明示"; "inferred" -> "推断提取"
+    "import" -> "导入"; else -> "其他来源"
+}
+
 internal fun archiveEvidenceIds(json: String): List<String> = runCatching { JSONArray(json).let { a ->
     (0 until a.length()).flatMap { index -> a.optJSONObject(index)?.optJSONArray("evidenceIds")?.let { ids ->
         (0 until ids.length()).map { ids.getString(it) }
@@ -209,7 +223,8 @@ internal fun ArchiveObservationCard(row: RaAttributeObservation, refs: Map<Strin
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) { GradeSquare(row.grade); AppText(row.value, modifier = Modifier.weight(1f).padding(start = 6.dp)) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (row.evidenceId.isNotBlank()) ReferenceChip(row.evidenceId, refs, onEvidence)
+                val obsIds = observationEvidenceIds(row)
+                if (obsIds.isNotEmpty()) References(obsIds, refs, onEvidence)
                 SmallPlainButton(text = "抑制", onClick = onDelete)
             }
         }
@@ -273,6 +288,7 @@ internal fun ProposalCard(p: RaArchiveProposalEntity, refs: Map<String, Evidence
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ArchiveFieldDialog(key: String, field: ArchiveField?, value: String, busy: Boolean,
     evidence: List<RaEvidence>, refs: Map<String, EvidenceRefLabel>, onChange: (String) -> Unit,
@@ -286,7 +302,7 @@ internal fun ArchiveFieldDialog(key: String, field: ArchiveField?, value: String
             }
             val choices = choicesFor(key)
             if (choices.isEmpty()) ArchiveTextField(value, onChange, modifier = Modifier.fillMaxWidth())
-            else Row {
+            else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 choices.forEach { option ->
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { onChange(option) }) {
                         RadioButton(selected = value == option, onClick = { onChange(option) }); AppText(option)
@@ -307,7 +323,7 @@ internal fun ArchiveFieldDialog(key: String, field: ArchiveField?, value: String
     })
 }
 @Composable
-private fun FieldEvidence(rows: List<RaEvidence>, refs: Map<String, EvidenceRefLabel>, selected: String, onGrade: (String) -> Unit, onEvidence: (String) -> Unit) {
+internal fun FieldEvidence(rows: List<RaEvidence>, refs: Map<String, EvidenceRefLabel>, selected: String, onGrade: (String) -> Unit, onEvidence: (String) -> Unit) {
     val grades = listOf("A", "B", "C", "D").filter { grade -> rows.any { it.grade == grade } }
     if (grades.isEmpty()) return
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

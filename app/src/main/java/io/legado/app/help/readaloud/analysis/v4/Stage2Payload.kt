@@ -2,6 +2,7 @@ package io.legado.app.help.readaloud.analysis.v4
 
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceScope
 import io.legado.app.domain.model.readaloud.v4.RaEvidenceType
+import io.legado.app.domain.model.readaloud.v4.RaNameUtils
 
 /** S1 单句演绎结果：`ref` 是本章首发句号，不是跨章身份。 */
 internal data class LineDirection(
@@ -101,7 +102,7 @@ internal fun Stage2Payload.mergeSpeakers(
 ): Stage2Payload {
     val verified = evidence.filter { it.verified && it.scope == RaEvidenceScope.MAIN_TEXT && it.strongAction() }
     val equalities = verified.filter { it.type == RaEvidenceType.ALIAS_EQUAL }
-    if (speakers.size < 2 || equalities.isEmpty()) return this
+    if (speakers.size < 2) return this
     val denials = verified.filter { it.type == RaEvidenceType.CONTRADICTION }
     val keys = seqMap.toMutableMap()
     val groups = speakers.associateByTo(LinkedHashMap()) { it.key }
@@ -114,17 +115,32 @@ internal fun Stage2Payload.mergeSpeakers(
         return proof.objectKey?.let { remap[it] == to.key } ?: (proof.objectText in to.allNames)
     }
 
+    fun genderConflict(a: Stage2Speaker, b: Stage2Speaker) =
+        a.gender.isNotBlank() && b.gender.isNotBlank() && a.gender != b.gender &&
+            a.genderSource == "explicit" && b.genderSource == "explicit"
+    fun safe(from: Stage2Speaker, to: Stage2Speaker) =
+        from.roleType != "路人" && to.roleType != "路人" && canMerge(from.allNames, to.allNames) &&
+            !genderConflict(from, to) && denials.none { crosses(it, from, to) || crosses(it, to, from) }
+
     // Each successful pass eliminates a key. Retain every original key in the remap for
     // evidence and constraints on speakers that have already joined a group.
     var changed: Boolean
     do {
         changed = false
-        for (proof in equalities) {
-            val from = groups[remap[proof.subjectKey]] ?: continue
-            val to = groups.values.singleOrNull { it.key != from.key && crosses(proof, from, it) } ?: continue
-            if (from.roleType == "路人" || to.roleType == "路人" || !canMerge(from.allNames, to.allNames) ||
-                denials.any { crosses(it, from, to) || crosses(it, to, from) }
-            ) continue
+        val aliasPairs = equalities.mapNotNull { proof ->
+            if (RaNameUtils.isBareClassName(proof.objectText) || RaNameUtils.normalize(proof.objectText).length < 2) return@mapNotNull null
+            val from = groups[remap[proof.subjectKey]] ?: return@mapNotNull null
+            val to = groups.values.singleOrNull { it.key != from.key && crosses(proof, from, it) } ?: return@mapNotNull null
+            from to to
+        }
+        val people = groups.values.toList()
+        val sameNamePairs = people.flatMapIndexed { index, from ->
+            val name = RaNameUtils.normalize(from.name)
+            if (name.length < 2 || RaNameUtils.isBareClassName(from.name)) emptyList()
+            else people.drop(index + 1).filter { RaNameUtils.normalize(it.name) == name }.map { from to it }
+        }
+        for ((from, to) in aliasPairs + sameNamePairs) {
+            if (!safe(from, to)) continue
             val (winner, loser) = if (firstLine.getValue(from.key) < firstLine.getValue(to.key)) {
                 from to to
             } else to to from
@@ -133,6 +149,7 @@ internal fun Stage2Payload.mergeSpeakers(
             remap.replaceAll { _, current -> if (current == loser.key) winner.key else current }
             changed = true
             log("本地归一：${loser.name} 并入 ${winner.name}")
+            break // 下一轮按最新分组重算候选，避免使用刚被消除的键。
         }
     } while (changed)
     if (groups.size == speakers.size) return this

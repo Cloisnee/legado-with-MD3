@@ -55,6 +55,7 @@ object ArchiveCorrectionContract {
             val strategy = text("voiceStrategy").takeIf { it in setOf("REUSE_PEER_VOICE", "CAST_NEW", "NONE") }
                 ?: return@mapNotNull null
             if (strategy == "REUSE_PEER_VOICE" && peer == null) return@mapNotNull null
+            if (kind == "LONG_VOICE_SHIFT" && strategy == "NONE") return@mapNotNull null
             val gender = text("targetGender")
             val age = text("targetAgeBand")
             val role = text("targetRoleType")

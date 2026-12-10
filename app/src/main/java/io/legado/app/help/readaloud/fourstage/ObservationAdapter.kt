@@ -53,7 +53,8 @@ internal object ObservationAdapter {
                 val protected = p.other.splitRisks.any { normalize(it.target) == normalize(alias.value) } ||
                     people.any { other -> other.id != p.id && normalize(other.name) == normalize(alias.value) &&
                         (p.other.splitRisks.any { it.targetId == other.id } || other.other.splitRisks.any { it.targetId == p.id }) }
-                if (!protected && hasStrongEvidence(alias.ev)) emit(p, "ALIAS_EQUAL", alias.value, alias.ev,
+                if (!protected && !RaNameUtils.isBareClassName(alias.value) && normalize(alias.value).length >= 2 &&
+                    hasStrongEvidence(alias.ev)) emit(p, "ALIAS_EQUAL", alias.value, alias.ev,
                     type = RaEvidenceType.ALIAS_EQUAL, verifiedIdentity = true)
             }
             listOf(Triple(p.details.identity, ObsGroup.IDENTITY, "职业身份"),
@@ -78,6 +79,7 @@ internal object ObservationAdapter {
         }
         fun PersonObsV2.speaker() = Stage2Speaker(id, name,
             base.aliases.filter { alias -> hasStrongEvidence(alias.ev) &&
+                !RaNameUtils.isBareClassName(alias.value) && normalize(alias.value).length >= 2 &&
                 other.splitRisks.none { risk -> normalize(risk.target) == normalize(alias.value) } &&
                 people.none { peer -> peer.id != id && normalize(peer.name) == normalize(alias.value) &&
                     (other.splitRisks.any { it.targetId == peer.id } || peer.other.splitRisks.any { it.targetId == id }) } }

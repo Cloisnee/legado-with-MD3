@@ -83,4 +83,30 @@ class V12AiModelUiTest {
 
     @Test fun V10_md3() = exercise("md3")
     @Test fun V10_miuix() = exercise("miuix")
+
+    private fun longErrorDialog(engine: String) {
+        val message = (1..120).joinToString("\n") { "错误明细第${it}行：HTTP 403 请求失败，保留完整上下文" }.take(4060) + "\n报错末尾"
+        var copied = ""
+        var closed = false
+        val config = AppUiConfiguration(appShell = AppShellSettings(composeEngine = engine, themeMode = "1"))
+        compose.setContent { AppTheme(config) { ModelTestErrorDialog(message, { closed = true }, { copied = it }) } }
+        compose.onNodeWithText("复制报错").assertIsDisplayed().performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals(message, copied) }
+        compose.onNodeWithText("关闭").assertIsDisplayed()
+        val scroll = compose.onNode(SemanticsMatcher("nonempty error scroll range") { node ->
+            node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                node.config[SemanticsProperties.VerticalScrollAxisRange].maxValue() > 0f
+        })
+        val range = scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        org.junit.Assert.assertTrue("长报错必须有真实可滚动范围", range.maxValue() > 0f)
+        scroll.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) { it(0f, 10_000f) }
+        compose.waitForIdle()
+        compose.onNodeWithText("复制报错").assertIsDisplayed().performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals(message, copied) }
+        compose.onNodeWithText("关闭").assertIsDisplayed().performClick()
+        compose.runOnIdle { org.junit.Assert.assertTrue(closed) }
+    }
+    @Test fun V10_longErrorScrollAndCopyMd3() = longErrorDialog("md3")
+    @Test fun V10_longErrorScrollAndCopyMiuix() = longErrorDialog("miuix")
+
 }

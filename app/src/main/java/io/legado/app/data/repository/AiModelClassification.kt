@@ -40,13 +40,24 @@ object AiModelTestCategory {
 
     fun response(code: Int, body: String, latencyMs: Long): TestResult {
         val bounded = body.take(4096)
-        val obj = runCatching { JSONObject(bounded) }.getOrNull()
+        val obj = runCatching { JSONObject(body) }.getOrNull()
+        if (code in 200..299) {
+            // 成功正文绝不做关键词匹配；仅显式非空 error 且无正常载荷的中转站伪 200 才进入失败分类。
+            val err = if (obj != null && obj.has("error") && !obj.isNull("error")) obj.opt("error") else null
+            val hasError = when (err) {
+                null -> false
+                is JSONObject -> err.length() > 0
+                is JSONArray -> err.length() > 0
+                else -> err.toString().let { it.isNotBlank() && !it.trim().equals("null", ignoreCase = true) }
+            }
+            val hasPayload = obj != null && (obj.has("choices") || obj.has("candidates") || obj.has("content"))
+            if (!hasError || hasPayload) return TestResult(true, latencyMs, "", PASS)
+        }
         val detail = obj?.optJSONObject("error")?.optNonNullString("message")?.takeIf { it.isNotBlank() }
             ?: listOf("message", "error", "detail").firstNotNullOfOrNull { key ->
                 obj?.optNonNullString(key)?.takeIf { it.isNotBlank() }
             } ?: bounded
-        val category = classify(code, "$detail\n$bounded")
-        if (code in 200..299 && category == PASS) return TestResult(true, latencyMs, "", PASS)
+        val category = classify(code, "$detail\n$bounded").let { if (it == PASS) OTHER else it }
         val raw = if (detail != bounded && bounded.isNotBlank()) "\n原始响应：$bounded" else ""
         return TestResult(false, latencyMs, "[${label(category)}] HTTP $code：$detail$raw", category)
     }

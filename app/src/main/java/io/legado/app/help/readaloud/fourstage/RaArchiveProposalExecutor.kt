@@ -116,7 +116,9 @@ class RaArchiveProposalExecutor(
                 (p.toChapter == -1 || p.toChapter >= p.fromChapter))
             val evidenceIds = ids(p.evidenceIdsJson)
             val live = characters.liveEvidence(bookKey, evidenceIds)
-            val revoked = ledger.overridesOfBook(bookKey).filter { it.deleted }.map { it.fieldKey }.toSet()
+            val scopeActors = setOfNotNull(actor.id, peer?.id)
+            val revoked = ledger.overridesOfBook(bookKey).filter { it.deleted && it.subjectKey in scopeActors }
+                .mapTo(HashSet()) { it.fieldKey }
             require(evidenceIds.isNotEmpty() && live.map { it.id }.toSet().containsAll(evidenceIds) &&
                 live.any { isStrongGrade(it.grade) } && live.none { proof -> proof.semanticOverrideKeys().any(revoked::contains) }) {
                 "订正依据已撤销或已失效"
@@ -191,7 +193,8 @@ class RaArchiveProposalExecutor(
                 }
             }
             if (p.kind == "DISGUISE_MIGRATE") require(peer != null && (movable.isNotEmpty() || attrs.isNotEmpty())) { "迁移区间无记录" }
-            val needsVoice = p.kind != "SPLIT_WRONG_MERGE" || createdId != null
+            val needsVoice = (p.kind == "SPLIT_WRONG_MERGE" && createdId != null) ||
+                (p.kind != "SPLIT_WRONG_MERGE" && p.voiceStrategy != "NONE")
             var voiceId: String? = null
             if (needsVoice) {
                 val existing = actors.voiceProfilesOfBook(bookKey)

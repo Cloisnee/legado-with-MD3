@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -1784,7 +1786,10 @@ internal fun ModelTestErrorDialog(message: String?, onDismiss: () -> Unit, onCop
         show = message != null,
         onDismissRequest = onDismiss,
         title = "完整测试原因",
-        text = message,
+        text = null,
+        content = { Box(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+            SelectionContainer { AppText(message.orEmpty()) }
+        } },
         confirmText = "复制报错",
         onConfirm = { message?.let(onCopy) },
         dismissText = "关闭",

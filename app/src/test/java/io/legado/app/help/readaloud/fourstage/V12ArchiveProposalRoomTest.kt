@@ -278,4 +278,20 @@ class V12ArchiveProposalRoomTest {
         assertEquals(before, db.raBuildDao.allSegmentsOf("b"))
     }
 
+    @Test fun V31_noneMigratesToDefaultAndRevertRestoresOriginalVoices() = runBlocking {
+        val p = proposal().copy(voiceStrategy = "NONE")
+        db.raArchiveDao.upsertProposal(p)
+        val before = db.raBuildDao.allSegmentsOf("b").sortedBy { it.id }
+        val profiles = db.raCharacterDao.voiceProfilesOfBook("b").sortedBy { it.id }
+        val event = executor.applyProposal("b", p.id).getOrThrow()
+        for (chapter in listOf(2, 3, 9)) {
+            val segment = db.raBuildDao.segment("s$chapter")!!
+            assertEquals(zs, segment.characterId); assertNull(segment.voiceProfileId)
+        }
+        assertEquals(profiles, db.raCharacterDao.voiceProfilesOfBook("b").sortedBy { it.id })
+        assertTrue(executor.revertProposalEvent("b", event))
+        assertEquals(before, db.raBuildDao.allSegmentsOf("b").sortedBy { it.id })
+        assertEquals(profiles, db.raCharacterDao.voiceProfilesOfBook("b").sortedBy { it.id })
+    }
+
 }

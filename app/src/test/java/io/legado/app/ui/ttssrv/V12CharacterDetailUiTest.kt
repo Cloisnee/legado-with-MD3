@@ -510,4 +510,85 @@ class V12CharacterDetailUiTest {
     @Test fun V35To39_miuix() = exercise("miuix")
     @Test fun V39_rawChapterAndAllGradeFiltersMaterial() = rawEvidenceFilterCycle("material")
     @Test fun V39_rawChapterAndAllGradeFiltersMiuix() = rawEvidenceFilterCycle("miuix")
+
+    private fun aliasEvidenceCycle(engine: String) {
+        runBlocking {
+            val alias = db.raCharacterDao.aliasesOf(characterId).first { it.surface == "青衣客" }
+            db.raCharacterDao.upsertAliases(listOf(alias.copy(status = "ACTIVE", source = "ai")))
+            val original = db.raBuildDao.evidenceRow("ev_uitest")!!
+            db.raBuildDao.upsertEvidence(listOf(original.copy(id = "ev_alias_a", subKind = "别名",
+                objectText = "青衣客", grade = "A", refsJson = "[2]", excerpt = "青衣客原名张三。")))
+        }
+        open(engine, expectedEvidence = 2)
+        scrollTo("青衣客")
+        compose.onNodeWithText("青衣客").performClick()
+        compose.onNodeWithText("别名：青衣客").assertExists()
+        compose.onNodeWithText("生效中", substring = true).assertExists()
+        compose.onNodeWithText("AI提取", substring = true).assertExists()
+        compose.onAllNodesWithText("ACTIVE", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("ai", substring = true).assertCountEquals(0)
+        compose.onNodeWithText("青衣客原名张三。").assertExists()
+        compose.onNodeWithText("[第1章·2]").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("青衣客原名张三。\n当前版本不可定位").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("青衣客原名张三。\n当前版本不可定位").assertExists()
+    }
+    @Test fun V36_aliasChineseAndOriginalEvidenceMd3() = aliasEvidenceCycle("md3")
+    @Test fun V36_aliasChineseAndOriginalEvidenceMiuix() = aliasEvidenceCycle("miuix")
+
+    private fun coveredSecondaryObservationCycle(engine: String) {
+        runBlocking {
+            val original = db.raBuildDao.evidenceRow("ev_uitest")!!
+            val sharedAnchors = org.json.JSONArray().put(org.json.JSONObject().put("factKey", "same-observation")).toString()
+            db.raBuildDao.upsertEvidence(listOf(original.copy(anchorsJson = sharedAnchors),
+                original.copy(id = "ev_secondary", refsJson = "[6]", anchorsJson = sharedAnchors)))
+            val entry = db.raArchiveDao.entriesOfCharacter(bookKey, characterId).first { it.groupKey == "IDENTITY" }
+            db.raArchiveDao.upsertEntry(entry.copy(sentencesJson = RaJsonCodec.encode(listOf(
+                ArchiveSentence("综述已覆盖同一事实的第二行。", listOf("p2"), listOf("ev_secondary")),
+            ))))
+            characters.attributesOf(characterId).forEach { row ->
+                characters.saveAttribute(row.copy(evidenceIdsJson = """["ev_uitest","ev_secondary"]"""))
+            }
+            val evidenceBacked = characters.attributesOf(characterId).filter { it.evidenceId == "ev_uitest" }
+            assertEquals("16条有证物的观察必须完整读回（基础字段无证物不冒充观察）", 16, evidenceBacked.size)
+            assertTrue("同一factKey的完整多证物必须真正从仓库读回", evidenceBacked.all {
+                org.json.JSONArray(it.evidenceIdsJson).let { a -> (0 until a.length()).map(a::getString) }.containsAll(listOf("ev_uitest", "ev_secondary"))
+            })
+        }
+        open(engine, expectedEvidence = 2)
+        scrollTo("身份综述")
+        compose.onNodeWithText("综述已覆盖同一事实的第二行。").assertExists()
+        compose.onAllNodesWithText("待归档新线索", substring = true).assertCountEquals(0)
+    }
+    @Test fun V17_secondaryObservationAlreadyArchivedMd3() = coveredSecondaryObservationCycle("md3")
+    @Test fun V17_secondaryObservationAlreadyArchivedMiuix() = coveredSecondaryObservationCycle("miuix")
+
+    private fun rawEvidencePaginationCycle(engine: String) {
+        runBlocking {
+            val original = db.raBuildDao.evidenceRow("ev_uitest")!!
+            db.raBuildDao.upsertEvidence((1..40).map { i -> original.copy(id = "ev_many_$i", sourceChapter = 2,
+                refsJson = "[$i]", excerpt = "第二章大批量证物$i。") })
+        }
+        open(engine, expectedEvidence = 40) // 夹具完整有 41 条，archiveEvidence 的 limit 明确为 40。
+        scrollTo("全部卷宗")
+        compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange))
+            .performScrollToNode(hasText("原始证物库 (41)"))
+        compose.onNodeWithText("原始证物库 (41)").performClick()
+        scrollTo("加载更多证物")
+        compose.onNodeWithText("加载更多证物").performClick()
+        compose.onNodeWithText("加载更多证物").assertDoesNotExist()
+        // 先筛全量较新的第2章，再切回在首页32条之外的第1章。
+        scrollTo("全部章节")
+        compose.onNodeWithText("全部章节").performClick()
+        compose.onNodeWithText("第2章").performClick()
+        scrollTo("加载更多证物") // 切换筛选自动收回32条，因此40条仍需加载更多。
+        compose.onNodeWithText("加载更多证物").assertExists()
+        scrollTo("章节")
+        compose.onNodeWithText("章节").performClick()
+        compose.onNodeWithText("第1章").performClick()
+        compose.onNodeWithText("[第1章·29]").performScrollTo().assertExists()
+        compose.onNodeWithText("加载更多证物").assertDoesNotExist()
+    }
+    @Test fun V39_filterBeforePaginationAndResetMd3() = rawEvidencePaginationCycle("md3")
+    @Test fun V39_filterBeforePaginationAndResetMiuix() = rawEvidencePaginationCycle("miuix")
+
 }
