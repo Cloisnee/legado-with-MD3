@@ -1,6 +1,7 @@
 package io.legado.app.help.readaloud.cardfirst
 
 import io.legado.app.domain.model.readaloud.cards.NewCard
+import io.legado.app.domain.gateway.GenericNameClassifier
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
@@ -22,18 +23,47 @@ object CandidateRetriever {
         "behavior" to 1.0,
     )
 
-    fun shouldSkip(card: NewCard): Boolean =
+    suspend fun shouldSkip(card: NewCard, classifier: GenericNameClassifier): Boolean =
         card.base.roleType.value == "路人" &&
-            CardTextUtils.isGeneric(card.base.name.value) &&
+            classifier.isGeneric(card.base.name.value) &&
             card.details.effectiveCount < 2 &&
             card.doubts.isEmpty()
 
-    fun retrieve(
+    suspend fun retrieve(
         tempCards: List<NewCard>,
         corpus: List<CardHistoryView>,
         links: List<Pair<String, String>>,
         excludedIds: Set<String>,
         limit: Int,
+        genericNameClassifier: GenericNameClassifier,
+    ): Map<String, CandidateGroup> {
+        val genericNames = HashSet<String>()
+        tempCards.forEach { card ->
+            if (genericNameClassifier.isGeneric(card.base.name.value)) {
+                genericNames += CardTextUtils.baseName(card.base.name.value)
+            }
+            card.base.alias?.value?.takeIf { it.isNotBlank() }?.let { alias ->
+                if (genericNameClassifier.isGeneric(alias)) genericNames += CardTextUtils.baseName(alias)
+            }
+        }
+        corpus.forEach { card ->
+            if (genericNameClassifier.isGeneric(card.displayName)) {
+                genericNames += CardTextUtils.baseName(card.displayName)
+            }
+            card.aliases.forEach { alias ->
+                if (genericNameClassifier.isGeneric(alias)) genericNames += CardTextUtils.baseName(alias)
+            }
+        }
+        return retrieveInternal(tempCards, corpus, links, excludedIds, limit, genericNames)
+    }
+
+    private fun retrieveInternal(
+        tempCards: List<NewCard>,
+        corpus: List<CardHistoryView>,
+        links: List<Pair<String, String>>,
+        excludedIds: Set<String>,
+        limit: Int,
+        genericNames: Set<String>,
     ): Map<String, CandidateGroup> {
         if (tempCards.isEmpty()) return emptyMap()
         val eligible = corpus.filter { it.internalId !in excludedIds }
@@ -54,7 +84,7 @@ object CandidateRetriever {
         val detailIndex = DetailIndex(corpus)
         val profileIndex = ProfileIndex(corpus)
         return tempCards.associate { card ->
-            val scored = eligible.map { view -> view to score(card, view, detailIndex, profileIndex) }
+            val scored = eligible.map { view -> view to score(card, view, detailIndex, profileIndex, genericNames) }
             val meaningfulMax = scored.maxOfOrNull { it.second.meaningful } ?: 0
             val byComponent = LinkedHashMap<String, Pair<CardHistoryView, Score>>()
             scored.forEach { (view, score) ->
@@ -72,8 +102,7 @@ object CandidateRetriever {
                 val members = components[dsu.find(representative.internalId)].orEmpty()
                     .filter { it.internalId != representative.internalId }
                     .map { PromptLinkedCard(it.cardId, it.displayName, it.document.summary.text) }
-                if (members.isEmpty()) representative
-                else representative.copy(linkedCards = representative.linkedCards + members)
+                representative.copy(linkedCards = (representative.linkedCards + members).distinctBy { it.cardId })
             }
             card.tempId to CandidateGroup(
                 tempId = card.tempId,
@@ -115,8 +144,9 @@ object CandidateRetriever {
         view: CardHistoryView,
         detailIndex: DetailIndex,
         profileIndex: ProfileIndex,
+        genericNames: Set<String>,
     ): Score = Score(
-        name = nameScore(card, view),
+        name = nameScore(card, view, genericNames),
         relations = relationScore(card, view),
         details = detailIndex.score(card, view),
         profile = profileIndex.score(card, view),
@@ -124,7 +154,7 @@ object CandidateRetriever {
             (if (card.base.age.value == view.ageBand) 4 else 0),
     )
 
-    private fun nameScore(card: NewCard, view: CardHistoryView): Int {
+    private fun nameScore(card: NewCard, view: CardHistoryView, genericNames: Set<String>): Int {
         val tempNames = buildList {
             add(CardTextUtils.baseName(card.base.name.value))
             card.base.alias?.value?.let { add(CardTextUtils.baseName(it)) }
@@ -136,7 +166,7 @@ object CandidateRetriever {
         var best = 0
         tempNames.forEach { temp ->
             cardNames.forEach { history ->
-                val generic = CardTextUtils.isGeneric(temp) || CardTextUtils.isGeneric(history)
+                val generic = CardTextUtils.isGeneric(temp) || CardTextUtils.isGeneric(history) || temp in genericNames || history in genericNames
                 if (!generic && temp == history) {
                     best = maxOf(best, 100)
                 } else if (!generic && temp.length >= 2 && history.length >= 2 &&

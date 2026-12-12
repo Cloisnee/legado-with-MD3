@@ -82,8 +82,10 @@ import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
 import io.legado.app.utils.ChapterLabels
 import io.legado.app.utils.toastOnUi
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -119,6 +121,7 @@ internal data class CharacterDetailUiState(
     val actor: RaCharacter? = null,
     val document: CardDocument? = null,
     val aliases: ImmutableList<String> = persistentListOf(),
+    val lockedFields: ImmutableSet<String> = kotlinx.collections.immutable.persistentSetOf(),
     val linkedCharacters: ImmutableList<RaCharacter> = persistentListOf(),
     val allCards: ImmutableList<CardArchiveRow> = persistentListOf(),
     val voice: RaVoiceProfile? = null,
@@ -227,6 +230,9 @@ class CharacterDetailViewModel(
                 aliases = characters.aliasesOf(id).map { it.surface }.let {
                     CardAliasProjection.visible(actor.displayName, it).toImmutableList()
                 },
+                lockedFields = planA.overrides(bookKey, id)
+                    .filter { it.locked && !it.deleted }
+                    .map { it.fieldKey }.toImmutableSet(),
                 linkedCharacters = characters.linkedCharacters(bookKey, id).toImmutableList(),
                 allCards = cards.archiveRows(bookKey).toImmutableList(),
                 voice = voice,
@@ -557,10 +563,10 @@ fun CharacterDetailRouteScreen(
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 BaseField("正式编号", actor.id.takeIf { it.startsWith("正式编号_") } ?: state.allCards.firstOrNull { it.internalId == actor.id }?.officialId.orEmpty(), false) {}
-                                BaseField("主名", actor.displayName, false) { openEdit("name", actor.displayName) }
-                                BaseField("类型", actor.roleType, false) { openEdit("roleType", actor.roleType) }
-                                BaseField("性别", actor.gender, false) { openEdit("gender", actor.gender) }
-                                BaseField("年龄", actor.ageBand, false) { openEdit("age", actor.ageBand) }
+                                BaseField("主名", actor.displayName, "name" in state.lockedFields) { openEdit("name", actor.displayName) }
+                                BaseField("类型", actor.roleType, "roleType" in state.lockedFields) { openEdit("roleType", actor.roleType) }
+                                BaseField("性别", actor.gender, "gender" in state.lockedFields) { openEdit("gender", actor.gender) }
+                                BaseField("年龄", actor.ageBand, "age" in state.lockedFields) { openEdit("age", actor.ageBand) }
                             }
                         }
                     }
@@ -665,7 +671,7 @@ fun CharacterDetailRouteScreen(
                     }
                 }
                 item("changes") {
-                    FactSection("事件轨迹") {
+                    FactSection("变更记录") {
                         state.changes.forEach { change ->
                             AppText("${chapterLabel(change.chapterIndex, state.chapterLabels)} · ${change.op} · ${change.reason}")
                         }
@@ -697,8 +703,8 @@ fun CharacterDetailRouteScreen(
                 if (editField in setOf("roleType", "gender", "age")) {
                     val options = when (editField) {
                         "roleType" -> listOf("核心", "路人", "特殊")
-                        "gender" -> listOf("男", "女", "未知")
-                        else -> listOf("幼年", "少年", "青年", "中年", "老年", "未知")
+                        "gender" -> listOf("男", "女")
+                        else -> listOf("幼年", "少年", "青年", "中年", "老年")
                     }
                     options.forEach { option ->
                         Row(Modifier.fillMaxWidth().clickable { editValue = option }, verticalAlignment = Alignment.CenterVertically) {

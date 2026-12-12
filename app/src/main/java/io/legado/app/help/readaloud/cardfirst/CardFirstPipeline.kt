@@ -11,6 +11,7 @@ import io.legado.app.data.repository.CharacterCardRepository
 import io.legado.app.data.repository.RaPlanARepository
 import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.data.repository.ScriptPublication
+import io.legado.app.domain.gateway.GenericNameClassifier
 import io.legado.app.help.readaloud.analysis.queueRefs
 import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
@@ -52,6 +53,7 @@ class CardFirstPipeline(
     private val planA: RaPlanARepository,
     private val raBuild: RaBuildGateway,
     private val owners: CardBuildOwners,
+    private val genericNameClassifier: GenericNameClassifier,
 ) {
 
     companion object {
@@ -258,7 +260,7 @@ class CardFirstPipeline(
             val links = cards.linksOfBook(input.bookKey).map { it.lowCardId to it.highCardId }
             val excludedBase = selected.all.mapTo(HashSet()) { it.internalId }
             extraction.newCards.forEach { card ->
-                if (CandidateRetriever.shouldSkip(card)) {
+                if (CandidateRetriever.shouldSkip(card, genericNameClassifier)) {
                     decisions[card.tempId] = localA(card, "纯泛称路人且细节不足、无疑点，本地跳过")
                     skipReasons.add("${card.tempId}:路人跳过")
                     return@forEach
@@ -270,6 +272,7 @@ class CardFirstPipeline(
                     links = links,
                     excludedIds = excludedBase + linkedExcluded,
                     limit = cfg.compareCandidateCount,
+                    genericNameClassifier = genericNameClassifier,
                 )[card.tempId]
                 if (group == null || group.candidates.isEmpty()) {
                     decisions[card.tempId] = localA(

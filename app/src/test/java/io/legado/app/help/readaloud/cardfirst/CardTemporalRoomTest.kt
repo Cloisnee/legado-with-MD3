@@ -178,6 +178,24 @@ class CardTemporalRoomTest {
         }
     }
 
+    @Test fun historyAppearancesResolveMergedIdsOncePerChapterAndMissingRosterUsesPastLastChapter() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            ready(f, 0, response(person(f, "林砚"), person(f, "林公子", 2)))
+            val originals = f.room.cards.cards(f.bookKey)
+            ready(f, 1, revisions(JSONObject().put("id", "正式编号_2")))
+            f.room.cards.mergeCards(f.bookKey, originals[1].internalId, originals[0].internalId, "同人归并")
+            val neverRostered = f.room.cards.createCard(f.bookKey, "手动人物", "核心", "男", "青年", 1, emptyList())
+            val futureHead = neverRostered.copy(internalId = "future-head", cardNumber = 4, cardId = "正式编号_4", lastChapter = 5, currentChapter = 0)
+            f.db.characterCardDao.upsertCard(futureHead)
+            val corpus = f.room.cards.historyCorpus(f.bookKey, 2)
+            val merged = corpus.single { it.internalId == originals[0].internalId }
+            assertEquals(1, merged.lastAppearanceChapter)
+            assertEquals(2, merged.appearanceCount)
+            assertFalse(corpus.any { it.internalId == originals[1].internalId })
+            assertEquals(1, corpus.single { it.internalId == neverRostered.internalId }.lastAppearanceChapter)
+            assertEquals(-1, corpus.single { it.internalId == futureHead.internalId }.lastAppearanceChapter)
+        }
+    }
     @Test fun voiceCopySelfReferenceAndTwoCardCyclesRejectBeforeAnyPublication() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val self = response(person(f, "甲").put("voiceFrom", "临时编号_1"))

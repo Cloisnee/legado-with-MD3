@@ -114,4 +114,21 @@ class CardAssetMaintenanceTest {
             assertEquals(0,f.room.cards.card(identity)?.currentChapter)
         }
     }
+    @Test fun tailRollbackDeletesOnlyAudioPlansAtOrAfterRollbackChapter() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val plan = AudioPlan(scriptHash = "hash", sfx = listOf(AudioPlanItem(0, "sfx", tag = "门响")))
+            for (chapter in 0..2) {
+                assertTrue(AudioPlanStore.save(f.bookKey, f.book.bookUrl, chapter, plan.copy(scriptHash = "h$chapter")))
+                f.db.raBuildDao.upsertBuild(RaChapterBuildEntity(
+                    bookKey = f.bookKey, sourceKey = f.sourceKey, chapterIndex = chapter,
+                    contentHash = "h$chapter", state = "CARDS_READY",
+                ))
+            }
+            f.room.builds.deleteChapters(f.bookKey, f.sourceKey, listOf(1), rollbackFrom = 1)
+            assertEquals("h0", AudioPlanStore.load(f.bookKey, f.book.bookUrl, 0)?.scriptHash)
+            assertNull(AudioPlanStore.load(f.bookKey, f.book.bookUrl, 1))
+            assertNull(AudioPlanStore.load(f.bookKey, f.book.bookUrl, 2))
+        }
+    }
+
 }

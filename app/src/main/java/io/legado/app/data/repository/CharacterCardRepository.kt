@@ -224,7 +224,8 @@ class CharacterCardRepository(
             val chapters = chapterCardDao.ofBook(bookKey).filter { it.chapterIndex < chapterIndex && it.status == "CARDS_READY" }
             val appearances = HashMap<String, Pair<Int, Int>>() // internal -> (last, count)
             chapters.forEach { row ->
-                parseArray(row.cardIdsJson).forEach { internal ->
+                parseArray(row.cardIdsJson).map { rawInternal -> resolveRedirect(rawInternal, redirects) }
+                    .distinct().forEach { internal ->
                     val current = appearances[internal]
                     appearances[internal] = if (current == null) {
                         row.chapterIndex to 1
@@ -267,7 +268,7 @@ class CharacterCardRepository(
                     document = document,
                     linkedCards = linked,
                     firstChapter = card.firstChapter,
-                    lastAppearanceChapter = appearance?.first ?: 0,
+                    lastAppearanceChapter = appearance?.first ?: (card.lastChapter.takeIf { it < chapterIndex } ?: -1),
                     appearanceCount = appearance?.second ?: 0,
                     hasOpenDoubts = document.doubts.isNotEmpty(),
                     detailCount = document.details.effectiveCount,

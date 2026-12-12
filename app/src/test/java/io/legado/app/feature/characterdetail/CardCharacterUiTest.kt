@@ -86,6 +86,34 @@ class CardCharacterUiTest {
         compose.onNodeWithText("已配人物").performClick()
         compose.onNodeWithContentDescription("人物档案").assertExists()
     }
+    private fun lockedBaseFieldsAndLegalEnums(engine: String) {
+        runBlocking {
+            listOf("name" to "已配人物", "roleType" to "核心", "gender" to "男", "age" to "青年").forEach { (field, value) ->
+                f.planA.applyUserOverride(f.bookKey, id, field, value, false, true)
+            }
+            f.planA.setOverride(f.bookKey, id, "deletedField", "已删覆盖", true, true)
+        }
+        compose.setContent { AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = engine, themeMode = "1"))) {
+            CharacterDetailRouteScreen(f.bookKey, id, {}, { _, _, _ -> }, {})
+        } }
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("🔒", useUnmergedTree = true).fetchSemanticsNodes().size == 4 }
+        compose.onAllNodesWithText("🔒", useUnmergedTree = true).assertCountEquals(4)
+        compose.onNodeWithText("性别：男").performClick()
+        compose.onNodeWithText("编辑性别").assertExists()
+        compose.onNodeWithText("男", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("女", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("未知", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithText("年龄：青年").performClick()
+        compose.onNodeWithText("编辑年龄").assertExists()
+        listOf("幼年", "少年", "青年", "中年", "老年").forEach {
+            compose.onNodeWithText(it, useUnmergedTree = true).assertExists()
+        }
+        compose.onNodeWithText("未知", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("保存").performClick()
+    }
+    @Test fun lockedBaseFieldsAndLegalEnumsMd3() = lockedBaseFieldsAndLegalEnums("md3")
+    @Test fun lockedBaseFieldsAndLegalEnumsMiuix() = lockedBaseFieldsAndLegalEnums("miuix")
     @Test fun archiveDetailMd3()=archiveAndDetail("md3")
     @Test fun archiveDetailMiuix()=archiveAndDetail("miuix")
     @Test fun visibleSelectionAndArchiveEntryMd3()=roleVisibility("md3")

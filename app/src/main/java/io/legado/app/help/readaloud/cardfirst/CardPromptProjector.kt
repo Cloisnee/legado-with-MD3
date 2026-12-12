@@ -172,7 +172,7 @@ object CardPromptProjector {
     /** 只带当前章以前、最近 3 个相关章；不把未来章轨迹送回旧章。 */
     private fun events(document: CardDocument, beforeChapter: Int): JsonArray = buildJsonArray {
         document.events.asSequence()
-            .filter { beforeChapter <= 0 || it.chapterIndex < beforeChapter }
+            .filter { beforeChapter < 0 || it.chapterIndex < beforeChapter }
             .sortedByDescending { it.chapterIndex }
             .take(3)
             .forEach { event: CardEvent -> add(JsonPrimitive(event.text)) }

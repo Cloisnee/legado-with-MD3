@@ -3,6 +3,7 @@ package io.legado.app.help.readaloud.cardfirst
 import android.app.Application
 import io.legado.app.help.readaloud.analysis.ReadAloudBuildCoordinator
 import io.legado.app.support.CardFirstIntegrationFixture
+import io.legado.app.help.book.BookHelp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
@@ -38,11 +39,21 @@ class CardFirstCoordinatorRoomTest {
     @Test fun cacheGapStopsBackgroundWithoutSkippingAheadOrDownloading() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             f.cacheChapters((0..6).toList()+8)
+            f.db.bookChapterDao.insert(io.legado.app.data.entities.BookChapter(
+                bookUrl=f.book.bookUrl, url="chapter-7", index=7, title="第8章",
+            ))
             f.coordinator.startSession(f.book,0)
+            waitBuild(f,2,"SCRIPT_READY")
             withTimeout(20_000) { f.coordinator.status.first { it.state==ReadAloudBuildCoordinator.BackgroundState.WAITING_CACHE } }
             assertEquals("CARDS_READY",f.room.chapters.build(f.bookKey,f.sourceKey,6)?.state)
             assertNull(f.room.chapters.build(f.bookKey,f.sourceKey,7));assertNull(f.room.chapters.build(f.bookKey,f.sourceKey,8))
             assertEquals(7,f.requests.count { it.getString("model")=="stage1" })
+            val requestCount = f.requests.size
+            val pending = f.coordinator.status.value.cachedPending
+            delay(2_200)
+            assertEquals(ReadAloudBuildCoordinator.BackgroundState.WAITING_CACHE, f.coordinator.status.value.state)
+            assertEquals(pending, f.coordinator.status.value.cachedPending)
+            assertEquals(requestCount, f.requests.size)
         }
     }
     @Test fun backgroundDistanceZeroThenTwoThenTenDoesNotDeletePublishedCards() = runBlocking {
@@ -89,4 +100,69 @@ class CardFirstCoordinatorRoomTest {
             assertNull(f.room.chapters.build(f.bookKey,f.sourceKey,5))
         }
     }
+    @Test fun waitingForBackgroundModelsDoesNotPollOrOverwriteStatusAfterTwoSeconds() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            f.cacheChapters(0..3)
+            f.config.save(f.config.load().copy(backgroundAheadChapters = 10))
+            f.status = { request ->
+                if (request.getString("model") == "stage1" &&
+                    f.requests.count { it.getString("model") == "stage1" } > 3
+                ) 503 else 200
+            }
+            f.coordinator.startSession(f.book, 0)
+            waitBuild(f, 2, "SCRIPT_READY")
+            withTimeout(15_000) {
+                f.coordinator.status.first { it.state == ReadAloudBuildCoordinator.BackgroundState.WAITING_MODELS }
+            }
+            val before = f.requests.size
+            delay(2_200)
+            assertEquals(ReadAloudBuildCoordinator.BackgroundState.WAITING_MODELS, f.coordinator.status.value.state)
+            assertEquals("后台失败请求不得因前台死轮询重复", before, f.requests.size)
+            assertEquals(3, f.requests.count { it.getString("model") == "stage3" })
+        }
+    }
+
+    @Test fun threeChapterBookAtAnchorsOneAndTwoFinishesWithoutFourthChapterPending() = runBlocking {
+        for (anchor in 1..2) CardFirstIntegrationFixture().use { f ->
+            f.book.totalChapterNum = 3
+            f.db.bookDao.update(f.book)
+            f.cacheChapters(0..2)
+            f.config.save(f.config.load().copy(backgroundAheadChapters = 10))
+            f.coordinator.startSession(f.book, anchor)
+            withTimeout(20_000) {
+                f.coordinator.status.first {
+                    it.bookUrl == f.book.bookUrl && it.state == ReadAloudBuildCoordinator.BackgroundState.BUFFER_READY
+                }
+            }
+            for (chapter in anchor..2) assertEquals("SCRIPT_READY", f.room.chapters.build(f.bookKey, f.sourceKey, chapter)?.state)
+            assertEquals(0, f.coordinator.status.value.cachedPending)
+            val requests = f.requests.size
+            delay(2_100)
+            assertEquals("书末之后不应继续探测虚构章节", requests, f.requests.size)
+            assertEquals(0, f.coordinator.status.value.cachedPending)
+            assertEquals(3 - anchor, f.requests.count { it.getString("model") == "stage1" })
+        }
+    }
+
+    @Test fun changedChapterBodyHashForcesCoordinatorToReanalyzeReadyScript() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            f.cacheChapters(0..2)
+            f.config.save(f.config.load().copy(backgroundAheadChapters = 0))
+            f.coordinator.startSession(f.book, 0)
+            waitBuild(f, 2, "SCRIPT_READY")
+            withTimeout(15_000) {
+                f.coordinator.status.first { it.state == ReadAloudBuildCoordinator.BackgroundState.BUFFER_READY }
+            }
+            val before = requireNotNull(f.room.chapters.build(f.bookKey, f.sourceKey, 0)).contentHash
+            val chapter = requireNotNull(f.db.bookChapterDao.getChapter(f.book.bookUrl, 0))
+            BookHelp.saveText(f.book, chapter, "林砚推门而入，窗边的灯忽然熄灭。")
+            withTimeout(20_000) {
+                while (f.room.chapters.build(f.bookKey, f.sourceKey, 0)?.contentHash == before) delay(20)
+            }
+            waitBuild(f, 0, "SCRIPT_READY")
+            assertEquals("SCRIPT_READY", f.room.chapters.build(f.bookKey, f.sourceKey, 0)?.state)
+            assertTrue(f.requests.count { it.getString("model") == "stage1" } > 3)
+        }
+    }
+
 }

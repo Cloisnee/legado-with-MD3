@@ -2,6 +2,7 @@ package io.legado.app.help.readaloud.analysis
 
 import io.legado.app.constant.AppLog
 import io.legado.app.data.dao.BookDao
+import io.legado.app.data.dao.BookChapterDao
 import io.legado.app.data.entities.Book
 import io.legado.app.data.repository.AiModelRepository
 import io.legado.app.data.repository.ChapterCardRepository
@@ -48,6 +49,7 @@ class ReadAloudBuildCoordinator(
     private val raBuild: RaBuildGateway,
     private val bookIdentity: RaBookIdentityGateway,
     private val bookDao: BookDao,
+    private val bookChapterDao: BookChapterDao,
     private val readAloudSettings: ReadAloudSettingsGateway,
     private val analysisConfig: AnalysisConfigStore,
     private val catalog: ReadAloudCatalogRepository,
@@ -229,6 +231,8 @@ class ReadAloudBuildCoordinator(
             }?.let { s ->
                 if (s.anchor != chapterIndex) {
                     s.foregroundReady = false
+                    s.awaitingModels = false
+                    s.cachedPending = 0
                     val foregroundEnd = chapterIndex + preloadCount()
                     if (s.backgroundChapter !in chapterIndex..foregroundEnd) s.backgroundAttempt?.cancel()
                     s.anchor = chapterIndex
@@ -366,6 +370,7 @@ class ReadAloudBuildCoordinator(
                 .collect {
                     synchronized(lock) {
                         if (session === s && !s.stopping && s.strongHold == null) {
+                            if (s.awaitingModels) s.foregroundReady = false
                             s.awaitingModels = false
                             s.wakeAll()
                         }
@@ -377,6 +382,11 @@ class ReadAloudBuildCoordinator(
                 if (saved.bookUrl != s.book.bookUrl) return@collect
                 synchronized(lock) {
                     if (session === s && !s.stopping && s.strongHold == null) {
+                        val windowEnd = minOf(s.anchor + preloadCount(), s.book.totalChapterNum - 1)
+                        if (saved.chapterIndex in s.anchor..windowEnd) {
+                            s.foregroundReady = false
+                            s.awaitingModels = false
+                        }
                         s.wakeAll()
                     }
                 }
@@ -388,24 +398,32 @@ class ReadAloudBuildCoordinator(
         s.foregroundJob = scope.launch {
             while (isActive && !s.stopping) {
                 if (s.strongHold != null || s.paused) {
-                    withTimeoutOrNull(15_000) { s.fgWake.receive() }
+                    s.fgWake.receive()
+                    continue
+                }
+                if (s.foregroundReady || s.awaitingModels) {
+                    s.fgWake.receive()
                     continue
                 }
                 val start = s.anchor
-                val end = start + preloadCount()
+                val windowEnd = start + preloadCount()
+                val totalChapters = s.book.totalChapterNum
+                val end = minOf(windowEnd, totalChapters - 1)
                 var allReady = true
+                var cachedPending = 0
                 for (chapter in start..end) {
                     if (s.stopping || s.strongHold != null || s.paused || s.anchor != start) break
-                    val build = chapterCards.build(s.bookKey, s.sourceKey, chapter)
-                    if (build?.state == "SCRIPT_READY") {
-                        notifyReady(s, chapter, usedAi = false)
-                        continue
-                    }
+                    if (chapter >= totalChapters || bookChapterDao.getChapter(s.book.bookUrl, chapter) == null) break
                     val text = textProvider.load(s.book, chapter, allowDownload = true)
                     if (text == null) {
-                        s.cachedPending++
+                        cachedPending++
                         allReady = false
                         setStatus(BackgroundState.WAITING_CACHE, s)
+                        continue
+                    }
+                    val build = chapterCards.build(s.bookKey, s.sourceKey, chapter)
+                    if (build?.state == "SCRIPT_READY" && build.contentHash == text.contentHash) {
+                        notifyReady(s, chapter, usedAi = false)
                         continue
                     }
                     val priority = when (chapter - start) {
@@ -417,18 +435,31 @@ class ReadAloudBuildCoordinator(
                         true -> notifyReady(s, chapter, usedAi = true)
                         false -> {
                             allReady = false
-                            if (s.strongHold != null) break
+                            if (s.strongHold != null || s.awaitingModels) break
                         }
                         null -> return@launch
                     }
                 }
-                s.foregroundReady = allReady && s.anchor == start
-                if (s.foregroundReady) {
-                    s.awaitingModels = false
-                    setStatus(BackgroundState.BUFFER_READY, s)
-                    s.bgWake.trySend(Unit)
+                if (s.anchor != start || s.stopping) continue
+                s.cachedPending = cachedPending
+                val becameReady = allReady && !s.foregroundReady
+                s.foregroundReady = allReady
+                if (s.awaitingModels) {
+                    setStatus(BackgroundState.WAITING_MODELS, s)
+                } else if (s.foregroundReady) {
+                    if (becameReady) {
+                        synchronized(lock) {
+                            s.bgWake.trySend(Unit)
+                            if (s.backgroundJob?.isActive != true &&
+                                _status.value.state !in setOf(BackgroundState.WAITING_MODELS, BackgroundState.WAITING_CACHE)
+                            ) setStatus(BackgroundState.BUFFER_READY, s)
+                        }
+                    }
                 }
-                withTimeoutOrNull(1_500) { s.fgWake.receive() }
+                if (!s.foregroundReady && !s.awaitingModels) {
+                    // 缓存到达、章节切换或显式配置/模型变化通过 watcher 唤醒。
+                    s.fgWake.receive()
+                }
             }
         }
     }
@@ -443,7 +474,7 @@ class ReadAloudBuildCoordinator(
                     continue
                 }
                 if (!s.foregroundReady || s.awaitingModels) {
-                    withTimeoutOrNull(1_500) { s.bgWake.receive() }
+                    s.bgWake.receive()
                     continue
                 }
                 val cfg = runCatching { analysisConfig.load() }.getOrElse {
@@ -457,19 +488,21 @@ class ReadAloudBuildCoordinator(
                     continue
                 }
                 val start = s.anchor + preloadCount() + 1
-                val end = start + ahead - 1
+                val end = minOf(start + ahead - 1, s.book.totalChapterNum - 1)
                 var worked = false
                 var blockedByCache = false
+                var cachedPending = 0
                 for (chapter in start..end) {
                     if (s.stopping || s.strongHold != null || s.paused || !s.foregroundReady) break
-                    val build = chapterCards.build(s.bookKey, s.sourceKey, chapter)
-                    if (build?.state == "CARDS_READY" || build?.state == "SCRIPT_READY") continue
+                    if (chapter >= s.book.totalChapterNum || bookChapterDao.getChapter(s.book.bookUrl, chapter) == null) break
                     val text = textProvider.load(s.book, chapter, allowDownload = false)
                     if (text == null) {
-                        s.cachedPending++
+                        cachedPending++
                         blockedByCache = true
                         break
                     }
+                    val build = chapterCards.build(s.bookKey, s.sourceKey, chapter)
+                    if ((build?.state == "CARDS_READY" || build?.state == "SCRIPT_READY") && build.contentHash == text.contentHash) continue
                     worked = true
                     s.backgroundChapter = chapter
                     val attempt = async { runPipeline(text, s, AiPriority.P3_BACKGROUND, foreground = false) }
@@ -483,7 +516,7 @@ class ReadAloudBuildCoordinator(
                         false, null -> break
                     }
                 }
-                s.cachedPending = if (blockedByCache) s.cachedPending else 0
+                s.cachedPending = cachedPending
                 setStatus(
                     when {
                         blockedByCache -> BackgroundState.WAITING_CACHE
@@ -493,7 +526,7 @@ class ReadAloudBuildCoordinator(
                     },
                     s,
                 )
-                if (!worked) withTimeoutOrNull(20_000) { s.bgWake.receive() }
+                if (!worked) s.bgWake.receive()
             }
         }
     }
@@ -568,44 +601,6 @@ class ReadAloudBuildCoordinator(
         } catch (e: Exception) {
             AppLog.putAnalysis("【前台·$label】建库异常：${e.localizedMessage}")
             false
-        }
-    }
-
-    private suspend fun processChapter(
-        book: Book,
-        bookKey: String,
-        sourceKey: String,
-        chapterIndex: Int,
-        priority: AiPriority,
-        buildGeneration: Long,
-        foreground: Boolean,
-    ): Boolean {
-        val text = textProvider.load(book, chapterIndex, allowDownload = foreground) ?: return false
-        val label = runCatching { catalog.chapterShortLabel(book.bookUrl, chapterIndex) }
-            .getOrDefault("第${chapterIndex + 1}章")
-        val input = ChapterCardInput(
-            bookUrl = book.bookUrl,
-            bookName = book.name,
-            bookKey = bookKey,
-            sourceKey = sourceKey,
-            chapterIndex = chapterIndex,
-            chapterLabel = label,
-            contentHash = text.contentHash,
-            paragraphs = text.paragraphs,
-            prevText = text.prevText,
-            nextText = text.nextText,
-            generation = buildGeneration,
-            matchesContent = {
-                raBuild.canUseGeneration(bookKey, chapterIndex, buildGeneration) && text.matchesContent()
-            },
-        )
-        return if (foreground) {
-            when (pipeline.ensureScript(input, priority)) {
-                is ScriptOutcome.Ready -> true
-                else -> false
-            }
-        } else {
-            pipeline.ensureCards(input, priority) is CardsOutcome.Ready
         }
     }
 

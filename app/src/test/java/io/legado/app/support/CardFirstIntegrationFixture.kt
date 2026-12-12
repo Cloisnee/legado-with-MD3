@@ -42,6 +42,7 @@ class CardFirstIntegrationFixture : AutoCloseable {
     val base: File = TtsDirProvider.baseDir(app)
     private val storeNames = listOf("ai_models.json", "analysis_config.json", "readaloud_ext.json", "voices.json", "plugins.json")
     private val saved = storeNames.associateWith { File(base,"_store/$it").takeIf(File::isFile)?.readBytes() }
+    private val savedBareWords = File(base, "data/${WordLibraryRepository.BARE_WORDS_FILE}").takeIf(File::isFile)?.readBytes()
     private val memory = InMemoryAppDatabaseFixture(app)
     val db = memory.database
     val room = CardFirstRoomFixture(db)
@@ -56,9 +57,11 @@ class CardFirstIntegrationFixture : AutoCloseable {
     val soundscape = SoundscapeDirectorService(db.raDirectionDao,models,ai,config,catalog,room.builds,db,room.gate)
     val aloud = AloudSettings()
     val reading = ReadingSettings()
+    val wordLibrary = WordLibraryRepository(app)
+    val genericClassifier: io.legado.app.domain.gateway.GenericNameClassifier get() = wordLibrary
     val pipeline = newPipeline()
     val textProvider = ChapterTextProvider(db.bookChapterDao,reading)
-    val coordinator = ReadAloudBuildCoordinator(pipeline,textProvider,room.builds,identities,db.bookDao,aloud,config,catalog,room.chapters,soundscape)
+    val coordinator = ReadAloudBuildCoordinator(pipeline,textProvider,room.builds,identities,db.bookDao,db.bookChapterDao,aloud,config,catalog,room.chapters,soundscape)
     val maintenance = RaBookMaintenanceRepository(db,room.chapters,db.characterCardDao,db.chapterCardDao,
         db.raBuildDao,db.raDirectionDao,db.raPlanADao,RaPortraitRepository(app),ReadAloudAudioCacheRepository(app),
         db.readAloudAudioDownloadDao,room.gate,coordinator,soundscape)
@@ -81,6 +84,7 @@ class CardFirstIntegrationFixture : AutoCloseable {
         io.legado.app.help.config.ReadBookConfig.initialize(
             ReadStyleConfigStore(ReadStyleRepository(HighlightRuleRepository(db.highlightRuleDao, app))), reading,
         )
+        BookHelp.getChapterContentFile(book, BookChapter(bookUrl = book.bookUrl, url = "chapter-0", index = 0, title = "第1章")).parentFile?.parentFile?.deleteRecursively()
         storeNames.forEach { File(base,"_store/$it").delete() }
         server.executor=executor
         server.createContext("/") { exchange ->
@@ -107,11 +111,12 @@ class CardFirstIntegrationFixture : AutoCloseable {
             key
         }
     }
-    fun newPipeline() = CardFirstPipeline(room.cards,room.chapters,config,models,ai,catalog,casting,planA,room.builds,CardBuildOwners())
-    suspend fun configureModels(s1:Boolean=true,s2:Boolean=true,s3:Boolean=true) {
+    fun newPipeline() = CardFirstPipeline(room.cards,room.chapters,config,models,ai,catalog,casting,planA,room.builds,CardBuildOwners(),genericClassifier)
+    suspend fun configureModels(s1:Boolean=true,s2:Boolean=true,s3:Boolean=true,director:Boolean=false) {
         models.save(AiModelsConfig(providers=listOf(AiProvider("fixture","fixture","http://127.0.0.1:${server.address.port}","fixture-key",maxConcurrency=2)),
-            models=(1..3).map { AiModelEntry("stage$it","fixture","stage$it","stage$it",requestAttempts=1,validateRetries=1,timeoutMs=10_000) },
-            stages=AiStageAssignments(stage1=if(s1) listOf("stage1") else emptyList(),stage2=if(s2) listOf("stage2") else emptyList(),stage3=if(s3) listOf("stage3") else emptyList())))
+            models=(1..3).map { AiModelEntry("stage$it","fixture","stage$it","stage$it",requestAttempts=1,validateRetries=1,timeoutMs=10_000) } +
+                if (director) listOf(AiModelEntry("director","fixture","director","director",requestAttempts=1,validateRetries=0,timeoutMs=10_000)) else emptyList(),
+            stages=AiStageAssignments(stage1=if(s1) listOf("stage1") else emptyList(),stage2=if(s2) listOf("stage2") else emptyList(),stage3=if(s3) listOf("stage3") else emptyList(),audioDirector=if(director) listOf("director") else emptyList())))
     }
     fun user(request:JSONObject): JSONObject = JSONObject(request.getJSONArray("messages").getJSONObject(1).getString("content").substringBefore("\n\n【上次结构错误】"))
     fun system(request:JSONObject):String = request.getJSONArray("messages").getJSONObject(0).getString("content")
@@ -157,6 +162,9 @@ class CardFirstIntegrationFixture : AutoCloseable {
         saved.forEach { (name,bytes) -> File(base,"_store/$name").let { file ->
             if(bytes==null) file.delete() else { file.parentFile?.mkdirs();file.writeBytes(bytes) }
         } }
+        File(base, "data/${WordLibraryRepository.BARE_WORDS_FILE}").let { file ->
+            if (savedBareWords == null) file.delete() else { file.parentFile?.mkdirs(); file.writeBytes(savedBareWords) }
+        }
     }
     class AloudSettings:ReadAloudSettingsGateway {
         private val state=MutableStateFlow(ReadAloudSettings(audioPreDownloadNum=2))

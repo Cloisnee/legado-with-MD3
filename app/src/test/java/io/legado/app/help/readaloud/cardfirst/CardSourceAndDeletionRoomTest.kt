@@ -1,6 +1,7 @@
 package io.legado.app.help.readaloud.cardfirst
 
 import android.app.Application
+import io.legado.app.data.repository.WordLibraryRepository
 import io.legado.app.data.repository.AiModelEntry
 import io.legado.app.help.readaloud.analysis.AiPriority
 import io.legado.app.help.readaloud.analysis.AiSchedulerContext
@@ -144,4 +145,26 @@ class CardSourceAndDeletionRoomTest {
             assertFalse(File(f.base, "data/books/${f.bookKey}").exists())
         }
     }
+    @Test fun customBareWordSkipsDetailFreePasserbyButDoesNotFilterS1ExistingOfficialId() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val bare = "巡夜人"
+            assertEquals(1, f.wordLibrary.append(WordLibraryRepository.BARE_WORDS_FILE, listOf(bare)))
+            assertTrue(f.genericClassifier.isGeneric(bare))
+            val passerby = f.newCardResponse(bare).replace("\"value\":\"核心\"", "\"value\":\"路人\"")
+            val parsed = CardExtractionContract.decode(passerby, 1, emptyList()).extraction.newCards.single()
+            assertTrue(CandidateRetriever.shouldSkip(parsed, f.genericClassifier))
+            val builtinOnly = object : io.legado.app.domain.gateway.GenericNameClassifier {
+                override suspend fun isGeneric(name: String) = CardTextUtils.isGeneric(name)
+            }
+            assertFalse(CandidateRetriever.shouldSkip(parsed, builtinOnly))
+
+            val existing = f.room.cards.createCard(f.bookKey, bare, "核心", "男", "青年", 0, emptyList())
+            val result = f.pipeline.ensureCards(f.input(1), AiPriority.P3_BACKGROUND)
+            assertTrue(result.toString(), result is CardsOutcome.Ready)
+            val roster = requireNotNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1).contentHash))
+            assertEquals(listOf(existing.internalId), JSONArray(roster.cardIdsJson).let { a -> (0 until a.length()).map { a.getString(it) } })
+            assertEquals(existing.internalId, f.room.cards.cardByOfficialId(f.bookKey, "正式编号_1")?.internalId)
+        }
+    }
+
 }

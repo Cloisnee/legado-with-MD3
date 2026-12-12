@@ -142,8 +142,13 @@ object AudioPlanStore {
             val plans = root.optJSONObject("plans") ?: return@withLock
             val removed = plans.keys().asSequence().filter { entry ->
                 val chapter = entry.substringAfterLast('|').toIntOrNull() ?: return@filter false
-                entry.substringBeforeLast('|') in bookUrls &&
-                    (chapters == null || chapter in chapters || (rollbackFrom != null && chapter >= rollbackFrom))
+                val selected = when {
+                    chapters != null && rollbackFrom != null -> chapter in chapters || chapter >= rollbackFrom
+                    rollbackFrom != null -> chapter >= rollbackFrom
+                    chapters != null -> chapter in chapters
+                    else -> true
+                }
+                entry.substringBeforeLast('|') in bookUrls && selected
             }.toList()
             if (removed.isNotEmpty()) {
                 removed.forEach { plans.remove(it) }

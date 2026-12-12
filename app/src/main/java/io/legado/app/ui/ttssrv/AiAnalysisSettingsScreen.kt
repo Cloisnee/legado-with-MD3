@@ -179,14 +179,24 @@ fun AiAnalysisSettingsScreen(
                         )
                     }
                     TinyClickableSettingItem(
-                        title = "核心/特殊历史窗",
-                        description = "近 ${cfg.coreHistoryChapters} 章 · 最多 ${cfg.coreHistoryMaxCards} 张（两个上限独立）",
+                        title = "核心/特殊历史窗章数",
+                        description = "近 ${cfg.coreHistoryChapters} 章",
                         onClick = { showCoreCh = true },
                     )
                     TinyClickableSettingItem(
-                        title = "路人历史窗",
-                        description = "近 ${cfg.passerbyHistoryChapters} 章 · 最多 ${cfg.passerbyHistoryMaxCards} 张",
+                        title = "核心/特殊历史窗最大卡数",
+                        description = "最多 ${cfg.coreHistoryMaxCards} 张",
+                        onClick = { showCoreMax = true },
+                    )
+                    TinyClickableSettingItem(
+                        title = "路人历史窗章数",
+                        description = "近 ${cfg.passerbyHistoryChapters} 章",
                         onClick = { showPassCh = true },
+                    )
+                    TinyClickableSettingItem(
+                        title = "路人历史窗最大卡数",
+                        description = "最多 ${cfg.passerbyHistoryMaxCards} 张",
+                        onClick = { showPassMax = true },
                     )
                     TinyClickableSettingItem(
                         title = "S2 候选数",

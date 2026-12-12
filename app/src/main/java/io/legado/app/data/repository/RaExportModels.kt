@@ -106,7 +106,7 @@ data class ExportBookV6(
         }
         fun validateDocument(json:String):Boolean {
             val d=RaJsonCodec.decode<CardDocument>(json)
-            if (d.base.name.value.isBlank() || d.base.roleType.value !in setOf("核心","路人","特殊") || d.base.gender.value !in setOf("男","女","未知") || d.base.age.value !in setOf("幼年","少年","青年","中年","老年")) return false
+            if (d.base.name.value.isBlank() || d.base.roleType.value !in setOf("核心","路人","特殊") || d.base.gender.value !in setOf("男","女") || d.base.age.value !in setOf("幼年","少年","青年","中年","老年")) return false
             if (d.voiceFrom != null && d.voiceFrom !in ids || d.relations.any { it.targetId != null && it.targetId !in ids }) return false
             val refs = listOf(d.base.name,d.base.roleType,d.base.gender,d.base.age).flatMap { it.refs } +
                 d.base.aliases.flatMap { it.refs } + d.details.fields().values.flatten().flatMap { it.refs } +

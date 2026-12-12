@@ -1,6 +1,7 @@
 package io.legado.app.help.readaloud.cardfirst
 
 import io.legado.app.domain.model.readaloud.cards.*
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -192,7 +193,7 @@ class CardContractTest {
         assertTrue(HistoryCardSelector.select(cards, "", 5, HistoryWindowSettings(coreMaxCards = 0, passerbyMaxCards = 0), 1).all.isEmpty())
     }
 
-    @Test fun skipTruthTableNeedsAllThreePasserbyConditionsAndDoubtOverridesIt() {
+    @Test fun skipTruthTableNeedsAllThreePasserbyConditionsAndDoubtOverridesIt() = runBlocking {
         fun candidate(name: String, role: String, detailCount: Int, doubts: Int) = NewCard(
             tempId = "临时编号_1",
             base = ExtractionBase(ExtractionFact(name, "r", listOf(1)), ExtractionFact(role, "r", listOf(1)),
@@ -202,11 +203,14 @@ class CardContractTest {
             doubts = List(doubts) { ExtractionFact("疑点$it", "r", listOf(1)) },
             summary = ExtractionText("summary", listOf(1)),
         )
-        assertTrue(CandidateRetriever.shouldSkip(candidate("侍卫", "路人", 1, 0)))
-        assertFalse(CandidateRetriever.shouldSkip(candidate("侍卫", "路人", 1, 1)))
-        assertFalse(CandidateRetriever.shouldSkip(candidate("侍卫", "路人", 2, 0)))
-        assertFalse(CandidateRetriever.shouldSkip(candidate("张三", "路人", 0, 0)))
-        assertFalse(CandidateRetriever.shouldSkip(candidate("侍卫", "核心", 0, 0)))
+        val classifier = object : io.legado.app.domain.gateway.GenericNameClassifier {
+            override suspend fun isGeneric(name: String) = CardTextUtils.isGeneric(name)
+        }
+        assertTrue(CandidateRetriever.shouldSkip(candidate("侍卫", "路人", 1, 0), classifier))
+        assertFalse(CandidateRetriever.shouldSkip(candidate("侍卫", "路人", 1, 1), classifier))
+        assertFalse(CandidateRetriever.shouldSkip(candidate("侍卫", "路人", 2, 0), classifier))
+        assertFalse(CandidateRetriever.shouldSkip(candidate("张三", "路人", 0, 0), classifier))
+        assertFalse(CandidateRetriever.shouldSkip(candidate("侍卫", "核心", 0, 0), classifier))
     }
 
     @Test fun voicePoolMapsChildAgeToGenderedChildPools() {

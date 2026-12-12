@@ -383,7 +383,7 @@ class ChapterCardRepository(
             plan.links.forEach { link ->
                 cardDao.upsertLink(
                     io.legado.app.data.entities.readaloud.RaCardLinkEntity(
-                        id = stableId("$bookKey|$link|${link.lowInternalId}|${link.highInternalId}"),
+                        id = stableId("$bookKey|link|${link.lowInternalId}|${link.highInternalId}"),
                         bookKey = bookKey,
                         lowCardId = link.lowInternalId,
                         highCardId = link.highInternalId,
