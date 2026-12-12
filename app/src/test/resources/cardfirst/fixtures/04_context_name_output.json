@@ -1,0 +1,64 @@
+{
+  "revisions": [],
+  "newCards": [
+    {
+      "tempId": "临时编号_1",
+      "base": {
+        "name": {
+          "value": "赵奎",
+          "reason": "本章未点名，根据后续参考文本明确来人为赵奎",
+          "ev": []
+        },
+        "roleType": {
+          "value": "核心",
+          "reason": "有正式姓名且为师兄弟关系人物",
+          "ev": [
+            2
+          ]
+        },
+        "alias": null,
+        "gender": {
+          "value": "男",
+          "reason": "后续参考以师兄相认且称赵奎，按常识推断男性",
+          "ev": [
+            2
+          ]
+        },
+        "age": {
+          "value": "青年",
+          "reason": "上下文师兄弟称谓，按常识推断青年",
+          "ev": [
+            2
+          ]
+        }
+      },
+      "details": {
+        "identity": [],
+        "faction": [],
+        "ability": [],
+        "appearance": [],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "event": {
+        "text": "推门走来向师兄问候报归。",
+        "ev": [
+          1,
+          2
+        ]
+      },
+      "doubts": [],
+      "summary": {
+        "text": "赵奎，青年男性，本章推门归来唤师兄，其全名由后续剧情揭示。",
+        "ev": [
+          1,
+          2
+        ]
+      },
+      "linkedCards": [],
+      "voiceFrom": null
+    }
+  ]
+}

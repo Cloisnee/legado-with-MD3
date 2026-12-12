@@ -1,0 +1,200 @@
+package io.legado.app.help.readaloud.cardfirst
+
+import org.json.JSONObject
+
+/**
+ * 普通 JSON 解码铁律（02 §1）：
+ *  - 允许外层空白或至多一层完整 Markdown 围栏；
+ *  - 尾随说明/第二个根/截断残片整卷判失败，绝不自动补 `}` 或截取最后一个 `}`；
+ *  - 进入 Map/JSONObject 之前先做重复键检测（含 Unicode 转义等价键）。
+ */
+class JsonShapeException(message: String) : Exception(message)
+
+object CardJsonShape {
+
+    data class ScanResult(val duplicatePaths: List<String>)
+
+    fun extract(raw: String): String {
+        var text = raw.removePrefix("\uFEFF").trim()
+        if (text.startsWith("```")) {
+            val firstLineEnd = text.indexOf('\n')
+            if (firstLineEnd < 0) throw JsonShapeException("围栏缺内容")
+            val fenceLang = text.substring(3, firstLineEnd).trim()
+            if (fenceLang.isNotEmpty() && !fenceLang.equals("json", ignoreCase = true)) {
+                throw JsonShapeException("不支持的围栏语言：$fenceLang")
+            }
+            val closing = text.lastIndexOf("```")
+            if (closing <= firstLineEnd) throw JsonShapeException("围栏未闭合")
+            if (text.substring(closing + 3).isNotBlank()) throw JsonShapeException("围栏外存在尾随内容")
+            text = text.substring(firstLineEnd + 1, closing).trim()
+        }
+        if (text.isEmpty()) throw JsonShapeException("空响应")
+        val start = text.indexOfFirst { !it.isWhitespace() }
+        if (start < 0 || text[start] != '{') throw JsonShapeException("响应不是 JSON 对象")
+        val end = matchingBrace(text, start) ?: throw JsonShapeException("JSON 截断（未闭合）")
+        if (text.substring(end + 1).isNotBlank()) throw JsonShapeException("存在尾随说明或第二个 JSON 根")
+        return text.substring(start, end + 1)
+    }
+
+    fun scan(json: String): ScanResult {
+        val duplicates = ArrayList<String>()
+        val cursor = Cursor(json, duplicates)
+        cursor.parseValue("$")
+        cursor.skipWs()
+        if (!cursor.eof()) throw JsonShapeException("JSON 根后存在多余内容")
+        return ScanResult(duplicates)
+    }
+
+    fun decodeObject(raw: String): Pair<String, List<String>> {
+        val json = extract(raw)
+        val result = scan(json)
+        return json to result.duplicatePaths
+    }
+
+    private fun matchingBrace(text: String, start: Int): Int? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in start until text.length) {
+            val c = text[i]
+            if (inString) {
+                if (escaped) escaped = false
+                else if (c == '\\') escaped = true
+                else if (c == '"') inString = false
+                continue
+            }
+            when (c) {
+                '"' -> inString = true
+                '{', '[' -> depth++
+                '}', ']' -> {
+                    depth--
+                    if (depth == 0) return i
+                }
+            }
+        }
+        return null
+    }
+
+    private class Cursor(private val text: String, private val duplicates: MutableList<String>) {
+        private var i = 0
+
+        fun eof(): Boolean = i >= text.length
+
+        fun skipWs() {
+            while (i < text.length && text[i].isWhitespace()) i++
+        }
+
+        fun parseValue(path: String) {
+            skipWs()
+            if (i >= text.length) throw JsonShapeException("JSON 意外结束")
+            when (text[i]) {
+                '{' -> parseObject(path)
+                '[' -> parseArray(path)
+                '"' -> parseString()
+                't' -> expect("true")
+                'f' -> expect("false")
+                'n' -> expect("null")
+                else -> parseNumber()
+            }
+        }
+
+        private fun parseObject(path: String) {
+            i++ // {
+            skipWs()
+            val keys = HashSet<String>()
+            if (i < text.length && text[i] == '}') { i++; return }
+            while (true) {
+                skipWs()
+                if (i >= text.length || text[i] != '"') throw JsonShapeException("对象键不是字符串")
+                val key = parseString()
+                val normalized = unescapeKeyEquivalence(key)
+                if (!keys.add(normalized)) duplicates.add("$path.$key")
+                skipWs()
+                if (i >= text.length || text[i] != ':') throw JsonShapeException("对象键后缺冒号")
+                i++
+                parseValue("$path.$key")
+                skipWs()
+                if (i >= text.length) throw JsonShapeException("对象未闭合")
+                when (text[i]) {
+                    ',' -> { i++; continue }
+                    '}' -> { i++; return }
+                    else -> throw JsonShapeException("对象分隔符非法")
+                }
+            }
+        }
+
+        private fun parseArray(path: String) {
+            i++ // [
+            skipWs()
+            var index = 0
+            if (i < text.length && text[i] == ']') { i++; return }
+            while (true) {
+                parseValue("$path[$index]")
+                index++
+                skipWs()
+                if (i >= text.length) throw JsonShapeException("数组未闭合")
+                when (text[i]) {
+                    ',' -> { i++; continue }
+                    ']' -> { i++; return }
+                    else -> throw JsonShapeException("数组分隔符非法")
+                }
+            }
+        }
+
+        private fun parseString(): String {
+            if (i >= text.length || text[i] != '"') throw JsonShapeException("字符串缺引号")
+            i++
+            val sb = StringBuilder()
+            while (i < text.length) {
+                val c = text[i++]
+                when (c) {
+                    '"' -> return sb.toString()
+                    '\\' -> {
+                        if (i >= text.length) throw JsonShapeException("字符串转义截断")
+                        when (val esc = text[i++]) {
+                            '"', '\\', '/' -> sb.append(esc)
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'u' -> {
+                                if (i + 4 > text.length) throw JsonShapeException("Unicode 转义截断")
+                                val hex = text.substring(i, i + 4)
+                                sb.append(hex.toIntOrNull(16)?.toChar() ?: throw JsonShapeException("非法 Unicode 转义"))
+                                i += 4
+                            }
+                            else -> throw JsonShapeException("非法转义：\\$esc")
+                        }
+                    }
+                    else -> sb.append(c)
+                }
+            }
+            throw JsonShapeException("字符串未闭合")
+        }
+
+        private fun parseNumber() {
+            val start = i
+            if (i < text.length && text[i] == '-') i++
+            while (i < text.length && text[i].isDigit()) i++
+            if (i < text.length && text[i] == '.') {
+                i++
+                while (i < text.length && text[i].isDigit()) i++
+            }
+            if (i < text.length && (text[i] == 'e' || text[i] == 'E')) {
+                i++
+                if (i < text.length && (text[i] == '+' || text[i] == '-')) i++
+                while (i < text.length && text[i].isDigit()) i++
+            }
+            if (i == start) throw JsonShapeException("非法 JSON 值")
+        }
+
+        private fun expect(word: String) {
+            if (!text.startsWith(word, i)) throw JsonShapeException("非法字面量")
+            i += word.length
+        }
+    }
+
+    /** `"1"` 与 `"\u0031"` 视为同一个键。 */
+    private fun unescapeKeyEquivalence(key: String): String = key
+}

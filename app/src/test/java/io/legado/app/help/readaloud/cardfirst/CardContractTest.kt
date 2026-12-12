@@ -1,0 +1,263 @@
+package io.legado.app.help.readaloud.cardfirst
+
+import io.legado.app.domain.model.readaloud.cards.*
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class CardContractTest {
+
+    private fun fact(value: String, reason: String = "原文依据", ev: String = "[1]") =
+        "{\"value\":\"$value\",\"reason\":\"$reason\",\"ev\":$ev}"
+
+    private fun s1(
+        name: String = "林砚",
+        role: String = "核心",
+        alias: String? = null,
+        age: String = "青年",
+        detail: String? = null,
+        ev: String = "[1]",
+        optional: String = "",
+    ): String = """
+        {"newCards":[{"tempId":"临时编号_1","base":{
+          "name":${fact(name)},"roleType":${fact(role)},${alias?.let { "\"alias\":${fact(it)}," }.orEmpty()}
+          "gender":${fact("男")},"age":${fact(age)}},
+          ${detail?.let { "\"details\":{\"appearance\":[${fact(it)}]}," }.orEmpty()}
+          "event":{"text":"登场","ev":[1]},"summary":{"text":"人物综述","ev":[1]}
+          $optional}]}
+    """.trimIndent()
+
+    @Test fun acceptsNineCodePointDetailAndFillsOmittedOptionalArrays() {
+        val result = CardExtractionContract.decode(s1(detail = "头发花白眉毛黝黑"), 1, emptyList())
+        assertEquals("头发花白眉毛黝黑", result.extraction.newCards.single().details.appearance.single().value)
+        assertTrue(result.extraction.newCards.single().relations.isEmpty())
+        assertTrue(result.extraction.newCards.single().linkedCards.isEmpty())
+    }
+
+    @Test fun dropsAliasEqualToMainAndAllPasserbyAliases() {
+        val equal = CardExtractionContract.decode(s1(alias = "林砚"), 1, emptyList())
+        assertNull(equal.extraction.newCards.single().base.alias)
+        assertEquals(1, equal.aliasDropped)
+        val passerby = CardExtractionContract.decode(s1(name = "侍卫", role = "路人", alias = "守门人"), 1, emptyList())
+        assertNull(passerby.extraction.newCards.single().base.alias)
+    }
+
+    @Test fun rejectsDuplicateKeysIllegalEnumsAndOutOfRangeEvidence() {
+        val duplicate = """{"newCards":[],"newCards":[]}"""
+        assertThrows(CardContractException::class.java) { CardExtractionContract.decode(duplicate, 1, emptyList()) }
+        assertThrows(CardContractException::class.java) { CardExtractionContract.decode(s1(age = "未知"), 1, emptyList()) }
+        val badEv = s1().replace("\"ev\":[1]", "\"ev\":[2]")
+        assertThrows(CardContractException::class.java) { CardExtractionContract.decode(badEv, 1, emptyList()) }
+    }
+
+    @Test fun rejectsTwentyOneCodePointShortFact() {
+        val tooLong = "一二三四五六七八九十一二三四五六七八九十百"
+        assertEquals(21, tooLong.codePointCount(0, tooLong.length))
+        assertThrows(CardContractException::class.java) {
+            CardExtractionContract.decode(s1(detail = tooLong), 1, emptyList())
+        }
+    }
+
+    private fun history(id: String = "正式编号_1", internal: String = "internal-1", doc: CardDocument = document()): CardHistoryView =
+        CardHistoryView(internal, id, doc.base.name.value, doc.base.roleType.value, doc.base.gender.value,
+            doc.base.age.value, emptyList(), doc, firstChapter = 0, lastAppearanceChapter = 0)
+
+    private fun document(name: String = "林砚", details: CardDetails = CardDetails(), events: List<CardEvent> = emptyList()) =
+        CardDocument(
+            base = CardBase(CardFact(name, "reason"), CardFact("核心", "reason"), CardFact("男", "reason"), CardFact("青年", "reason")),
+            details = details,
+            events = events,
+            summary = CardText("旧综述"),
+        )
+
+    private fun newCard() = NewCard(
+        tempId = "临时编号_1",
+        base = ExtractionBase(ExtractionFact("林砚", "本章姓名", listOf(1)), ExtractionFact("核心", "主线人物", listOf(1)),
+            ExtractionFact("男", "男性", listOf(1)), ExtractionFact("青年", "青年", listOf(1))),
+        details = ExtractionDetails(ability = listOf(ExtractionFact("剑术", "本章展示剑术", listOf(1)))),
+        event = ExtractionText("本章救人", listOf(1)),
+        summary = ExtractionText("救人后离开", listOf(1)),
+    )
+
+    @Test fun decisionCIncrementallyMergesFactsEventsAndSummaryIntoHistoryCard() {
+        val original = history()
+        val extraction = CardExtraction(newCards = listOf(newCard()))
+        val decision = MatchDecision("临时编号_1", "C", "正式编号_1", reason = "同一人物")
+        val plan = CardPublicationPlanner("book", "source", 1, "hash", "第二章")
+            .plan(extraction, mapOf(decision.tempId to decision), mapOf(original.cardId to original),
+                mapOf(original.internalId to original), 2, "request")
+        val published = plan.cards.single()
+        assertEquals(original.internalId, published.internalId)
+        assertEquals("剑术", published.document.details.ability.single().value)
+        assertEquals(listOf("旧综述", "救人后离开"), published.document.summary.text.lines())
+        assertEquals("本章救人", published.document.events.single().text)
+    }
+
+    @Test fun historyMatchAKeepsVoiceFromAndCAlwaysClearsIt() {
+        val groups = listOf(S2GroupExpectation("临时编号_1", setOf("正式编号_1")))
+        val a = HistoryMatchContract.decode(
+            """{"results":[{"tempId":"临时编号_1","decision":"A","targetId":null,"voiceFrom":"正式编号_2","reason":"独立新人"}]}""",
+            groups, setOf("正式编号_2"),
+        ).results.single()
+        assertEquals("正式编号_2", a.voiceFrom)
+        val c = HistoryMatchContract.decode(
+            """{"results":[{"tempId":"临时编号_1","decision":"C","targetId":"正式编号_1","voiceFrom":"正式编号_2","reason":"同一人物"}]}""",
+            groups, setOf("正式编号_2"),
+        ).results.single()
+        assertNull(c.voiceFrom)
+    }
+
+    @Test fun historyMatchRejectsMissingGroupAndCrossGroupTarget() {
+        val groups = listOf(S2GroupExpectation("临时编号_1", setOf("正式编号_1")), S2GroupExpectation("临时编号_2", setOf("正式编号_2")))
+        val missing = """{"results":[{"tempId":"临时编号_1","decision":"A","reason":"新人物"}]}"""
+        assertThrows(CardContractException::class.java) { HistoryMatchContract.decode(missing, groups, emptySet()) }
+        val cross = """{"results":[{"tempId":"临时编号_1","decision":"C","targetId":"正式编号_2","reason":"误跨组"},{"tempId":"临时编号_2","decision":"A","reason":"新人物"}]}"""
+        assertThrows(CardContractException::class.java) { HistoryMatchContract.decode(cross, groups, emptySet()) }
+    }
+
+    @Test fun closedScriptRequiresAllNumberedRowsAndExplicitNarrator() {
+        val valid = ClosedScriptContract.decode("""{"lines":{"1":["旁白"],"2":["正式编号_1","温柔","轻声说话"]}}""", 2, setOf("正式编号_1"))
+        assertEquals(listOf(null, "正式编号_1"), valid.lines.map { it.cardId })
+        assertThrows(CardContractException::class.java) {
+            ClosedScriptContract.decode("""{"lines":{"01":["旁白"]}}""", 1, emptySet())
+        }
+        assertThrows(CardContractException::class.java) {
+            ClosedScriptContract.decode("""{"lines":{"1":["正式编号_1","温柔","自然"]}}""", 2, setOf("正式编号_1"))
+        }
+    }
+
+    @Test fun closedScriptSoftFixesEmotionInstructionAndExtras() {
+        val result = ClosedScriptContract.decode(
+            """{"lines":{"1":["正式编号_1","很开心","   ","ignored"],"2":["旁白","extra"]}}""",
+            2, setOf("正式编号_1"),
+        )
+        assertEquals("平静", result.lines[0].emotion)
+        assertEquals("自然朗读", result.lines[0].instruction)
+        assertEquals(1, result.softEmotion)
+        assertEquals(1, result.softInstruction)
+        assertEquals(2, result.droppedExtras)
+        assertEquals(7, result.lines[0].softFixed)
+    }
+
+    @Test fun closedScriptInstructionTruncatesAtFortyUnicodeCodePoints() {
+        val text = "😀".repeat(41)
+        val escaped = "\\uD83D\\uDE00".repeat(41)
+        val result = ClosedScriptContract.decode("""{"lines":{"1":["正式编号_1","平静","$escaped"]}}""", 1, setOf("正式编号_1"))
+        assertEquals(40, result.lines.single().instruction.codePointCount(0, result.lines.single().instruction.length))
+        assertEquals(text.substring(0, text.offsetByCodePoints(0, 40)), result.lines.single().instruction)
+    }
+
+    @Test fun promptTextKeepsContextOrderAndFreezesByCodePoint() {
+        val slices = listOf(ChapterSlice(1, 0, 1, 0, 2, "本章"))
+        val text = CardPromptBuilder.orderedText("前情", slices, "后续")
+        assertEquals(listOf("前情", "本章", "后续"), text.map { (it as JsonObject)["section"]!!.let { v -> (v as JsonPrimitive).content } })
+        assertEquals("甲乙", CardPromptBuilder.freezeContext("😀甲乙", 2, true))
+        assertEquals("😀甲", CardPromptBuilder.freezeContext("😀甲乙", 2, false))
+        assertEquals("", CardPromptBuilder.freezeContext("abc", 0, true))
+    }
+
+    @Test fun s2ProjectionOmitsReasonAndEvidenceAndCompactsOnlyNonEmptyDoubts() {
+        val card = newCard().copy(doubts = listOf(ExtractionFact("身份不明", "疑似冒名", listOf(1))))
+        val group = CardPromptBuilder.S2Group("临时编号_1", CardPromptProjector.tempCard(card), emptyList())
+        val request = CardPromptBuilder.s2User("第二章", listOf(group))
+        assertTrue(request.contains("身份不明（疑似冒名）"))
+        assertFalse(request.contains("\"ev\""))
+        assertFalse(request.contains("\"reason\""))
+        assertFalse(request.contains("sliceCount"))
+    }
+
+    @Test fun aliasProjectionUsesNfkcWhitespaceAndExactMainNameOnly() {
+        assertEquals(listOf("小张", "张三丰", "张  三"), CardAliasProjection.visible("张三", listOf(" 张三 ", "小张", "小张", "张三丰", "张  三")))
+        assertEquals("a b", CardAliasProjection.normalize("Ａ　 B"))
+    }
+
+    @Test fun historyWindowSeparatesCoreAndPasserbyAndAppliesConfiguredCaps() {
+        fun view(id: Int, role: String, last: Int, name: String = "人物$id", doubts: Boolean = false, details: Int = 0) =
+            CardHistoryView("i$id", "正式编号_$id", name, role, "男", "青年", emptyList(), document(name),
+                firstChapter = 0, lastAppearanceChapter = last, hasOpenDoubts = doubts, detailCount = details)
+        val cards = buildList {
+            repeat(18) { add(view(it + 1, "核心", 2, doubts = it == 17, details = it)) }
+            repeat(7) { add(view(it + 30, "路人", 4, name = "守卫$it")) }
+            add(view(50, "核心", 0, "旧人物"))
+        }
+        val selected = HistoryCardSelector.select(cards, "人物18", 5, HistoryWindowSettings(), seed = 17)
+        assertEquals(15, selected.core.size)
+        assertEquals(5, selected.passerby.size)
+        assertEquals("正式编号_18", selected.core.first().cardId)
+        assertFalse(selected.all.any { it.cardId == "正式编号_50" })
+        assertTrue(HistoryCardSelector.select(cards, "", 5, HistoryWindowSettings(coreMaxCards = 0, passerbyMaxCards = 0), 1).all.isEmpty())
+    }
+
+    @Test fun skipTruthTableNeedsAllThreePasserbyConditionsAndDoubtOverridesIt() {
+        fun candidate(name: String, role: String, detailCount: Int, doubts: Int) = NewCard(
+            tempId = "临时编号_1",
+            base = ExtractionBase(ExtractionFact(name, "r", listOf(1)), ExtractionFact(role, "r", listOf(1)),
+                ExtractionFact("男", "r", listOf(1)), ExtractionFact("青年", "r", listOf(1))),
+            details = ExtractionDetails(identity = List(detailCount) { ExtractionFact("细节$it", "r", listOf(1)) }),
+            event = ExtractionText("event", listOf(1)),
+            doubts = List(doubts) { ExtractionFact("疑点$it", "r", listOf(1)) },
+            summary = ExtractionText("summary", listOf(1)),
+        )
+        assertTrue(CandidateRetriever.shouldSkip(candidate("侍卫", "路人", 1, 0)))
+        assertFalse(CandidateRetriever.shouldSkip(candidate("侍卫", "路人", 1, 1)))
+        assertFalse(CandidateRetriever.shouldSkip(candidate("侍卫", "路人", 2, 0)))
+        assertFalse(CandidateRetriever.shouldSkip(candidate("张三", "路人", 0, 0)))
+        assertFalse(CandidateRetriever.shouldSkip(candidate("侍卫", "核心", 0, 0)))
+    }
+
+    @Test fun voicePoolMapsChildAgeToGenderedChildPools() {
+        assertEquals("男童", CardVoiceMapping.tagPrefix("核心", "男", "幼年"))
+        assertEquals("女童", CardVoiceMapping.tagPrefix("核心", "女", "幼年"))
+        assertEquals("路人男童", CardVoiceMapping.tagPrefix("路人", "男", "幼年"))
+        assertEquals("路人女童", CardVoiceMapping.tagPrefix("路人", "女", "幼年"))
+        assertEquals("少年", CardVoiceMapping.tagPrefix("核心", "男", "少年"))
+        assertEquals("女中年", CardVoiceMapping.tagPrefix("核心", "女", "中年"))
+        assertEquals("男老年", CardVoiceMapping.tagPrefix("核心", "男", "老年"))
+    }
+    @Test fun contextSixHundredCodePointsAndZeroPreserveEmojiAtBothBoundaries() {
+        val text = "甲".repeat(600) + "🙂" + "乙".repeat(600)
+        assertEquals("乙".repeat(600), CardPromptBuilder.freezeContext(text, 600, true))
+        assertEquals("甲".repeat(600), CardPromptBuilder.freezeContext(text, 600, false))
+        assertEquals("🙂" + "乙".repeat(600), CardPromptBuilder.freezeContext(text, 601, true))
+        assertEquals("甲".repeat(600) + "🙂", CardPromptBuilder.freezeContext(text, 601, false))
+        assertEquals("", CardPromptBuilder.freezeContext(text, 0, false))
+    }
+
+    @Test fun contextOnlyNameWithNoEvidenceKeepsReasonAndAllSevenDetailFields() {
+        val fields = listOf("identity", "faction", "ability", "appearance", "personality", "speech", "behavior")
+        val details = fields.joinToString(",") { "\"$it\":[${fact("特征$it", ev = "[]")}]" }
+        val payload = s1(age = "少年", optional = ",\"details\":{$details},\"doubts\":[${fact("身份存疑", ev = "[]")}]")
+            .replace("\"ev\":[1]", "\"ev\":[]")
+            .replace("\"value\":\"男\"", "\"value\":\"女\"")
+        val card = CardExtractionContract.decode(payload, 1, emptyList()).extraction.newCards.single()
+        assertEquals("女", card.base.gender.value)
+        assertEquals("少年", card.base.age.value)
+        assertEquals(7, card.details.effectiveCount)
+        fields.forEach { assertEquals("特征$it", card.details.fields().getValue(it).single().value) }
+        assertEquals("原文依据", card.base.name.reason)
+        assertTrue(card.base.name.ev.isEmpty())
+        assertEquals("身份存疑", card.doubts.single().value)
+        val longSummary = "人物经历".repeat(100)
+        val result = CardExtractionContract.decode(payload.replace("人物综述", longSummary), 1, emptyList())
+        assertEquals(longSummary, result.extraction.newCards.single().summary.text)
+    }
+
+    @Test fun passerbyHostSuffixIsAddedOnceAndItsAliasesRemainEmpty() {
+        val temp = newCard().copy(base = newCard().base.copy(name = ExtractionFact("侍卫", "r", emptyList()),
+            roleType = ExtractionFact("路人", "r", emptyList()), alias = null))
+        val plan = CardPublicationPlanner("book", "source", 2, "hash", "第3章")
+            .plan(CardExtraction(newCards = listOf(temp)), emptyMap(), emptyMap(), emptyMap(), 1, "request")
+        val document = plan.cards.single().document
+        assertEquals("侍卫【第3章】", document.base.name.value)
+        assertTrue(document.base.aliases.isEmpty())
+        val suffixed = temp.copy(base = temp.base.copy(name = temp.base.name.copy(value = "侍卫【第3章】")))
+        val twice = CardPublicationPlanner("book", "source", 2, "hash", "第3章")
+            .plan(CardExtraction(newCards = listOf(suffixed)), emptyMap(), emptyMap(), emptyMap(), 1, "request")
+        assertEquals("侍卫【第3章】", twice.cards.single().document.base.name.value)
+    }
+
+}

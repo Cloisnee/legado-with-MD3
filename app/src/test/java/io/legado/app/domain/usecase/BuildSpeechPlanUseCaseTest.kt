@@ -12,7 +12,8 @@ import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.v4.RaIds
 import io.legado.app.domain.model.readaloud.v4.RaSegment
 import io.legado.app.domain.model.readaloud.v4.RaVoiceProfile
-import io.legado.app.domain.model.readaloud.v4.RaVoiceProfileKind
+import io.legado.app.data.repository.CharacterCardRepository
+import io.legado.app.data.entities.readaloud.RaCardVoiceEntity
 import io.legado.app.help.readaloud.playback.SpeechVoiceSource
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -30,6 +31,7 @@ class BuildSpeechPlanUseCaseTest {
 
     private lateinit var db: AppDatabase
     private lateinit var characters: RaCharacterRepository
+    private lateinit var cards: CharacterCardRepository
     private lateinit var useCase: BuildSpeechPlanUseCase
     private val narrator = ReadAloudVoice("narrator", "tts_server", "e", "narrator", "旁白")
     private val dialog = ReadAloudVoice("dialog", "tts_server", "e", "duihuaA", "默认对话")
@@ -47,10 +49,9 @@ class BuildSpeechPlanUseCaseTest {
         val context = ApplicationProvider.getApplicationContext<Application>()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries().build()
-        characters = RaCharacterRepository(
-            db, db.raCharacterDao, db.raBuildDao, WordLibraryRepository(context),
-        )
-        useCase = BuildSpeechPlanUseCase(characters, FakeVoices())
+        cards = CharacterCardRepository(db, db.characterCardDao, db.chapterCardDao)
+        characters = RaCharacterRepository(cards)
+        useCase = BuildSpeechPlanUseCase(cards, FakeVoices())
     }
 
     @After
@@ -75,14 +76,9 @@ class BuildSpeechPlanUseCaseTest {
     @Test
     fun `character voice comes from profile and rename does not change it`() = runBlocking {
         val character = characters.ensureCharacter(
-            BOOK, "沈孤鸿", "核心", "男", "男青年", 0, emptyList(), "ACTIVE", "ai", "inferred",
+            BOOK, "沈孤鸿", "核心", "男", "男青年", 0, emptyList(),
         )
-        characters.saveVoiceProfile(
-            RaVoiceProfile(
-                id = RaIds.voiceProfile(), bookKey = BOOK, characterId = character.id,
-                kind = RaVoiceProfileKind.DEFAULT, label = "默认", voiceTag = "tagA",
-            ),
-        )
+        cards.bindVoice(RaCardVoiceEntity(internalCardId = character.id, bookKey = BOOK, voiceTag = "tagA"))
         val before = useCase(BOOK, listOf(segment(character.id))).single()
         assertEquals("tagA", before.voice?.displayName)
         characters.updateDisplayName(character.id, "新名字")
@@ -107,17 +103,12 @@ class BuildSpeechPlanUseCaseTest {
     @Test
     fun `merge redirect resolves to target profile`() = runBlocking {
         val from = characters.ensureCharacter(
-            BOOK, "甲", "核心", "男", "男青年", 0, emptyList(), "ACTIVE", "ai", "inferred",
+            BOOK, "甲", "核心", "男", "男青年", 0, emptyList(),
         )
         val to = characters.ensureCharacter(
-            BOOK, "乙", "核心", "男", "男青年", 1, emptyList(), "ACTIVE", "ai", "inferred",
+            BOOK, "乙", "核心", "男", "男青年", 1, emptyList(),
         )
-        characters.saveVoiceProfile(
-            RaVoiceProfile(
-                id = RaIds.voiceProfile(), bookKey = BOOK, characterId = to.id,
-                kind = RaVoiceProfileKind.DEFAULT, label = "默认", voiceTag = "tagA",
-            ),
-        )
+        cards.bindVoice(RaCardVoiceEntity(internalCardId = to.id, bookKey = BOOK, voiceTag = "tagA"))
         characters.mergeCharacters(from.id, to.id, "test")
         val plan = useCase(BOOK, listOf(segment(from.id))).single()
         assertEquals("tagA", plan.voice?.displayName)

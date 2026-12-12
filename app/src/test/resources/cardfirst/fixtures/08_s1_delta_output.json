@@ -1,0 +1,100 @@
+{
+  "revisions": [
+    {
+      "id": "正式编号_60",
+      "baseUpdates": {
+        "removeAliases": [
+          {
+            "value": "小张",
+            "reason": "原文说明旁人不再叫他小张",
+            "ev": [
+              3
+            ]
+          }
+        ],
+        "addAliases": [
+          {
+            "value": "老张",
+            "reason": "原文给出旧称并确认同人",
+            "ev": [
+              1
+            ]
+          }
+        ]
+      },
+      "detailRemoves": {
+        "identity": [
+          {
+            "value": "司机",
+            "reason": "已经辞去司机职务",
+            "ev": [
+              2
+            ]
+          }
+        ],
+        "faction": [
+          {
+            "value": "天宇公司",
+            "reason": "已不再属于该组织",
+            "ev": [
+              2
+            ]
+          }
+        ],
+        "personality": [
+          {
+            "value": "腼腆",
+            "reason": "性格由腼腆转为果断",
+            "ev": [
+              3
+            ]
+          }
+        ]
+      },
+      "detailAdds": {
+        "personality": [
+          {
+            "value": "果断",
+            "reason": "原文明确他处事变得果断",
+            "ev": [
+              3
+            ]
+          }
+        ]
+      },
+      "doubtUpdates": [
+        {
+          "action": "resolve",
+          "target": "疑似与老张同人",
+          "value": "确认为同人",
+          "reason": "正文直接说明从前叫老张",
+          "ev": [
+            1
+          ]
+        }
+      ],
+      "summary": {
+        "text": "张三，旧称老张，已辞去天宇公司司机职务，处事由腼腆转为果断。",
+        "ev": [
+          1,
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "id": "正式编号_61",
+      "mergeInto": {
+        "id": "正式编号_60",
+        "reason": "原文明确老张与张三为同人常态",
+        "ev": [
+          1
+        ]
+      }
+    },
+    {
+      "id": "正式编号_62"
+    }
+  ],
+  "newCards": []
+}

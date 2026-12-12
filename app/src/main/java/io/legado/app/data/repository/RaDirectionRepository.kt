@@ -39,7 +39,6 @@ class RaDirectionRepository(
                     segmentId = it.segmentId,
                     emotionTag = it.emotionTag,
                     instruction = it.instruction,
-                    voiceStateHint = it.voiceStateHint,
                     createdAt = now,
                     updatedAt = now,
                 )
@@ -76,7 +75,6 @@ class RaDirectionRepository(
                 segmentId = it.segmentId,
                 emotionTag = it.emotionTag,
                 instruction = it.instruction,
-                voiceStateHint = it.voiceStateHint,
             )
         }
     }

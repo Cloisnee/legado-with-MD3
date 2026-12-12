@@ -21,8 +21,9 @@ import io.legado.app.data.dao.KeyboardAssistsDao
 import io.legado.app.data.dao.ReadAloudAudioDownloadDao
 import io.legado.app.data.dao.ReadAloudVoiceDao
 import io.legado.app.data.dao.ReadRecordDao
+import io.legado.app.data.dao.readaloud.ChapterCardDao
+import io.legado.app.data.dao.readaloud.CharacterCardDao
 import io.legado.app.data.dao.readaloud.RaBuildDao
-import io.legado.app.data.dao.readaloud.RaCharacterDao
 import io.legado.app.data.dao.readaloud.RaDirectionDao
 import io.legado.app.data.dao.ReplaceRuleDao
 import io.legado.app.data.dao.RssArticleDao
@@ -56,7 +57,8 @@ val appDatabaseModule = module {
     factory<ReadAloudVoiceDao> { get<AppDatabase>().readAloudVoiceDao }
     factory<ReadAloudAudioDownloadDao> { get<AppDatabase>().readAloudAudioDownloadDao }
     factory<RaBuildDao> { get<AppDatabase>().raBuildDao }
-    factory<RaCharacterDao> { get<AppDatabase>().raCharacterDao }
+    factory<CharacterCardDao> { get<AppDatabase>().characterCardDao }
+    factory<ChapterCardDao> { get<AppDatabase>().chapterCardDao }
     factory<RaDirectionDao> { get<AppDatabase>().raDirectionDao }
     factory<ReplaceRuleDao> { get<AppDatabase>().replaceRuleDao }
     factory<SearchBookDao> { get<AppDatabase>().searchBookDao }

@@ -7,7 +7,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
- * 方案 A 阶段断点：1A（SEL_OK）与 1B（LINES_OK）各自独立持久化。
+ * 人物卡阶段断点：CARDS_DRAFT / CARDS_MATCHED / SCRIPT_DRAFT 独立持久化。
  * 一个正文版本、一个代次、一个阶段至多一条有效快照；父摘要串起失效范围。
  */
 @Entity(
@@ -28,7 +28,7 @@ data class RaStageCheckpointEntity(
     @SerialName("sourceKey") val sourceKey: String,
     @SerialName("chapterIndex") val chapterIndex: Int,
     @SerialName("contentHash") val contentHash: String,
-    /** SEL_OK / LINES_OK */
+    /** CARDS_DRAFT / CARDS_MATCHED / SCRIPT_DRAFT */
     @SerialName("stage") val stage: String,
     @ColumnInfo(defaultValue = "0")
     @SerialName("generation") val generation: Long = 0L,
@@ -91,7 +91,7 @@ data class RaUserOverrideEntity(
 data class RaIdentityEventEntity(
     @SerialName("id") val id: String,
     @SerialName("bookKey") val bookKey: String,
-    /** MERGE / SPLIT / ATTACH / FIELD / REVERT */
+    /** MERGE / SPLIT / ATTACH / FIELD / REVERT / CARD_NUMBER */
     @SerialName("op") val op: String,
     @ColumnInfo(defaultValue = "")
     @SerialName("localId") val localId: String = "",

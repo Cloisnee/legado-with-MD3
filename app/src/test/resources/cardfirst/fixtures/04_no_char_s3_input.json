@@ -1,0 +1,28 @@
+{
+  "chapter": "风景章",
+  "sliceCount": 2,
+  "cards": [],
+  "text": [
+    {
+      "section": "前情",
+      "content": ""
+    },
+    {
+      "section": "本章",
+      "rows": [
+        [
+          "[1]",
+          "夜雨敲窗。"
+        ],
+        [
+          "[2]",
+          "灯火尽灭。"
+        ]
+      ]
+    },
+    {
+      "section": "后续",
+      "content": ""
+    }
+  ]
+}

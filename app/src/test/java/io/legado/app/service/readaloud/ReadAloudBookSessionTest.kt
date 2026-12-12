@@ -86,7 +86,7 @@ class ReadAloudBookSessionTest {
         AppConfigStore.init(RuntimeEnvironment.getApplication())
         database = InMemoryAppDatabaseFixture(RuntimeEnvironment.getApplication())
         val db = database.database
-        builds = RaBuildRepository(db, db.raBuildDao, db.raCharacterDao, db.raDirectionDao)
+        builds = io.legado.app.support.CardFirstRoomFixture(db).builds
         startKoin { modules(module {
             single<RaBuildGateway> { builds }
             single { sessions }

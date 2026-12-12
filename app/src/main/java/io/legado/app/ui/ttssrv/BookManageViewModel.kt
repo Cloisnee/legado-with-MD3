@@ -38,6 +38,7 @@ data class BookManageUiState(
     val chapters: List<Int> = emptyList(),
     val selectedChapter: Int? = null,
     val lines: List<RaScriptLineRow> = emptyList(),
+    val chapterCardIds: Set<String> = emptySet(),
     val resolvedChapters: Map<Int, ChapterLabels.Resolved> = emptyMap(),
     val loading: Boolean = false,
 ) {
@@ -155,12 +156,12 @@ class BookManageViewModel : ViewModel() {
             _uiState.update { it.copy(lines = emptyList()) }
             return
         }
+        val chapterCardIds = raBuild.chapterCardIds(state.currentBookKey, state.currentSourceKey, ch)
+        _uiState.update { it.copy(chapterCardIds = chapterCardIds) }
         val segments = raBuild.segmentsOfChapter(state.currentBookKey, state.currentSourceKey, ch)
-        val analysis = raBuild.getBuild(state.currentBookKey, state.currentSourceKey, ch)?.analysisId
-            ?.let { raBuild.analysisById(it) }
-            ?: raBuild.latestAnalysisForSource(state.currentBookKey, state.currentSourceKey, ch)
-        val directionLines = analysis?.let { item ->
-            raDirection.plan(item.id, "LINE_PERFORMANCE")?.let { plan -> raDirection.lines(plan.id) }
+        val analysisId = raBuild.getBuild(state.currentBookKey, state.currentSourceKey, ch)?.analysisId
+        val directionLines = analysisId?.let { id ->
+            raDirection.plan(id, "LINE_PERFORMANCE")?.let { plan -> raDirection.lines(plan.id) }
         }.orEmpty().associateBy { it.segmentId }
         val charactersRaw = characters.charactersRaw(state.currentBookKey).associateBy { it.id }
         val finalIdCache = HashMap<String, String>()
@@ -245,11 +246,11 @@ class BookManageViewModel : ViewModel() {
         val state = _uiState.value
         val set = if (rollback) state.chapters.filter { it >= target }.toSet() else setOf(target)
         maintenance.deleteChapters(
-            state.currentBookKey,
-            state.currentSourceKey,
-            state.currentBookName,
-            set,
-            rollback,
+            bookKey = state.currentBookKey,
+            sourceKey = state.currentSourceKey,
+            chapterIndexes = set.toList(),
+            rollbackFrom = target.takeIf { rollback },
+            bookName = state.currentBookName,
         )
         _uiState.update { it.copy(selectedChapter = null) }
         load()
@@ -258,15 +259,15 @@ class BookManageViewModel : ViewModel() {
     fun deleteBook(bookKey: String) {
         viewModelScope.launch {
             val name = _uiState.value.books.firstOrNull { it.bookKey == bookKey }?.name.orEmpty()
-            maintenance.deleteBook(bookKey, name)
+            val deleted = maintenance.deleteBook(bookKey, name)
             catalog.setCurrentBookKey("")
             _uiState.update { it.copy(selectedChapter = null) }
             load()
-            _effects.tryEmit("已删除书籍分析数据")
+            _effects.tryEmit(if (deleted) "已删除书籍分析数据" else "部分资产删除失败，请重试并查看日志")
         }
     }
 
-    fun reanalyze(chapter: Int) {
+    fun reanalyze(chapter: Int, rebuildCards: Boolean = false) {
         viewModelScope.launch {
             val url = externalBookUrl ?: _uiState.value.currentBookUrl
             if (url.isBlank()) {
@@ -275,7 +276,7 @@ class BookManageViewModel : ViewModel() {
             }
             val ok = runCatching {
                 val scheduler: ReadAloudBuildCoordinator = GlobalContext.get().get()
-                scheduler.reanalyze(url, chapter)
+                scheduler.reanalyze(url, chapter, rebuildCards)
             }.onFailure { AppLog.put("重析入队失败: ${it.localizedMessage}", it) }.isSuccess
             _effects.tryEmit(
                 if (ok) "已提交重新分析（${chLabel(chapter)}）" else "重析提交失败，请查看日志",
@@ -312,16 +313,9 @@ class BookManageViewModel : ViewModel() {
             displayName = finalName,
             roleType = roleType,
             gender = gender,
-            ageBand = when {
-                roleType == "特殊" -> "系统"
-                gender == "女" -> "女青年"
-                else -> "男青年"
-            },
+            ageBand = "青年",
             chapterIndex = chapter,
             aliases = emptyList(),
-            status = "ACTIVE",
-            aliasSource = "user",
-            attributeSource = "user",
         )
         if (voice.isNotBlank()) {
             val entryId = runCatching {

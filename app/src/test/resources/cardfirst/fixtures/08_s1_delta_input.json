@@ -1,0 +1,151 @@
+{
+  "chapter": "修订章",
+  "sliceCount": 4,
+  "historyCards": [
+    {
+      "id": "正式编号_60",
+      "base": {
+        "name": "张三",
+        "roleType": "核心",
+        "aliases": [
+          "小张"
+        ],
+        "gender": "男",
+        "age": "青年"
+      },
+      "details": {
+        "identity": [
+          "司机"
+        ],
+        "faction": [
+          "天宇公司"
+        ],
+        "ability": [],
+        "appearance": [],
+        "personality": [
+          "腼腆"
+        ],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "events": [
+        {
+          "chapter": 1,
+          "text": "张三在当地出现。"
+        }
+      ],
+      "doubts": [
+        "疑似与老张同人"
+      ],
+      "summary": "张三，青年男性。",
+      "linkedCards": [
+        {
+          "id": "正式编号_62",
+          "name": "张三(幼年)",
+          "summary": "张三幼年时期的独立面貌卡。"
+        }
+      ]
+    },
+    {
+      "id": "正式编号_61",
+      "base": {
+        "name": "老张",
+        "roleType": "核心",
+        "aliases": [],
+        "gender": "男",
+        "age": "青年"
+      },
+      "details": {
+        "identity": [],
+        "faction": [],
+        "ability": [],
+        "appearance": [],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "events": [
+        {
+          "chapter": 1,
+          "text": "老张在当地出现。"
+        }
+      ],
+      "doubts": [],
+      "summary": "老张，青年男性。",
+      "linkedCards": []
+    },
+    {
+      "id": "正式编号_62",
+      "base": {
+        "name": "张三(幼年)",
+        "roleType": "核心",
+        "aliases": [],
+        "gender": "男",
+        "age": "幼年"
+      },
+      "details": {
+        "identity": [],
+        "faction": [],
+        "ability": [],
+        "appearance": [],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "events": [
+        {
+          "chapter": 1,
+          "text": "张三(幼年)在当地出现。"
+        }
+      ],
+      "doubts": [],
+      "summary": "张三(幼年)，幼年男性。",
+      "linkedCards": []
+    }
+  ],
+  "constraints": [
+    {
+      "cardId": "正式编号_60",
+      "lockedFields": [
+        "gender"
+      ],
+      "cannotMergeWith": [
+        "正式编号_62"
+      ]
+    }
+  ],
+  "text": [
+    {
+      "section": "前情",
+      "content": ""
+    },
+    {
+      "section": "本章",
+      "rows": [
+        [
+          "[1]",
+          "张三从前叫老张，确是同一人。"
+        ],
+        [
+          "[2]",
+          "他已经辞去司机职务，也不再属于天宇公司。"
+        ],
+        [
+          "[3]",
+          "经历风波后，他处事变得果断，旁人不再叫他小张。"
+        ],
+        [
+          "[4]",
+          "张三说幼年回忆中的声音属于自己，并非另一个陌生人。"
+        ]
+      ]
+    },
+    {
+      "section": "后续",
+      "content": ""
+    }
+  ]
+}

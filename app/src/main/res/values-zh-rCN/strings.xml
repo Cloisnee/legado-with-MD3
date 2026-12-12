@@ -2781,7 +2781,7 @@
     <string name="tts_log_scroll_to_latest">滚动到最新</string>
     <string name="tts_log_copied_count">已复制 %1$d 条日志</string>
     <string name="tts_log_empty_analysis">暂无分析流程日志</string>
-    <string name="tts_log_empty_analysis_summary">朗读时的话语分析 / 人物归属 / 历史对比 / 情绪分析进度会实时显示在这里</string>
+    <string name="tts_log_empty_analysis_summary">朗读时的人物建卡 / 历史比对 / 逐号剧本进度会实时显示在这里</string>
     <string name="tts_log_empty_audio">暂无音频缓存日志</string>
     <string name="tts_log_empty_audio_summary">每条朗读音频的合成结果、失败原因与跳过原因会实时显示在这里</string>
     <string name="tts_cache_total">缓存总量</string>

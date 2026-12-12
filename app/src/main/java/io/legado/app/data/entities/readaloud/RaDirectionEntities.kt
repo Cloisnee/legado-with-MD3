@@ -66,8 +66,6 @@ data class RaDirectionLineEntity(
     val emotionTag: String = "",
     @ColumnInfo(defaultValue = "")
     val instruction: String = "",
-    @ColumnInfo(defaultValue = "")
-    val voiceStateHint: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

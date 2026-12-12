@@ -1407,6 +1407,15 @@ fun MainActivity.mainEntryProvider(
             onOpenCharacterDetail = { bookKey, characterId ->
                 onNavigateToRoute(MainRouteCharacterDetail(bookKey, characterId))
             },
+            onOpenCharacterArchive = { bookKey -> onNavigateToRoute(MainRouteBookCharacterArchive(bookKey)) },
+        )
+    }
+
+    entry<MainRouteBookCharacterArchive> { route ->
+        io.legado.app.feature.characterdetail.BookCharacterArchiveRouteScreen(
+            bookKey = route.bookKey,
+            onBackClick = { onNavigateBack() },
+            onOpenCharacter = { id -> onNavigateToRoute(MainRouteCharacterDetail(route.bookKey, id)) },
         )
     }
 
@@ -1428,6 +1437,8 @@ fun MainActivity.mainEntryProvider(
             bookUrl = route.bookUrl,
             chapterIndex = route.chapterIndex,
             onBackClick = { onNavigateBack() },
+            onOpenCharacterDetail = { bookKey, id -> onNavigateToRoute(MainRouteCharacterDetail(bookKey, id)) },
+            onOpenCharacterArchive = { bookKey -> onNavigateToRoute(MainRouteBookCharacterArchive(bookKey)) },
         )
     }
 

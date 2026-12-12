@@ -1,0 +1,28 @@
+{
+  "results": [
+    {
+      "tempId": "临时编号_1",
+      "decision": "C",
+      "targetId": "正式编号_21",
+      "linkedLabel": "",
+      "voiceFrom": null,
+      "reason": "眉心一道疤、身材瘦削、举止粗野与跑腿/外卖工作高度吻合，复用李四卡"
+    },
+    {
+      "tempId": "临时编号_2",
+      "decision": "B",
+      "targetId": "正式编号_30",
+      "linkedLabel": "小美(张三伪装)",
+      "voiceFrom": null,
+      "reason": "张三使用易容缩骨伪装成稳定少女身份小美，需独立发声副卡并互相关联"
+    },
+    {
+      "tempId": "临时编号_3",
+      "decision": "A",
+      "targetId": null,
+      "linkedLabel": "",
+      "voiceFrom": null,
+      "reason": "候选均为其他职业人物，陈木匠为新人物"
+    }
+  ]
+}

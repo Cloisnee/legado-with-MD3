@@ -1,0 +1,34 @@
+{
+  "cardId": "正式编号_1",
+  "versions": [
+    {
+      "chapter": 1,
+      "name": "青衣人",
+      "gender": "男",
+      "age": "青年"
+    },
+    {
+      "chapter": 4,
+      "name": "张三",
+      "gender": "男",
+      "age": "青年"
+    },
+    {
+      "chapter": 13,
+      "name": "张晓梅",
+      "gender": "女",
+      "age": "青年"
+    }
+  ],
+  "s3Chapter4PromptCard": {
+    "name": "张三",
+    "gender": "男",
+    "age": "青年"
+  },
+  "oneCardOneVoiceAfterCh13GenderCorrection": {
+    "voiceRowCount": 1,
+    "genderIfUnlocked": "女"
+  },
+  "uiLatestName": "张晓梅",
+  "disguiseUsesSeparateCard": true
+}

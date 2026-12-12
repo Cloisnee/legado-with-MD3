@@ -26,7 +26,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.io.IOException
 
-/** Service-provider scheduling and cancellation shared by strict cards and the legacy analysis tasks. */
+/** Shared service-provider scheduling, ordinary JSON streaming and physical request cancellation. */
 class AiSpeechClient(
     private val aiModels: AiModelRepository,
     private val analysisConfig: AnalysisConfigStore,
@@ -88,6 +88,7 @@ class AiSpeechClient(
         system: String,
         promptFactory: (failHint: String) -> String,
         logTag: String,
+        logSuccess: Boolean = true,
         context: AiSchedulerContext? = null,
         onModelUsed: ((String) -> Unit)? = null,
         onProgress: ((String) -> Unit)? = null,
@@ -138,7 +139,7 @@ class AiSpeechClient(
                     if (onFailure?.invoke(reason) == true) return@withContext null
                     // 03 §1：可选参数（stream/thinking）被 400/422 拒时，同路由至多降级 1 次为最简非流式纯文本。
                     if (call.paramRejected && !plainFallback && downgradedRoutes.add(rKey)) {
-                        AppLog.putAnalysis("【AI·$logTag】${ref.model.name} 可选参数被拒，本路由降级 1 次为非流式纯文本")
+                        summaries.add("${ref.model.name} 可选参数被拒，已切非流式纯文本")
                         continue
                     }
                     if (call.rateLimited) {
@@ -167,7 +168,7 @@ class AiSpeechClient(
                 }
                 if (outcome.data != null) {
                     summaries.add("${ref.model.name} 通过（响应重试 $respFails、校验重试 $validFails、限流 $rateLimits）")
-                    AppLog.putAnalysis("【AI·$logTag】${summaries.joinToString(" → ")}")
+                    if (logSuccess) AppLog.putAnalysis("【$logTag】${summaries.joinToString(" → ")}")
                     return@withContext outcome.data
                 }
                 validFails++
@@ -178,7 +179,7 @@ class AiSpeechClient(
             }
             summaries.add("${ref.model.name} 失败（响应 $respFails、校验 $validFails、限流 $rateLimits）：${lastReason.take(160)}")
         }
-        AppLog.putAnalysis("【AI·$logTag】${summaries.joinToString(" → ")}，队列耗尽")
+        AppLog.putAnalysis("【$logTag】${summaries.joinToString(" → ")}，队列耗尽")
         null
     }
 
@@ -581,8 +582,7 @@ suspend fun AiModelRepository.queueRefs(key: String): List<AiSpeechClient.ModelR
     val ids = when (key) {
         "stage1" -> cfg.stages.stage1
         "stage2" -> cfg.stages.stage2
-        "resolve" -> cfg.stages.resolve
-        "archive" -> cfg.stages.archive
+        "stage3" -> cfg.stages.stage3
         "audioDirector" -> cfg.stages.audioDirector
         "synthSfx" -> cfg.stages.synthSfx
         "synthBgm" -> cfg.stages.synthBgm

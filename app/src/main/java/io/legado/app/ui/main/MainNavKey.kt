@@ -188,6 +188,9 @@ data class MainRouteCharacterDetail(
 ) : MainRoute
 
 @Serializable
+data class MainRouteBookCharacterArchive(val bookKey: String) : MainRoute
+
+@Serializable
 data object MainRouteAudioLibrary : MainRoute
 
 @Serializable

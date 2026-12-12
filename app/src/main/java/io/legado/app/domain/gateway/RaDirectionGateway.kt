@@ -33,7 +33,6 @@ data class RaDirectionLine(
     val segmentId: String,
     val emotionTag: String = "",
     val instruction: String = "",
-    val voiceStateHint: String = "",
 )
 
 data class RaDirectionAudio(

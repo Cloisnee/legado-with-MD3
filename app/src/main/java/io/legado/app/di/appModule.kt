@@ -35,13 +35,20 @@ import io.legado.app.data.repository.BookshelfSettingsRepository
 import io.legado.app.data.repository.CacheBookDownloadRepository
 import io.legado.app.data.repository.ChangeSourceSettingsRepository
 import io.legado.app.data.repository.RaBookIdentityRepository
+import io.legado.app.data.repository.RaBuildGenerationGate
 import io.legado.app.data.repository.RaBookMaintenanceRepository
 import io.legado.app.data.repository.RaBuildRepository
 import io.legado.app.data.repository.RaPlanARepository
 import io.legado.app.feature.characterdetail.CharacterDetailViewModel
+import io.legado.app.feature.characterdetail.BookCharacterArchiveViewModel
 import io.legado.app.data.repository.RaCharacterRepository
+import io.legado.app.data.repository.ChapterCardRepository
+import io.legado.app.data.repository.CharacterCardRepository
+import io.legado.app.help.readaloud.audio.SoundscapeDirectorService
+import io.legado.app.help.readaloud.cardfirst.CardBuildOwners
+import io.legado.app.help.readaloud.cardfirst.CardFirstPipeline
+import io.legado.app.help.readaloud.cardfirst.CardVoiceCasting
 import io.legado.app.data.repository.RaDirectionRepository
-import io.legado.app.data.repository.RaArchiveStatusRepository
 import io.legado.app.data.repository.RaPortraitRepository
 import io.legado.app.data.repository.RaVoiceAuditionRepository
 import io.legado.app.data.repository.ReadAloudCatalogRepository
@@ -173,19 +180,9 @@ import io.legado.app.domain.usecase.ImportBookshelfUseCase
 import io.legado.app.help.readaloud.analysis.AiRequestScheduler
 import io.legado.app.help.readaloud.analysis.AiSpeechClient
 import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
-import io.legado.app.help.readaloud.analysis.v4.BatchAnalysisRunner
-import io.legado.app.help.readaloud.analysis.ChapterJobRegistry
 import io.legado.app.help.readaloud.analysis.ChapterTextProvider
 import io.legado.app.help.readaloud.analysis.ReadAloudBuildCoordinator
-import io.legado.app.help.readaloud.analysis.SpeechAnalysisPipelineV4
-import io.legado.app.help.readaloud.fourstage.RaArchiveService
 import io.legado.app.domain.gateway.GenericNameClassifier
-import io.legado.app.help.readaloud.analysis.v4.AiIdentityArbiter
-import io.legado.app.help.readaloud.analysis.v4.CharacterCardProjector
-import io.legado.app.help.readaloud.analysis.v4.IdentityArbiter
-import io.legado.app.help.readaloud.analysis.v4.IdentityResolver
-import io.legado.app.help.readaloud.fourstage.RaArchiveProposalExecutor
-import io.legado.app.help.readaloud.analysis.v4.VoiceCastingService
 import io.legado.app.help.readaloud.playback.SpeechVoiceResolver
 import io.legado.app.help.readaloud.playback.SpeechVoiceSource
 import io.legado.app.help.readaloud.playback.LoudnessNormalizer
@@ -318,7 +315,6 @@ val appModule = module {
     single { get<AppDatabase>().rssStarDao }
     single { get<AppDatabase>().ruleSubDao }
     single { get<AppDatabase>().raPlanADao }
-    single { get<AppDatabase>().raArchiveDao }
 
     singleOf(::ReadRecordRepository)
     single<HomeDashboardGateway> { HomeDashboardRepository(get(), get()) }
@@ -413,28 +409,18 @@ val appModule = module {
     singleOf(::ReadAloudVoicePoolRepository)
     singleOf(::ReadAloudCatalogRepository)
     singleOf(::RaBookIdentityRepository)
+    singleOf(::RaBuildGenerationGate)
     singleOf(::RaBuildRepository)
     singleOf(::RaPlanARepository)
     singleOf(::RaBookMaintenanceRepository)
+    singleOf(::CharacterCardRepository)
+    singleOf(::ChapterCardRepository)
     singleOf(::RaCharacterRepository)
     singleOf(::RaPortraitRepository)
     singleOf(::RaVoiceAuditionRepository)
-    singleOf(::RaArchiveStatusRepository)
     singleOf(::RaDirectionRepository)
     single<GenericNameClassifier> { get<WordLibraryRepository>() }
-    singleOf(::CharacterCardProjector)
-    singleOf(::AiIdentityArbiter)
-    single<IdentityArbiter> { get<AiIdentityArbiter>() }
-    single {
-        IdentityResolver(
-            characters = get(),
-            genericNames = get(),
-            cards = get(),
-            arbiter = get(),
-        )
-    }
-    singleOf(::VoiceCastingService)
-    singleOf(::RaArchiveProposalExecutor)
+    singleOf(::CardVoiceCasting)
     singleOf(::ReadAloudAudioCacheRepository)
     singleOf(::LoudnessNormalizer)
     singleOf(::SynthesizeChapterAudioUseCase)
@@ -445,10 +431,9 @@ val appModule = module {
     singleOf(::AiSpeechClient)
     single { AiRequestScheduler() }
     singleOf(::ChapterTextProvider)
-    singleOf(::ChapterJobRegistry)
-    singleOf(::SpeechAnalysisPipelineV4)
-    singleOf(::RaArchiveService)
-    singleOf(::BatchAnalysisRunner)
+    singleOf(::SoundscapeDirectorService)
+    singleOf(::CardBuildOwners)
+    singleOf(::CardFirstPipeline)
     singleOf(::ReadAloudBuildCoordinator)
     viewModelOf(::AiAnalysisStatusViewModel)
     singleOf(::PrepareChapterSpeechPlanUseCase)
@@ -639,6 +624,7 @@ val appModule = module {
     viewModelOf(::TtsCacheViewModel)
     viewModelOf(::CharacterManageViewModel)
     viewModelOf(::CharacterDetailViewModel)
+    viewModelOf(::BookCharacterArchiveViewModel)
     viewModelOf(::BookManageViewModel)
     singleOf(::ReadAloudPlayerCoordinator)
     /**

@@ -174,9 +174,10 @@ fun BookManageScreen(
 
     fun tailMin(): Int = vm.tailMin()
 
-    fun enqueueReanalyze() {
+    var showReanalysisMenu by remember { mutableStateOf(false) }
+    fun enqueueReanalyze(rebuildCards: Boolean = false) {
         val ch = state.selectedChapter ?: return
-        vm.reanalyze(ch)
+        vm.reanalyze(ch, rebuildCards)
     }
 
     LaunchedEffect(Unit) {
@@ -253,11 +254,21 @@ fun BookManageScreen(
                     )
                     // 独立入口（二合一面）顶栏只保留搜索：重析仅剧本审查（嵌入）提供
                     if (embedded) {
-                        TopBarActionButton(
-                            onClick = { enqueueReanalyze() },
-                            imageVector = Icons.Default.FindReplace,
-                            contentDescription = "重新分析本章",
-                        )
+                        Box {
+                            TopBarActionButton(
+                                onClick = { showReanalysisMenu = true },
+                                imageVector = Icons.Default.FindReplace,
+                                contentDescription = "重新分析本章",
+                            )
+                            RoundDropdownMenu(expanded = showReanalysisMenu, onDismissRequest = { showReanalysisMenu = false }) {
+                                RoundDropdownMenuItem(text = "只重做本章剧本", onClick = {
+                                    showReanalysisMenu = false; enqueueReanalyze()
+                                })
+                                RoundDropdownMenuItem(text = "重做本章人物卡与剧本", onClick = {
+                                    showReanalysisMenu = false; enqueueReanalyze(true)
+                                })
+                            }
+                        }
                     }
                     // B10.4.2·U10：书籍资产导出 / 导入（仅二合一面）
                     if (!embedded) {
@@ -870,7 +881,7 @@ fun BookManageScreen(
                     onClick = { applySpeakerTo(targets, "旁白", null) },
                 )
                 val thisChapter = state.records.filter {
-                    ch in it.appearanceChapters || it.lastAppearanceChapter == ch
+                    it.id in state.chapterCardIds
                 }.filter { tagSearch.isBlank() || it.name.contains(tagSearch, ignoreCase = true) }
                 val history = state.records.filter {
                     it !in thisChapter && it.roletype in listOf("核心", "特殊")

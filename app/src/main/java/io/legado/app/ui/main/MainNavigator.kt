@@ -252,13 +252,15 @@ object MainNavigator {
 
             MainRouteTtsCache,
             is MainRouteScriptReview,
-            is MainRouteCharacterDetail -> {
+            is MainRouteCharacterDetail,
+            is MainRouteBookCharacterArchive -> {
                 if (
                     currentRoute is MainRouteBookInfo ||
                     currentRoute == MainRouteTtsCache ||
                     currentRoute == MainRouteBookCacheManage ||
                     currentRoute == MainRouteRoleScriptManage ||
                     currentRoute is MainRouteCharacterDetail ||
+                    currentRoute is MainRouteBookCharacterArchive ||
                     currentRoute is MainRouteScriptReview ||
                     currentRoute is MainRouteReadBook ||
                     currentRoute is MainRouteReadManga

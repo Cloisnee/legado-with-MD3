@@ -22,7 +22,7 @@ import java.io.File
  * 结构（_store/ai_models.json）：
  *  providers：[{id,name,baseUrl,apiKey,protocol,enabled}]
  *  models   ：[{id,providerId,name,modelId,enabled,requestAttempts,validateRetries,timeoutMs,thinkingMode}]
- *  stages   ：{stage1:[...], stage2:[...], resolve:[...], archive:[...], audioDirector:[...]}
+ *  stages   ：{stage1:[...], stage2:[...], stage3:[...], audioDirector:[...]}
  *   - requestAttempts：响应尝试次数（超时/HTTP错/非JSON → 算一次），1=只试一次
  *   - validateRetries：内容校验重试次数（JSON合法但字段不符 → 算一次）
  *   - thinkingMode：关闭思考发送方式（auto/reasoning_effort…/none）
@@ -110,9 +110,8 @@ data class AiModelEntry(
 data class AiStageAssignments(
     val stage1: List<String> = emptyList(),
     val stage2: List<String> = emptyList(),
-    val resolve: List<String> = emptyList(),
-    /** v1.1 S4 档案综述独立队列。 */
-    val archive: List<String> = emptyList(),
+    /** 三阶段：S3 闭集话语归属剧本。 */
+    val stage3: List<String> = emptyList(),
     // ---- B33 背景音乐与音效（2026-09-30）----
     /** 音频导演（判插点）分析模型队列（chat 模型，可多选轮换） */
     val audioDirector: List<String> = emptyList(),
@@ -291,8 +290,7 @@ class AiModelRepository(private val app: Application) {
             stages = AiStageAssignments(
                 stage1 = ids("stage1"),
                 stage2 = ids("stage2"),
-                resolve = ids("resolve"),
-                archive = ids("archive"),
+                stage3 = ids("stage3"),
                 audioDirector = ids("audioDirector"),
                 synthSfx = ids("synthSfx"),
                 synthBgm = ids("synthBgm"),
@@ -335,8 +333,7 @@ class AiModelRepository(private val app: Application) {
             o.put("stages", JSONObject().apply {
                 put("stage1", JSONArray(cfg.stages.stage1))
                 put("stage2", JSONArray(cfg.stages.stage2))
-                put("resolve", JSONArray(cfg.stages.resolve))
-                put("archive", JSONArray(cfg.stages.archive))
+                put("stage3", JSONArray(cfg.stages.stage3))
                 put("audioDirector", JSONArray(cfg.stages.audioDirector))
                 put("synthSfx", JSONArray(cfg.stages.synthSfx))
                 put("synthBgm", JSONArray(cfg.stages.synthBgm))
@@ -357,13 +354,13 @@ class AiModelRepository(private val app: Application) {
     }
 
     private fun AiModelsConfig.cardConfiguration(): Triple<List<AiProvider>, List<AiModelEntry>, AiStageAssignments> {
-        val ids = (stages.stage1 + stages.stage2).toSet()
+        val ids = (stages.stage1 + stages.stage2 + stages.stage3).toSet()
         val active = models.filter { it.id in ids }.map {
             it.copy(testOk = null, testLatencyMs = null, testMessage = null, testAt = 0, testCategory = null)
         }
         val providerIds = active.mapTo(HashSet()) { it.providerId }
         return Triple(providers.filter { it.id in providerIds }, active,
-            AiStageAssignments(stage1 = stages.stage1, stage2 = stages.stage2))
+            AiStageAssignments(stage1 = stages.stage1, stage2 = stages.stage2, stage3 = stages.stage3))
     }
 
     /**
@@ -398,8 +395,7 @@ class AiModelRepository(private val app: Application) {
                 stages = cfg.stages.copy(
                     stage1 = cfg.stages.stage1.filterNot { it in modelIds },
                     stage2 = cfg.stages.stage2.filterNot { it in modelIds },
-                    resolve = cfg.stages.resolve.filterNot { it in modelIds },
-                    archive = cfg.stages.archive.filterNot { it in modelIds },
+                    stage3 = cfg.stages.stage3.filterNot { it in modelIds },
                     audioDirector = cfg.stages.audioDirector.filterNot { it in modelIds },
                     synthSfx = cfg.stages.synthSfx.filterNot { it in modelIds },
                     synthBgm = cfg.stages.synthBgm.filterNot { it in modelIds },
@@ -427,8 +423,7 @@ class AiModelRepository(private val app: Application) {
                 stages = cfg.stages.copy(
                     stage1 = cfg.stages.stage1.filterNot { it == id },
                     stage2 = cfg.stages.stage2.filterNot { it == id },
-                    resolve = cfg.stages.resolve.filterNot { it == id },
-                    archive = cfg.stages.archive.filterNot { it == id },
+                    stage3 = cfg.stages.stage3.filterNot { it == id },
                     audioDirector = cfg.stages.audioDirector.filterNot { it == id },
                     synthSfx = cfg.stages.synthSfx.filterNot { it == id },
                     synthBgm = cfg.stages.synthBgm.filterNot { it == id },
@@ -446,8 +441,7 @@ class AiModelRepository(private val app: Application) {
         val newStages = when (stageKey) {
             "stage1" -> s.copy(stage1 = ids)
             "stage2" -> s.copy(stage2 = ids)
-            "resolve" -> s.copy(resolve = ids)
-            "archive" -> s.copy(archive = ids)
+            "stage3" -> s.copy(stage3 = ids)
             "audioDirector" -> s.copy(audioDirector = ids)
             "synthSfx" -> s.copy(synthSfx = ids)
             "synthBgm" -> s.copy(synthBgm = ids)

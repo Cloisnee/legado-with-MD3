@@ -1,0 +1,37 @@
+[
+  {
+    "baseOutput": "01_s1_full_output.json",
+    "baseInput": "01_s1_full_input.json",
+    "stage": 1,
+    "mutation": "ev_out_of_range",
+    "expect": "reject"
+  },
+  {
+    "baseOutput": "01_s1_full_output.json",
+    "baseInput": "01_s1_full_input.json",
+    "stage": 1,
+    "mutation": "revision_outside_history",
+    "expect": "reject"
+  },
+  {
+    "baseOutput": "01_s1_full_output.json",
+    "baseInput": "01_s1_full_input.json",
+    "stage": 1,
+    "mutation": "detail_over_20_chars",
+    "expect": "reject"
+  },
+  {
+    "baseOutput": "02_s2_abc_output.json",
+    "baseInput": "02_s2_abc_input.json",
+    "stage": 2,
+    "mutation": "cross_group_target",
+    "expect": "reject"
+  },
+  {
+    "baseOutput": "02_s2_abc_output.json",
+    "baseInput": "02_s2_abc_input.json",
+    "stage": 2,
+    "mutation": "missing_group",
+    "expect": "reject"
+  }
+]

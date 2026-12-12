@@ -29,7 +29,7 @@ class RaBookIdentityRepositoryTest {
         val context = ApplicationProvider.getApplicationContext<Application>()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries().build()
-        builds = RaBuildRepository(db, db.raBuildDao, db.raCharacterDao, db.raDirectionDao)
+        builds = io.legado.app.support.CardFirstRoomFixture(db).builds
         repository = RaBookIdentityRepository(db, db.raBuildDao, db.bookDao, builds)
     }
 
@@ -49,7 +49,8 @@ class RaBookIdentityRepositoryTest {
         assertNull(repository.keyOf("u2", "s2", generation))
         assertNull(repository.bookKeyOf("u1"))
         assertNull(repository.bookKeyOf("u2"))
-        assertNotEquals(old, repository.keyOf("other", "s1", generation))
+        val other = requireNotNull(repository.keyOf("other", "s1", generation)) { "deleting one book must not revoke another URL" }
+        assertNotEquals(old, other)
         assertNotEquals(old, keyOf("u1", "s1"))
     }
 

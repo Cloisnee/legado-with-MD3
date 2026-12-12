@@ -677,7 +677,7 @@ abstract class BaseReadAloudService : BaseService(),
             if (!currentPreparation()) return@execute
             if (planOutcome is PlanOutcome.Blocked) {
                 val tag = preparedChapterShortLabel.ifBlank { "第${input.chapter.index + 1}章" }
-                AppLog.putAudio("【V4·$tag·开播阻断】${planOutcome.message}")
+                AppLog.putAudio("【朗读准备·$tag】${planOutcome.message}")
                 withContext(Main.immediate) {
                     if (!currentPreparation()) return@withContext
                     blockedPreparation = PendingPreparation(requestedPageIndex, requestedStartPos, requestedChapterPosition)

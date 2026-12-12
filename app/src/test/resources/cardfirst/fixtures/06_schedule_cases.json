@@ -1,0 +1,115 @@
+[
+  {
+    "name": "first",
+    "current": 1,
+    "extraPreload": 2,
+    "ahead": 10,
+    "foreground": [
+      1,
+      2,
+      3
+    ],
+    "background": [
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "backgroundStages": [
+      "S1",
+      "S2"
+    ]
+  },
+  {
+    "name": "slide",
+    "current": 2,
+    "extraPreload": 2,
+    "ahead": 10,
+    "foreground": [
+      2,
+      3,
+      4
+    ],
+    "background": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14
+    ],
+    "newBackgroundOnly": [
+      14
+    ]
+  },
+  {
+    "name": "no_preload",
+    "current": 1,
+    "extraPreload": 0,
+    "ahead": 10,
+    "foreground": [
+      1
+    ],
+    "background": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  {
+    "name": "disabled",
+    "current": 1,
+    "extraPreload": 2,
+    "ahead": 0,
+    "foreground": [
+      1,
+      2,
+      3
+    ],
+    "background": []
+  },
+  {
+    "name": "cache_gap",
+    "current": 1,
+    "extraPreload": 2,
+    "ahead": 10,
+    "foreground": [
+      1,
+      2,
+      3
+    ],
+    "cached": [
+      4,
+      5,
+      6,
+      7,
+      9,
+      10
+    ],
+    "buildNow": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "waitFor": 8,
+    "downloads": 0
+  }
+]

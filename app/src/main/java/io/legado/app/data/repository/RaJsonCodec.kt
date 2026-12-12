@@ -3,7 +3,7 @@ package io.legado.app.data.repository
 import kotlinx.serialization.json.Json
 
 /**
- * 零反射 JSON 编解码（R8 安全）。所有导出包、合并快照、声线区间与归档句子
+ * 零反射 JSON 编解码（R8 安全）。所有人物卡、资产包、用户覆盖与变更记录
  * 统一走这里；字段名由 kotlinx.serialization 生成的描述符固化，不依赖
  * Gson/Java 反射，避免 Release 混淆后退化为短字母键或 LinkedTreeMap。
  */

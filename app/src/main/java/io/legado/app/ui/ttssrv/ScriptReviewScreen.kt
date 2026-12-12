@@ -32,6 +32,8 @@ fun ScriptReviewRouteScreen(
     bookUrl: String,
     chapterIndex: Int,
     onBackClick: () -> Unit,
+    onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
+    onOpenCharacterArchive: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     ScriptReviewScreen(
@@ -40,6 +42,8 @@ fun ScriptReviewRouteScreen(
         bookUrl = bookUrl,
         chapterIndex = chapterIndex,
         onBack = onBackClick,
+        onOpenCharacterDetail = onOpenCharacterDetail,
+        onOpenCharacterArchive = onOpenCharacterArchive,
     )
 }
 
@@ -50,6 +54,8 @@ fun ScriptReviewScreen(
     bookUrl: String,
     chapterIndex: Int,
     onBack: () -> Unit,
+    onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
+    onOpenCharacterArchive: (String) -> Unit = {},
 ) {
     val catalog = remember { GlobalContext.get().get<ReadAloudCatalogRepository>() }
     var ready by remember(bookName) { mutableStateOf(false) }
@@ -91,6 +97,8 @@ fun ScriptReviewScreen(
             refreshKey = refreshKey,
             hostTab = tab,
             onHostTabSelected = { tab = it },
+            onOpenCharacterDetail = onOpenCharacterDetail,
+            onOpenCharacterArchive = onOpenCharacterArchive,
         )
         else -> BookManageScreen(
             app = app,

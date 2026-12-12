@@ -4,7 +4,10 @@ import android.content.Context
 import com.github.jing332.compat.fs.TtsDirProvider
 import io.legado.app.constant.AppLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -68,6 +71,7 @@ data class AudioPlan(
 object AudioPlanStore {
 
     private const val FILE_VERSION = 1
+    private val bookLocks = ConcurrentHashMap<String, Mutex>()
 
     @Volatile
     private var appCtx: Context? = null
@@ -90,9 +94,20 @@ object AudioPlanStore {
     private fun key(bookUrl: String, chapterIndex: Int): String = "$bookUrl|$chapterIndex"
 
     suspend fun save(book: String, bookUrl: String, chapterIndex: Int, plan: AudioPlan): Boolean =
-        withContext(Dispatchers.IO) {
-            val context = contextOrNull() ?: return@withContext false
-            if (book.isBlank() || bookUrl.isBlank() || chapterIndex < 0) return@withContext false
+        saveIfCurrent(book, bookUrl, chapterIndex, plan) { true }
+
+    /** 在同一书级文件锁内重验代次，避免删书/删章后迟到的导演写回计划。 */
+    internal suspend fun saveIfCurrent(
+        book: String,
+        bookUrl: String,
+        chapterIndex: Int,
+        plan: AudioPlan,
+        isCurrent: () -> Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val context = contextOrNull() ?: return@withContext false
+        if (book.isBlank() || bookUrl.isBlank() || chapterIndex < 0) return@withContext false
+        bookLocks.getOrPut(book) { Mutex() }.withLock {
+            if (!isCurrent()) return@withLock false
             runCatching {
                 val f = file(context, book)
                 f.parentFile?.mkdirs()
@@ -101,6 +116,7 @@ object AudioPlanStore {
                 val plans = root.optJSONObject("plans") ?: JSONObject()
                 plans.put(key(bookUrl, chapterIndex), planToJson(plan))
                 root.put("plans", plans)
+                if (!isCurrent()) return@runCatching false
                 write(f, root)
                 true
             }.getOrElse { e ->
@@ -108,6 +124,7 @@ object AudioPlanStore {
                 false
             }
         }
+    }
 
     /** 与导演发布使用同一个 Room 写事务队列。只移除指定 URL/章节。 */
     internal suspend fun delete(
@@ -118,18 +135,37 @@ object AudioPlanStore {
     ) = withContext(Dispatchers.IO) {
         val context = contextOrNull() ?: return@withContext
         if (bookUrls.isEmpty()) return@withContext
-        val f = file(context, book)
-        if (!f.isFile) return@withContext
-        val root = read(f)
-        val plans = root.optJSONObject("plans") ?: return@withContext
-        val removed = plans.keys().asSequence().filter { entry ->
-            val chapter = entry.substringAfterLast('|').toIntOrNull() ?: return@filter false
-            entry.substringBeforeLast('|') in bookUrls &&
-                (chapters == null || chapter in chapters || (rollbackFrom != null && chapter >= rollbackFrom))
-        }.toList()
-        if (removed.isNotEmpty()) {
-            removed.forEach { plans.remove(it) }
-            write(f, root)
+        bookLocks.getOrPut(book) { Mutex() }.withLock {
+            val f = file(context, book)
+            if (!f.isFile) return@withLock
+            val root = read(f)
+            val plans = root.optJSONObject("plans") ?: return@withLock
+            val removed = plans.keys().asSequence().filter { entry ->
+                val chapter = entry.substringAfterLast('|').toIntOrNull() ?: return@filter false
+                entry.substringBeforeLast('|') in bookUrls &&
+                    (chapters == null || chapter in chapters || (rollbackFrom != null && chapter >= rollbackFrom))
+            }.toList()
+            if (removed.isNotEmpty()) {
+                removed.forEach { plans.remove(it) }
+                if (plans.length() == 0) {
+                    check(f.delete() || !f.exists()) { "删除计划文件失败：${f.path}" }
+                    File(f.parentFile, f.name + ".tmp").let { check(!it.exists() || it.delete()) { "删除计划临时文件失败" } }
+                    f.parentFile?.takeIf { it.listFiles()?.isEmpty() == true }?.let {
+                        check(it.delete() || !it.exists()) { "删除空计划目录失败：${it.path}" }
+                    }
+                } else write(f, root)
+            }
+        }
+    }
+
+    /** 删书时递归删除 audio_plan.json 与 .tmp；不存在按已清理处理。 */
+    internal suspend fun deleteBook(book: String): Boolean = withContext(Dispatchers.IO) {
+        val context = contextOrNull() ?: return@withContext true
+        bookLocks.getOrPut(book) { Mutex() }.withLock {
+            runCatching {
+                val dir = file(context, book).parentFile ?: return@runCatching true
+                !dir.exists() || dir.deleteRecursively()
+            }.getOrDefault(false)
         }
     }
 

@@ -2,6 +2,8 @@ package io.legado.app.help.readaloud.analysis
 
 import io.legado.app.data.repository.AiModelEntry
 import io.legado.app.data.repository.AiProvider
+import io.legado.app.help.readaloud.cardfirst.CardBuildOwners
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
@@ -96,7 +98,7 @@ class AiRequestSchedulerTest {
         }
         delay(50)
         val low = launch {
-            scheduler.withPermit(ref(1), ctx(AiPriority.P4_ENRICH)) { order.add("low") }
+            scheduler.withPermit(ref(1), ctx(AiPriority.P4_DIRECTOR)) { order.add("low") }
         }
         delay(50)
         val high = launch {
@@ -174,7 +176,7 @@ class AiRequestSchedulerTest {
         val order = mutableListOf<String>()
         val first = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             scheduler.withPermit(ref(1), ctx(AiPriority.P3_BACKGROUND)) { gate.await() }
-            scheduler.withPermit(ref(1), ctx(AiPriority.P4_ENRICH)) { order.add("P4") }
+            scheduler.withPermit(ref(1), ctx(AiPriority.P4_DIRECTOR)) { order.add("P4") }
         }
         val current = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             scheduler.withPermit(ref(1), ctx(AiPriority.P0_CURRENT)) { order.add("P0") }
@@ -200,26 +202,33 @@ class AiRequestSchedulerTest {
     }
 
     @Test
-    fun `foreground takes queued batch without cancelling unrelated running request`() = runBlocking {
+    fun `foreground joining queued owner promotes it without cancellation`() = runBlocking {
         val scheduler = AiRequestScheduler()
         val gate = CompletableDeferred<Unit>()
-        val started = CompletableDeferred<Unit>()
+        val holderStarted = CompletableDeferred<Unit>()
+        val ownerStarted = CompletableDeferred<Unit>()
         val holder = launch {
-            scheduler.withPermit(ref(1), ctx(AiPriority.P3_BACKGROUND)) { started.complete(Unit); gate.await() }
+            scheduler.withPermit(ref(1), ctx(AiPriority.P3_BACKGROUND)) {
+                holderStarted.complete(Unit)
+                gate.await()
+            }
         }
-        started.await()
+        holderStarted.await()
         val control = AiRequestControl()
         val queued = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             scheduler.withPermit(ref(1), ctx(AiPriority.P3_BACKGROUND, true).copy(control = control)) {
-                error("queued batch should have yielded")
+                ownerStarted.complete(Unit)
             }
         }
+        assertFalse(ownerStarted.isCompleted)
         control.foreground()
-        withTimeout(1_000) { queued.join() }
-        assertTrue(queued.isCancelled)
-        assertTrue(holder.isActive)
+        assertTrue(queued.isActive)
+        assertTrue(control.protected)
         gate.complete(Unit)
-        holder.join()
+        withTimeout(1_000) { ownerStarted.await(); queued.join(); holder.join() }
+        assertFalse(queued.isCancelled)
+        control.leaveForeground()
+        assertFalse(control.protected)
     }
 
     @Test
@@ -231,7 +240,7 @@ class AiRequestSchedulerTest {
         val context = ctx(AiPriority.P3_BACKGROUND, true).copy(control = control)
         val batch = launch {
             scheduler.withPermit(ref(1), context) { started.complete(Unit); gate.await() }
-            scheduler.withPermit(ref(1), context.copy(kind = AiTaskKind.RESOLVE)) { }
+            scheduler.withPermit(ref(1), context.copy(kind = AiTaskKind.STAGE2)) { }
         }
         started.await()
         control.foreground()
@@ -245,87 +254,95 @@ class AiRequestSchedulerTest {
     @Test
     fun `last foreground claim releases a protected stream to an already queued jump`() = runBlocking {
         val scheduler = AiRequestScheduler()
-        val registry = ChapterJobRegistry()
-        val keys = (0..1).map { ChapterJobRegistry.Key("bk", "src", it, "hash") }
-        val control = AiRequestControl()
-        val tickets = keys.map { checkNotNull(registry.acquireBackground(it)).also { ticket -> ticket.bindControl(control) } }
-        val started = CompletableDeferred<Unit>()
+        val owners = CardBuildOwners()
+        val key = CardBuildOwners.Key("bk", "src", 0, "hash", 1)
+        val started = CompletableDeferred<AiRequestControl>()
         val entered = CompletableDeferred<Unit>()
         val active = AtomicInteger()
-        val context = ctx(AiPriority.P3_BACKGROUND, true).copy(control = control, chapters = listOf(0, 1))
+        var ownerContext: AiSchedulerContext? = null
         val background = launch {
-            scheduler.withPermit(ref(1), context) {
-                active.incrementAndGet()
-                started.complete(Unit)
-                try { awaitCancellation() } finally { active.decrementAndGet() }
+            owners.cards(key, foreground = false) { control ->
+                val context = ctx(AiPriority.P3_BACKGROUND, true).copy(control = control)
+                ownerContext = context
+                scheduler.withPermit(ref(1), context) {
+                    active.incrementAndGet()
+                    started.complete(control)
+                    try { awaitCancellation() } finally { active.decrementAndGet() }
+                }
+            }
+        }
+        val control = withTimeout(1_000) { started.await() }
+        val first = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            owners.cards(key, foreground = true) { error("must join the existing owner") }
+        }
+        val second = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            owners.cards(key, foreground = true) { error("must join the existing owner") }
+        }
+        val jump = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            scheduler.withPermit(ref(1), ctx(AiPriority.P0_CURRENT).copy(chapters = listOf(8))) {
+                assertEquals(0, active.get())
+                entered.complete(Unit)
             }
         }
         try {
-            withTimeout(1_000) { started.await() }
-            lateinit var jump: Job
-            registry.withForeground(keys[0]) {
-                registry.withForeground(keys[1]) {
-                    jump = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-                        scheduler.withPermit(ref(1), ctx(AiPriority.P0_CURRENT).copy(chapters = listOf(8))) {
-                            assertEquals(0, active.get())
-                            entered.complete(Unit)
-                        }
-                    }
-                    assertTrue(control.protected)
-                    assertFalse(entered.isCompleted)
-                }
-                assertTrue(control.protected)
-                assertEquals(AiPriority.P0_CURRENT, context.effectivePriority)
-                assertTrue(background.isActive)
-                assertFalse(entered.isCompleted)
-            }
+            assertTrue(control.protected)
+            assertFalse(entered.isCompleted)
+            second.cancelAndJoin()
+            assertTrue(control.protected)
+            assertEquals(AiPriority.P0_CURRENT, ownerContext?.effectivePriority)
+            assertTrue(background.isActive)
+            assertFalse(entered.isCompleted)
+            first.cancelAndJoin()
             withTimeout(2_000) { entered.await(); jump.join(); background.join() }
             assertFalse(control.protected)
-            assertEquals(AiPriority.P3_BACKGROUND, context.effectivePriority)
+            assertEquals(AiPriority.P3_BACKGROUND, ownerContext?.effectivePriority)
             assertTrue(background.isCancelled)
         } finally {
-            background.cancel()
-            keys.forEach { registry.releaseControl(it, control) }
-            tickets.forEach { it.complete(ChapterJobRegistry.Outcome.CANCELLED) }
+            first.cancelAndJoin();second.cancelAndJoin();jump.cancelAndJoin();background.cancelAndJoin()
         }
     }
 
     @Test
-    fun `same provider foreground resolve releases only the joined protected stream permit`() = runBlocking {
+    fun `same provider foreground joins protected owner and waits for its permit`() = runBlocking {
         val scheduler = AiRequestScheduler()
         val control = AiRequestControl()
         val reference = ref(1)
         val running = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val enteredForeground = CompletableDeferred<Unit>()
         val inNetwork = AtomicInteger()
         val background = launch {
             scheduler.withPermit(reference, ctx(AiPriority.P3_BACKGROUND, true).copy(control = control)) {
                 inNetwork.incrementAndGet()
                 running.complete(Unit)
-                try { awaitCancellation() } finally { inNetwork.decrementAndGet() }
+                try { release.await() } finally { inNetwork.decrementAndGet() }
             }
         }
-        try {
-            withTimeout(1_000) { running.await() }
-            control.foreground()
-            assertTrue(background.isActive)
-            withTimeout(1_000) {
-                scheduler.withPermit(reference, ctx(AiPriority.P0_CURRENT).copy(kind = AiTaskKind.RESOLVE)) {
-                    assertEquals(0, inNetwork.get())
-                }
-                background.join()
+        withTimeout(1_000) { running.await() }
+        control.foreground()
+        val foreground = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            scheduler.withPermit(reference, ctx(AiPriority.P0_CURRENT).copy(control = control, kind = AiTaskKind.STAGE3)) {
+                assertEquals(0, inNetwork.get())
+                enteredForeground.complete(Unit)
             }
-            assertTrue(background.isCancelled)
-        } finally {
-            background.cancel()
         }
+        assertTrue(background.isActive)
+        assertFalse(enteredForeground.isCompleted)
+        release.complete(Unit)
+        withTimeout(1_000) { enteredForeground.await(); foreground.join(); background.join() }
+        assertFalse(background.isCancelled)
+        control.leaveForeground()
+        assertFalse(control.protected)
     }
 
     @Test
-    fun `foreground director releases joined protected stream permit`() = runBlocking {
+    fun `foreground director does not cancel protected owner sharing provider lane`() = runBlocking {
         val scheduler = AiRequestScheduler()
         val control = AiRequestControl()
         val reference = ref(1)
         val running = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val enteredDirector = CompletableDeferred<Unit>()
         val network = AtomicInteger()
         val background = launch {
             scheduler.withPermit(reference, ctx(AiPriority.P3_BACKGROUND, true).copy(
@@ -333,44 +350,50 @@ class AiRequestSchedulerTest {
             )) {
                 network.incrementAndGet()
                 running.complete(Unit)
-                try { awaitCancellation() } finally { network.decrementAndGet() }
+                try { release.await() } finally { network.decrementAndGet() }
             }
         }
-        try {
-            withTimeout(1_000) { running.await() }
-            control.foreground()
-            withTimeout(1_000) {
-                scheduler.withPermit(reference, ctx(AiPriority.P0_CURRENT).copy(
-                    kind = AiTaskKind.DIRECTOR, sourceKey = "src",
-                )) { assertEquals(0, network.get()) }
-                background.join()
+        withTimeout(1_000) { running.await() }
+        control.foreground()
+        val director = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            scheduler.withPermit(reference, ctx(AiPriority.P0_CURRENT).copy(
+                kind = AiTaskKind.DIRECTOR, sourceKey = "src", control = control,
+            )) {
+                assertEquals(0, network.get())
+                enteredDirector.complete(Unit)
             }
-            assertTrue(background.isCancelled)
-        } finally {
-            background.cancel()
         }
+        assertTrue(background.isActive)
+        assertFalse(enteredDirector.isCompleted)
+        release.complete(Unit)
+        withTimeout(1_000) { enteredDirector.await(); director.join(); background.join() }
+        assertFalse(background.isCancelled)
+        control.leaveForeground()
+        assertFalse(control.protected)
     }
 
     @Test
-    fun `foreground joining a running nonincremental chapter cancels it`() = runBlocking {
+    fun `foreground joining a running owner promotes without cancelling it`() = runBlocking {
         val scheduler = AiRequestScheduler()
-        val control = AiRequestControl(incremental = false)
+        val control = AiRequestControl()
         val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
         val holder = launch {
             scheduler.withPermit(ref(1), ctx(AiPriority.P3_BACKGROUND, true).copy(control = control)) {
                 started.complete(Unit)
-                awaitCancellation()
+                release.await()
             }
         }
-        try {
-            withTimeout(1_000) { started.await() }
-            control.foreground()
-            withTimeout(1_000) { holder.join() }
-            assertTrue(holder.isCancelled)
-            withTimeout(1_000) { scheduler.withPermit(ref(1), ctx(AiPriority.P0_CURRENT)) { } }
-        } finally {
-            holder.cancel()
-        }
+        withTimeout(1_000) { started.await() }
+        control.foreground()
+        assertTrue(holder.isActive)
+        assertTrue(control.protected)
+        assertEquals(AiPriority.P0_CURRENT, ctx(AiPriority.P3_BACKGROUND, true).copy(control = control).effectivePriority)
+        release.complete(Unit)
+        withTimeout(1_000) { holder.join() }
+        assertFalse(holder.isCancelled)
+        control.leaveForeground()
+        assertFalse(control.protected)
     }
 
     @Test

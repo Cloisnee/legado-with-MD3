@@ -1,0 +1,189 @@
+package io.legado.app.support
+
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import com.github.jing332.compat.fs.TtsDirProvider
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.repository.*
+import io.legado.app.domain.gateway.ReadAloudSettingsGateway
+import io.legado.app.domain.gateway.ReadSettingsGateway
+import io.legado.app.domain.gateway.DownloadCacheSettingsGateway
+import io.legado.app.domain.gateway.OtherSettingsGateway
+import io.legado.app.domain.model.settings.DownloadCacheSettings
+import io.legado.app.domain.model.settings.OtherSettings
+import org.koin.core.context.startKoin
+import org.koin.core.context.stopKoin
+import org.koin.dsl.module
+import io.legado.app.domain.model.settings.ReadAloudSettings
+import io.legado.app.domain.model.settings.ReadSettings
+import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
+import io.legado.app.domain.model.readaloud.SpeechIdentity
+import io.legado.app.help.book.BookHelp
+import io.legado.app.help.config.AppConfigStore
+import io.legado.app.help.readaloud.analysis.*
+import io.legado.app.help.readaloud.audio.*
+import io.legado.app.help.readaloud.cardfirst.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import splitties.init.injectAsAppCtx
+import java.io.File
+import java.net.InetSocketAddress
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+
+/** Real Room + actual loopback HTTP. Only remote model responses and ordinary settings are fixtures. */
+class CardFirstIntegrationFixture : AutoCloseable {
+    val app: Application = ApplicationProvider.getApplicationContext()
+    val base: File = TtsDirProvider.baseDir(app)
+    private val storeNames = listOf("ai_models.json", "analysis_config.json", "readaloud_ext.json", "voices.json", "plugins.json")
+    private val saved = storeNames.associateWith { File(base,"_store/$it").takeIf(File::isFile)?.readBytes() }
+    private val memory = InMemoryAppDatabaseFixture(app)
+    val db = memory.database
+    val room = CardFirstRoomFixture(db)
+    val models = AiModelRepository(app)
+    val config = AnalysisConfigStore(app)
+    val scheduler = AiRequestScheduler()
+    val ai = AiSpeechClient(models,config,scheduler)
+    val identities = RaBookIdentityRepository(db,db.raBuildDao,db.bookDao,room.builds)
+    val catalog = ReadAloudCatalogRepository(db.bookDao,db.bookChapterDao,db.raBuildDao,room.builds)
+    val casting = CardVoiceCasting(ReadAloudVoicePoolRepository(app),room.cards,db,room.gate)
+    val planA = RaPlanARepository(db,db.raPlanADao)
+    val soundscape = SoundscapeDirectorService(db.raDirectionDao,models,ai,config,catalog,room.builds,db,room.gate)
+    val aloud = AloudSettings()
+    val reading = ReadingSettings()
+    val pipeline = newPipeline()
+    val textProvider = ChapterTextProvider(db.bookChapterDao,reading)
+    val coordinator = ReadAloudBuildCoordinator(pipeline,textProvider,room.builds,identities,db.bookDao,aloud,config,catalog,room.chapters,soundscape)
+    val maintenance = RaBookMaintenanceRepository(db,room.chapters,db.characterCardDao,db.chapterCardDao,
+        db.raBuildDao,db.raDirectionDao,db.raPlanADao,RaPortraitRepository(app),ReadAloudAudioCacheRepository(app),
+        db.readAloudAudioDownloadDao,room.gate,coordinator,soundscape)
+    val requests = CopyOnWriteArrayList<JSONObject>()
+    private val executor = Executors.newCachedThreadPool { Thread(it,"card-first-http").apply { isDaemon=true } }
+    val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1",0),0)
+    var response: (JSONObject) -> String = { request -> defaultResponse(request) }
+    var status: (JSONObject) -> Int = { 200 }
+    var sse = false
+    val book = Book(bookUrl="https://card-first.test/book",origin="https://card-first.test/source",name="人物卡测试",author="测试作者",totalChapterNum=30)
+    val bookKey: String
+    val sourceKey: String get() = book.origin
+    init {
+        app.injectAsAppCtx();AppConfigStore.init(app);AudioPlanStore.remember(app)
+        startKoin { modules(module {
+            single<ReadSettingsGateway> { reading }
+            single<DownloadCacheSettingsGateway> { CacheSettings() }
+            single<OtherSettingsGateway> { MiscSettings() }
+        }) }
+        io.legado.app.help.config.ReadBookConfig.initialize(
+            ReadStyleConfigStore(ReadStyleRepository(HighlightRuleRepository(db.highlightRuleDao, app))), reading,
+        )
+        storeNames.forEach { File(base,"_store/$it").delete() }
+        server.executor=executor
+        server.createContext("/") { exchange ->
+            try {
+                val body=JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
+                requests.add(body)
+                val code=status(body)
+                val content=response(body)
+                if(code!=200) reply(exchange,code,content) else {
+                    val envelope=JSONObject().put("choices",JSONArray().put(JSONObject().put("message",JSONObject().put("content",content))))
+                    if(sse) {
+                        val delta=JSONObject().put("choices",JSONArray().put(JSONObject().put("delta",JSONObject().put("content",content))))
+                        reply(exchange,200,"data: $delta\n\ndata: [DONE]\n\n","text/event-stream")
+                    } else reply(exchange,200,envelope.toString())
+                }
+            } finally { exchange.close() }
+        }
+        server.start()
+        bookKey = runBlocking {
+            db.bookDao.insert(book)
+            val key=requireNotNull(identities.keyOf(book.bookUrl,sourceKey,room.gate.generation()))
+            config.save(AnalysisConfigStore.Config())
+            configureModels()
+            key
+        }
+    }
+    fun newPipeline() = CardFirstPipeline(room.cards,room.chapters,config,models,ai,catalog,casting,planA,room.builds,CardBuildOwners())
+    suspend fun configureModels(s1:Boolean=true,s2:Boolean=true,s3:Boolean=true) {
+        models.save(AiModelsConfig(providers=listOf(AiProvider("fixture","fixture","http://127.0.0.1:${server.address.port}","fixture-key",maxConcurrency=2)),
+            models=(1..3).map { AiModelEntry("stage$it","fixture","stage$it","stage$it",requestAttempts=1,validateRetries=1,timeoutMs=10_000) },
+            stages=AiStageAssignments(stage1=if(s1) listOf("stage1") else emptyList(),stage2=if(s2) listOf("stage2") else emptyList(),stage3=if(s3) listOf("stage3") else emptyList())))
+    }
+    fun user(request:JSONObject): JSONObject = JSONObject(request.getJSONArray("messages").getJSONObject(1).getString("content").substringBefore("\n\n【上次结构错误】"))
+    fun system(request:JSONObject):String = request.getJSONArray("messages").getJSONObject(0).getString("content")
+    fun defaultResponse(request:JSONObject):String {
+        val user=user(request)
+        return when(request.getString("model")) {
+            "stage1" -> if(user.getJSONArray("historyCards").length()>0) """{"revisions":[{"id":"正式编号_1"}]}""" else newCardResponse()
+            "stage2" -> JSONObject().put("results",JSONArray((0 until user.getJSONArray("groups").length()).map { n ->
+                val group=user.getJSONArray("groups").getJSONObject(n)
+                val distinct = group.getJSONObject("tempCard").getJSONObject("base").getString("name") == "未来新人"
+                JSONObject().put("tempId",group.getString("tempId")).put("decision",if(distinct) "A" else "C")
+                    .put("targetId",if(distinct) JSONObject.NULL else group.getJSONArray("candidates").getJSONObject(0).getString("id"))
+                    .put("reason",if(distinct) "不同人物" else "同一人物")
+            })).toString()
+            else -> JSONObject().put("lines",JSONObject().apply { for(n in 1..user.getInt("sliceCount")) put(n.toString(),JSONArray().put(if(user.getJSONArray("cards").length()>0) user.getJSONArray("cards").getJSONObject(0).getString("id") else "旁白").apply {
+                if(user.getJSONArray("cards").length()>0) { put("温柔");put("放轻声音") }
+            }) }).toString()
+        }
+    }
+    fun newCardResponse(name:String="林砚",doubt:Boolean=false):String {
+        fun fact(value:String)=JSONObject().put("value",value).put("reason","原文明确").put("ev",JSONArray())
+        return JSONObject().put("newCards",JSONArray().put(JSONObject().put("tempId","临时编号_1")
+            .put("base",JSONObject().put("name",fact(name)).put("roleType",fact("核心")).put("gender",fact("男")).put("age",fact("青年")))
+            .put("event",JSONObject().put("text","本章出场").put("ev",JSONArray()))
+            .put("summary",JSONObject().put("text","人物经历").put("ev",JSONArray()))
+            .put("doubts",JSONArray().apply { if(doubt) put(fact("可能改名")) }))).toString()
+    }
+    fun input(chapter:Int=0,text:String="林砚说道：“你好。”"):ChapterCardInput {
+        val paragraphs=listOf(CanonicalSpeechParagraph(0,text,0))
+        return ChapterCardInput(book.bookUrl,book.name,bookKey,sourceKey,chapter,"第${chapter+1}章",
+            SpeechIdentity.chapterContentHash(paragraphs),paragraphs,"前情🙂甲乙","后续丙丁🙂",room.gate.generation())
+    }
+    suspend fun cacheChapters(indexes:Iterable<Int>) {
+        indexes.forEach { n ->
+            val chapter=BookChapter(bookUrl=book.bookUrl,url="chapter-$n",index=n,title="第${n+1}章")
+            db.bookChapterDao.insert(chapter);BookHelp.saveText(book,chapter,"林砚说道：“你好。”")
+        }
+    }
+    override fun close() {
+        runBlocking { coordinator.stopSession().forEach { it.join() } }
+        soundscape.cancelBook(bookKey)
+        server.stop(0);executor.shutdownNow();memory.close();stopKoin()
+        saved.forEach { (name,bytes) -> File(base,"_store/$name").let { file ->
+            if(bytes==null) file.delete() else { file.parentFile?.mkdirs();file.writeBytes(bytes) }
+        } }
+    }
+    class AloudSettings:ReadAloudSettingsGateway {
+        private val state=MutableStateFlow(ReadAloudSettings(audioPreDownloadNum=2))
+        override val currentSettings get()=state.value
+        override val settings=state
+        override suspend fun update(transform:(ReadAloudSettings)->ReadAloudSettings) { state.value=transform(state.value) }
+    }
+    class ReadingSettings:ReadSettingsGateway {
+        private val state=MutableStateFlow(ReadSettings())
+        override val currentSettings get()=state.value
+        override val settings=state
+        override suspend fun update(transform:(ReadSettings)->ReadSettings) { state.value=transform(state.value) }
+    }
+    class CacheSettings:DownloadCacheSettingsGateway {
+        private val state=MutableStateFlow(DownloadCacheSettings())
+        override val currentSettings get()=state.value
+        override val settings=state
+        override suspend fun update(transform:(DownloadCacheSettings)->DownloadCacheSettings) { state.value=transform(state.value) }
+    }
+    class MiscSettings:OtherSettingsGateway {
+        private val state=MutableStateFlow(OtherSettings())
+        override val currentSettings get()=state.value
+        override val settings=state
+        override suspend fun update(transform:(OtherSettings)->OtherSettings) { state.value=transform(state.value) }
+    }
+    private fun reply(exchange:HttpExchange,status:Int,text:String,type:String="application/json") {
+        val bytes=text.toByteArray();exchange.responseHeaders.add("Content-Type",type)
+        exchange.sendResponseHeaders(status,bytes.size.toLong());exchange.responseBody.use { it.write(bytes) }
+    }
+}

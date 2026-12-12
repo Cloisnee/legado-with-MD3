@@ -1,0 +1,17 @@
+{
+  "old_real": {
+    "newCards": 1,
+    "realExisting": true,
+    "voiceFrom": "正式编号_2"
+  },
+  "new_real": {
+    "newCards": 2,
+    "realExisting": false,
+    "voiceFrom": "正式编号_2"
+  },
+  "allCases": {
+    "oldChapterOwnershipChanged": false,
+    "s4Requests": 0,
+    "realAndImpersonatedMerged": false
+  }
+}

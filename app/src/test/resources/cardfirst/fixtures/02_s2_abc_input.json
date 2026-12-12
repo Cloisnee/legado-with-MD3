@@ -1,0 +1,568 @@
+{
+  "chapter": "第二十五章",
+  "groups": [
+    {
+      "tempId": "临时编号_1",
+      "tempCard": {
+        "base": {
+          "name": "刀疤跑腿员",
+          "roleType": "核心",
+          "aliases": [],
+          "gender": "男",
+          "age": "青年"
+        },
+        "details": {
+          "identity": [
+            "跑腿员"
+          ],
+          "faction": [],
+          "ability": [],
+          "appearance": [
+            "眉心一道疤",
+            "身材瘦削"
+          ],
+          "personality": [],
+          "speech": [],
+          "behavior": [
+            "粗野"
+          ]
+        },
+        "relations": [],
+        "event": "在城东暗巷把密信塞进门缝，转身摔门离开。",
+        "doubts": [],
+        "summary": "眉心一道疤、身材瘦削的青年跑腿员，举止粗野，在城东暗巷秘密递信。",
+        "linkedCards": []
+      },
+      "candidates": [
+        {
+          "id": "正式编号_21",
+          "base": {
+            "name": "李四",
+            "roleType": "核心",
+            "aliases": [
+              "阿四"
+            ],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [
+              "外卖员"
+            ],
+            "faction": [],
+            "ability": [],
+            "appearance": [
+              "眉心一道疤",
+              "身材瘦削"
+            ],
+            "personality": [],
+            "speech": [],
+            "behavior": [
+              "粗野"
+            ]
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "李四在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "李四，青年男性。",
+          "linkedCards": []
+        },
+        {
+          "id": "正式编号_22",
+          "base": {
+            "name": "王麻子",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "王麻子在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "王麻子，青年男性。",
+          "linkedCards": []
+        },
+        {
+          "id": "正式编号_23",
+          "base": {
+            "name": "赵阿牛",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "赵阿牛在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "赵阿牛，青年男性。",
+          "linkedCards": []
+        },
+        {
+          "id": "正式编号_24",
+          "base": {
+            "name": "吴管事",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "吴管事在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "吴管事，青年男性。",
+          "linkedCards": []
+        },
+        {
+          "id": "正式编号_25",
+          "base": {
+            "name": "沈六",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "沈六在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "沈六，青年男性。",
+          "linkedCards": []
+        }
+      ]
+    },
+    {
+      "tempId": "临时编号_2",
+      "tempCard": {
+        "base": {
+          "name": "小美(张三伪装)",
+          "roleType": "核心",
+          "aliases": [],
+          "gender": "女",
+          "age": "少年"
+        },
+        "details": {
+          "identity": [],
+          "faction": [],
+          "ability": [
+            "易容缩骨"
+          ],
+          "appearance": [
+            "娇小玲珑"
+          ],
+          "personality": [],
+          "speech": [
+            "细声细气"
+          ],
+          "behavior": []
+        },
+        "relations": [],
+        "event": "张三以稳定少女身份小美混入茶楼打探情报。",
+        "doubts": [
+          "疑似易容伪装（施展易容缩骨术改换身形声音，神态带旧习惯）"
+        ],
+        "summary": "小美(张三伪装)，少女女性面貌，易容缩骨而成，娇小玲珑、细声细气，潜入茶楼打探情报。",
+        "linkedCards": []
+      },
+      "candidates": [
+        {
+          "id": "正式编号_30",
+          "base": {
+            "name": "张三",
+            "roleType": "核心",
+            "aliases": [
+              "小张"
+            ],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [],
+            "faction": [],
+            "ability": [
+              "易容缩骨"
+            ],
+            "appearance": [],
+            "personality": [
+              "腼腆"
+            ],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "张三在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "张三，青年男性。",
+          "linkedCards": []
+        },
+        {
+          "id": "正式编号_31",
+          "base": {
+            "name": "林大夫",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "林大夫在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "林大夫，青年男性。",
+          "linkedCards": []
+        },
+        {
+          "id": "正式编号_32",
+          "base": {
+            "name": "高老板",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "高老板在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "高老板，青年男性。",
+          "linkedCards": []
+        },
+        {
+          "id": "正式编号_33",
+          "base": {
+            "name": "许七",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "许七在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "许七，青年男性。",
+          "linkedCards": []
+        },
+        {
+          "id": "正式编号_34",
+          "base": {
+            "name": "杜娘",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "杜娘在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "杜娘，青年男性。",
+          "linkedCards": []
+        }
+      ]
+    },
+    {
+      "tempId": "临时编号_3",
+      "tempCard": {
+        "base": {
+          "name": "陈木匠",
+          "roleType": "核心",
+          "aliases": [],
+          "gender": "男",
+          "age": "中年"
+        },
+        "details": {
+          "identity": [
+            "木匠"
+          ],
+          "faction": [],
+          "ability": [
+            "修补船舱"
+          ],
+          "appearance": [],
+          "personality": [],
+          "speech": [],
+          "behavior": []
+        },
+        "relations": [],
+        "event": "修补渡船并收取工钱。",
+        "doubts": [],
+        "summary": "陈木匠，中年男性木匠，擅长修补船舱。",
+        "linkedCards": []
+      },
+      "candidates": [
+        {
+          "id": "正式编号_40",
+          "base": {
+            "name": "周船工",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [
+              "船工"
+            ],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "周船工在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "周船工，青年男性。",
+          "linkedCards": []
+        },
+        {
+          "id": "正式编号_41",
+          "base": {
+            "name": "吕铁匠",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [
+              "铁匠"
+            ],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "吕铁匠在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "吕铁匠，青年男性。",
+          "linkedCards": []
+        },
+        {
+          "id": "正式编号_42",
+          "base": {
+            "name": "秦船长",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [
+              "船长"
+            ],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "秦船长在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "秦船长，青年男性。",
+          "linkedCards": []
+        },
+        {
+          "id": "正式编号_43",
+          "base": {
+            "name": "田掌柜",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [
+              "商人"
+            ],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "田掌柜在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "田掌柜，青年男性。",
+          "linkedCards": []
+        },
+        {
+          "id": "正式编号_44",
+          "base": {
+            "name": "胡学究",
+            "roleType": "核心",
+            "aliases": [],
+            "gender": "男",
+            "age": "青年"
+          },
+          "details": {
+            "identity": [
+              "塾师"
+            ],
+            "faction": [],
+            "ability": [],
+            "appearance": [],
+            "personality": [],
+            "speech": [],
+            "behavior": []
+          },
+          "relations": [],
+          "events": [
+            {
+              "chapter": 1,
+              "text": "胡学究在当地出现。"
+            }
+          ],
+          "doubts": [],
+          "summary": "胡学究，青年男性。",
+          "linkedCards": []
+        }
+      ]
+    }
+  ]
+}

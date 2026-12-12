@@ -1,0 +1,196 @@
+package io.legado.app.help.readaloud.cardfirst
+
+import androidx.room.withTransaction
+import io.legado.app.constant.AppLog
+import io.legado.app.data.AppDatabase
+import io.legado.app.data.entities.readaloud.RaCardVoiceEntity
+import io.legado.app.data.repository.CharacterCardRepository
+import io.legado.app.data.repository.RaBuildGenerationGate
+import io.legado.app.data.repository.ReadAloudVoicePoolRepository
+import io.legado.app.domain.model.readaloud.cards.CardDocument
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * 严格一卡一行声线（ra_card_voice PK = internalCardId）：
+ * - 首次在 S3 真正使用 / voiceFrom 依赖 / 用户手动指定时懒分配；
+ * - voiceFrom 复制源卡绑定（源卡未分配则先按源卡自身分配）；
+ * - 改名/路人→核心不变声；AI 修正真实性别且 !locked 时原地换声并递增 voiceRevision；
+ * - 池空仍保留卡ID，voiceTag 为空由既有默认对话兜底，不编造不可解析 Tag。
+ */
+class CardVoiceCasting(
+    private val voicePool: ReadAloudVoicePoolRepository,
+    private val cards: CharacterCardRepository,
+    private val database: AppDatabase,
+    private val generationGate: RaBuildGenerationGate,
+) {
+
+    data class UsedCard(
+        val internalId: String,
+        val document: CardDocument,
+    )
+
+    private val bookLocks = ConcurrentHashMap<String, Mutex>()
+
+    /**
+     * 为本章真正使用的卡补齐绑定；返回 internalId → 最终绑定，删除代次失效时返回 null。
+     * [forceGenderRefresh] 用于 AI 在后续章更正真实性别（未锁定才换）。
+     */
+    suspend fun ensureBindings(
+        bookKey: String,
+        usedCards: List<UsedCard>,
+        chapterLabel: String,
+        generation: Long,
+        forceGenderRefresh: Boolean = true,
+    ): Map<String, RaCardVoiceEntity>? = bookLocks.getOrPut(bookKey) { Mutex() }.withLock {
+        if (usedCards.isEmpty()) return@withLock emptyMap()
+        val groups = runCatching { voicePool.loadActiveVoiceGroups() }.getOrDefault(emptyList())
+        val tagEntries = runCatching { voicePool.loadActivePoolTagEntries() }.getOrDefault(emptyMap())
+        val existing = cards.voicesOfBook(bookKey).associateBy { it.internalCardId }.toMutableMap()
+        val dirty = LinkedHashSet<String>()
+        val usage = existing.values.filter { it.voiceTag.isNotBlank() }
+            .groupingBy { it.voiceTag }.eachCount().toMutableMap()
+        val tagsByPool = groups.groupBy { it.effectiveRoleType() }
+            .mapValues { (_, rows) -> rows.flatMap { it.tags }.distinct() }
+        val now = System.currentTimeMillis()
+        var assigned = 0
+        var borrowed = 0
+
+        fun pick(roleType: String, gender: String, age: String): String {
+            CardVoiceMapping.fallbackPools(roleType, gender, age).forEach { (pool, prefix) ->
+                val candidates = tagsByPool[pool].orEmpty().filter { it.startsWith(prefix) }
+                if (candidates.isEmpty()) return@forEach
+                val min = candidates.minOf { usage[it] ?: 0 }
+                val selected = candidates.filter { (usage[it] ?: 0) == min }.random()
+                usage[selected] = min + 1
+                return selected
+            }
+            return ""
+        }
+
+        fun create(card: UsedCard, voiceFrom: String?): RaCardVoiceEntity {
+            val document = card.document
+            val roleType = document.base.roleType.value
+            val gender = document.base.gender.value
+            val age = document.base.age.value
+            val tag = pick(roleType, gender, age)
+            if (tag.isNotEmpty()) assigned++
+            return RaCardVoiceEntity(
+                internalCardId = card.internalId,
+                bookKey = bookKey,
+                voiceTag = tag,
+                voiceEntryId = if (tag.isNotEmpty()) tagEntries[tag]?.first.orEmpty() else "",
+                castingGender = gender,
+                castingAge = age,
+                castingRoleType = roleType,
+                voiceFromCardId = voiceFrom,
+                voiceRevision = 1,
+                locked = false,
+                source = if (voiceFrom != null) "voiceFrom" else "auto",
+                createdAt = now,
+                updatedAt = now,
+            )
+        }
+
+        val resolving = HashSet<String>()
+        suspend fun bindingOf(internalId: String, snapshot: CardDocument): RaCardVoiceEntity {
+            check(resolving.add(internalId)) { "voiceFrom 复制环：$internalId" }
+            try {
+                val entity = cards.card(internalId)
+                if (entity != null && entity.bookKey != bookKey) {
+                    error("借声来源跨书：$internalId")
+                }
+                val document = entity?.let { cards.document(it) } ?: snapshot
+                val current = existing[internalId]
+                val gender = document.base.gender.value
+                if (current != null && current.locked) return current
+                if (current != null && current.voiceTag.isNotBlank()) {
+                    // AI 修正真实性别：严格一卡一行原地换声；改名/类型变化不变声。
+                    if (forceGenderRefresh &&
+                        current.castingGender in setOf("男", "女") &&
+                        gender in setOf("男", "女") &&
+                        current.castingGender != gender
+                    ) {
+                        val tag = pick(document.base.roleType.value, gender, document.base.age.value)
+                        val updated = current.copy(
+                            voiceTag = tag,
+                            voiceEntryId = if (tag.isNotEmpty()) tagEntries[tag]?.first.orEmpty() else "",
+                            castingGender = gender,
+                            castingAge = document.base.age.value,
+                            castingRoleType = document.base.roleType.value,
+                            voiceRevision = if (tag != current.voiceTag) current.voiceRevision + 1 else current.voiceRevision,
+                            source = "auto-gender-fix",
+                            updatedAt = now,
+                        )
+                        existing[internalId] = updated
+                        dirty.add(internalId)
+                        if (tag.isNotEmpty()) assigned++
+                        return updated
+                    }
+                    return current
+                }
+                val voiceFrom = document.voiceFrom
+                if (voiceFrom != null && voiceFrom != internalId) {
+                    val sourceCard = usedCards.firstOrNull { it.internalId == voiceFrom }
+                    val sourceBinding = if (sourceCard != null) {
+                        bindingOf(sourceCard.internalId, sourceCard.document)
+                    } else {
+                        val saved = existing[voiceFrom]
+                        if (saved != null && saved.voiceTag.isNotBlank()) saved else {
+                            val sourceEntity = cards.card(voiceFrom)
+                            if (sourceEntity != null && sourceEntity.bookKey != bookKey) {
+                                error("借声来源跨书：$voiceFrom")
+                            }
+                            val sourceDocument = sourceEntity?.let { cards.document(it) }
+                            if (sourceDocument == null) null else bindingOf(voiceFrom, sourceDocument)
+                        }
+                    }
+                    if (sourceBinding != null) {
+                        borrowed++
+                        val copied = sourceBinding.copy(
+                            internalCardId = internalId,
+                            bookKey = bookKey,
+                            voiceFromCardId = voiceFrom,
+                            locked = false,
+                            source = "voiceFrom",
+                            voiceRevision = 1,
+                            createdAt = now,
+                            updatedAt = now,
+                        )
+                        existing[internalId] = copied
+                        dirty.add(internalId)
+                        return copied
+                    }
+                    AppLog.putAnalysis("【S3·$chapterLabel】voiceFrom 源卡不可用，按本卡基础降级选音")
+                }
+                val created = create(UsedCard(internalId, document), null)
+                existing[internalId] = created
+                dirty.add(internalId)
+                return created
+            } finally {
+                resolving.remove(internalId)
+            }
+        }
+
+        val result = LinkedHashMap<String, RaCardVoiceEntity>()
+        usedCards.forEach { card ->
+            result[card.internalId] = bindingOf(card.internalId, card.document)
+        }
+        if (dirty.isEmpty()) return@withLock result
+        val saved = generationGate.withPublication(bookKey, generation) {
+            database.withTransaction {
+                if (!generationGate.isCurrent(bookKey, generation)) return@withTransaction false
+                dirty.forEach { internalId ->
+                    val binding = existing[internalId] ?: return@forEach
+                    val current = cards.voice(internalId)
+                    val effective = if (current?.locked == true) current else binding
+                    cards.bindVoice(effective)
+                    if (internalId in result) result[internalId] = effective
+                }
+                true
+            }
+        } ?: false
+        if (!saved) null else result
+    }
+}

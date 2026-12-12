@@ -187,10 +187,7 @@ class App : Application(), SingletonImageLoader.Factory {
         // 普通 Context，强转 RhinoContext 会直接崩溃并把该线程永久污染。
         // 这里改为在 onCreate 中同步执行；RhinoWrapFactory 注册同理要早于任何脚本执行。
         initRhino()
-        // 启动恢复：S4 队列可能因上次进程中断留下有效 dirty，低优先级补算（无模型/关闭时静默）。
-        Coroutine.async {
-            io.legado.app.help.readaloud.fourstage.RaArchiveService.wake()
-        }
+        // 启动恢复：S4 已拔除，不再有开 App 自动后台抽人物卡的常驻服务。
         Coroutine.async {
             get<BackupSettingsGateway>().settings
                 .map {

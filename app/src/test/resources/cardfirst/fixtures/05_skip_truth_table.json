@@ -1,0 +1,82 @@
+[
+  {
+    "name": "generic_doubtFalse_score0",
+    "role": "路人",
+    "generic": true,
+    "detailsCount": 1,
+    "hasDoubts": false,
+    "meaningfulScore": 0,
+    "candidatesAvailable": true,
+    "expectedNetwork": false
+  },
+  {
+    "name": "generic_doubtFalse_score10",
+    "role": "路人",
+    "generic": true,
+    "detailsCount": 1,
+    "hasDoubts": false,
+    "meaningfulScore": 10,
+    "candidatesAvailable": true,
+    "expectedNetwork": false
+  },
+  {
+    "name": "generic_doubtTrue_score0",
+    "role": "路人",
+    "generic": true,
+    "detailsCount": 1,
+    "hasDoubts": true,
+    "meaningfulScore": 0,
+    "candidatesAvailable": true,
+    "expectedNetwork": true
+  },
+  {
+    "name": "generic_doubtTrue_score10",
+    "role": "路人",
+    "generic": true,
+    "detailsCount": 1,
+    "hasDoubts": true,
+    "meaningfulScore": 10,
+    "candidatesAvailable": true,
+    "expectedNetwork": true
+  },
+  {
+    "name": "core_no_signal_no_doubt",
+    "role": "核心",
+    "generic": false,
+    "detailsCount": 0,
+    "hasDoubts": false,
+    "meaningfulScore": 0,
+    "candidatesAvailable": true,
+    "expectedNetwork": false
+  },
+  {
+    "name": "core_doubt_zero_signal",
+    "role": "核心",
+    "generic": false,
+    "detailsCount": 0,
+    "hasDoubts": true,
+    "meaningfulScore": 0,
+    "candidatesAvailable": true,
+    "expectedNetwork": true
+  },
+  {
+    "name": "core_no_candidate",
+    "role": "核心",
+    "generic": false,
+    "detailsCount": 3,
+    "hasDoubts": true,
+    "meaningfulScore": 9,
+    "candidatesAvailable": false,
+    "expectedNetwork": false
+  },
+  {
+    "name": "generic_two_details",
+    "role": "路人",
+    "generic": true,
+    "detailsCount": 2,
+    "hasDoubts": false,
+    "meaningfulScore": 5,
+    "candidatesAvailable": true,
+    "expectedNetwork": true
+  }
+]

@@ -1,0 +1,37 @@
+{
+  "pools": [
+    [
+      "核心",
+      "男",
+      "幼年",
+      "男童"
+    ],
+    [
+      "核心",
+      "女",
+      "幼年",
+      "女童"
+    ],
+    [
+      "路人",
+      "男",
+      "幼年",
+      "路人男童"
+    ],
+    [
+      "路人",
+      "女",
+      "幼年",
+      "路人女童"
+    ]
+  ],
+  "policy": {
+    "strictOneCardOneVoice": true,
+    "renameRecasts": false,
+    "passerbyToCoreRecasts": false,
+    "genderCorrectionRecastsIfUnlocked": true,
+    "linkedCardsEachHaveOwnId": true,
+    "backgroundAllocations": 0,
+    "voiceFromCopiesPeer": true
+  }
+}

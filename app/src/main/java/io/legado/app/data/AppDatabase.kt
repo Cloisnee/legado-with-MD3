@@ -25,9 +25,9 @@ import io.legado.app.data.dao.HomepageCustomSetDao
 import io.legado.app.data.dao.HomepageModuleDao
 import io.legado.app.data.dao.KeyboardAssistsDao
 import io.legado.app.data.dao.ReadAloudVoiceDao
-import io.legado.app.data.dao.readaloud.RaArchiveDao
+import io.legado.app.data.dao.readaloud.CharacterCardDao
+import io.legado.app.data.dao.readaloud.ChapterCardDao
 import io.legado.app.data.dao.readaloud.RaBuildDao
-import io.legado.app.data.dao.readaloud.RaCharacterDao
 import io.legado.app.data.dao.readaloud.RaDirectionDao
 import io.legado.app.data.dao.readaloud.RaPlanADao
 import io.legado.app.data.dao.ReadRecordDao
@@ -71,36 +71,27 @@ import io.legado.app.data.entities.RuleSub
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.SearchContentHistory
 import io.legado.app.data.entities.SearchKeyword
-import io.legado.app.data.entities.readaloud.RaAttributeObsEntity
 import io.legado.app.data.entities.readaloud.RaBookIdentityEntity
+import io.legado.app.data.entities.readaloud.RaCardChangeEntity
+import io.legado.app.data.entities.readaloud.RaCardEntity
+import io.legado.app.data.entities.readaloud.RaCardLinkEntity
+import io.legado.app.data.entities.readaloud.RaCardRedirectEntity
+import io.legado.app.data.entities.readaloud.RaCardVersionEntity
+import io.legado.app.data.entities.readaloud.RaCardVoiceEntity
 import io.legado.app.data.entities.readaloud.RaChapterAnalysisEntity
 import io.legado.app.data.entities.readaloud.RaChapterBuildEntity
+import io.legado.app.data.entities.readaloud.RaChapterCardsEntity
 import io.legado.app.data.entities.readaloud.RaChapterSliceEntity
-import io.legado.app.data.entities.readaloud.RaArchiveCorrectionTaskEntity
-import io.legado.app.data.entities.readaloud.RaArchiveProposalEntity
-import io.legado.app.data.entities.readaloud.RaArchiveEntryEntity
-import io.legado.app.data.entities.readaloud.RaArchiveTaskEntity
-import io.legado.app.data.entities.readaloud.RaSplitRiskEntity
-import io.legado.app.data.entities.readaloud.RaCharacterAliasEntity
-import io.legado.app.data.entities.readaloud.RaCharacterEntity
-import io.legado.app.data.entities.readaloud.RaCharacterRedirectEntity
 import io.legado.app.data.entities.readaloud.RaDirectionAudioEntity
 import io.legado.app.data.entities.readaloud.RaDirectionLineEntity
 import io.legado.app.data.entities.readaloud.RaDirectionPlanEntity
 import io.legado.app.data.entities.readaloud.RaDirectionSceneEntity
-import io.legado.app.data.entities.readaloud.RaEvidenceEntity
-import io.legado.app.data.entities.readaloud.RaIdentityDecisionEntity
-import io.legado.app.data.entities.readaloud.RaIdentityLinkEntity
-import io.legado.app.data.entities.readaloud.RaLocalMentionEntity
-import io.legado.app.data.entities.readaloud.RaLocalSpeakerEntity
-import io.legado.app.data.entities.readaloud.RaRelationObsEntity
 import io.legado.app.data.entities.readaloud.RaSceneEntity
 import io.legado.app.data.entities.readaloud.RaIdentityEventEntity
 import io.legado.app.data.entities.readaloud.RaStageCheckpointEntity
 import io.legado.app.data.entities.readaloud.RaUserOverrideEntity
 import io.legado.app.data.entities.readaloud.RaSegmentEntity
 import io.legado.app.data.entities.readaloud.RaSegmentOverrideEntity
-import io.legado.app.data.entities.readaloud.RaVoiceProfileEntity
 import io.legado.app.data.entities.Server
 import io.legado.app.data.entities.TagGroupRule
 import io.legado.app.data.entities.TxtTocRule
@@ -122,7 +113,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 115,
+    version = 116,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -137,20 +128,17 @@ val appDb by lazy {
         // [合并0716] 听书音频下载（上游件保留）
         ReadAloudAudioDownload::class,
         BookMarking::class,
-        // V4 朗读分析（Room 唯一真源）
+        // V4 朗读分析（Room 唯一真源；116 起只保留书身份/构建/切片/段/演绎）
         RaBookIdentityEntity::class, RaChapterBuildEntity::class, RaChapterAnalysisEntity::class,
-        RaSegmentEntity::class, RaLocalSpeakerEntity::class, RaLocalMentionEntity::class,
-        RaEvidenceEntity::class, RaCharacterEntity::class, RaCharacterAliasEntity::class,
-        RaAttributeObsEntity::class, RaRelationObsEntity::class, RaIdentityLinkEntity::class,
-        RaIdentityDecisionEntity::class, RaCharacterRedirectEntity::class,
-        RaVoiceProfileEntity::class, RaSegmentOverrideEntity::class, RaSceneEntity::class,
+        RaSegmentEntity::class, RaSegmentOverrideEntity::class, RaSceneEntity::class,
         RaDirectionPlanEntity::class, RaDirectionLineEntity::class,
         RaDirectionAudioEntity::class, RaDirectionSceneEntity::class,
         RaStageCheckpointEntity::class, RaUserOverrideEntity::class, RaIdentityEventEntity::class,
-        // ROOM114 · 四阶段剧本与人物档案
-        RaChapterSliceEntity::class, RaArchiveEntryEntity::class,
-        RaArchiveTaskEntity::class, RaSplitRiskEntity::class,
-        RaArchiveCorrectionTaskEntity::class, RaArchiveProposalEntity::class],
+        RaChapterSliceEntity::class,
+        // ROOM116 · 先人后话三阶段人物卡
+        RaCardEntity::class, RaCardVersionEntity::class, RaChapterCardsEntity::class,
+        RaCardLinkEntity::class, RaCardRedirectEntity::class, RaCardVoiceEntity::class,
+        RaCardChangeEntity::class],
     views = [BookSourcePart::class],
     autoMigrations = [
         AutoMigration(from = 43, to = 44),
@@ -232,10 +220,10 @@ abstract class AppDatabase : RoomDatabase() {
     abstract val bookContentProcessDao: BookContentProcessDao
     abstract val readAloudVoiceDao: ReadAloudVoiceDao
     abstract val raBuildDao: RaBuildDao
-    abstract val raCharacterDao: RaCharacterDao
     abstract val raDirectionDao: RaDirectionDao
     abstract val raPlanADao: RaPlanADao
-    abstract val raArchiveDao: RaArchiveDao
+    abstract val characterCardDao: CharacterCardDao
+    abstract val chapterCardDao: ChapterCardDao
     abstract val readAloudAudioDownloadDao: ReadAloudAudioDownloadDao
     abstract val replaceRuleDao: ReplaceRuleDao
     abstract val searchBookDao: SearchBookDao

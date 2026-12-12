@@ -1,0 +1,676 @@
+package io.legado.app.help.readaloud.cardfirst
+
+import io.legado.app.domain.model.readaloud.cards.BaseUpdates
+import io.legado.app.domain.model.readaloud.cards.CardBase
+import io.legado.app.domain.model.readaloud.cards.CardDetails
+import io.legado.app.domain.model.readaloud.cards.CardAliasProjection
+import io.legado.app.domain.model.readaloud.cards.CardDocument
+import io.legado.app.domain.model.readaloud.cards.CardEvent
+import io.legado.app.domain.model.readaloud.cards.CardExtraction
+import io.legado.app.domain.model.readaloud.cards.CardFact
+import io.legado.app.domain.model.readaloud.cards.CardIds
+import io.legado.app.domain.model.readaloud.cards.CardRef
+import io.legado.app.domain.model.readaloud.cards.CardRelation
+import io.legado.app.domain.model.readaloud.cards.CardRevision
+import io.legado.app.domain.model.readaloud.cards.CardText
+import io.legado.app.domain.model.readaloud.cards.DoubtUpdate
+import io.legado.app.domain.model.readaloud.cards.ExtractionDetails
+import io.legado.app.domain.model.readaloud.cards.ExtractionFact
+import io.legado.app.domain.model.readaloud.cards.MatchDecision
+import io.legado.app.domain.model.readaloud.cards.NewCard
+import io.legado.app.utils.ChapterLabels
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import java.util.UUID
+
+data class PlannedCard(
+    val internalId: String,
+    val cardId: String,
+    val document: CardDocument,
+    val isNew: Boolean,
+    val tempId: String? = null,
+    val changeOp: String,
+    val changeReason: String = "",
+    val changeRefs: List<CardRef> = emptyList(),
+)
+
+data class PlannedLink(
+    val lowInternalId: String,
+    val highInternalId: String,
+    val reason: String,
+    val refs: List<CardRef> = emptyList(),
+    val sourceChapter: Int,
+)
+
+data class PlannedRedirect(
+    val fromInternalId: String,
+    val toInternalId: String,
+    val reason: String,
+    val sourceChapter: Int,
+)
+
+data class UserOverrideSnapshot(
+    val fieldKey: String,
+    val value: String,
+    val deleted: Boolean,
+    val locked: Boolean,
+    val revision: Long,
+)
+
+data class CardUserConstraint(
+    val internalId: String,
+    val cardId: String,
+    val expectedCardRevision: Long,
+    val overrides: List<UserOverrideSnapshot>,
+    val voiceTag: String?,
+    val voiceRevision: Long?,
+    val voiceLocked: Boolean,
+    val lockedValues: Map<String, String>,
+    val cannotMergeWith: Set<String>,
+)
+
+data class CardPublicationPlan(
+    val cards: List<PlannedCard>,
+    val links: List<PlannedLink>,
+    val removedLinkPairs: List<Pair<String, String>> = emptyList(),
+    val redirects: List<PlannedRedirect>,
+    val chapterInternalIds: List<String>,
+    val tempMappings: List<TempMapping>,
+    val warnings: List<String> = emptyList(),
+    val userConstraints: List<CardUserConstraint> = emptyList(),
+)
+
+/**
+ * S1/S2 结果 → 一次事务的发布计划：
+ * - 分配单调正式号；临时引用全部替换为内部 UUID；
+ * - C 折叠到既有卡；S1 mergeInto 生成 redirect；
+ * - 双向关联去重、自关联剔除；voiceFrom/redirect 环在发布前拒绝；
+ * - 不写未出现的卡进本章名册。
+ */
+class CardPublicationPlanner(
+    private val bookKey: String,
+    private val sourceKey: String,
+    private val chapterIndex: Int,
+    private val contentHash: String,
+    private val chapterLabel: String,
+) {
+
+    private fun refs(ev: List<Int>): List<CardRef> = ev.map { number ->
+        CardRef(
+            bookKey = bookKey,
+            sourceKey = sourceKey,
+            chapterIndex = chapterIndex,
+            contentHash = contentHash,
+            sliceNo = number,
+        )
+    }
+
+    fun plan(
+        extraction: CardExtraction,
+        decisions: Map<String, MatchDecision>,
+        historyByOfficial: Map<String, CardHistoryView>,
+        historyByInternal: Map<String, CardHistoryView>,
+        nextCardNumber: Int,
+        requestKey: String,
+        userConstraints: List<CardUserConstraint> = emptyList(),
+        previousMappings: Map<String, TempMapping> = emptyMap(),
+    ): CardPublicationPlan {
+        val warnings = ArrayList<String>()
+        val tempInternal = HashMap<String, String>()
+        val tempCardId = HashMap<String, String>()
+        var number = nextCardNumber
+        val officialToInternal = HashMap<String, String>()
+        historyByOfficial.forEach { (official, view) -> officialToInternal[official] = view.internalId }
+        fun resolveId(id: String?): String? {
+            if (id == null) return null
+            return officialToInternal[id]
+        }
+
+        val chapterInternal = LinkedHashSet<String>()
+        val docs = LinkedHashMap<String, CardDocument>()
+        val plannedCards = ArrayList<PlannedCard>()
+        val tempMappings = ArrayList<TempMapping>()
+
+        // 1) 先分配正式号：后续修订/新卡里的临时引用都能立即解析
+        extraction.newCards.forEach { card ->
+            val decision = decisions[card.tempId]
+            val targetId = decision?.targetId
+            if (decision?.decision == "C" && targetId != null) {
+                val target = historyByOfficial[targetId]
+                    ?: throw CardContractException("results.${card.tempId}", "C 目标不存在：$targetId")
+                officialToInternal[card.tempId] = target.internalId
+                tempInternal[card.tempId] = target.internalId
+                tempCardId[card.tempId] = target.cardId
+                chapterInternal.add(target.internalId)
+                if (docs[target.internalId] == null) {
+                    docs[target.internalId] = target.document
+                    plannedCards.add(
+                        PlannedCard(
+                            internalId = target.internalId,
+                            cardId = target.cardId,
+                            document = target.document,
+                            isNew = false,
+                            changeOp = "UPDATE",
+                            changeReason = decision.reason,
+                        ),
+                    )
+                }
+                tempMappings.add(
+                    TempMapping(card.tempId, target.internalId, target.cardId, "C", target.internalId),
+                )
+            } else {
+                val previous = previousMappings[card.tempId]?.takeIf { mapping ->
+                    mapping.decision != "C" && mapping.internalId !in tempInternal.values &&
+                        extraction.revisions.none { it.id == mapping.cardId }
+                }
+                val internal = previous?.internalId ?: UUID.randomUUID().toString()
+                val cardId = previous?.cardId ?: CardIds.official(number++)
+                officialToInternal[card.tempId] = internal
+                tempInternal[card.tempId] = internal
+                tempCardId[card.tempId] = cardId
+                tempMappings.add(
+                    TempMapping(card.tempId, internal, cardId, decision?.decision ?: "A"),
+                )
+            }
+        }
+
+        // 2) 历史修订落到文档（未合并前）
+        extraction.revisions.forEach { revision ->
+            val history = historyByOfficial[revision.id]
+                ?: throw CardContractException("revisions.${revision.id}", "历史卡不存在")
+            val updated = applyRevision(history.document, revision, ::resolveId)
+            val protected = userConstraints.firstOrNull { it.internalId == history.internalId }
+                ?.let { preserveUserLocks(history.document, updated, it) } ?: updated
+            docs[history.internalId] = protected
+            chapterInternal.add(history.internalId)
+            plannedCards.add(
+                PlannedCard(
+                    internalId = history.internalId,
+                    cardId = history.cardId,
+                    document = protected,
+                    isNew = false,
+                    changeOp = "UPDATE",
+                    changeReason = revision.event?.text ?: revision.summary?.text.orEmpty(),
+                    changeRefs = refs((revision.event?.ev ?: emptyList()) + (revision.summary?.ev ?: emptyList())),
+                ),
+            )
+        }
+        // 合并目标即使没有修订也进入本章名册（S1 mergeInto 的存活卡）
+        extraction.revisions.forEach { revision ->
+            revision.mergeInto?.let { merge ->
+                historyByOfficial[merge.id]?.let { survivor ->
+                    if (docs[survivor.internalId] == null) {
+                        docs[survivor.internalId] = survivor.document
+                        chapterInternal.add(survivor.internalId)
+                        plannedCards.add(
+                            PlannedCard(
+                                internalId = survivor.internalId,
+                                cardId = survivor.cardId,
+                                document = survivor.document,
+                                isNew = false,
+                                changeOp = "UPDATE",
+                                changeReason = merge.reason,
+                                changeRefs = refs(merge.ev),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3) 新卡文档
+        extraction.newCards.forEach { card ->
+            val decision = decisions[card.tempId]
+            if (decision?.decision == "C" && decision.targetId != null) return@forEach
+            val internal = tempInternal[card.tempId] ?: return@forEach
+            val cardId = tempCardId[card.tempId] ?: return@forEach
+            val voiceFromId = decision?.voiceFrom ?: card.voiceFrom
+            val document = newDocument(
+                card = card,
+                labelOverride = decision?.linkedLabel.orEmpty(),
+                voiceFromInternal = resolveId(voiceFromId),
+                resolve = ::resolveId,
+            )
+            docs[internal] = document
+            chapterInternal.add(internal)
+            plannedCards.add(
+                PlannedCard(
+                    internalId = internal,
+                    cardId = cardId,
+                    document = document,
+                    isNew = true,
+                    tempId = card.tempId,
+                    changeOp = "CREATE",
+                    changeReason = card.summary.text,
+                    changeRefs = refs(card.summary.ev),
+                ),
+            )
+        }
+
+        // C 只保留历史基础；临时卡本章事实、关系、事件和综述仍增量并入。
+        extraction.newCards.forEach { card ->
+            val decision = decisions[card.tempId] ?: return@forEach
+            if (decision.decision != "C") return@forEach
+            val internal = tempInternal.getValue(card.tempId)
+            val original = docs.getValue(internal)
+            val incoming = newDocument(card, "", null, ::resolveId)
+            var mergedDetails = original.details
+            incoming.details.fields().forEach { (field, facts) ->
+                val combined = (mergedDetails.fields()[field].orEmpty() + facts)
+                    .distinctBy { CardAliasProjection.normalize(it.value) }
+                mergedDetails = withField(mergedDetails, field, combined)
+            }
+            val summaryTexts = listOf(original.summary.text, incoming.summary.text)
+                .filter { it.isNotBlank() }.distinct()
+            val merged = original.copy(
+                details = mergedDetails,
+                relations = (original.relations + incoming.relations)
+                    .distinctBy { Triple(it.targetId, it.targetName, it.relation) },
+                events = (original.events + incoming.events).distinctBy { it.chapterIndex to it.text },
+                summary = CardText(summaryTexts.joinToString("\n"),
+                    (original.summary.refs + incoming.summary.refs).distinct()),
+            )
+            docs[internal] = merged
+            plannedCards.replaceAll { planned ->
+                if (planned.internalId == internal) planned.copy(document = merged) else planned
+            }
+        }
+
+        // 4) 合并重定向
+        val redirects = ArrayList<PlannedRedirect>()
+        val mergedTo = LinkedHashMap<String, String>()
+        extraction.revisions.forEach { revision ->
+            val merge = revision.mergeInto ?: return@forEach
+            val from = historyByOfficial[revision.id]?.internalId ?: return@forEach
+            val to = historyByOfficial[merge.id]?.internalId ?: return@forEach
+            if (from == to) throw CardContractException("revisions.${revision.id}.mergeInto", "自合并")
+            val sourceConstraint = userConstraints.firstOrNull { it.internalId == from }
+            val targetConstraint = userConstraints.firstOrNull { it.internalId == to }
+            val sourceView = historyByOfficial[revision.id]
+                ?: throw CardContractException("revisions.${revision.id}.mergeInto", "合并源卡不存在")
+            val targetView = historyByOfficial[merge.id]
+                ?: throw CardContractException("revisions.${revision.id}.mergeInto", "合并目标卡不存在")
+            val explicitDifferent = merge.id in sourceConstraint?.cannotMergeWith.orEmpty() ||
+                revision.id in targetConstraint?.cannotMergeWith.orEmpty()
+            val lockedFieldConflict = setOf("name", "roleType", "gender", "age").any { field ->
+                val sourceLocked = sourceConstraint?.lockedValues?.containsKey(field) == true
+                val targetLocked = targetConstraint?.lockedValues?.containsKey(field) == true
+                sourceLocked || targetLocked
+            } && listOf("name", "roleType", "gender", "age").any { field ->
+                val sourceValue = sourceConstraint?.lockedValues?.get(field)
+                    ?: sourceView.document.base.valueFor(field)
+                val targetValue = targetConstraint?.lockedValues?.get(field)
+                    ?: targetView.document.base.valueFor(field)
+                (sourceConstraint?.lockedValues?.containsKey(field) == true ||
+                    targetConstraint?.lockedValues?.containsKey(field) == true) && sourceValue != targetValue
+            }
+            val lockedVoiceConflict = (sourceConstraint?.voiceLocked == true || targetConstraint?.voiceLocked == true) &&
+                sourceConstraint?.voiceTag != targetConstraint?.voiceTag
+            if (explicitDifferent || lockedFieldConflict || lockedVoiceConflict) {
+                throw CardContractException("revisions.${revision.id}.mergeInto", "用户锁定/不同人约束与合并冲突，保留两张卡")
+            }
+            mergedTo[from] = to
+            redirects.add(PlannedRedirect(from, to, merge.reason, chapterIndex))
+        }
+        fun resolveMerged(id: String): String {
+            var cursor = id
+            val seen = LinkedHashSet<String>()
+            while (true) {
+                if (!seen.add(cursor)) throw CardContractException("redirects", "合并环：${seen.joinToString("→")}")
+                cursor = mergedTo[cursor] ?: return cursor
+            }
+        }
+        if (mergedTo.isNotEmpty()) {
+            chapterInternal.removeIf { it in mergedTo }
+            docs.keys.removeIf { it in mergedTo }
+            plannedCards.removeIf { it.internalId in mergedTo }
+            chapterInternal.addAll(mergedTo.values.map(::resolveMerged))
+        }
+        // 所有文档与关系统一跟随重定向
+        val redirectedDocs = LinkedHashMap<String, CardDocument>()
+        docs.forEach { (id, document) -> redirectedDocs[id] = redirectDocument(document, ::resolveMerged) }
+        docs.clear()
+        docs.putAll(redirectedDocs)
+        plannedCards.forEachIndexed { index, planned ->
+            plannedCards[index] = planned.copy(document = redirectDocument(planned.document, ::resolveMerged))
+        }
+
+        // 5) 关联边（S1 + S2 B）
+        val links = LinkedHashMap<String, PlannedLink>()
+        val removedLinks = LinkedHashMap<String, Pair<String, String>>()
+        fun addLink(leftInternal: String?, rightInternal: String?, reason: String, refs: List<CardRef>) {
+            if (leftInternal == null || rightInternal == null) return
+            val left = resolveMerged(leftInternal)
+            val right = resolveMerged(rightInternal)
+            if (left == right) return
+            val low = minOf(left, right)
+            val high = maxOf(left, right)
+            val key = "$low|$high"
+            val existing = links[key]
+            if (existing == null) {
+                links[key] = PlannedLink(low, high, reason, refs, chapterIndex)
+            } else if (existing.reason.isBlank() && reason.isNotBlank()) {
+                links[key] = existing.copy(reason = reason, refs = refs)
+            }
+        }
+        extraction.newCards.forEach { card ->
+            val selfInternal = tempInternal[card.tempId] ?: return@forEach
+            card.linkedCards.forEach { link ->
+                addLink(selfInternal, resolveId(link.id), link.reason, refs(link.ev))
+            }
+        }
+        extraction.revisions.forEach { revision ->
+            val selfInternal = historyByOfficial[revision.id]?.internalId ?: return@forEach
+            revision.linkedCardAdds.forEach { link ->
+                addLink(selfInternal, resolveId(link.id), link.reason, refs(link.ev))
+            }
+            revision.linkedCardRemoves.forEach { link ->
+                val target = resolveId(link.id) ?: return@forEach
+                val low = minOf(selfInternal, target)
+                val high = maxOf(selfInternal, target)
+                links.remove("$low|$high")
+                removedLinks["$low|$high"] = low to high
+            }
+        }
+        extraction.newCards.forEach { card ->
+            val decision = decisions[card.tempId]
+            if (decision?.decision == "B" && decision.targetId != null) {
+                val selfInternal = tempInternal[card.tempId] ?: return@forEach
+                val target = historyByOfficial[decision.targetId]?.internalId ?: return@forEach
+                addLink(selfInternal, target, decision.reason, emptyList())
+            }
+        }
+
+        // 6) voiceFrom 全量环检测（含历史文档与本次写入值）
+        val voiceEdges = HashMap<String, String>()
+        historyByInternal.forEach { (internal, view) ->
+            view.document.voiceFrom?.let { voiceEdges[internal] = it }
+        }
+        docs.forEach { (internal, document) ->
+            voiceEdges.remove(internal)
+            document.voiceFrom?.let { voiceEdges[internal] = it }
+        }
+        voiceEdges.forEach { (start, _) ->
+            var cursor = start
+            val seen = LinkedHashSet<String>()
+            while (true) {
+                if (!seen.add(cursor)) {
+                    throw CardContractException("voiceFrom", "借声环：${seen.joinToString("→")}")
+                }
+                cursor = voiceEdges[cursor] ?: break
+            }
+        }
+
+        // 7) 计划卡文档二次收口（别名去主名、自关联剔除）
+        val filled = plannedCards.toMutableList()
+        chapterInternal.forEach { internal ->
+            if (filled.none { it.internalId == internal }) {
+                historyByInternal[internal]?.let { view ->
+                    filled.add(
+                        PlannedCard(
+                            internalId = view.internalId,
+                            cardId = view.cardId,
+                            document = redirectDocument(view.document, ::resolveMerged),
+                            isNew = false,
+                            changeOp = "UPDATE",
+                        ),
+                    )
+                }
+            }
+        }
+        val finalized = filled.mapNotNull { planned ->
+            if (planned.internalId in mergedTo) return@mapNotNull null
+            planned.copy(document = normalizeDocument(planned.document, ::resolveMerged))
+        }.distinctBy { it.internalId }
+
+        return CardPublicationPlan(
+            cards = finalized,
+            links = links.values.toList(),
+            removedLinkPairs = removedLinks.values.toList(),
+            redirects = redirects,
+            chapterInternalIds = chapterInternal.map(::resolveMerged).distinct(),
+            tempMappings = tempMappings,
+            warnings = warnings,
+            userConstraints = userConstraints,
+        )
+    }
+
+    // ---------------- 新卡 ----------------
+
+    private fun newDocument(
+        card: NewCard,
+        labelOverride: String,
+        voiceFromInternal: String?,
+        resolve: (String?) -> String?,
+    ): CardDocument {
+        val roleType = card.base.roleType.value
+        val rawName = labelOverride.trim().ifBlank { card.base.name.value }
+        val displayName = if (roleType == "路人") {
+            ChapterLabels.passerbyName(ChapterLabels.stripPasserbySuffix(rawName), chapterLabel)
+        } else {
+            ChapterLabels.stripPasserbySuffix(rawName)
+        }
+        val aliasFacts = card.base.alias?.let { alias ->
+            listOf(fact(alias)).filter { it.value != displayName }
+        }.orEmpty()
+        return CardDocument(
+            base = CardBase(
+                name = CardFact(displayName, card.base.name.reason, refs(card.base.name.ev)),
+                roleType = fact(card.base.roleType),
+                gender = fact(card.base.gender),
+                age = fact(card.base.age),
+                aliases = aliasFacts,
+            ),
+            details = details(card.details),
+            relations = card.relations.map { relation ->
+                CardRelation(
+                    targetId = resolve(relation.targetId),
+                    targetName = relation.targetName,
+                    relation = relation.relation,
+                    reason = relation.reason,
+                    refs = refs(relation.ev),
+                )
+            },
+            events = listOf(CardEvent(chapterIndex, card.event.text, refs(card.event.ev))),
+            doubts = card.doubts.map { fact(it) },
+            summary = CardText(card.summary.text, refs(card.summary.ev)),
+            voiceFrom = voiceFromInternal,
+        )
+    }
+
+    private fun fact(raw: ExtractionFact): CardFact =
+        CardFact(raw.value, raw.reason, refs(raw.ev))
+
+    private fun details(raw: ExtractionDetails): CardDetails = CardDetails(
+        identity = raw.identity.map { fact(it) },
+        faction = raw.faction.map { fact(it) },
+        ability = raw.ability.map { fact(it) },
+        appearance = raw.appearance.map { fact(it) },
+        personality = raw.personality.map { fact(it) },
+        speech = raw.speech.map { fact(it) },
+        behavior = raw.behavior.map { fact(it) },
+    )
+
+    // ---------------- 修订 ----------------
+
+    private fun applyRevision(
+        document: CardDocument,
+        revision: CardRevision,
+        resolve: (String?) -> String?,
+    ): CardDocument {
+        var base = applyBaseUpdates(document.base, revision.baseUpdates)
+        var details = document.details
+        var relations = document.relations
+        var doubts = document.doubts
+        var events = document.events
+        var summary = document.summary
+        var voiceFrom = document.voiceFrom
+
+        revision.detailAdds.fields().forEach { (field, facts) ->
+            val current = details.fields()[field].orEmpty().toMutableList()
+            facts.forEach { fact ->
+                if (current.none { it.value == fact.value }) current.add(fact(fact))
+            }
+            details = withField(details, field, current)
+        }
+        revision.detailRemoves.fields().forEach { (field, facts) ->
+            val removes = facts.map { it.value }.toSet()
+            details = withField(details, field, details.fields()[field].orEmpty().filterNot { it.value in removes })
+        }
+        revision.relationAdds.forEach { add ->
+            val target = resolve(add.targetId)
+            relations = relations.filterNot { sameRelation(it, target, add.targetName, add.relation) } +
+                CardRelation(
+                    targetId = target,
+                    targetName = add.targetName,
+                    relation = add.relation,
+                    reason = add.reason,
+                    refs = refs(add.ev),
+                )
+        }
+        revision.relationRemoves.forEach { remove ->
+            val target = resolve(remove.targetId)
+            relations = relations.filterNot { sameRelation(it, target, remove.targetName, remove.relation) }
+        }
+        revision.doubtUpdates.forEach { update -> doubts = applyDoubt(doubts, update) }
+        revision.event?.let { event ->
+            events = events.filterNot { it.chapterIndex == chapterIndex } +
+                CardEvent(chapterIndex, event.text, refs(event.ev))
+        }
+        revision.summary?.let { summary = CardText(it.text, refs(it.ev)) }
+        val voiceElement = revision.voiceFrom
+        if (voiceElement != null) {
+            voiceFrom = when {
+                voiceElement is JsonNull -> null
+                voiceElement is JsonPrimitive && voiceElement.isString -> resolve(voiceElement.content)
+                else -> voiceFrom
+            }
+        }
+        val roleType = base.roleType.value
+        val displayName = if (roleType == "路人") {
+            ChapterLabels.passerbyName(ChapterLabels.stripPasserbySuffix(base.name.value), chapterLabel)
+        } else {
+            ChapterLabels.stripPasserbySuffix(base.name.value)
+        }
+        val aliases = if (roleType == "路人") emptyList() else base.aliases
+            .filterNot { it.value == displayName }
+            .distinctBy { it.value }
+        base = base.copy(name = base.name.copy(value = displayName), aliases = aliases)
+        return document.copy(
+            base = base,
+            details = details,
+            relations = relations,
+            doubts = doubts,
+            events = events.sortedBy { it.chapterIndex },
+            summary = summary,
+            voiceFrom = voiceFrom,
+        )
+    }
+
+    private fun preserveUserLocks(
+        original: CardDocument,
+        updated: CardDocument,
+        constraint: CardUserConstraint,
+    ): CardDocument {
+        fun lockedFact(field: String, current: CardFact): CardFact {
+            val value = constraint.lockedValues[field] ?: return current
+            return if (current.value == value) current else CardFact(value = value, reason = "用户锁定")
+        }
+        val base = updated.base.copy(
+            name = lockedFact("name", updated.base.name),
+            roleType = lockedFact("roleType", updated.base.roleType),
+            gender = lockedFact("gender", updated.base.gender),
+            age = lockedFact("age", updated.base.age),
+        )
+        return updated.copy(
+            base = base,
+            voiceFrom = if (constraint.voiceLocked) original.voiceFrom else updated.voiceFrom,
+        )
+    }
+
+    private fun CardBase.valueFor(field: String): String = when (field) {
+        "name" -> name.value
+        "roleType" -> roleType.value
+        "gender" -> gender.value
+        "age" -> age.value
+        else -> ""
+    }
+
+    private fun applyBaseUpdates(base: CardBase, updates: BaseUpdates?): CardBase {
+        if (updates == null) return base
+        var name = base.name
+        var roleType = base.roleType
+        var gender = base.gender
+        var age = base.age
+        val aliases = base.aliases.toMutableList()
+        updates.name?.let { name = fact(it) }
+        updates.roleType?.let { roleType = fact(it) }
+        updates.gender?.let { gender = fact(it) }
+        updates.age?.let { age = fact(it) }
+        updates.addAliases.forEach { raw ->
+            if (aliases.none { it.value == raw.value } && raw.value != name.value) aliases.add(fact(raw))
+        }
+        updates.removeAliases.forEach { raw -> aliases.removeAll { it.value == raw.value } }
+        if (roleType.value == "路人") aliases.clear()
+        return base.copy(name = name, roleType = roleType, gender = gender, age = age, aliases = aliases)
+    }
+
+    private fun applyDoubt(doubts: List<CardFact>, update: DoubtUpdate): List<CardFact> = when (update.action) {
+        "add" -> doubts + fact(update.value, update.reason, update.ev)
+        "update" -> doubts.map {
+            if (it.value == update.target) fact(update.value, update.reason, update.ev) else it
+        }
+        "resolve" -> doubts.filterNot { it.value == update.target }
+        else -> doubts
+    }
+
+    private fun fact(value: String, reason: String, ev: List<Int>): CardFact =
+        CardFact(value, reason, refs(ev))
+
+    private fun sameRelation(relation: CardRelation, target: String?, targetName: String, word: String): Boolean {
+        val sameTarget = when {
+            target != null && relation.targetId != null -> target == relation.targetId
+            else -> relation.targetName == targetName
+        }
+        return sameTarget && relation.relation == word
+    }
+
+    private fun withField(details: CardDetails, field: String, facts: List<CardFact>): CardDetails = when (field) {
+        "identity" -> details.copy(identity = facts)
+        "faction" -> details.copy(faction = facts)
+        "ability" -> details.copy(ability = facts)
+        "appearance" -> details.copy(appearance = facts)
+        "personality" -> details.copy(personality = facts)
+        "speech" -> details.copy(speech = facts)
+        "behavior" -> details.copy(behavior = facts)
+        else -> details
+    }
+
+    // ---------------- 重定向与收口 ----------------
+
+    private fun redirectDocument(document: CardDocument, resolve: (String) -> String): CardDocument =
+        document.copy(
+            relations = document.relations.map { relation ->
+                relation.targetId?.let { relation.copy(targetId = resolve(it)) } ?: relation
+            },
+            voiceFrom = document.voiceFrom?.let(resolve),
+        )
+
+    private fun normalizeDocument(document: CardDocument, resolve: (String) -> String): CardDocument {
+        val base = document.base
+        val displayName = base.name.value
+        val visibleAliases = CardAliasProjection.visible(displayName, base.aliases.map { it.value }).toSet()
+        val aliases = if (base.roleType.value == "路人") emptyList() else base.aliases
+            .filter { it.value in visibleAliases }.distinctBy { CardAliasProjection.normalize(it.value) }
+        val relations = document.relations.map { relation ->
+            relation.targetId?.let { relation.copy(targetId = resolve(it)) } ?: relation
+        }.distinctBy { Triple(it.targetId, it.targetName, it.relation) }
+        val doubts = document.doubts.filter { it.value.isNotBlank() && it.value != "无" }
+        return document.copy(
+            base = base.copy(aliases = aliases),
+            relations = relations,
+            doubts = doubts,
+            voiceFrom = document.voiceFrom?.let(resolve),
+        )
+    }
+}

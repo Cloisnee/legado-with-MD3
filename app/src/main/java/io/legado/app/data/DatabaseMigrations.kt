@@ -25,6 +25,7 @@ object DatabaseMigrations {
             migration_108_109, migration_109_110, migration_110_111, migration_111_112, migration_112_113,
             migration_113_114,
             migration_114_115,
+            migration_115_116,
         )
     }
 
@@ -1238,6 +1239,180 @@ object DatabaseMigrations {
                     PRIMARY KEY(`planId`, `sceneKey`))"""
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_direction_scene_planId` ON `ra_direction_scene` (`planId`)")
+        }
+    }
+
+    /**
+     * 115 → 116：先人后话·三阶段人物卡。
+     *
+     * - DROP 16 张旧身份/档案表，不保留空壳；
+     * - 清空旧协议派生行；
+     * - 重建精简 `ra_segment`（去 localSpeaker/confidence/voiceProfileId）、
+     *   `ra_segment_override`（去 voiceProfileId）、
+     *   `ra_chapter_slice`（去 s1Speaker/s1Emotion/s1Instruction/s1SoftFixed）、
+     *   `ra_direction_line`（去 voiceStateHint）；
+     * - 新建 7 张核心表；保留 ra_book_identity 与既有声景表结构。
+     */
+    val migration_115_116 = object : Migration(115, 116) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            listOf(
+                "ra_local_speaker", "ra_local_mention", "ra_evidence",
+                "ra_character", "ra_character_alias", "ra_attribute_obs",
+                "ra_relation_obs", "ra_identity_link", "ra_identity_decision",
+                "ra_character_redirect", "ra_voice_profile",
+                "ra_archive_entry", "ra_archive_task", "ra_split_risk",
+                "ra_archive_correction_task", "ra_archive_proposal",
+            ).forEach { table -> db.execSQL("DROP TABLE IF EXISTS `$table`") }
+
+            listOf(
+                "ra_chapter_build", "ra_chapter_analysis", "ra_segment",
+                "ra_stage_checkpoint", "ra_identity_event", "ra_user_override",
+                "ra_direction_plan", "ra_direction_line", "ra_direction_audio",
+                "ra_direction_scene", "ra_segment_override",
+            ).forEach { table -> db.execSQL("DELETE FROM `$table`") }
+
+            db.execSQL("DROP TABLE IF EXISTS `ra_segment`")
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_segment` (
+                    `id` TEXT NOT NULL, `analysisId` TEXT NOT NULL, `bookKey` TEXT NOT NULL,
+                    `chapterIndex` INTEGER NOT NULL, `paragraphIndex` INTEGER NOT NULL,
+                    `start` INTEGER NOT NULL, `end` INTEGER NOT NULL,
+                    `chapterPosition` INTEGER NOT NULL, `text` TEXT NOT NULL,
+                    `roleType` TEXT NOT NULL, `seq` INTEGER NOT NULL DEFAULT 0,
+                    `characterId` TEXT, `surfaceName` TEXT NOT NULL DEFAULT '',
+                    `source` TEXT NOT NULL DEFAULT 'rule', `voiceEffect` TEXT NOT NULL DEFAULT '',
+                    `sliceNoStart` INTEGER NOT NULL DEFAULT 0, `sliceNoEnd` INTEGER NOT NULL DEFAULT 0,
+                    `sliceNosJson` TEXT NOT NULL DEFAULT '[]',
+                    `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`))""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_segment_analysisId` ON `ra_segment` (`analysisId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_segment_bookKey_chapterIndex_paragraphIndex` ON `ra_segment` (`bookKey`, `chapterIndex`, `paragraphIndex`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_segment_characterId` ON `ra_segment` (`characterId`)")
+
+            db.execSQL("DROP TABLE IF EXISTS `ra_segment_override`")
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_segment_override` (
+                    `bookKey` TEXT NOT NULL, `chapterIndex` INTEGER NOT NULL,
+                    `paragraphIndex` INTEGER NOT NULL, `textHash` TEXT NOT NULL,
+                    `characterId` TEXT, `narrator` INTEGER NOT NULL DEFAULT 0,
+                    `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`bookKey`, `chapterIndex`, `paragraphIndex`, `textHash`))""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_segment_override_characterId` ON `ra_segment_override` (`characterId`)")
+
+            db.execSQL("DROP TABLE IF EXISTS `ra_chapter_slice`")
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_chapter_slice` (
+                    `analysisId` TEXT NOT NULL, `bookKey` TEXT NOT NULL,
+                    `chapterIndex` INTEGER NOT NULL, `sliceNo` INTEGER NOT NULL,
+                    `paragraphIndex` INTEGER NOT NULL, `fragIndex` INTEGER NOT NULL,
+                    `start` INTEGER NOT NULL, `end` INTEGER NOT NULL, `text` TEXT NOT NULL,
+                    `splitterVersion` TEXT NOT NULL DEFAULT '', `contentHash` TEXT NOT NULL DEFAULT '',
+                    `createdAt` INTEGER NOT NULL, PRIMARY KEY(`analysisId`, `sliceNo`))""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_chapter_slice_bookKey_chapterIndex` ON `ra_chapter_slice` (`bookKey`, `chapterIndex`)")
+
+            db.execSQL("DROP TABLE IF EXISTS `ra_direction_line`")
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_direction_line` (
+                    `planId` TEXT NOT NULL, `segmentId` TEXT NOT NULL,
+                    `emotionTag` TEXT NOT NULL DEFAULT '', `instruction` TEXT NOT NULL DEFAULT '',
+                    `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`planId`, `segmentId`))""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_direction_line_planId` ON `ra_direction_line` (`planId`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_card` (
+                    `internalId` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `cardId` TEXT NOT NULL,
+                    `cardNumber` INTEGER NOT NULL, `displayName` TEXT NOT NULL,
+                    `roleType` TEXT NOT NULL DEFAULT '核心', `gender` TEXT NOT NULL DEFAULT '男',
+                    `ageBand` TEXT NOT NULL DEFAULT '青年', `aliasesJson` TEXT NOT NULL DEFAULT '[]',
+                    `hasOpenDoubts` INTEGER NOT NULL DEFAULT 0, `cardDocumentJson` TEXT NOT NULL,
+                    `firstChapter` INTEGER NOT NULL DEFAULT 0, `lastChapter` INTEGER NOT NULL DEFAULT 0,
+                    `currentChapter` INTEGER NOT NULL DEFAULT 0, `appearanceCount` INTEGER NOT NULL DEFAULT 1,
+                    `cardRevision` INTEGER NOT NULL DEFAULT 1, `portraitPath` TEXT NOT NULL DEFAULT '',
+                    `userEdited` INTEGER NOT NULL DEFAULT 0, `status` TEXT NOT NULL DEFAULT 'ACTIVE',
+                    `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`internalId`))""",
+            )
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_ra_card_bookKey_cardId` ON `ra_card` (`bookKey`, `cardId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_card_bookKey_status` ON `ra_card` (`bookKey`, `status`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_card_bookKey_displayName` ON `ra_card` (`bookKey`, `displayName`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_card_version` (
+                    `id` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `internalCardId` TEXT NOT NULL,
+                    `cardId` TEXT NOT NULL, `chapterIndex` INTEGER NOT NULL, `cardBuildId` TEXT NOT NULL,
+                    `displayName` TEXT NOT NULL, `roleType` TEXT NOT NULL, `gender` TEXT NOT NULL,
+                    `ageBand` TEXT NOT NULL, `aliasesJson` TEXT NOT NULL DEFAULT '[]',
+                    `hasOpenDoubts` INTEGER NOT NULL DEFAULT 0, `detailCount` INTEGER NOT NULL DEFAULT 0,
+                    `cardDocumentJson` TEXT NOT NULL, `inputRevisionHash` TEXT NOT NULL DEFAULT '',
+                    `isCurrent` INTEGER NOT NULL DEFAULT 1, `createdAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`))""",
+            )
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_ra_card_version_bookKey_internalCardId_chapterIndex_cardBuildId` ON `ra_card_version` (`bookKey`, `internalCardId`, `chapterIndex`, `cardBuildId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_card_version_bookKey_chapterIndex_isCurrent` ON `ra_card_version` (`bookKey`, `chapterIndex`, `isCurrent`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_chapter_cards` (
+                    `id` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `sourceKey` TEXT NOT NULL,
+                    `chapterIndex` INTEGER NOT NULL, `contentHash` TEXT NOT NULL,
+                    `cardBuildId` TEXT NOT NULL, `cardIdsJson` TEXT NOT NULL DEFAULT '[]',
+                    `tempMapJson` TEXT NOT NULL DEFAULT '{}', `s1Fingerprint` TEXT NOT NULL DEFAULT '',
+                    `s2Fingerprint` TEXT NOT NULL DEFAULT '', `status` TEXT NOT NULL,
+                    `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`))""",
+            )
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_ra_chapter_cards_bookKey_sourceKey_chapterIndex_contentHash` ON `ra_chapter_cards` (`bookKey`, `sourceKey`, `chapterIndex`, `contentHash`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_chapter_cards_bookKey_chapterIndex` ON `ra_chapter_cards` (`bookKey`, `chapterIndex`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_card_link` (
+                    `id` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `lowCardId` TEXT NOT NULL,
+                    `highCardId` TEXT NOT NULL, `reason` TEXT NOT NULL DEFAULT '',
+                    `refsJson` TEXT NOT NULL DEFAULT '[]', `sourceChapter` INTEGER NOT NULL DEFAULT 0,
+                    `source` TEXT NOT NULL DEFAULT 'ai', `createdAt` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))""",
+            )
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_ra_card_link_bookKey_lowCardId_highCardId` ON `ra_card_link` (`bookKey`, `lowCardId`, `highCardId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_card_link_bookKey_lowCardId` ON `ra_card_link` (`bookKey`, `lowCardId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_card_link_bookKey_highCardId` ON `ra_card_link` (`bookKey`, `highCardId`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_card_redirect` (
+                    `fromCardId` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `toCardId` TEXT NOT NULL,
+                    `reason` TEXT NOT NULL DEFAULT '', `source` TEXT NOT NULL DEFAULT 'ai',
+                    `createdChapter` INTEGER NOT NULL DEFAULT 0, `createdAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`fromCardId`))""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_card_redirect_bookKey_toCardId` ON `ra_card_redirect` (`bookKey`, `toCardId`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_card_voice` (
+                    `internalCardId` TEXT NOT NULL, `bookKey` TEXT NOT NULL,
+                    `voiceTag` TEXT NOT NULL DEFAULT '', `voiceEntryId` TEXT NOT NULL DEFAULT '',
+                    `castingGender` TEXT NOT NULL DEFAULT '', `castingAge` TEXT NOT NULL DEFAULT '',
+                    `castingRoleType` TEXT NOT NULL DEFAULT '', `voiceFromCardId` TEXT,
+                    `voiceRevision` INTEGER NOT NULL DEFAULT 1, `locked` INTEGER NOT NULL DEFAULT 0,
+                    `source` TEXT NOT NULL DEFAULT 'auto', `createdAt` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`internalCardId`))""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_card_voice_bookKey_voiceTag` ON `ra_card_voice` (`bookKey`, `voiceTag`)")
+
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `ra_card_change` (
+                    `id` TEXT NOT NULL, `bookKey` TEXT NOT NULL, `internalCardId` TEXT NOT NULL,
+                    `chapterIndex` INTEGER NOT NULL, `op` TEXT NOT NULL,
+                    `beforeJson` TEXT NOT NULL DEFAULT '{}', `afterJson` TEXT NOT NULL DEFAULT '{}',
+                    `reason` TEXT NOT NULL DEFAULT '', `refsJson` TEXT NOT NULL DEFAULT '[]',
+                    `source` TEXT NOT NULL DEFAULT 'ai', `modelId` TEXT NOT NULL DEFAULT '',
+                    `requestKey` TEXT NOT NULL DEFAULT '', `revertedBy` TEXT NOT NULL DEFAULT '',
+                    `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_card_change_bookKey_internalCardId_chapterIndex` ON `ra_card_change` (`bookKey`, `internalCardId`, `chapterIndex`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ra_card_change_bookKey_requestKey` ON `ra_card_change` (`bookKey`, `requestKey`)")
         }
     }
 

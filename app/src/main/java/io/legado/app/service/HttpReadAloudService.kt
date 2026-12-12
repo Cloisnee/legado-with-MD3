@@ -52,10 +52,8 @@ import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.data.repository.sourceKeyOf
 import io.legado.app.domain.gateway.RaBookIdentityGateway
 import io.legado.app.domain.gateway.RaBuildGateway
-import io.legado.app.domain.model.readaloud.v4.RaAnalysisStatus
 import io.legado.app.data.repository.TtsServerCenterRepository
 import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
-import io.legado.app.help.readaloud.analysis.SpeechAnalysisPipelineV4
 import io.legado.app.help.readaloud.audio.AudioChapterPrelude
 import io.legado.app.help.readaloud.audio.AudioLaneEngine
 import io.legado.app.help.readaloud.audio.AudioNetStore
@@ -163,6 +161,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     // [B8] 朗读音频缓存：持久化于 <数据根>/data/audio/<书名>/<章>/<条目>_<hash>.mp3（不再写索引文件）
     private val audioCache by lazy { GlobalContext.get().get<ReadAloudAudioCacheRepository>() }
     private val raBuild: RaBuildGateway by lazy { GlobalContext.get().get<RaBuildGateway>() }
+    private val chapterCards: io.legado.app.data.repository.ChapterCardRepository by lazy {
+        GlobalContext.get().get<io.legado.app.data.repository.ChapterCardRepository>()
+    }
     private val bookIdentity: RaBookIdentityGateway by lazy {
         GlobalContext.get().get<RaBookIdentityGateway>()
     }
@@ -392,11 +393,12 @@ class HttpReadAloudService : BaseReadAloudService(),
                     val hasScript = runCatching {
                         val sourceKey = sourceKeyOf(book)
                         val bookKey = bookIdentity.bookKeyOf(book.bookUrl) ?: return@runCatching false
-                        val analysis = raBuild.getBuild(bookKey, sourceKey, index)?.analysisId
-                            ?.let { raBuild.analysisById(it) }
-                            ?: raBuild.latestAnalysisForSource(bookKey, sourceKey, index)
-                        analysis != null && analysis.status == RaAnalysisStatus.RESOLVED &&
-                            raBuild.segments(analysis.id).isNotEmpty()
+                        val currentText = GlobalContext.get().get<io.legado.app.help.readaloud.analysis.ChapterTextProvider>()
+                            .load(book, index, allowDownload = false) ?: return@runCatching false
+                        val build = raBuild.getBuild(bookKey, sourceKey, index)
+                        build?.state == io.legado.app.domain.model.readaloud.v4.RaChapterState.SCRIPT_READY &&
+                            build.contentHash == currentText.contentHash &&
+                            !build.analysisId.isNullOrBlank() && raBuild.segments(build.analysisId).isNotEmpty()
                     }.getOrDefault(false)
                     if (!hasScript) {
                         // 剧本门禁（执行端双保险）：无剧本章跳过并注明
@@ -905,13 +907,13 @@ class HttpReadAloudService : BaseReadAloudService(),
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
             val ready = runCatching {
-                raBuild.getAnalysis(
-                    bookKey = bookKey,
-                    sourceKey = sourceKey,
-                    chapterIndex = chapterIndex,
-                    contentHash = contentHash,
-                    resolverVersion = SpeechAnalysisPipelineV4.RESOLVER_VERSION,
-                )?.status == RaAnalysisStatus.RESOLVED
+                val build = chapterCards.build(bookKey, sourceKey, chapterIndex)
+                build?.state == io.legado.app.domain.model.readaloud.v4.RaChapterState.SCRIPT_READY.storageValue &&
+                    build.contentHash == contentHash &&
+                    chapterCards.hasScriptAnalysis(
+                        bookKey, sourceKey, chapterIndex, contentHash,
+                        io.legado.app.help.readaloud.cardfirst.CardFirstPipeline.RESOLVER_VERSION,
+                    )
             }.getOrDefault(false)
             if (ready) return true
             if (System.currentTimeMillis() >= deadline) return false

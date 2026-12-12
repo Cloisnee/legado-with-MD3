@@ -1,0 +1,66 @@
+{
+  "chapter": "第2章",
+  "sliceCount": 3,
+  "historyCards": [
+    {
+      "id": "正式编号_1",
+      "base": {
+        "name": "林砚",
+        "roleType": "核心",
+        "aliases": [],
+        "gender": "男",
+        "age": "少年"
+      },
+      "details": {
+        "identity": [
+          "灯铺主人"
+        ],
+        "faction": [],
+        "ability": [
+          "引气入体"
+        ],
+        "appearance": [],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "events": [
+        {
+          "chapter": 1,
+          "text": "林砚在当地出现。"
+        }
+      ],
+      "doubts": [],
+      "summary": "林砚，少年男性。",
+      "linkedCards": []
+    }
+  ],
+  "text": [
+    {
+      "section": "前情",
+      "content": "林砚守着旧灯。"
+    },
+    {
+      "section": "本章",
+      "rows": [
+        [
+          "[1]",
+          "林砚仍在灯铺。"
+        ],
+        [
+          "[2]",
+          "“灯还亮着。”"
+        ],
+        [
+          "[3]",
+          "他将灯放在原位。"
+        ]
+      ]
+    },
+    {
+      "section": "后续",
+      "content": "他随即推门出去。"
+    }
+  ]
+}

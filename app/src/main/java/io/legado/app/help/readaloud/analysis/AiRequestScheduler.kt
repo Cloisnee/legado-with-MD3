@@ -21,9 +21,8 @@ import java.util.concurrent.atomic.AtomicLong
 enum class AiTaskKind {
     STAGE1,
     STAGE2,
-    RESOLVE,
+    STAGE3,
     DIRECTOR,
-    ARCHIVE,
 }
 
 /** 请求优先级（数值越小越优先）。P0~P2 视为前台，可抢占后台。 */
@@ -32,27 +31,25 @@ enum class AiPriority(val level: Int) {
     P1_NEXT(1),
     P2_PRELOAD(2),
     P3_BACKGROUND(3),
-    P4_ENRICH(4);
+    P4_DIRECTOR(4);
 
     val foreground: Boolean
         get() = level <= P2_PRELOAD.level
 }
 
 /** 同一批次跨阶段共用；最后一个相关前台离开后恢复后台优先级。 */
-class AiRequestControl(private val incremental: Boolean = true) {
+class AiRequestControl {
     @Volatile private var foregroundClaims = 0
     val priority: AiPriority? get() = if (protected) AiPriority.P0_CURRENT else null
     val protected: Boolean get() = foregroundClaims > 0
     @Volatile var running: Boolean = false
         private set
     @Volatile private var owner: Job? = null
-    @Volatile private var takeQueued: Boolean = false
     private var runningKind: AiTaskKind? = null
     private var onUnprotected: (() -> Unit)? = null
 
     @Synchronized fun bind(job: Job?) {
         if (owner?.isActive != true) owner = job
-        if (takeQueued) job?.cancel(CancellationException("foreground takes queued batch"))
     }
     @Synchronized fun started(kind: AiTaskKind, onUnprotected: () -> Unit) {
         running = true
@@ -65,11 +62,7 @@ class AiRequestControl(private val incremental: Boolean = true) {
     }
     @Synchronized fun foreground() {
         if (++foregroundClaims > 1) return
-        // 还未发网的批次让出目标章，前台重取；已经读流的批次继续逐章提交。
-        if (!running || !incremental || runningKind != AiTaskKind.STAGE2) {
-            takeQueued = true
-            owner?.cancel(CancellationException("foreground takes queued batch"))
-        }
+        // 同章前台接管排队或在途 owner，队列读取 effectivePriority，不取消重建。
     }
     @Synchronized fun leaveForeground() {
         check(foregroundClaims > 0)
@@ -256,11 +249,8 @@ class AiRequestScheduler(
             if (running.job?.isActive == false || (context.control != null && context.control === active.control)) {
                 return@filter false
             }
-            // 同章已提交观察包时，裁决或导演可以让受保护的流尾交回许可。
-            active.canPreempt || ((context.kind == AiTaskKind.RESOLVE || context.kind == AiTaskKind.DIRECTOR) &&
-                active.kind == AiTaskKind.STAGE2 && active.preemptible &&
-                active.bookKey == context.bookKey && active.sourceKey == context.sourceKey &&
-                active.chapters.any { it in context.chapters })
+            // 后台可抢占请求由前台直接抢占。
+            active.canPreempt
         }.maxWithOrNull(compareBy<Running>({ it.context.effectivePriority.level }, { it.startedAt }))?.let { running ->
             running.context.control?.yieldToForeground()
             running.job?.cancel(CancellationException("preempted by foreground"))

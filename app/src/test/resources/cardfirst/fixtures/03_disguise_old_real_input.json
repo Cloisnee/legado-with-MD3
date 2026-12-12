@@ -1,0 +1,103 @@
+{
+  "chapter": "揭面章",
+  "sliceCount": 6,
+  "historyCards": [
+    {
+      "id": "正式编号_1",
+      "base": {
+        "name": "张三",
+        "roleType": "核心",
+        "aliases": [],
+        "gender": "男",
+        "age": "青年"
+      },
+      "details": {
+        "identity": [],
+        "faction": [],
+        "ability": [],
+        "appearance": [],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "events": [
+        {
+          "chapter": 1,
+          "text": "张三在当地出现。"
+        }
+      ],
+      "doubts": [],
+      "summary": "张三，青年男性。",
+      "linkedCards": []
+    },
+    {
+      "id": "正式编号_2",
+      "base": {
+        "name": "李四",
+        "roleType": "核心",
+        "aliases": [],
+        "gender": "男",
+        "age": "青年"
+      },
+      "details": {
+        "identity": [],
+        "faction": [],
+        "ability": [],
+        "appearance": [],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "events": [
+        {
+          "chapter": 1,
+          "text": "李四在当地出现。"
+        }
+      ],
+      "doubts": [],
+      "summary": "李四，青年男性。",
+      "linkedCards": []
+    }
+  ],
+  "text": [
+    {
+      "section": "前情",
+      "content": ""
+    },
+    {
+      "section": "本章",
+      "rows": [
+        [
+          "[1]",
+          "李四摘下人皮面具。"
+        ],
+        [
+          "[2]",
+          "“我是张三。”"
+        ],
+        [
+          "[3]",
+          "张三坦言此前一直假扮李四，并仍能模仿李四说话。"
+        ],
+        [
+          "[4]",
+          "他复又戴上面具，李四的声音响起。"
+        ],
+        [
+          "[5]",
+          "“别惊动守卫。”"
+        ],
+        [
+          "[6]",
+          "面具之外，真正的李四还活在城北。"
+        ]
+      ]
+    },
+    {
+      "section": "后续",
+      "content": ""
+    }
+  ]
+}

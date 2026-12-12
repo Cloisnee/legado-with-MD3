@@ -50,6 +50,9 @@ interface ReadAloudAudioDownloadDao {
     @Query("DELETE FROM read_aloud_audio_downloads WHERE bookUrl = :bookUrl AND chapterIndex = :chapterIndex")
     suspend fun delete(bookUrl: String, chapterIndex: Int)
 
+    @Query("DELETE FROM read_aloud_audio_downloads WHERE bookUrl = :bookUrl AND chapterIndex >= :fromChapter")
+    suspend fun deleteFromChapter(bookUrl: String, fromChapter: Int)
+
     @Query("DELETE FROM read_aloud_audio_downloads WHERE bookUrl = :bookUrl")
     suspend fun deleteForBook(bookUrl: String)
 

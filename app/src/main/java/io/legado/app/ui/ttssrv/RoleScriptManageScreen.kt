@@ -25,12 +25,14 @@ import io.legado.app.ui.widget.components.text.AppText
 fun RoleScriptManageRouteScreen(
     onBackClick: () -> Unit,
     onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
+    onOpenCharacterArchive: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     RoleScriptManageScreen(
         app = context.applicationContext as Application,
         onBack = onBackClick,
         onOpenCharacterDetail = onOpenCharacterDetail,
+        onOpenCharacterArchive = onOpenCharacterArchive,
     )
 }
 
@@ -39,6 +41,7 @@ fun RoleScriptManageScreen(
     app: Application,
     onBack: () -> Unit,
     onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
+    onOpenCharacterArchive: (String) -> Unit = {},
 ) {
     var tab by remember { mutableStateOf(0) }
     val ready = true
@@ -57,6 +60,7 @@ fun RoleScriptManageScreen(
             onHostTabSelected = { tab = it },
             bookTabLabel = "书籍管理",
             onOpenCharacterDetail = onOpenCharacterDetail,
+        onOpenCharacterArchive = onOpenCharacterArchive,
         )
         else -> BookManageScreen(
             app = app,

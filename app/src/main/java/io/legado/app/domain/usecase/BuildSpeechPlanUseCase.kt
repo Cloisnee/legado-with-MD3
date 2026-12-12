@@ -1,20 +1,19 @@
 package io.legado.app.domain.usecase
 
-import io.legado.app.domain.gateway.RaCharacterGateway
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
+import io.legado.app.data.repository.CharacterCardRepository
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.v4.RaSegment
-import io.legado.app.domain.model.readaloud.v4.VoiceProfileSelector
 import io.legado.app.help.readaloud.playback.SpeechVoiceSource
 
 /**
- * 播放计划：每句台词按 `characterId → voiceProfileId → voiceId` 取声线。
+ * 播放计划：每句台词按固定内部ID → 严格一卡一行 `ra_card_voice` 取声线。
  * 名字不参与选音；重命名/加别名不会改变声音。
  * 无人物台词使用“整章稳定”的默认对话声线（同一章同一性别只取一次）。
  */
 class BuildSpeechPlanUseCase(
-    private val characters: RaCharacterGateway,
+    private val cards: CharacterCardRepository,
     private val voices: SpeechVoiceSource,
 ) {
 
@@ -28,14 +27,15 @@ class BuildSpeechPlanUseCase(
         if (segments.isEmpty()) return emptyList()
         val narrator = voices.narrator()
         val defaultVoice = narrator
-
-        val rawCharacters = characters.charactersRaw(bookKey).associateBy { it.id }
-        val profilesByCharacter = characters.voiceProfiles(bookKey).groupBy { it.characterId }
-        val finalIds = HashMap<String, String>()
-        val voiceCache = HashMap<String, ReadAloudVoice?>()
-        val dialogCache = HashMap<String, ReadAloudVoice?>()
+        val cardMap = cards.cards(bookKey).associateBy { it.internalId }
+        val voiceMap = cards.voicesOfBook(bookKey).associateBy { it.internalCardId }
+        val resolvedIds = segments.mapNotNull { it.characterId }.distinct().associateWith { id ->
+            cards.resolveInternal(bookKey, id)
+        }
         val chapterIndex = segments.first().chapterIndex
         val chapterSeed = bookKey.hashCode() * 31 + chapterIndex
+        val voiceCache = HashMap<String, ReadAloudVoice?>()
+        val dialogCache = HashMap<String, ReadAloudVoice?>()
 
         suspend fun voiceOfTag(tag: String): ReadAloudVoice? {
             if (tag.isBlank()) return null
@@ -47,42 +47,22 @@ class BuildSpeechPlanUseCase(
 
         return segments.map { segment ->
             val role = segment.roleType
-            val finalCharacterId = segment.characterId?.let { id ->
-                finalIds.getOrPut(id) { characters.finalCharacterId(id) }
-            }
-            val character = finalCharacterId?.let(rawCharacters::get)
-            val characterProfiles = profilesByCharacter[finalCharacterId].orEmpty()
-            val profile = if (useMultiSpeaker && role != SpeechRoleType.Narrator) {
-                // 04 §B.3：AI 历史绑定只是候选方案，绝不绕过 5 级选择器；
-                // 用户锁定区间 > AI 已核区间 > 本人 DEFAULT，由选择器统一裁决。
-                characterProfiles.firstOrNull {
-                    segment.source == io.legado.app.domain.model.readaloud.SpeechResolutionSource.User &&
-                        !segment.voiceProfileId.isNullOrBlank() && it.id == segment.voiceProfileId
-                } ?: VoiceProfileSelector.select(
-                    profiles = characterProfiles,
-                    chapterIndex = segment.chapterIndex,
-                    paragraphIndex = segment.paragraphIndex,
-                    sliceNo = segment.sliceNoStart,
-                )
-            } else null
-            val defaultProfile = characterProfiles.firstOrNull { it.kind == io.legado.app.domain.model.readaloud.v4.RaVoiceProfileKind.DEFAULT }
-            val characterVoice = profile?.voiceTag?.let { voiceOfTag(it) }
-            val defaultCharVoice = defaultProfile?.takeIf { it.id != profile?.id }?.voiceTag?.let { voiceOfTag(it) }
-            val fallbackDialog = if (useMultiSpeaker) {
-                dialogVoice(character?.gender ?: "男")
-            } else null
+            val internalId = segment.characterId?.let { resolvedIds[it] }
+            val card = internalId?.let(cardMap::get)
+            val voiceTag = internalId?.let { voiceMap[it]?.voiceTag }.orEmpty()
+            val characterVoice = voiceOfTag(voiceTag)
+            val gender = card?.gender ?: "男"
+            val fallbackDialog = if (useMultiSpeaker) dialogVoice(gender) else null
             val primary = when {
                 !useMultiSpeaker -> defaultVoice
                 role == SpeechRoleType.Narrator -> narrator ?: defaultVoice
-                else -> characterVoice ?: defaultCharVoice ?: fallbackDialog ?: narrator ?: defaultVoice
+                else -> characterVoice ?: fallbackDialog ?: narrator ?: defaultVoice
             }
             val fallbackVoices = if (!useMultiSpeaker) {
                 emptyList()
             } else {
                 buildList {
                     if (role != SpeechRoleType.Narrator) {
-                        // 04 §B.5：严禁把其他未命中区间的变声/年龄方案塞进退路；只回退本人 DEFAULT → 默认对话 → 旁白。
-                        add(defaultCharVoice)
                         add(fallbackDialog)
                         add(narrator)
                         add(defaultVoice)
@@ -98,7 +78,7 @@ class BuildSpeechPlanUseCase(
                 characterDisplayName = if (role == SpeechRoleType.Narrator) {
                     ""
                 } else {
-                    character?.displayName?.ifBlank { segment.surfaceName } ?: segment.surfaceName
+                    card?.displayName?.ifBlank { segment.surfaceName } ?: segment.surfaceName
                 },
             )
         }

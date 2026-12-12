@@ -1,0 +1,630 @@
+package io.legado.app.data.repository
+
+import androidx.room.withTransaction
+import io.legado.app.data.AppDatabase
+import io.legado.app.data.dao.readaloud.CharacterCardDao
+import io.legado.app.data.dao.readaloud.ChapterCardDao
+import io.legado.app.data.entities.readaloud.RaCardEntity
+import io.legado.app.data.entities.readaloud.RaCardVoiceEntity
+import io.legado.app.data.entities.readaloud.RaCardLinkEntity
+import io.legado.app.data.entities.readaloud.RaCardChangeEntity
+import io.legado.app.domain.model.readaloud.cards.CardDocument
+import io.legado.app.domain.model.readaloud.cards.CardAliasProjection
+import io.legado.app.domain.model.readaloud.cards.CardFact
+import io.legado.app.help.readaloud.cardfirst.CardHistoryView
+import io.legado.app.help.readaloud.cardfirst.CardTextUtils
+import io.legado.app.help.readaloud.cardfirst.PromptLinkedCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.util.UUID
+import kotlinx.collections.immutable.toImmutableList
+
+
+@androidx.compose.runtime.Stable
+data class CardArchiveRow(
+    val internalId: String,
+    val officialId: String,
+    val displayName: String,
+    val aliases: kotlinx.collections.immutable.ImmutableList<String>,
+    val roleType: String,
+    val gender: String,
+    val ageBand: String,
+    val summary: String,
+    val voiceTag: String,
+)
+
+/**
+ * 人物卡读取与人工维护：ASOF 版本、当前主名、双向关联、重定向、一卡一声线。
+ * 列表投影只做展示用途的过滤在 UI 层；仓库永远返回全量卡，避免历史窗/关系丢人。
+ */
+class CharacterCardRepository(
+    private val database: AppDatabase,
+    private val cardDao: CharacterCardDao,
+    private val chapterCardDao: ChapterCardDao,
+) {
+
+    // ---------------- 基础读取 ----------------
+
+    suspend fun cards(bookKey: String): List<RaCardEntity> = withContext(Dispatchers.IO) {
+        cardDao.cards(bookKey)
+    }
+
+    suspend fun archiveRows(bookKey: String): List<CardArchiveRow> = withContext(Dispatchers.IO) {
+        val voices = cardDao.voicesOfBook(bookKey).associateBy { it.internalCardId }
+        cardDao.cards(bookKey).mapNotNull { card ->
+            val document = decode(card.cardDocumentJson) ?: return@mapNotNull null
+            CardArchiveRow(
+                internalId = card.internalId,
+                officialId = card.cardId,
+                displayName = card.displayName,
+                aliases = CardAliasProjection.visible(document.base.name.value, document.base.aliases.map { it.value }).toImmutableList(),
+                roleType = card.roleType,
+                gender = card.gender,
+                ageBand = card.ageBand,
+                summary = document.summary.text,
+                voiceTag = voices[card.internalId]?.voiceTag.orEmpty(),
+            )
+        }
+    }
+
+    suspend fun allCards(bookKey: String): List<RaCardEntity> = withContext(Dispatchers.IO) {
+        cardDao.allCards(bookKey)
+    }
+
+    suspend fun card(internalId: String): RaCardEntity? = withContext(Dispatchers.IO) {
+        cardDao.cardByInternalId(internalId)
+    }
+
+    suspend fun changesOfCard(bookKey: String, internalId: String) = withContext(Dispatchers.IO) {
+        cardDao.changesOfCard(bookKey, internalId)
+    }
+
+    suspend fun recordChange(
+        bookKey: String,
+        internalId: String,
+        chapterIndex: Int,
+        op: String,
+        reason: String,
+        beforeJson: String = "{}",
+        afterJson: String = "{}",
+    ) = withContext(Dispatchers.IO) {
+        cardDao.insertChange(
+            RaCardChangeEntity(
+                id = UUID.randomUUID().toString(),
+                bookKey = bookKey,
+                internalCardId = internalId,
+                chapterIndex = chapterIndex,
+                op = op,
+                beforeJson = beforeJson,
+                afterJson = afterJson,
+                reason = reason,
+                source = "user",
+                createdAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun cardByOfficialId(bookKey: String, cardId: String): RaCardEntity? = withContext(Dispatchers.IO) {
+        cardDao.cardByOfficialId(bookKey, cardId)
+    }
+
+    /** 原始归属保留在版本中；关系读取跟随存活卡，撤销合并即可恢复原始边。 */
+    suspend fun document(card: RaCardEntity): CardDocument? = withContext(Dispatchers.IO) {
+        val documents = cardDao.allCards(card.bookKey).mapNotNull { row ->
+            decode(row.cardDocumentJson)?.let { row.internalId to it }
+        }.toMap()
+        val redirects = cardDao.redirectsOfBook(card.bookKey).associate { it.fromCardId to it.toCardId }
+        projectDocument(card.internalId, documents, redirects)
+    }
+
+    private fun resolveRedirect(id: String, redirects: Map<String, String>): String {
+        var current = id
+        val seen = HashSet<String>()
+        while (seen.add(current)) current = redirects[current] ?: return current
+        error("人物卡合并环")
+    }
+
+    private fun projectDocument(
+        internalId: String,
+        documents: Map<String, CardDocument>,
+        redirects: Map<String, String>,
+    ): CardDocument? {
+        val survivor = resolveRedirect(internalId, redirects)
+        val document = documents[survivor] ?: return null
+        val relations = documents.filterKeys { resolveRedirect(it, redirects) == survivor }.values
+            .flatMap { it.relations }.map { relation ->
+                val target = relation.targetId?.let { resolveRedirect(it, redirects) }
+                relation.copy(targetId = target, targetName = documents[target]?.base?.name?.value ?: relation.targetName)
+            }.filterNot { it.targetId == survivor }
+            .distinctBy { (it.targetId ?: it.targetName) to it.relation }
+        return document.copy(relations = relations, voiceFrom = document.voiceFrom?.let { resolveRedirect(it, redirects) })
+    }
+
+    private fun projectLinks(
+        links: List<RaCardLinkEntity>,
+        redirects: Map<String, String>,
+    ): List<RaCardLinkEntity> = links.mapNotNull { link ->
+        val left = resolveRedirect(link.lowCardId, redirects)
+        val right = resolveRedirect(link.highCardId, redirects)
+        if (left == right) null else link.copy(lowCardId = minOf(left, right), highCardId = maxOf(left, right))
+    }.distinctBy { it.lowCardId to it.highCardId }
+
+    /** 单调水位存在既有身份事件表；删章/删卡不回收，整书删除才清除。 */
+    suspend fun nextCardNumber(bookKey: String): Int = withContext(Dispatchers.IO) {
+        val used = database.raPlanADao.event(bookKey, numberWatermarkId(bookKey))?.afterJson?.toIntOrNull() ?: 0
+        maxOf(used, cardDao.maxCardNumber(bookKey) ?: 0) + 1
+    }
+
+    suspend fun rememberCardNumber(bookKey: String, number: Int) {
+        val previous = database.raPlanADao.event(bookKey, numberWatermarkId(bookKey))
+        if (number <= (previous?.afterJson?.toIntOrNull() ?: 0)) return
+        database.raPlanADao.upsertEvent(io.legado.app.data.entities.readaloud.RaIdentityEventEntity(
+            id = numberWatermarkId(bookKey), bookKey = bookKey, op = "CARD_NUMBER",
+            afterJson = number.toString(), source = "SYSTEM", reason = "已发布正式编号水位，禁止回收",
+        ))
+    }
+
+    private fun numberWatermarkId(bookKey: String): String =
+        UUID.nameUUIDFromBytes("$bookKey|card-number-watermark".toByteArray(Charsets.UTF_8)).toString()
+
+    fun decode(json: String): CardDocument? =
+        runCatching { RaJsonCodec.decode<CardDocument>(json) }.getOrNull()
+
+    fun encode(document: CardDocument): String = RaJsonCodec.encode(document)
+
+    fun encodeRefs(refs: List<io.legado.app.domain.model.readaloud.cards.CardRef>): String =
+        if (refs.isEmpty()) "[]" else RaJsonCodec.encode(refs)
+
+    /** 内部 UUID → 存活内部 UUID（跟随 redirect，检测环）。 */
+    suspend fun resolveInternal(bookKey: String, internalId: String): String? = withContext(Dispatchers.IO) {
+        var cursor = internalId
+        val seen = LinkedHashSet<String>()
+        while (true) {
+            if (!seen.add(cursor)) return@withContext null
+            val redirect = cardDao.redirect(cursor) ?: break
+            if (redirect.bookKey != bookKey) break
+            cursor = redirect.toCardId
+        }
+        cursor.takeIf { cardDao.cardByInternalId(it) != null }
+    }
+
+    /** 官方编号 ↔ 内部 UUID（含 redirect 后的存活卡；不含已合并入口）。 */
+    suspend fun officialMap(bookKey: String): OfficialMaps = withContext(Dispatchers.IO) {
+        val cards = cardDao.allCards(bookKey)
+        val redirects = cardDao.redirectsOfBook(bookKey).associate { it.fromCardId to it.toCardId }
+        val officialToInternal = LinkedHashMap<String, String>()
+        val internalToOfficial = LinkedHashMap<String, String>()
+        cards.forEach { card ->
+            officialToInternal[card.cardId] = resolveRedirect(card.internalId, redirects)
+            internalToOfficial[card.internalId] = card.cardId
+        }
+        OfficialMaps(officialToInternal, internalToOfficial)
+    }
+
+    data class OfficialMaps(
+        val officialToInternal: Map<String, String>,
+        val internalToOfficial: Map<String, String>,
+    )
+
+    // ---------------- 历史窗语料 ----------------
+
+    /**
+     * 取本章以前所有有效卡：文档按 asOf(N-1) 快照，不读未来 head；
+     * lastAppearanceChapter 只统计 `< N` 的当章名册。
+     */
+    suspend fun historyCorpus(bookKey: String, chapterIndex: Int): List<CardHistoryView> =
+        withContext(Dispatchers.IO) {
+            val allCards = cardDao.allCards(bookKey)
+            val redirects = cardDao.redirectsOfBook(bookKey).filter { it.createdChapter < chapterIndex }
+                .associate { it.fromCardId to it.toCardId }
+            val cards = allCards.filter { it.internalId !in redirects }
+            if (cards.isEmpty()) return@withContext emptyList()
+            val internalToOfficial = allCards.associate { it.internalId to it.cardId }
+            val chapters = chapterCardDao.ofBook(bookKey).filter { it.chapterIndex < chapterIndex && it.status == "CARDS_READY" }
+            val appearances = HashMap<String, Pair<Int, Int>>() // internal -> (last, count)
+            chapters.forEach { row ->
+                parseArray(row.cardIdsJson).forEach { internal ->
+                    val current = appearances[internal]
+                    appearances[internal] = if (current == null) {
+                        row.chapterIndex to 1
+                    } else {
+                        maxOf(current.first, row.chapterIndex) to current.second + 1
+                    }
+                }
+            }
+            val documents = HashMap<String, CardDocument>()
+            allCards.forEach { card ->
+                val version = cardDao.latestVersionBefore(bookKey, card.internalId, chapterIndex)
+                val document = version?.cardDocumentJson?.let(::decode)
+                    ?: card.takeIf { it.userEdited && it.currentChapter < chapterIndex }?.cardDocumentJson?.let(::decode)
+                if (document != null) documents[card.internalId] = document
+            }
+            val links = projectLinks(cardDao.linksOfBook(bookKey).filter { it.sourceChapter < chapterIndex }, redirects)
+            val linksByCard = HashMap<String, MutableList<Pair<String, String>>>()
+            links.forEach { link ->
+                linksByCard.getOrPut(link.lowCardId) { ArrayList() }.add(link.highCardId to link.reason)
+                linksByCard.getOrPut(link.highCardId) { ArrayList() }.add(link.lowCardId to link.reason)
+            }
+            cards.mapNotNull { card ->
+                val document = projectDocument(card.internalId, documents, redirects) ?: return@mapNotNull null
+                if (card.firstChapter >= chapterIndex) return@mapNotNull null
+                val appearance = appearances[card.internalId]
+                val displayName = document.base.name.value
+                val linked = linksByCard[card.internalId].orEmpty().mapNotNull { (other, _) ->
+                    val otherCard = cards.firstOrNull { it.internalId == other } ?: return@mapNotNull null
+                    val otherDocument = documents[other] ?: return@mapNotNull null
+                    PromptLinkedCard(otherCard.cardId, otherDocument.base.name.value, otherDocument.summary.text)
+                }
+                CardHistoryView(
+                    internalId = card.internalId,
+                    cardId = card.cardId,
+                    displayName = displayName,
+                    roleType = document.base.roleType.value,
+                    gender = document.base.gender.value,
+                    ageBand = document.base.age.value,
+                    aliases = CardAliasProjection.visible(document.base.name.value, document.base.aliases.map { it.value }).toImmutableList(),
+                    document = document,
+                    linkedCards = linked,
+                    firstChapter = card.firstChapter,
+                    lastAppearanceChapter = appearance?.first ?: 0,
+                    appearanceCount = appearance?.second ?: 0,
+                    hasOpenDoubts = document.doubts.isNotEmpty(),
+                    detailCount = document.details.effectiveCount,
+                    detailsByField = document.details.fields().mapValues { (_, facts) ->
+                        facts.flatMap { CardTextUtils.cjkBigrams(CardTextUtils.normalize(it.value)) }.toSet()
+                    },
+                    relationIdKeys = document.relations.mapNotNull { relation ->
+                        relation.targetId?.let { target ->
+                            internalToOfficial[target]?.let { official ->
+                                "$official|${CardTextUtils.normalize(relation.relation)}"
+                            }
+                        }
+                    }.toSet(),
+                    relationNameKeys = document.relations.map {
+                        "${CardTextUtils.baseName(it.targetName)}|${CardTextUtils.normalize(it.relation)}"
+                    }.toSet(),
+                    factions = document.details.faction.map { CardTextUtils.normalize(it.value) }
+                        .filter { it.isNotEmpty() }.toSet(),
+                    profileText = buildString {
+                        append(document.summary.text)
+                        document.events.forEach { append(' ').append(it.text) }
+                    },
+                    cardRevision = card.cardRevision,
+                )
+            }
+        }
+
+    suspend fun historyView(bookKey: String, internalId: String, chapterIndex: Int): CardHistoryView? =
+        withContext(Dispatchers.IO) {
+            historyCorpus(bookKey, chapterIndex).firstOrNull { it.internalId == internalId }
+        }
+
+    suspend fun linksOfBook(bookKey: String) = withContext(Dispatchers.IO) {
+        val redirects = cardDao.redirectsOfBook(bookKey).associate { it.fromCardId to it.toCardId }
+        projectLinks(cardDao.linksOfBook(bookKey), redirects)
+    }
+
+    suspend fun linksOfCard(bookKey: String, internalId: String) = withContext(Dispatchers.IO) {
+        val resolved = resolveInternal(bookKey, internalId) ?: return@withContext emptyList()
+        linksOfBook(bookKey).filter { it.lowCardId == resolved || it.highCardId == resolved }
+    }
+
+    suspend fun addLink(bookKey: String, leftId: String, rightId: String, reason: String) =
+        withContext(Dispatchers.IO) {
+            if (leftId == rightId) return@withContext
+            val left = cardDao.cardByInternalId(leftId) ?: return@withContext
+            val right = cardDao.cardByInternalId(rightId) ?: return@withContext
+            if (left.bookKey != bookKey || right.bookKey != bookKey) return@withContext
+            val low = minOf(leftId, rightId)
+            val high = maxOf(leftId, rightId)
+            val now = System.currentTimeMillis()
+            cardDao.upsertLink(
+                RaCardLinkEntity(
+                    id = "link_${RaPlanARepository.digest("$bookKey|$low|$high")}",
+                    bookKey = bookKey,
+                    lowCardId = low,
+                    highCardId = high,
+                    reason = reason,
+                    source = "user",
+                    sourceChapter = maxOf(left.lastChapter, right.lastChapter),
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+        }
+
+    suspend fun currentVersionsAt(bookKey: String, chapterIndex: Int) = withContext(Dispatchers.IO) {
+        cardDao.currentVersionsAt(bookKey, chapterIndex)
+    }
+
+    suspend fun versionsForBuild(bookKey: String, cardBuildId: String) = withContext(Dispatchers.IO) {
+        cardDao.versionsForBuild(bookKey, cardBuildId)
+    }
+
+    suspend fun versionAt(bookKey: String, internalId: String, chapterIndex: Int) = withContext(Dispatchers.IO) {
+        cardDao.versionAt(bookKey, internalId, chapterIndex)
+    }
+
+    // ---------------- 声线（严格一卡一行） ----------------
+
+    suspend fun voice(internalId: String): RaCardVoiceEntity? = withContext(Dispatchers.IO) {
+        cardDao.voice(internalId)
+    }
+
+    suspend fun voicesOfBook(bookKey: String): List<RaCardVoiceEntity> = withContext(Dispatchers.IO) {
+        cardDao.voicesOfBook(bookKey)
+    }
+
+    suspend fun bindVoice(entity: RaCardVoiceEntity) = withContext(Dispatchers.IO) {
+        cardDao.upsertVoice(entity)
+    }
+
+    suspend fun deleteVoice(internalId: String) = withContext(Dispatchers.IO) {
+        cardDao.deleteVoice(internalId)
+    }
+
+    // ---------------- 人工维护 ----------------
+
+    suspend fun updateDisplayName(bookKey: String, internalId: String, newName: String) =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val card = cardDao.cardByInternalId(internalId) ?: return@withTransaction
+                val document = decode(card.cardDocumentJson) ?: return@withTransaction
+                val cleanName = newName.trim()
+                if (cleanName.isEmpty()) return@withTransaction
+                val aliases = CardAliasProjection.visible(cleanName, document.base.aliases.map { it.value })
+                    .map { value -> document.base.aliases.firstOrNull { it.value == value } ?: CardFact(value, "用户手动修改") }
+                val updated = document.copy(base = document.base.copy(
+                    name = CardFact(cleanName, "用户手动修改", document.base.name.refs),
+                    aliases = aliases,
+                ))
+                cardDao.updateHead(
+                    internalId = internalId,
+                    displayName = cleanName,
+                    roleType = card.roleType,
+                    gender = card.gender,
+                    ageBand = card.ageBand,
+                    aliasesJson = encodeAliases(updated),
+                    hasOpenDoubts = updated.doubts.isNotEmpty(),
+                    documentJson = encode(updated),
+                    lastChapter = card.lastChapter,
+                    currentChapter = card.currentChapter,
+                    appearanceCount = card.appearanceCount,
+                    updatedAt = System.currentTimeMillis(),
+                )
+                cardDao.markUserEdited(internalId, System.currentTimeMillis())
+            }
+        }
+
+    suspend fun updateBase(
+        bookKey: String,
+        internalId: String,
+        name: String? = null,
+        roleType: String? = null,
+        gender: String? = null,
+        ageBand: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val card = cardDao.cardByInternalId(internalId) ?: return@withTransaction
+            val document = decode(card.cardDocumentJson) ?: return@withTransaction
+            fun fact(value: String, old: CardFact) =
+                if (value == old.value) old else old.copy(value = value, reason = "用户手动修改")
+            val base = document.base
+            val updated = document.copy(base = base.copy(
+                name = name?.let { fact(it.trim(), base.name) } ?: base.name,
+                roleType = roleType?.let { fact(it, base.roleType) } ?: base.roleType,
+                gender = gender?.let { fact(it, base.gender) } ?: base.gender,
+                age = ageBand?.let { fact(it, base.age) } ?: base.age,
+            ))
+            val displayName = updated.base.name.value
+            cardDao.updateHead(
+                internalId = internalId,
+                displayName = displayName,
+                roleType = updated.base.roleType.value,
+                gender = updated.base.gender.value,
+                ageBand = updated.base.age.value,
+                aliasesJson = encodeAliases(updated),
+                hasOpenDoubts = updated.doubts.isNotEmpty(),
+                documentJson = encode(updated),
+                lastChapter = card.lastChapter,
+                currentChapter = card.currentChapter,
+                appearanceCount = card.appearanceCount,
+                updatedAt = System.currentTimeMillis(),
+            )
+            cardDao.markUserEdited(internalId, System.currentTimeMillis())
+        }
+    }
+
+    suspend fun addAlias(bookKey: String, internalId: String, alias: String) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val card = cardDao.cardByInternalId(internalId) ?: return@withTransaction
+            val document = decode(card.cardDocumentJson) ?: return@withTransaction
+            val clean = alias.trim()
+            if (clean.isEmpty() || CardAliasProjection.normalize(clean) == CardAliasProjection.normalize(document.base.name.value)) return@withTransaction
+            if (document.base.aliases.any { CardAliasProjection.normalize(it.value) == CardAliasProjection.normalize(clean) }) return@withTransaction
+            val updated = document.copy(base = document.base.copy(
+                aliases = document.base.aliases + CardFact(clean, "用户手动添加"),
+            ))
+            cardDao.updateHead(
+                internalId, card.displayName, card.roleType, card.gender, card.ageBand,
+                encodeAliases(updated), updated.doubts.isNotEmpty(), encode(updated),
+                card.lastChapter, card.currentChapter, card.appearanceCount,
+                System.currentTimeMillis(),
+            )
+            cardDao.markUserEdited(internalId, System.currentTimeMillis())
+        }
+    }
+
+    suspend fun removeAlias(bookKey: String, internalId: String, alias: String) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val card = cardDao.cardByInternalId(internalId) ?: return@withTransaction
+            val document = decode(card.cardDocumentJson) ?: return@withTransaction
+            val updated = document.copy(base = document.base.copy(
+                aliases = document.base.aliases.filterNot { it.value == alias },
+            ))
+            cardDao.updateHead(
+                internalId, card.displayName, card.roleType, card.gender, card.ageBand,
+                encodeAliases(updated), updated.doubts.isNotEmpty(), encode(updated),
+                card.lastChapter, card.currentChapter, card.appearanceCount,
+                System.currentTimeMillis(),
+            )
+            cardDao.markUserEdited(internalId, System.currentTimeMillis())
+        }
+    }
+
+    suspend fun updatePortrait(internalId: String, path: String) = withContext(Dispatchers.IO) {
+        cardDao.updatePortrait(internalId, path, System.currentTimeMillis())
+    }
+
+    suspend fun setVoiceLock(internalId: String, locked: Boolean) = withContext(Dispatchers.IO) {
+        val voice = cardDao.voice(internalId) ?: return@withContext
+        cardDao.upsertVoice(
+            voice.copy(
+                locked = locked,
+                voiceRevision = voice.voiceRevision + 1,
+                source = "user",
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun deleteCard(bookKey: String, internalId: String) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val card = cardDao.cardByInternalId(internalId) ?: return@withTransaction
+            if (card.bookKey != bookKey) return@withTransaction
+            rememberCardNumber(bookKey, card.cardNumber)
+            cardDao.deleteLinksOfCard(bookKey, internalId)
+            cardDao.deleteVoice(internalId)
+            cardDao.deleteCard(internalId)
+        }
+    }
+
+    /** 手动新增人物卡（剧本页/旧 UI 入口）。 */
+    suspend fun createCard(
+        bookKey: String,
+        displayName: String,
+        roleType: String,
+        gender: String,
+        ageBand: String,
+        chapterIndex: Int,
+        aliases: List<String>,
+    ): RaCardEntity = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val number = nextCardNumber(bookKey)
+            rememberCardNumber(bookKey, number)
+            val internalId = UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            val cleanAliases = aliases.map { it.trim() }
+                .filter { it.isNotEmpty() && it != displayName }
+                .distinct()
+                .map { CardFact(it, "用户手动添加") }
+            val document = CardDocument(
+                base = io.legado.app.domain.model.readaloud.cards.CardBase(
+                    name = CardFact(displayName, "用户手动添加"),
+                    roleType = CardFact(roleType, "用户手动添加"),
+                    gender = CardFact(gender, "用户手动添加"),
+                    age = CardFact(ageBand, "用户手动添加"),
+                    aliases = cleanAliases,
+                ),
+                summary = io.legado.app.domain.model.readaloud.cards.CardText(""),
+            )
+            val entity = RaCardEntity(
+                internalId = internalId,
+                bookKey = bookKey,
+                cardId = io.legado.app.domain.model.readaloud.cards.CardIds.official(number),
+                cardNumber = number,
+                displayName = displayName,
+                roleType = roleType,
+                gender = gender,
+                ageBand = ageBand,
+                aliasesJson = encodeAliases(document),
+                hasOpenDoubts = false,
+                cardDocumentJson = encode(document),
+                firstChapter = chapterIndex,
+                lastChapter = chapterIndex,
+                currentChapter = chapterIndex,
+                appearanceCount = 1,
+                userEdited = true,
+                status = "ACTIVE",
+                createdAt = now,
+                updatedAt = now,
+            )
+            cardDao.insertCard(entity)
+            entity
+        }
+    }
+
+    /** 手动合并：旧ID写入 redirect 并标记 MERGED，永不重用。 */
+    suspend fun mergeCards(
+        bookKey: String,
+        fromInternalId: String,
+        toInternalId: String,
+        reason: String,
+    ) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            if (fromInternalId == toInternalId) return@withTransaction
+            val from = cardDao.cardByInternalId(fromInternalId) ?: return@withTransaction
+            val to = cardDao.cardByInternalId(toInternalId) ?: return@withTransaction
+            if (from.bookKey != bookKey || to.bookKey != bookKey) return@withTransaction
+            val resolved = resolveInternal(bookKey, toInternalId) ?: toInternalId
+            if (resolved == fromInternalId) return@withTransaction
+            cardDao.upsertRedirect(
+                io.legado.app.data.entities.readaloud.RaCardRedirectEntity(
+                    fromCardId = fromInternalId,
+                    bookKey = bookKey,
+                    toCardId = resolved,
+                    reason = reason,
+                    source = "user",
+                    createdChapter = maxOf(from.lastChapter, to.lastChapter),
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+            cardDao.updateStatus(fromInternalId, "MERGED", System.currentTimeMillis())
+        }
+    }
+
+    suspend fun unmerge(bookKey: String, internalId: String) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val card = cardDao.cardByInternalId(internalId) ?: return@withTransaction
+            if (card.bookKey != bookKey) return@withTransaction
+            val redirect = cardDao.redirect(internalId) ?: return@withTransaction
+            if (redirect.bookKey != bookKey) return@withTransaction
+            cardDao.deleteRedirect(bookKey, internalId)
+            cardDao.updateStatus(internalId, "ACTIVE", System.currentTimeMillis())
+        }
+    }
+
+    suspend fun replaceAliases(bookKey: String, internalId: String, names: Collection<String>) =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val card = cardDao.cardByInternalId(internalId) ?: return@withTransaction
+                val document = decode(card.cardDocumentJson) ?: return@withTransaction
+                val aliases = CardAliasProjection.visible(document.base.name.value, names)
+                    .map { CardFact(it, "用户手动修改") }
+                val updated = document.copy(base = document.base.copy(aliases = aliases))
+                cardDao.updateHead(
+                    internalId, card.displayName, card.roleType, card.gender, card.ageBand,
+                    encodeAliases(updated), updated.doubts.isNotEmpty(), encode(updated),
+                    card.lastChapter, card.currentChapter, card.appearanceCount,
+                    System.currentTimeMillis(),
+                )
+                cardDao.markUserEdited(internalId, System.currentTimeMillis())
+            }
+        }
+
+    // ---------------- 内部 ----------------
+
+    private fun encodeAliases(document: CardDocument): String {
+        val array = JSONArray()
+        document.base.aliases.forEach { array.put(it.value) }
+        return array.toString()
+    }
+
+    private fun parseArray(json: String): List<String> = runCatching {
+        val array = JSONArray(json)
+        buildList { for (i in 0 until array.length()) array.optString(i).takeIf { it.isNotBlank() }?.let(::add) }
+    }.getOrDefault(emptyList())
+
+    fun newInternalId(): String = UUID.randomUUID().toString()
+}

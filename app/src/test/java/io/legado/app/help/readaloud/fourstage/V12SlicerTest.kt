@@ -3,7 +3,8 @@ package io.legado.app.help.readaloud.fourstage
 import io.legado.app.help.readaloud.analysis.QuoteSpeechRules
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
-import io.legado.app.domain.model.readaloud.v4.RaSegment
+import io.legado.app.data.entities.readaloud.RaSegmentEntity
+import io.legado.app.help.readaloud.cardfirst.CardSegmentMerger
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,16 +38,16 @@ class V12SlicerTest {
         val text = "俗话说：“人为财死。”他摇了摇头。"
         check(text, "俗话说：", "“人为财死。”", "他摇了摇头。")
         val rows = segments(text, SpeechRoleType.Narrator)
-        val merged = FinalSegmentMerger.merge(rows)
+        val merged = CardSegmentMerger.merge(rows, emptyMap(), emptyMap(), emptyList())
         assertEquals(1, merged.size)
         assertEquals(text, merged.single().text)
         assertEquals("[1,2,3]", merged.single().sliceNosJson)
     }
     @Test fun SLICER10() {
         val rows = segments("张三说：“出去。”“快滚！”", SpeechRoleType.Character)
-        assertEquals(3, FinalSegmentMerger.merge(rows).size)
-        val user = segments("他走了，门关了。", SpeechRoleType.Narrator).map { it.copy(source = SpeechResolutionSource.User) }
-        assertEquals(2, FinalSegmentMerger.merge(user).size)
+        assertEquals(3, CardSegmentMerger.merge(rows, emptyMap(), emptyMap(), emptyList()).size)
+        val user = segments("他走了，门关了。", SpeechRoleType.Narrator).map { it.copy(source = SpeechResolutionSource.User.storageValue) }
+        assertEquals(2, CardSegmentMerger.merge(user, emptyMap(), emptyMap(), emptyList()).size)
     }
     @Test fun SLICER11_indicesPreserved() {
         val text = "　　宫理醒来时，只觉得整条右臂一阵钻心剧痛。"
@@ -61,10 +62,10 @@ class V12SlicerTest {
     }
 
     private fun segments(text: String, role: SpeechRoleType) = QuoteSpeechRules.splitToUnits(text).mapIndexed { i, unit ->
-        RaSegment(id = "s$i", bookKey = "b", chapterIndex = 0, analysisId = "a",
+        RaSegmentEntity(id = "s$i", bookKey = "b", chapterIndex = 0, analysisId = "a",
             paragraphIndex = 0, start = unit.start, end = unit.end, chapterPosition = unit.start,
             text = text.substring(unit.start, unit.end),
-            roleType = role, characterId = if (role == SpeechRoleType.Character) "c" else null,
+            roleType = role.storageValue, characterId = if (role == SpeechRoleType.Character) "c" else null,
             sliceNoStart = i + 1, sliceNoEnd = i + 1, sliceNosJson = "[${i + 1}]")
     }
 }

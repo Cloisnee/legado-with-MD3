@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -102,6 +103,7 @@ fun CharacterManageScreen(
     onHostTabSelected: (Int) -> Unit = {},
     bookTabLabel: String = "剧本",
     onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
+    onOpenCharacterArchive: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val vm: CharacterManageViewModel = koinViewModel()
@@ -153,7 +155,8 @@ fun CharacterManageScreen(
 
     val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
     val listState = rememberLazyListState()
-    val filtered = state.records.filter { r ->
+    val visibleRecords = state.records.filter { it.voice.isNotBlank() }
+    val filtered = visibleRecords.filter { r ->
         (state.roleFilter == "全部" || r.roletype == state.roleFilter) && run {
             if (query.isBlank()) {
                 true
@@ -168,6 +171,11 @@ fun CharacterManageScreen(
         }
     }.sortedByDescending { it.appearanceCount }
 
+    LaunchedEffect(filtered.map { it.id }.toSet()) {
+        val visibleIds = filtered.mapTo(HashSet()) { it.id }
+        sel = sel.intersect(visibleIds)
+    }
+
     AppScaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
@@ -178,7 +186,7 @@ fun CharacterManageScreen(
                     "角色管理"
                 },
                 useCharMode = sel.isNotEmpty(),
-                subtitle = "当前书：${state.currentBookName} · ${state.records.size} 个角色",
+                subtitle = "当前书：${state.currentBookName} · ${visibleRecords.size} 个角色",
                 scrollBehavior = scrollBehavior,
                 navigationIcon = {
                     if (sel.isNotEmpty()) {
@@ -199,6 +207,11 @@ fun CharacterManageScreen(
                         },
                         imageVector = Icons.Default.Search,
                         contentDescription = "搜索",
+                    )
+                    TopBarActionButton(
+                        onClick = { state.currentBookKey.takeIf { it.isNotBlank() }?.let(onOpenCharacterArchive) },
+                        imageVector = Icons.Default.Badge,
+                        contentDescription = "全部人物档案",
                     )
                     if (embedded) {
                         Box {
@@ -394,9 +407,13 @@ fun CharacterManageScreen(
                 }
                 if (state.records.isEmpty()) {
                     item(key = "empty") {
+                        TinyClickableSettingItem(title = "暂无角色数据", description = "朗读分析产出后自动出现", onClick = {})
+                    }
+                } else if (filtered.isEmpty()) {
+                    item(key = "empty-voiceless") {
                         TinyClickableSettingItem(
-                            title = "暂无角色数据",
-                            description = "朗读分析产出后自动出现（当前书：${state.currentBookName}）",
+                            title = "暂无已配音角色",
+                            description = "可点右上角查看全部人物档案",
                             onClick = {},
                         )
                     }

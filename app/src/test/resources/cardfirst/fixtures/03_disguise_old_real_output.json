@@ -1,0 +1,106 @@
+{
+  "revisions": [
+    {
+      "id": "正式编号_1",
+      "event": {
+        "text": "摘下面具揭露长期冒充李四，并再次以李四声音说话。",
+        "ev": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "linkedCardAdds": [
+        {
+          "id": "临时编号_1",
+          "label": "李四(张三伪装)",
+          "reason": "本尊与稳定伪装面貌互相关联",
+          "ev": [
+            3,
+            4
+          ]
+        }
+      ]
+    },
+    {
+      "id": "正式编号_2"
+    }
+  ],
+  "newCards": [
+    {
+      "tempId": "临时编号_1",
+      "base": {
+        "name": {
+          "value": "李四(张三伪装)",
+          "reason": "张三戴面具模仿李四开口的稳定伪装身份",
+          "ev": [
+            3,
+            4
+          ]
+        },
+        "roleType": {
+          "value": "核心",
+          "reason": "稳定长期伪装面貌",
+          "ev": [
+            3,
+            4
+          ]
+        },
+        "alias": null,
+        "gender": {
+          "value": "男",
+          "reason": "模仿李四的男性发声面貌",
+          "ev": [
+            4
+          ]
+        },
+        "age": {
+          "value": "青年",
+          "reason": "沿用被模仿者李四的青年声线面貌",
+          "ev": [
+            4
+          ]
+        }
+      },
+      "details": {
+        "identity": [],
+        "faction": [],
+        "ability": [],
+        "appearance": [],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "event": {
+        "text": "戴上人皮面具以李四声音嘱咐勿惊动守卫。",
+        "ev": [
+          4,
+          5
+        ]
+      },
+      "doubts": [],
+      "summary": {
+        "text": "张三戴面具冒充李四时的稳定伪装身份，声音模仿真实李四。",
+        "ev": [
+          3,
+          4,
+          5
+        ]
+      },
+      "linkedCards": [
+        {
+          "id": "正式编号_1",
+          "label": "张三",
+          "reason": "长期伪装身份与真身互相关联",
+          "ev": [
+            2,
+            3
+          ]
+        }
+      ],
+      "voiceFrom": "正式编号_2"
+    }
+  ]
+}

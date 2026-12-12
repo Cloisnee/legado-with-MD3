@@ -132,10 +132,9 @@ internal sealed interface TestUi {
 }
 
 private val STAGE_CARDS = listOf(
-    "stage1" to "阶段 1·逐号剧本",
-    "stage2" to "阶段 2·归一观察",
-    "resolve" to "阶段 3·身份裁决",
-    "archive" to "阶段 4·档案更新",
+    "stage1" to "阶段 1·人物建卡与修订",
+    "stage2" to "阶段 2·历史人物卡比对",
+    "stage3" to "阶段 3·闭集话语归属",
 )
 
 /** B33 背景音乐与音效：分析（音频导演·判插点）+ 三路合成（音效/BGM/环境声），均可多选轮换 */
@@ -223,15 +222,6 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
 
     LaunchedEffect(Unit) { reload() }
 
-    // 补模型/改队列后离开页面即唤醒 S4 有效 dirty（只有排队任务才发请求）。
-    DisposableEffect(Unit) {
-        onDispose {
-            scope.launch {
-                io.legado.app.help.readaloud.fourstage.RaArchiveService.wake()
-            }
-        }
-    }
-
     val libActive = selVendors.isNotEmpty() || selModels.isNotEmpty()
     val queueActive = queueCtx != null && selQueue.isNotEmpty()
     val selActive = libActive || queueActive
@@ -254,8 +244,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
     fun stageIds(c: AiModelsConfig, key: String): List<String> = when (key) {
         "stage1" -> c.stages.stage1
         "stage2" -> c.stages.stage2
-        "resolve" -> c.stages.resolve
-        "archive" -> c.stages.archive
+        "stage3" -> c.stages.stage3
         "audioDirector" -> c.stages.audioDirector
         "synthSfx" -> c.stages.synthSfx
         "synthBgm" -> c.stages.synthBgm
@@ -1526,8 +1515,7 @@ private fun AllocationPage(
             val queue = when (key) {
                 "stage1" -> config.stages.stage1
                 "stage2" -> config.stages.stage2
-                "resolve" -> config.stages.resolve
-                "archive" -> config.stages.archive
+                "stage3" -> config.stages.stage3
                 else -> emptyList()
             }
             item(key = "stage_$key") {
@@ -1730,8 +1718,7 @@ private fun AllocationPage(
             val queueForCtx0 = when (ctx0) {
                 "stage1" -> config?.stages?.stage1
                 "stage2" -> config?.stages?.stage2
-                "resolve" -> config?.stages?.resolve
-                "archive" -> config?.stages?.archive
+                "stage3" -> config?.stages?.stage3
                 "audioDirector" -> config?.stages?.audioDirector
                 "synthSfx" -> config?.stages?.synthSfx
                 "synthBgm" -> config?.stages?.synthBgm

@@ -20,14 +20,14 @@ class V12MigrationTest {
         val copy = File(app.cacheDir, "v12-migration-${System.nanoTime()}.db")
         File("src/test/resources/fourstage-v12/full-room114.db").copyTo(copy)
         val db = Room.databaseBuilder(app, AppDatabase::class.java, copy.absolutePath)
-            .addMigrations(DatabaseMigrations.migration_114_115).allowMainThreadQueries().build()
+            .addMigrations(DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116).allowMainThreadQueries().build()
         try {
             val sql = db.openHelper.writableDatabase
-            assertEquals(115, sql.version)
-            for (table in listOf("ra_archive_correction_task", "ra_archive_proposal")) {
+            assertEquals(116, sql.version)
+            for (table in listOf("ra_card", "ra_card_version")) {
                 sql.query("select count(*) from $table").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
             }
-            assertEquals(63, sql.query("select count(*) from sqlite_master where type='table' and name not like 'android_%' and name not like 'room_%' and name not like 'sqlite_%'")
+            assertEquals(54, sql.query("select count(*) from sqlite_master where type='table' and name not like 'android_%' and name not like 'room_%' and name not like 'sqlite_%'")
                 .use { it.moveToFirst(); it.getInt(0) })
         } finally { db.close(); copy.delete() }
     }
@@ -37,14 +37,14 @@ class V12MigrationTest {
         val copy = File(app.cacheDir, "v12-migration-${System.nanoTime()}.db")
         File("src/test/resources/fourstage-v12/full-room113.db").copyTo(copy)
         val db = Room.databaseBuilder(app, AppDatabase::class.java, copy.absolutePath)
-            .addMigrations(DatabaseMigrations.migration_113_114, DatabaseMigrations.migration_114_115).allowMainThreadQueries().build()
+            .addMigrations(DatabaseMigrations.migration_113_114, DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116).allowMainThreadQueries().build()
         try {
             val sql = db.openHelper.writableDatabase
-            assertEquals(115, sql.version)
-            for (table in listOf("ra_archive_correction_task", "ra_archive_proposal")) {
+            assertEquals(116, sql.version)
+            for (table in listOf("ra_card", "ra_card_version")) {
                 sql.query("select count(*) from $table").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
             }
-            assertEquals(63, sql.query("select count(*) from sqlite_master where type='table' and name not like 'android_%' and name not like 'room_%' and name not like 'sqlite_%'")
+            assertEquals(54, sql.query("select count(*) from sqlite_master where type='table' and name not like 'android_%' and name not like 'room_%' and name not like 'sqlite_%'")
                 .use { it.moveToFirst(); it.getInt(0) })
         } finally { db.close(); copy.delete() }
     }

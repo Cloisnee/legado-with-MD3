@@ -1,0 +1,975 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:character-cards-v1:s1",
+  "title": "S1建卡输出(v1.1轻校验)",
+  "type": "object",
+  "properties": {
+    "revisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^正式编号_[1-9][0-9]*$"
+          },
+          "baseUpdates": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ev": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "required": [
+                  "value",
+                  "reason",
+                  "ev"
+                ],
+                "additionalProperties": true
+              },
+              "roleType": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "核心",
+                      "路人",
+                      "特殊"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ev": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "required": [
+                  "value",
+                  "reason",
+                  "ev"
+                ],
+                "additionalProperties": true
+              },
+              "gender": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "男",
+                      "女"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ev": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "required": [
+                  "value",
+                  "reason",
+                  "ev"
+                ],
+                "additionalProperties": true
+              },
+              "age": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "幼年",
+                      "少年",
+                      "青年",
+                      "中年",
+                      "老年"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ev": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "required": [
+                  "value",
+                  "reason",
+                  "ev"
+                ],
+                "additionalProperties": true
+              },
+              "addAliases": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "ev": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    }
+                  },
+                  "required": [
+                    "value",
+                    "reason",
+                    "ev"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              "removeAliases": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "ev": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    }
+                  },
+                  "required": [
+                    "value",
+                    "reason",
+                    "ev"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            },
+            "required": [],
+            "additionalProperties": true
+          },
+          "detailAdds": {
+            "type": "object",
+            "properties": {
+              "identity": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "faction": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "ability": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "appearance": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "personality": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "speech": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "behavior": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              }
+            },
+            "required": [],
+            "additionalProperties": true
+          },
+          "detailRemoves": {
+            "type": "object",
+            "properties": {
+              "identity": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "faction": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "ability": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "appearance": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "personality": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "speech": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "behavior": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              }
+            },
+            "required": [],
+            "additionalProperties": true
+          },
+          "relationAdds": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "targetId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "targetName": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "relation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 20
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "ev": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              },
+              "required": [
+                "targetName",
+                "relation",
+                "reason",
+                "ev"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "relationRemoves": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "targetId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "targetName": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "relation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 20
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "ev": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              },
+              "required": [
+                "targetName",
+                "relation",
+                "reason",
+                "ev"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "event": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "ev": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "required": [
+              "text",
+              "ev"
+            ],
+            "additionalProperties": true
+          },
+          "summary": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "ev": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "required": [
+              "text",
+              "ev"
+            ],
+            "additionalProperties": true
+          },
+          "doubtUpdates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "enum": [
+                    "add",
+                    "update",
+                    "resolve"
+                  ]
+                },
+                "target": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "ev": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              },
+              "required": [
+                "action",
+                "value",
+                "reason",
+                "ev"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "linkedCardAdds": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "ev": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "reason",
+                "ev"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "linkedCardRemoves": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "ev": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "reason",
+                "ev"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "voiceFrom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mergeInto": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "ev": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "required": [
+              "id",
+              "reason",
+              "ev"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": true
+      }
+    },
+    "newCards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tempId": {
+            "type": "string",
+            "pattern": "^临时编号_[1-9][0-9]*$"
+          },
+          "base": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ev": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "required": [
+                  "value",
+                  "reason",
+                  "ev"
+                ],
+                "additionalProperties": true
+              },
+              "roleType": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "核心",
+                      "路人",
+                      "特殊"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ev": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "required": [
+                  "value",
+                  "reason",
+                  "ev"
+                ],
+                "additionalProperties": true
+              },
+              "alias": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "value": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "reason": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "ev": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    },
+                    "required": [
+                      "value",
+                      "reason",
+                      "ev"
+                    ],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "gender": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "男",
+                      "女"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ev": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "required": [
+                  "value",
+                  "reason",
+                  "ev"
+                ],
+                "additionalProperties": true
+              },
+              "age": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "幼年",
+                      "少年",
+                      "青年",
+                      "中年",
+                      "老年"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ev": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "required": [
+                  "value",
+                  "reason",
+                  "ev"
+                ],
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "name",
+              "roleType",
+              "gender",
+              "age"
+            ],
+            "additionalProperties": true
+          },
+          "details": {
+            "type": "object",
+            "properties": {
+              "identity": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "faction": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "ability": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "appearance": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "personality": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "speech": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              },
+              "behavior": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ShortFact"
+                }
+              }
+            },
+            "required": [],
+            "additionalProperties": true
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "targetId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "targetName": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "relation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 20
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "ev": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              },
+              "required": [
+                "targetName",
+                "relation",
+                "reason",
+                "ev"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "event": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "ev": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "required": [
+              "text",
+              "ev"
+            ],
+            "additionalProperties": true
+          },
+          "doubts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "ev": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              },
+              "required": [
+                "value",
+                "reason",
+                "ev"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "summary": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "ev": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "required": [
+              "text",
+              "ev"
+            ],
+            "additionalProperties": true
+          },
+          "linkedCards": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "ev": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "reason",
+                "ev"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "voiceFrom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "tempId",
+          "base",
+          "event",
+          "summary"
+        ],
+        "additionalProperties": true
+      }
+    }
+  },
+  "required": [],
+  "additionalProperties": true,
+  "$defs": {
+    "ShortFact": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ev": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "required": [
+        "value",
+        "reason",
+        "ev"
+      ],
+      "additionalProperties": true
+    }
+  }
+}

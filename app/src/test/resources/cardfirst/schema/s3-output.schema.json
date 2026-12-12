@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:character-cards-v1:s3",
+  "title": "S3闭集话语输出(v1.1)",
+  "type": "object",
+  "properties": {
+    "lines": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[1-9][0-9]*$"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "required": [
+    "lines"
+  ],
+  "additionalProperties": true
+}

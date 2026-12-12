@@ -3,6 +3,7 @@ package io.legado.app.domain.usecase
 import io.legado.app.constant.AppLog
 import io.legado.app.data.repository.ReadAloudAudioCacheRepository
 import io.legado.app.data.repository.ReadAloudCatalogRepository
+import io.legado.app.help.readaloud.analysis.ChapterTextProvider
 import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.domain.gateway.RaDirectionGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
@@ -29,6 +30,7 @@ import java.io.File
 class SynthesizeChapterAudioUseCase(
     private val audioCache: ReadAloudAudioCacheRepository,
     private val catalog: ReadAloudCatalogRepository,
+    private val textProvider: ChapterTextProvider,
     private val raBuild: RaBuildGateway,
     private val raDirection: RaDirectionGateway,
     private val buildSpeechPlan: BuildSpeechPlanUseCase,
@@ -57,19 +59,23 @@ class SynthesizeChapterAudioUseCase(
             return@withContext Result(0, 0, 0)
         }
         val chLabel = catalog.chapterShortLabel(summary.bookUrl, chapterIndex)
-        val analysis = raBuild.getBuild(summary.bookKey, summary.sourceKey, chapterIndex)?.analysisId
-            ?.let { raBuild.analysisById(it) }
-            ?: raBuild.latestAnalysisForSource(summary.bookKey, summary.sourceKey, chapterIndex)
-        if (analysis == null) {
-            AppLog.putAudio("【音频缓存·$chLabel】批量合成跳过：本章暂无分析")
+        val build = raBuild.getBuild(summary.bookKey, summary.sourceKey, chapterIndex)
+        val bookSnapshot = catalog.bookBySource(summary.bookKey, summary.sourceKey)
+        val currentText = bookSnapshot?.let { textProvider.load(it, chapterIndex, allowDownload = false) }
+        if (build?.state != io.legado.app.domain.model.readaloud.v4.RaChapterState.SCRIPT_READY ||
+            build.contentHash.isBlank() || build.analysisId.isNullOrBlank() ||
+            currentText == null || currentText.contentHash != build.contentHash
+        ) {
+            AppLog.putAudio("【音频缓存·$chLabel】批量合成跳过：本章剧本未就绪或正文已变化")
             return@withContext Result(0, 0, 0)
         }
-        val segments = raBuild.segments(analysis.id)
+        val analysisId = build.analysisId
+        val segments = raBuild.segments(analysisId)
         if (segments.isEmpty()) {
             AppLog.putAudio("【音频缓存·$chLabel】批量合成跳过：本章无台词")
             return@withContext Result(0, 0, 0)
         }
-        val directionPlan = raDirection.plan(analysis.id, PrepareChapterSpeechPlanUseCase.LINE_MODULE)
+        val directionPlan = raDirection.plan(analysisId, PrepareChapterSpeechPlanUseCase.LINE_MODULE)
         val lines = directionPlan?.let { raDirection.lines(it.id) }.orEmpty()
         val speechPlan = buildSpeechPlan(
             bookKey = summary.bookKey,

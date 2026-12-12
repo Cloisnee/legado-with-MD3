@@ -1,0 +1,169 @@
+{
+  "revisions": [
+    {
+      "id": "正式编号_2"
+    }
+  ],
+  "newCards": [
+    {
+      "tempId": "临时编号_1",
+      "base": {
+        "name": {
+          "value": "张三",
+          "reason": "揭面自报本名张三",
+          "ev": [
+            2
+          ]
+        },
+        "roleType": {
+          "value": "核心",
+          "reason": "关键主线真身人物",
+          "ev": [
+            2,
+            3
+          ]
+        },
+        "alias": null,
+        "gender": {
+          "value": "男",
+          "reason": "原文以他指代",
+          "ev": [
+            4
+          ]
+        },
+        "age": {
+          "value": "青年",
+          "reason": "上下文成年伪装者，按常识推断青年",
+          "ev": [
+            3
+          ]
+        }
+      },
+      "details": {
+        "identity": [],
+        "faction": [],
+        "ability": [
+          {
+            "value": "易容模仿",
+            "reason": "可戴人皮面具模仿李四声音",
+            "ev": [
+              1,
+              3,
+              4
+            ]
+          }
+        ],
+        "appearance": [],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "event": {
+        "text": "摘下面具揭露自己长期冒充李四的真相，随后再戴面具模仿李四发声。",
+        "ev": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "doubts": [],
+      "summary": {
+        "text": "张三，青年男性，擅长人皮面具易容与模仿他人声线，长期假扮李四活动。",
+        "ev": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "linkedCards": [
+        {
+          "id": "临时编号_2",
+          "label": "李四(张三伪装)",
+          "reason": "本尊与稳定伪装身份互相关联",
+          "ev": [
+            3,
+            4
+          ]
+        }
+      ],
+      "voiceFrom": null
+    },
+    {
+      "tempId": "临时编号_2",
+      "base": {
+        "name": {
+          "value": "李四(张三伪装)",
+          "reason": "张三戴面具模仿李四开口的稳定伪装身份",
+          "ev": [
+            3,
+            4
+          ]
+        },
+        "roleType": {
+          "value": "核心",
+          "reason": "稳定长期伪装面貌",
+          "ev": [
+            3,
+            4
+          ]
+        },
+        "alias": null,
+        "gender": {
+          "value": "男",
+          "reason": "模仿李四的男性发声面貌",
+          "ev": [
+            4
+          ]
+        },
+        "age": {
+          "value": "青年",
+          "reason": "沿用被模仿者李四的青年声线面貌",
+          "ev": [
+            4
+          ]
+        }
+      },
+      "details": {
+        "identity": [],
+        "faction": [],
+        "ability": [],
+        "appearance": [],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "event": {
+        "text": "戴上人皮面具以李四声音嘱咐勿惊动守卫。",
+        "ev": [
+          4,
+          5
+        ]
+      },
+      "doubts": [],
+      "summary": {
+        "text": "张三戴面具冒充李四时的稳定伪装身份，声音模仿真实李四。",
+        "ev": [
+          3,
+          4,
+          5
+        ]
+      },
+      "linkedCards": [
+        {
+          "id": "临时编号_1",
+          "label": "张三",
+          "reason": "长期伪装身份与真身互相关联",
+          "ev": [
+            2,
+            3
+          ]
+        }
+      ],
+      "voiceFrom": "正式编号_2"
+    }
+  ]
+}

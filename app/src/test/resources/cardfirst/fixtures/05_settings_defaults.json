@@ -1,0 +1,15 @@
+{
+  "protocolVersion": "character-cards-v1",
+  "promptSchemaVersion": 13,
+  "stage1Prompt": "",
+  "stage2Prompt": "",
+  "stage3Prompt": "",
+  "coreHistoryChapters": 3,
+  "coreHistoryMaxCards": 15,
+  "passerbyHistoryChapters": 1,
+  "passerbyHistoryMaxCards": 5,
+  "compareCandidateCount": 5,
+  "backgroundAheadChapters": 10,
+  "prevLimit": 600,
+  "nextLimit": 600
+}

@@ -75,7 +75,7 @@ class V12AiModelUiTest {
         compose.onNodeWithText("已隐藏 1 个其他类型模型 · 显示全部").performClick()
         compose.onNodeWithText("图像模型").performScrollTo().assertExists()
         compose.onNodeWithText("模型分配").performClick()
-        compose.onNodeWithText("阶段 1·逐号剧本").performClick()
+        compose.onNodeWithText("阶段 1·人物建卡与修订").performClick()
         compose.onNodeWithText("通过模型").assertExists()
         compose.onNodeWithText("失败模型").assertDoesNotExist()
         compose.onNodeWithText("图像模型").assertDoesNotExist()
