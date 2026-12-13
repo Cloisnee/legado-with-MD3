@@ -4,6 +4,7 @@ import android.app.Application
 import io.legado.app.help.readaloud.analysis.ReadAloudBuildCoordinator
 import io.legado.app.support.CardFirstIntegrationFixture
 import io.legado.app.help.book.BookHelp
+import io.legado.app.constant.AppLog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
@@ -141,6 +142,76 @@ class CardFirstCoordinatorRoomTest {
             assertEquals("书末之后不应继续探测虚构章节", requests, f.requests.size)
             assertEquals(0, f.coordinator.status.value.cachedPending)
             assertEquals(3 - anchor, f.requests.count { it.getString("model") == "stage1" })
+        }
+    }
+
+    @Test fun repeatedResumeAndSameAnchorStartDoNotWakeOrEmitStatusJitter() = runBlocking {
+        AppLog.clear()
+        CardFirstIntegrationFixture().use { f ->
+            f.cacheChapters(0..2)
+            f.config.save(f.config.load().copy(backgroundAheadChapters=0))
+            f.coordinator.startSession(f.book,0)
+            waitBuild(f,2,"SCRIPT_READY")
+            withTimeout(10_000) { f.coordinator.status.first { it.state==ReadAloudBuildCoordinator.BackgroundState.BUFFER_READY } }
+            val count=f.requests.size
+            val analysisLogs=AppLog.logs.filter { it.category==AppLog.Category.ANALYSIS }.map { it.message }
+            f.coordinator.resumeBackground()
+            f.coordinator.resumeBackground()
+            f.coordinator.startSession(f.book,0)
+            delay(500)
+            assertEquals(count,f.requests.size)
+            assertEquals(ReadAloudBuildCoordinator.BackgroundState.BUFFER_READY,f.coordinator.status.value.state)
+            assertEquals(analysisLogs,AppLog.logs.filter { it.category==AppLog.Category.ANALYSIS }.map { it.message })
+        }
+    }
+
+    @Test fun successfulBackgroundWindowLogsChineseReadyStageWithoutEnumTransitions() = runBlocking {
+        AppLog.clear()
+        CardFirstIntegrationFixture().use { f ->
+            f.cacheChapters(0..3)
+            f.config.save(f.config.load().copy(backgroundAheadChapters=1))
+            f.coordinator.startSession(f.book,0)
+            waitBuild(f,2,"SCRIPT_READY")
+            waitBuild(f,3,"CARDS_READY")
+            withTimeout(10_000) {
+                while (AppLog.logs.none { it.category==AppLog.Category.ANALYSIS &&
+                    it.message.contains("【后台预建】缓冲已就绪（已预建至 第4章）") }) delay(10)
+            }
+            val logs=AppLog.logs.filter { it.category==AppLog.Category.ANALYSIS }.map { it.message }
+            assertTrue(logs.any { it.contains("【朗读分析】管线启动：当前 第1章") })
+            assertTrue(logs.any { it.contains("【后台预建】前台窗口就绪，开始预建 第4章～第4章（阶段1～2）") })
+            assertTrue(logs.any { it.contains("【后台预建】缓冲已就绪（已预建至 第4章）") })
+            assertFalse(logs.any { it.contains("BUFFER_READY→RUNNING") || it.contains("RUNNING→BUFFER_READY") })
+        }
+    }
+
+    @Test fun failedBackgroundPublicationSleepsAndLogsChineseStagesWithoutEnumTransitions() = runBlocking {
+        AppLog.clear()
+        CardFirstIntegrationFixture().use { f ->
+            f.cacheChapters(0..3)
+            f.config.save(f.config.load().copy(backgroundAheadChapters=1))
+            val first=f.room.cards.createCard(f.bookKey,"旧卡甲","核心","男","青年",0,emptyList())
+            val second=f.room.cards.createCard(f.bookKey,"旧卡乙","核心","男","青年",0,emptyList())
+            f.planA.setOverride(f.bookKey,first.internalId,"cannotMergeWith",second.cardId,deleted=false,locked=false)
+            f.response={ request ->
+                if(request.getString("model")=="stage1" && f.user(request).optString("chapter").contains("第4章")) {
+                    """{"revisions":[{"id":"${first.cardId}","mergeInto":{"id":"${second.cardId}","reason":"错误合并","ev":[1]}}]}"""
+                } else f.defaultResponse(request)
+            }
+            f.coordinator.startSession(f.book,0)
+            withTimeout(25_000) {
+                while(f.requests.none { it.getString("model")=="stage1" && f.user(it).optString("chapter").contains("第4章") }) delay(20)
+            }
+            withTimeout(10_000) {
+                f.coordinator.status.first { it.state==ReadAloudBuildCoordinator.BackgroundState.RUNNING }
+            }
+            val count=f.requests.size
+            delay(1_800)
+            assertEquals("CardsOutcome.Failed 必须休眠等待明确唤醒",count,f.requests.size)
+            val logs=AppLog.logs.filter { it.category==AppLog.Category.ANALYSIS }.map { it.message }
+            assertTrue(logs.any { it=="【朗读分析】管线启动：当前 第1章（前台 3 章 / 后台预建 1 章）" })
+            assertTrue(logs.any { it.contains("【后台预建】前台窗口就绪，开始预建 第4章～第4章（阶段1～2）") })
+            assertFalse(logs.any { it.contains("BUFFER_READY→RUNNING") || it.contains("RUNNING→BUFFER_READY") })
         }
     }
 

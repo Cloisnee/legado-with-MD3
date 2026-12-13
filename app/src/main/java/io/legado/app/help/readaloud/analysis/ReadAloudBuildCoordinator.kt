@@ -25,7 +25,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -34,7 +33,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 朗读建库总调度（04）：
@@ -168,12 +166,24 @@ class ReadAloudBuildCoordinator(
         pendingStart?.job?.cancel()
         pendingStart = null
         if (same != null && same.strongHold == null) {
+            val anchorChanged = same.anchor != chapterIndex
+            val pauseChanged = same.paused != paused
             same.playbackEpoch = request
             same.blockOnFailure = blockOnFailure
+            if (anchorChanged) {
+                same.foregroundReady = false
+                same.awaitingModels = false
+                same.cachedPending = 0
+                val foregroundEnd = chapterIndex + preloadCount()
+                if (same.backgroundChapter !in chapterIndex..foregroundEnd) same.backgroundAttempt?.cancel()
+                same.anchor = chapterIndex
+            }
             same.paused = paused
-            same.anchor = chapterIndex
-            same.wakeAll()
-            setStatus(activeState(same), same)
+            if (anchorChanged || pauseChanged) {
+                same.wakeAll()
+                setStatus(activeState(same), same)
+                if (pauseChanged) AppLog.putAnalysis(if (paused) "【朗读分析】管线已暂停" else "【朗读分析】管线已恢复")
+            }
             return@synchronized request
         }
         if (existing != null && !existing.stopping) stop(existing, "重新开播")
@@ -213,6 +223,12 @@ class ReadAloudBuildCoordinator(
             startForegroundLoop(s)
             startBackgroundLoop(s)
             setStatus(activeState(s), s)
+            scope.launch {
+                val anchorLabel = runCatching { catalog.chapterShortLabel(s.book.bookUrl, s.anchor) }
+                    .getOrDefault("第${s.anchor + 1}章")
+                val ahead = runCatching { analysisConfig.load().backgroundAheadChapters }.getOrDefault(0)
+                AppLog.putAnalysis("【朗读分析】管线启动：当前 $anchorLabel（前台 ${preloadCount() + 1} 章 / 后台预建 $ahead 章）")
+            }
         }
     }
 
@@ -255,9 +271,11 @@ class ReadAloudBuildCoordinator(
     private fun setPaused(paused: Boolean, owner: Any?) = synchronized(lock) {
         pendingStart?.takeIf { it.owner === owner }?.paused = paused
         session?.takeIf { it.owner === owner && !it.stopping }?.let { s ->
+            if (s.paused == paused) return@let
             s.paused = paused
             s.wakeAll()
             setStatus(activeState(s), s)
+            AppLog.putAnalysis(if (paused) "【朗读分析】管线已暂停" else "【朗读分析】管线已恢复")
         }
         Unit
     }
@@ -322,7 +340,9 @@ class ReadAloudBuildCoordinator(
     }
 
     private fun stop(s: Session, reason: String) {
+        if (s.stopping) return
         s.stopping = true
+        AppLog.putAnalysis("【朗读分析】管线已停止")
         s.fence.close(reason)
         s.watcherJob?.cancel()
         s.configWatcherJob?.cancel()
@@ -445,6 +465,9 @@ class ReadAloudBuildCoordinator(
                 val becameReady = allReady && !s.foregroundReady
                 s.foregroundReady = allReady
                 if (s.awaitingModels) {
+                    if (_status.value.state != BackgroundState.WAITING_MODELS) {
+                        AppLog.putAnalysis("【朗读分析】等待模型恢复")
+                    }
                     setStatus(BackgroundState.WAITING_MODELS, s)
                 } else if (s.foregroundReady) {
                     if (becameReady) {
@@ -468,9 +491,12 @@ class ReadAloudBuildCoordinator(
 
     private fun startBackgroundLoop(s: Session) {
         s.backgroundJob = scope.launch {
+            var announcedStartRange: String? = null
+            var announcedReadyRange: String? = null
+            var announcedWindowAnchor: Int? = null
             while (isActive && !s.stopping) {
                 if (s.strongHold != null || s.paused) {
-                    withTimeoutOrNull(15_000) { s.bgWake.receive() }
+                    s.bgWake.receive()
                     continue
                 }
                 if (!s.foregroundReady || s.awaitingModels) {
@@ -482,51 +508,99 @@ class ReadAloudBuildCoordinator(
                     AnalysisConfigStore.Config()
                 }
                 val ahead = cfg.backgroundAheadChapters
-                if (ahead <= 0) {
-                    setStatus(BackgroundState.BUFFER_READY, s)
-                    withTimeoutOrNull(30_000) { s.bgWake.receive() }
-                    continue
-                }
                 val start = s.anchor + preloadCount() + 1
                 val end = minOf(start + ahead - 1, s.book.totalChapterNum - 1)
-                var worked = false
+                if (ahead <= 0 || start >= s.book.totalChapterNum) {
+                    setStatus(BackgroundState.BUFFER_READY, s)
+                    if (announcedWindowAnchor != s.anchor) {
+                        announcedWindowAnchor = s.anchor
+                        AppLog.putAnalysis("【朗读分析】当前窗口已就绪")
+                    }
+                    s.bgWake.receive()
+                    continue
+                }
+                val rangeLabel = runCatching {
+                    "${catalog.chapterShortLabel(s.book.bookUrl, start)}～${catalog.chapterShortLabel(s.book.bookUrl, end)}"
+                }.getOrDefault("第${start + 1}～${end + 1}章")
+                val rangeKey = "${s.anchor}:$start:$end"
                 var blockedByCache = false
+                var waitingForModels = false
+                var attemptFailed = false
+                var interrupted = false
+                var missingLabel = ""
                 var cachedPending = 0
                 for (chapter in start..end) {
-                    if (s.stopping || s.strongHold != null || s.paused || !s.foregroundReady) break
+                    if (s.stopping || s.strongHold != null || s.paused || !s.foregroundReady || s.anchor + preloadCount() + 1 != start) {
+                        interrupted = true
+                        break
+                    }
                     if (chapter >= s.book.totalChapterNum || bookChapterDao.getChapter(s.book.bookUrl, chapter) == null) break
                     val text = textProvider.load(s.book, chapter, allowDownload = false)
                     if (text == null) {
                         cachedPending++
                         blockedByCache = true
+                        missingLabel = runCatching { catalog.chapterShortLabel(s.book.bookUrl, chapter) }
+                            .getOrDefault("第${chapter + 1}章")
                         break
                     }
                     val build = chapterCards.build(s.bookKey, s.sourceKey, chapter)
                     if ((build?.state == "CARDS_READY" || build?.state == "SCRIPT_READY") && build.contentHash == text.contentHash) continue
-                    worked = true
+                    if (announcedStartRange != rangeKey) {
+                        announcedStartRange = rangeKey
+                        AppLog.putAnalysis("【后台预建】前台窗口就绪，开始预建 $rangeLabel（阶段1～2）")
+                    }
                     s.backgroundChapter = chapter
                     val attempt = async { runPipeline(text, s, AiPriority.P3_BACKGROUND, foreground = false) }
                     s.backgroundAttempt = attempt
                     val outcome = try { attempt.await() } catch (cancel: CancellationException) {
                         currentCoroutineContext().ensureActive()
-                        false
+                        null
                     } finally { s.backgroundAttempt = null; s.backgroundChapter = null }
                     when (outcome) {
                         true -> s.builtChapters++
-                        false, null -> break
+                        false -> {
+                            waitingForModels = s.awaitingModels
+                            attemptFailed = !waitingForModels
+                            break
+                        }
+                        null -> {
+                            interrupted = true
+                            break
+                        }
                     }
                 }
+                // 锚点/暂停状态变化使本轮失效：不把旧窗口结果写回状态，也不丢弃已排队的唤醒。
+                if (interrupted) continue
                 s.cachedPending = cachedPending
-                setStatus(
-                    when {
-                        blockedByCache -> BackgroundState.WAITING_CACHE
-                        s.awaitingModels -> BackgroundState.WAITING_MODELS
-                        worked -> BackgroundState.RUNNING
-                        else -> BackgroundState.BUFFER_READY
-                    },
-                    s,
-                )
-                if (!worked) s.bgWake.receive()
+                when {
+                    blockedByCache -> {
+                        setStatus(BackgroundState.WAITING_CACHE, s)
+                        AppLog.putAnalysis("【后台预建】等待正文缓存（$missingLabel 未缓存）")
+                    }
+                    waitingForModels || s.awaitingModels -> {
+                        if (_status.value.state != BackgroundState.WAITING_MODELS) {
+                            AppLog.putAnalysis("【朗读分析】等待模型恢复")
+                        }
+                        setStatus(BackgroundState.WAITING_MODELS, s)
+                    }
+                    attemptFailed -> setStatus(BackgroundState.RUNNING, s)
+                    else -> {
+                        setStatus(BackgroundState.BUFFER_READY, s)
+                        if (announcedReadyRange != rangeKey) {
+                            announcedReadyRange = rangeKey
+                            val lastLabel = runCatching { catalog.chapterShortLabel(s.book.bookUrl, end) }
+                                .getOrDefault("第${end + 1}章")
+                            if (ahead == 0 || end == s.book.totalChapterNum - 1) {
+                                AppLog.putAnalysis("【朗读分析】当前窗口已就绪")
+                            } else {
+                                AppLog.putAnalysis("【后台预建】缓冲已就绪（已预建至 $lastLabel）")
+                            }
+                        }
+                    }
+                }
+                // 成功完成一轮后也在此等待；事件（切章/模型配置/正文缓存）负责唤醒。
+                // CardsOutcome.Failed 与 Stale 同样休眠，避免对同一章空转重试。
+                s.bgWake.receive()
             }
         }
     }
@@ -589,7 +663,7 @@ class ReadAloudBuildCoordinator(
                         false
                     }
                     is CardsOutcome.Failed -> {
-                        AppLog.putAnalysis("【后台·$label】${outcome.reason}")
+                        AppLog.putAnalysis("【后台预建·$label】人物卡建库失败：${outcome.reason}")
                         false
                     }
                     CardsOutcome.Cancelled -> null
@@ -618,10 +692,6 @@ class ReadAloudBuildCoordinator(
     }
 
     private fun setStatus(state: BackgroundState, s: Session) {
-        val prev = _status.value.state
-        if (prev != state) {
-            AppLog.putAnalysis("【后台】${prev.name}→${state.name}")
-        }
         _status.value = BuildStatus(
             state = state,
             builtChapters = s.builtChapters,

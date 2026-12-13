@@ -51,9 +51,9 @@ class CardRecallTest {
     }
     @Test fun chapterZeroDoesNotExposeCurrentOrFutureEventsButNegativeMeansUnbounded() {
         val card = PromptCard("正式编号_1", document().copy(events = listOf(CardEvent(0, "首章"), CardEvent(1, "次章"))))
-        assertEquals(kotlinx.serialization.json.JsonArray(emptyList()), CardPromptProjector.historyCard(card, 0) { null }["events"])
-        assertEquals(kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive("首章"))), CardPromptProjector.historyCard(card, 1) { null }["events"])
-        assertEquals(2, (CardPromptProjector.historyCard(card, -1) { null }["events"] as kotlinx.serialization.json.JsonArray).size)
+        assertEquals(kotlinx.serialization.json.JsonArray(emptyList()), CardPromptProjector.historyCard(card, 0, officialOf = { null })["events"])
+        assertEquals(kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive("首章"))), CardPromptProjector.historyCard(card, 1, officialOf = { null })["events"])
+        assertEquals(2, (CardPromptProjector.historyCard(card, -1, officialOf = { null })["events"] as kotlinx.serialization.json.JsonArray).size)
     }
     @Test fun socialRelationshipsDoNotFoldFamilies() {
         val mother=history(1).copy(relationIdKeys=setOf("uuid-2|母子"))
@@ -92,6 +92,16 @@ class CardRecallTest {
             assertTrue("$field must contribute",result.meaningfulMax>0)
         }
     }
+    @Test fun indexedModernGenericNamesAndChapterSuffixAreRecognizedWithoutSingleCharacterFalsePositives() {
+        listOf("路人A", "员工B", "保安C【第一章】", "服务员甲【第2章】").forEach {
+            assertTrue("$it must be generic", CardTextUtils.isGeneric(it))
+            assertTrue("$it must be bare", io.legado.app.domain.model.readaloud.v4.RaNameUtils.isBareClassName(it))
+        }
+        listOf("员工", "路人").forEach { assertTrue("$it must be generic", CardTextUtils.isGeneric(it)) }
+        listOf("林砚A", "小A").forEach { assertFalse("$it must stay a proper name", CardTextUtils.isGeneric(it)) }
+        assertFalse(io.legado.app.domain.model.readaloud.v4.RaNameUtils.isBareClassName("小A"))
+    }
+
     @Test fun jsonShapeRejectsTruncationTrailingRootsAndUnicodeDuplicateKeys() {
         assertEquals("{\"a\":1}",CardJsonShape.extract("```json\n{\"a\":1}\n```"))
         listOf("{\"a\":", "{} {}", "{}说明").forEach { raw -> assertThrows(JsonShapeException::class.java) { CardJsonShape.extract(raw) } }

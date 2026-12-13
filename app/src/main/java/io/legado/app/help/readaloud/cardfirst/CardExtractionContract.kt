@@ -72,7 +72,7 @@ object CardExtractionContract {
                 throw CardContractException(path, "非法正式编号：${revision.id}")
             }
             if (revision.id !in history) {
-                throw CardContractException(path, "必须来自本次 historyCards：${revision.id}")
+                throw CardContractException(path, "${revision.id} 不在本次 historyCards 顶层列表中，请从 revisions 移除并改写入 newCards（使用临时编号交阶段2比对）")
             }
             if (!revisionIds.add(revision.id)) {
                 throw CardContractException(path, "重复修订：${revision.id}")

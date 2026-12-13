@@ -111,7 +111,7 @@ interface RaBuildDao {
 
     // ---------------- 最终段 ----------------
 
-    @Query("select * from ra_segment where analysisId = :analysisId order by seq, paragraphIndex, start")
+    @Query("select * from ra_segment where analysisId = :analysisId order by paragraphIndex, start, sliceNoStart")
     suspend fun segments(analysisId: String): List<RaSegmentEntity>
 
     @Query("select * from ra_segment where id = :id limit 1")

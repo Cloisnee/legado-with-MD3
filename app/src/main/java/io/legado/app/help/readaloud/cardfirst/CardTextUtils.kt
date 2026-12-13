@@ -22,9 +22,20 @@ object CardTextUtils {
         "侍卫", "护卫", "暗卫", "士兵", "将军", "丫鬟", "仆人", "管家", "伙计",
         "掌柜", "小二", "大夫", "郎中", "道人", "和尚", "尼姑", "书生", "商贩",
         "路人", "村民", "众人", "声音", "黑衣人", "白衣人", "灰衣人", "中年人",
+        "员工", "职员", "保安", "服务员", "店员", "司机", "医生", "护士", "警察", "记者", "同学", "同事",
+        "邻居", "顾客", "客人", "市民", "群众", "老师", "学生", "经理", "秘书", "助理", "前台", "保镖",
+        "外卖员", "快递员", "保姆", "围观者", "网友", "粉丝",
     )
 
-    fun isGeneric(name: String): Boolean = baseName(name) in GENERIC_NAMES
+    private val genericNumberSuffix = Regex("(?:[A-Za-z0-9]+|[甲乙丙丁])$")
+
+    fun genericBaseName(name: String): String =
+        genericNumberSuffix.replace(baseName(name), "")
+
+    fun isGeneric(name: String): Boolean {
+        val base = genericBaseName(name)
+        return base.length > 1 && base in GENERIC_NAMES
+    }
 
     /** 中文 2-gram；非中文断开；单字连续段保留单字。 */
     fun cjkBigrams(text: String): List<String> {

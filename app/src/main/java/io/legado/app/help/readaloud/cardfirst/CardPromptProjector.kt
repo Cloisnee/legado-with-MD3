@@ -38,6 +38,7 @@ object CardPromptProjector {
         card: PromptCard,
         beforeChapter: Int,
         officialOf: (String) -> String?,
+        inWindowOfficialIds: Set<String>? = null,
     ): JsonObject = buildJsonObject {
         put("id", JsonPrimitive(card.cardId))
         put("base", base(card.document))
@@ -46,7 +47,7 @@ object CardPromptProjector {
         put("events", events(card.document, beforeChapter))
         put("doubts", doubts(card.document, compactReason = false))
         put("summary", JsonPrimitive(card.document.summary.text))
-        put("linkedCards", linkedCards(card.linkedCards))
+        put("linkedCards", linkedCards(card.linkedCards, inWindowOfficialIds))
     }
 
     /** S2 候选：与 tempCard 完全对称。 */
@@ -190,10 +191,10 @@ object CardPromptProjector {
         }
     }
 
-    private fun linkedCards(links: List<PromptLinkedCard>): JsonArray = buildJsonArray {
+    private fun linkedCards(links: List<PromptLinkedCard>, inWindowOfficialIds: Set<String>? = null): JsonArray = buildJsonArray {
         links.forEach { link ->
             add(buildJsonObject {
-                put("id", JsonPrimitive(link.cardId))
+                put("id", if (inWindowOfficialIds == null || link.cardId in inWindowOfficialIds) JsonPrimitive(link.cardId) else JsonNull)
                 put("name", JsonPrimitive(link.name))
                 put("summary", JsonPrimitive(link.summary))
             })

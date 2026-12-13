@@ -20,8 +20,10 @@ import java.io.File
 @Config(application=Application::class,sdk=[35])
 class CardVoiceBindingTest {
     private fun pools(f:CardFirstIntegrationFixture) {
-        val definitions=listOf("核心" to listOf("男童01","女童01","男青年01","男青年02","女青年01"),
-            "路人" to listOf("路人男童01","路人女童01"))
+        val definitions=listOf("核心" to listOf(
+            "男童01", "女童01", "少年01", "少女01", "男青年01", "男青年02", "女青年01",
+            "男中年01", "女中年01", "男老年01", "女老年01",
+        ), "路人" to listOf("路人男童01","路人女童01"))
         File(f.base,"_store").mkdirs()
         File(f.base,"_store/readaloud_ext.json").writeText(JSONObject().put("activeVoiceBanks",JSONArray(definitions.map { it.first })).toString())
         TtsConfigStore.voicesFile(f.app).writeText(JSONArray(definitions.map { (role,tags) ->
@@ -33,6 +35,14 @@ class CardVoiceBindingTest {
     private suspend fun ensure(f:CardFirstIntegrationFixture,id:String):RaCardVoiceEntity {
         val card=requireNotNull(f.room.cards.card(id));val doc=requireNotNull(f.room.cards.document(card))
         return requireNotNull(f.casting.ensureBindings(f.bookKey,listOf(CardVoiceCasting.UsedCard(id,doc)),"第1章",f.room.gate.generation())).getValue(id)
+    }
+    private suspend fun updateAge(f:CardFirstIntegrationFixture,id:String,age:String) {
+        val card=requireNotNull(f.room.cards.card(id)); val doc=requireNotNull(f.room.cards.document(card))
+        val updated=doc.copy(base=doc.base.copy(age=doc.base.age.copy(value=age,reason="年龄更正")))
+        val aliases=org.json.JSONArray(updated.base.aliases.map { it.value })
+        f.db.characterCardDao.updateHead(id,updated.base.name.value,updated.base.roleType.value,updated.base.gender.value,
+            age,aliases.toString(),updated.doubts.isNotEmpty(),f.room.cards.encode(updated),card.lastChapter,card.currentChapter,
+            card.appearanceCount,System.currentTimeMillis())
     }
     @Test fun fourChildRoutesUseExactChildPoolAndNeverAllocateMentionOnlyCards() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
@@ -65,6 +75,59 @@ class CardVoiceBindingTest {
             assertEquals(1,f.room.cards.voicesOfBook(f.bookKey).size)
         }
     }
+    @Test fun significantAgeCorrectionsRefreshVoiceButAdjacentAdultBandsDoNot() = runBlocking {
+        for ((from,to,changesVoice) in listOf(Triple("少年","中年",true),Triple("幼年","少年",true),Triple("青年","中年",false))) {
+            CardFirstIntegrationFixture().use { f ->
+                pools(f)
+                val card=f.room.cards.createCard(f.bookKey,"年龄更正测试","核心","男",from,0,emptyList())
+                val original=ensure(f,card.internalId)
+                updateAge(f,card.internalId,to)
+                val corrected=ensure(f,card.internalId)
+                if (changesVoice) {
+                    assertNotEquals("$from->$to must select target age pool",original.voiceTag,corrected.voiceTag)
+                    assertEquals(original.voiceRevision+1,corrected.voiceRevision)
+                    assertEquals("auto-age-fix",corrected.source)
+                    assertEquals(to,corrected.castingAge)
+                } else {
+                    assertEquals(original.voiceTag,corrected.voiceTag)
+                    assertEquals(original.voiceRevision,corrected.voiceRevision)
+                }
+            }
+        }
+    }
+
+    @Test fun lockedAgeVoiceDoesNotRefreshWhenAgeChangesAcrossBands() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            pools(f)
+            val card=f.room.cards.createCard(f.bookKey,"锁定声线测试","核心","男","少年",0,emptyList())
+            val original=ensure(f,card.internalId)
+            f.room.cards.setVoiceLock(card.internalId,true)
+            updateAge(f,card.internalId,"中年")
+            val locked=ensure(f,card.internalId)
+            assertEquals(original.voiceTag,locked.voiceTag)
+            assertEquals(original.voiceRevision+1,locked.voiceRevision)
+            assertTrue(locked.locked)
+        }
+    }
+
+    @Test fun voiceFromCardKeepsBorrowedVoiceAcrossLargeAgeChange() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            pools(f)
+            val source=f.room.cards.createCard(f.bookKey,"张三","核心","男","青年",0,emptyList())
+            val sourceVoice=ensure(f,source.internalId)
+            val borrowed=f.room.cards.createCard(f.bookKey,"张三(魔化)","核心","男","少年",0,emptyList())
+            val document=requireNotNull(f.room.cards.document(borrowed)).copy(voiceFrom=source.internalId)
+            f.db.characterCardDao.upsertCard(borrowed.copy(cardDocumentJson=f.room.cards.encode(document)))
+            val original=ensure(f,borrowed.internalId)
+            assertEquals(sourceVoice.voiceTag,original.voiceTag)
+            updateAge(f,borrowed.internalId,"中年")
+            val after=ensure(f,borrowed.internalId)
+            assertEquals(sourceVoice.voiceTag,after.voiceTag)
+            assertEquals(original.voiceRevision,after.voiceRevision)
+            assertEquals(source.internalId,after.voiceFromCardId)
+        }
+    }
+
     @Test fun borrowingAssignsSourceFirstThenCopiesWithoutFollowingLaterSourceChanges() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             pools(f)

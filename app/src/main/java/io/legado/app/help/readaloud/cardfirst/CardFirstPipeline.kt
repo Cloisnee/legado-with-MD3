@@ -132,13 +132,16 @@ class CardFirstPipeline(
                 ),
                 seed = seed(input, cfg),
             )
+            val inWindowOfficialByInternal = selected.all.associate { it.internalId to it.cardId }
+            val inWindowOfficialIds = inWindowOfficialByInternal.values.toSet()
             val historyJson = kotlinx.serialization.json.buildJsonArray {
                 selected.all.forEach { view ->
                     add(
                         CardPromptProjector.historyCard(
                             card = view.promptCard(),
                             beforeChapter = input.chapterIndex,
-                            officialOf = { internal -> officialByInternal[internal] },
+                            officialOf = { internal -> inWindowOfficialByInternal[internal] },
+                            inWindowOfficialIds = inWindowOfficialIds,
                         ),
                     )
                 }

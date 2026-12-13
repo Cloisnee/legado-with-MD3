@@ -16,7 +16,7 @@ import kotlinx.coroutines.sync.withLock
  * 严格一卡一行声线（ra_card_voice PK = internalCardId）：
  * - 首次在 S3 真正使用 / voiceFrom 依赖 / 用户手动指定时懒分配；
  * - voiceFrom 复制源卡绑定（源卡未分配则先按源卡自身分配）；
- * - 改名/路人→核心不变声；AI 修正真实性别且 !locked 时原地换声并递增 voiceRevision；
+ * - 改名/路人→核心不变声；性别更正或显著年龄跨档且 !locked 时按契约原地处理；
  * - 池空仍保留卡ID，voiceTag 为空由既有默认对话兜底，不编造不可解析 Tag。
  */
 class CardVoiceCasting(
@@ -107,11 +107,15 @@ class CardVoiceCasting(
                 if (current != null && current.locked) return current
                 if (current != null && current.voiceTag.isNotBlank()) {
                     // AI 修正真实性别：严格一卡一行原地换声；改名/类型变化不变声。
-                    if (forceGenderRefresh &&
-                        current.castingGender in setOf("男", "女") &&
-                        gender in setOf("男", "女") &&
-                        current.castingGender != gender
-                    ) {
+                    val ageBands = mapOf("幼年" to 0, "少年" to 1, "青年" to 2, "中年" to 3, "老年" to 4)
+                    val oldAgeIndex = ageBands[current.castingAge]
+                    val newAgeIndex = ageBands[document.base.age.value]
+                    val ageJump = oldAgeIndex != null && newAgeIndex != null &&
+                        (kotlin.math.abs(newAgeIndex - oldAgeIndex) >= 2 || (oldAgeIndex == 0) != (newAgeIndex == 0))
+                    val genderChanged = current.castingGender in setOf("男", "女") &&
+                        gender in setOf("男", "女") && current.castingGender != gender
+                    val refreshForGender = forceGenderRefresh && genderChanged
+                    if (current.voiceFromCardId == null && (refreshForGender || ageJump)) {
                         val tag = pick(document.base.roleType.value, gender, document.base.age.value)
                         val updated = current.copy(
                             voiceTag = tag,
@@ -120,7 +124,7 @@ class CardVoiceCasting(
                             castingAge = document.base.age.value,
                             castingRoleType = document.base.roleType.value,
                             voiceRevision = if (tag != current.voiceTag) current.voiceRevision + 1 else current.voiceRevision,
-                            source = "auto-gender-fix",
+                            source = if (genderChanged) "auto-gender-fix" else "auto-age-fix",
                             updatedAt = now,
                         )
                         existing[internalId] = updated

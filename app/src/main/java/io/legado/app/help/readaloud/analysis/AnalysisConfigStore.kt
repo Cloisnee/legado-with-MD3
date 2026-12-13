@@ -15,8 +15,8 @@ import java.io.File
  * 分析配置（提示词/上下文/窗口参数）· `_store/analysis_config.json`。
  *
  * - stage1Prompt/stage2Prompt/stage3Prompt：留空 = 三阶段内置提示词正典；
- * - promptSchemaVersion：13；读到 <13（含手机残留 `逐号剧本` 自定义提示词）时，
- *   必须把三份提示词清空并回写 13，绝不能把旧协议提示词发给新 S1；
+ * - promptSchemaVersion：14；读到 <14（含手机残留 `逐号剧本` 自定义提示词）时，
+ *   必须把三份提示词清空并回写 14，绝不能把旧协议提示词发给新 S1；
  * - prevLimit/nextLimit：S1/S3 前情/后续参考码点上限（0..3000，默认 600/600，0=关闭）；
  * - timeoutSec/waitAnalysisSec/fallbackDefaultVoice/audioDirectorPrompt：原语义保留；
  * - coreHistoryChapters/coreHistoryMaxCards/passerbyHistoryChapters/passerbyHistoryMaxCards：
@@ -26,7 +26,7 @@ import java.io.File
  */
 class AnalysisConfigStore(private val app: Application) {
     companion object {
-        const val PROMPT_SCHEMA_VERSION = 13
+        const val PROMPT_SCHEMA_VERSION = 14
 
         private val _changes = MutableStateFlow(0L)
         internal val changes = _changes.asStateFlow()
@@ -37,7 +37,7 @@ class AnalysisConfigStore(private val app: Application) {
         val stage2Prompt: String = "",
         val stage3Prompt: String = "",
         val audioDirectorPrompt: String = AudioDirectorPrompt.DEFAULT,
-        /** 协议版本标识；<13 的旧提示词在首启时清空。 */
+        /** 协议版本标识；<14 的旧提示词在首启时清空。 */
         val promptSchemaVersion: Int = PROMPT_SCHEMA_VERSION,
         val prevLimit: Int = 600,
         val nextLimit: Int = 600,
@@ -66,7 +66,7 @@ class AnalysisConfigStore(private val app: Application) {
             val schema = o.optInt("promptSchemaVersion", 12)
             val cleaned = schema < PROMPT_SCHEMA_VERSION
             val cfg = Config(
-                // 旧协议（<13）提示词全部作废：手机里的旧 S1 逐号剧本提示词不能污染新人物建卡。
+                // 旧协议（<14）提示词全部作废：手机里的旧 S1 逐号剧本提示词不能污染新人物建卡。
                 stage1Prompt = if (cleaned) "" else o.optString("stage1Prompt"),
                 stage2Prompt = if (cleaned) "" else o.optString("stage2Prompt"),
                 stage3Prompt = if (cleaned) "" else (o.opt("stage3Prompt") as? String).orEmpty(),

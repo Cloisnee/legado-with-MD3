@@ -47,6 +47,28 @@ class CardContractTest {
         assertNull(passerby.extraction.newCards.single().base.alias)
     }
 
+    @Test fun promptDefaultsMatchCanonicalUtf8FilesByteForByte() {
+        val resources = listOf(
+            "prompts/1_S1人物建卡与修订.txt" to CardPrompts.DEFAULT_S1,
+            "prompts/2_S2历史人物卡比对.txt" to CardPrompts.DEFAULT_S2,
+            "prompts/3_S3闭集话语归属.txt" to CardPrompts.DEFAULT_S3,
+        )
+        resources.forEach { (path, prompt) ->
+            val bytes = requireNotNull(javaClass.classLoader?.getResourceAsStream("cardfirst/$path")).use { it.readBytes() }
+            assertArrayEquals(path, bytes, prompt.toByteArray(Charsets.UTF_8))
+        }
+        assertEquals(14, CardPrompts.SCHEMA_VERSION)
+    }
+
+    @Test fun rejectsWindowOutOfficialIdWithActionableNewCardGuidance() {
+        val error = assertThrows(CardContractException::class.java) {
+            CardExtractionContract.decode("""{"revisions":[{"id":"正式编号_9"}],"newCards":[]}""", 1, listOf("正式编号_1"))
+        }
+        assertTrue(error.message.orEmpty().contains("不在本次 historyCards 顶层列表中"))
+        assertTrue(error.message.orEmpty().contains("从 revisions 移除并改写入 newCards"))
+        assertTrue(error.message.orEmpty().contains("临时编号交阶段2比对"))
+    }
+
     @Test fun rejectsDuplicateKeysIllegalEnumsAndOutOfRangeEvidence() {
         val duplicate = """{"newCards":[],"newCards":[]}"""
         assertThrows(CardContractException::class.java) { CardExtractionContract.decode(duplicate, 1, emptyList()) }

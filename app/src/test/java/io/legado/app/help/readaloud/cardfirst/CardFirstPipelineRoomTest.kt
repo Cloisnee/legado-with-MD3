@@ -2,6 +2,9 @@ package io.legado.app.help.readaloud.cardfirst
 
 import android.app.Application
 import io.legado.app.data.repository.*
+import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
+import io.legado.app.help.readaloud.analysis.QuoteSpeechRules
+import io.legado.app.help.readaloud.audio.AudioTagCodec
 import io.legado.app.help.readaloud.analysis.*
 import io.legado.app.support.CardFirstIntegrationFixture
 import kotlinx.coroutines.*
@@ -37,6 +40,117 @@ class CardFirstPipelineRoomTest {
             assertTrue(f.room.chapters.lines(requireNotNull(f.room.chapters.build(f.bookKey,f.sourceKey,0)?.analysisId)).all { it.emotionTag=="温柔" && it.instruction=="放轻声音" })
         }
     }
+    @Test fun actualS1PayloadMasksOutOfWindowIdsInRelationsAndLinkedCardsButKeepsInWindowReferences() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val anchor = f.room.cards.createCard(f.bookKey, "林砚", "核心", "男", "青年", 0, emptyList())
+            val inWindow = f.room.cards.createCard(f.bookKey, "同伴乙", "核心", "男", "青年", 0, emptyList())
+            val outside = f.room.cards.createCard(f.bookKey, "同伴丙", "核心", "男", "青年", 0, emptyList())
+            f.db.characterCardDao.upsertCard(outside.copy(lastChapter = -1))
+            val outsideDocument = requireNotNull(f.room.cards.document(outside)).copy(
+                summary = io.legado.app.domain.model.readaloud.cards.CardText("窗外摘要保留"),
+            )
+            val outsideHead = requireNotNull(f.room.cards.card(outside.internalId))
+            f.db.characterCardDao.updateHead(outside.internalId, outsideHead.displayName, outsideHead.roleType,
+                outsideHead.gender, outsideHead.ageBand, outsideHead.aliasesJson, outsideHead.hasOpenDoubts,
+                f.room.cards.encode(outsideDocument), outsideHead.lastChapter, outsideHead.currentChapter,
+                outsideHead.appearanceCount, System.currentTimeMillis())
+            f.room.cards.updateBase(f.bookKey, inWindow.internalId, ageBand="青年")
+            val updatedInWindow = requireNotNull(f.room.cards.card(inWindow.internalId)).copy(lastChapter=1,currentChapter=1)
+            f.db.characterCardDao.upsertCard(updatedInWindow)
+            val original = requireNotNull(f.room.cards.document(anchor))
+            val linkedDocument = original.copy(relations=listOf(
+                io.legado.app.domain.model.readaloud.cards.CardRelation(inWindow.internalId,"同伴乙","同伴关系","同伴同行"),
+                io.legado.app.domain.model.readaloud.cards.CardRelation(outside.internalId,"同伴丙","同伴关系","同伴同行"),
+            ))
+            val head=requireNotNull(f.room.cards.card(anchor.internalId))
+            f.db.characterCardDao.updateHead(anchor.internalId,head.displayName,head.roleType,head.gender,head.ageBand,
+                head.aliasesJson,head.hasOpenDoubts,f.room.cards.encode(linkedDocument),head.lastChapter,head.currentChapter,
+                head.appearanceCount,System.currentTimeMillis())
+            f.room.cards.addLink(f.bookKey,anchor.internalId,inWindow.internalId,"同一存在副卡")
+            f.room.cards.addLink(f.bookKey,anchor.internalId,outside.internalId,"同一存在副卡")
+            f.config.save(f.config.load().copy(coreHistoryMaxCards=2))
+            assertTrue(f.pipeline.ensureCards(f.input(2,"林砚推门而入。"),AiPriority.P0_CURRENT) is CardsOutcome.Ready)
+            val actualRequest=f.requests.first { it.getString("model")=="stage1" }
+            val history=f.user(actualRequest).getJSONArray("historyCards")
+            val anchorCard=(0 until history.length()).map { history.getJSONObject(it) }
+                .single { it.getString("id")==anchor.cardId }
+            assertTrue((0 until history.length()).map { history.getJSONObject(it).getString("id") }.contains(inWindow.cardId))
+            val relations=anchorCard.getJSONArray("relations")
+            assertEquals(inWindow.cardId,relations.getJSONObject(0).getString("targetId"))
+            assertEquals("同伴乙",relations.getJSONObject(0).getString("targetName"))
+            assertTrue(relations.getJSONObject(1).isNull("targetId"))
+            assertEquals("同伴丙",relations.getJSONObject(1).getString("targetName"))
+            val links=anchorCard.getJSONArray("linkedCards")
+            val byName=(0 until links.length()).map { links.getJSONObject(it) }.associateBy { it.getString("name") }
+            assertEquals(inWindow.cardId,byName.getValue("同伴乙").getString("id"))
+            assertTrue(byName.getValue("同伴丙").isNull("id"))
+            assertEquals("同伴关系",relations.getJSONObject(1).getString("relation"))
+            assertEquals("窗外摘要保留", byName.getValue("同伴丙").getString("summary"))
+        }
+    }
+
+    @Test fun roomScriptReadersAndSoundscapeParaUseOriginalInterleavedNarrationDialogueOrder() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            f.configureModels(director=true)
+            val paragraphs=listOf(
+                CanonicalSpeechParagraph(0,"门开了。“你来了。”他抬头。“坐吧。”",0),
+                CanonicalSpeechParagraph(1,"灯亮起。“小心！”风停了。“没事。”",40),
+            )
+            val slices=ChapterSlicer.slice(paragraphs)
+            val dialogueSlices=slices.filter { it.text.trimStart().startsWith("“") }
+            assertEquals("fixture must interleave narrator/dialogue twice in each paragraph",4,dialogueSlices.size)
+            val request=f.input(text=paragraphs.joinToString("\n") { it.text }).copy(paragraphs=paragraphs,
+                contentHash=io.legado.app.domain.model.readaloud.SpeechIdentity.chapterContentHash(paragraphs))
+            f.response={ aiRequest ->
+                when(aiRequest.getString("model")) {
+                    "stage1" -> f.newCardResponse()
+                    "stage3" -> {
+                        val roster = f.user(aiRequest).getJSONArray("cards")
+                        val spokenCardId = roster.getJSONObject(0).getString("id")
+                        JSONObject().put("lines",JSONObject().apply {
+                            slices.forEach { slice ->
+                                put(slice.sliceNo.toString(), if(slice in dialogueSlices)
+                                    JSONArray().put(spokenCardId).put("平静").put("自然朗读") else JSONArray().put("旁白"))
+                            }
+                        }).toString()
+                    }
+                    "director" -> JSONObject().put("items",JSONArray().apply {
+                        paragraphs.forEach { paragraph ->
+                            QuoteSpeechRules.splitToUnits(paragraph.text).forEachIndexed { unitIndex, _ ->
+                                put(JSONObject().put("para",paragraph.index+1).put("frag",unitIndex+1)
+                                    .put("type","sfx").put("tag","动静${paragraph.index}_${unitIndex}").put("desc","顺序验收"))
+                            }
+                        }
+                    }).toString()
+                    else -> f.defaultResponse(aiRequest)
+                }
+            }
+            assertTrue(f.pipeline.ensureScript(request,AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            val analysisId=requireNotNull(f.room.chapters.build(f.bookKey,f.sourceKey,0)?.analysisId)
+            val expectedKeys=slices.map { Triple(it.paragraphIndex,it.start,it.sliceNo) }
+            val daoRows=f.db.raBuildDao.segments(analysisId)
+            assertEquals(expectedKeys,daoRows.map { Triple(it.paragraphIndex,it.start,it.sliceNoStart) })
+            assertEquals(expectedKeys,f.room.builds.segmentsOfChapter(f.bookKey,f.sourceKey,0)
+                .map { Triple(it.paragraphIndex,it.start,it.sliceNoStart) })
+            assertEquals(expectedKeys,f.room.chapters.scripts(analysisId)
+                .map { Triple(it.paragraphIndex,it.start,it.sliceNoStart) })
+
+            f.soundscape.ensureLegacyForReady(f.book.bookUrl,f.book.name,f.bookKey,f.sourceKey,0,request.contentHash,
+                analysisId,paragraphs,daoRows,f.room.gate.generation())
+            val planId="dp_${analysisId}_${io.legado.app.help.readaloud.audio.SoundscapeDirectorService.MODULE}"
+            withTimeout(15_000) {
+                while((f.db.raDirectionDao.plan(analysisId,io.legado.app.help.readaloud.audio.SoundscapeDirectorService.MODULE)?.directorRevision ?: 0L)<2L) delay(20)
+            }
+            val audio=f.db.raDirectionDao.audio(planId)
+            val units=paragraphs.flatMap { p -> QuoteSpeechRules.splitToUnits(p.text).map { p.index to it.start } }
+            val expectedOrdinals=units.map { (paragraphIndex,start) ->
+                daoRows.indexOfFirst { it.paragraphIndex==paragraphIndex && it.start<=start && start<it.end }+1
+            }
+            assertEquals(expectedOrdinals,audio.map { it.para })
+            assertEquals((1..daoRows.size).toList(),audio.map { it.para })
+        }
+    }
+
     @Test fun threeChaptersUseOneCardAndAgeIsNotIdentityKey() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             for(chapter in 0..2) assertTrue(f.pipeline.ensureCards(f.input(chapter),AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
@@ -105,13 +219,36 @@ class CardFirstPipelineRoomTest {
                 .put("nextLimit",0).put("audioDirectorPrompt","声景保留").toString())
             val reset=AnalysisConfigStore(f.app).load()
             assertEquals("",reset.stage1Prompt);assertEquals("",reset.stage2Prompt);assertEquals("",reset.stage3Prompt)
-            assertEquals(13,reset.promptSchemaVersion);assertEquals(90,reset.timeoutSec);assertEquals("声景保留",reset.audioDirectorPrompt)
+            assertEquals(14,reset.promptSchemaVersion);assertEquals(90,reset.timeoutSec);assertEquals("声景保留",reset.audioDirectorPrompt)
             val custom="自定义提示词\n请完整返回人物卡🙂"
             f.config.save(reset.copy(stage1Prompt=custom))
             assertTrue(f.newPipeline().ensureCards(f.input(),AiPriority.P0_CURRENT) is CardsOutcome.Ready)
             assertEquals(custom,f.system(f.requests.single()))
             val text=f.user(f.requests.single()).getJSONArray("text")
             assertEquals("甲乙",text.getJSONObject(0).getString("content"));assertEquals("",text.getJSONObject(2).getString("content"))
+        }
+    }
+
+    @Test fun promptSchemaThirteenUpgradeClearsOnlyThreeStagePromptsAndPreservesAllOtherSettings() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val file = java.io.File(f.base, "_store/analysis_config.json")
+            file.writeText(JSONObject().put("promptSchemaVersion", 13).put("stage1Prompt", "旧S1")
+                .put("stage2Prompt", "旧S2").put("stage3Prompt", "旧S3")
+                .put("timeoutSec", 91).put("waitAnalysisSec", 77).put("prevLimit", 321).put("nextLimit", 123)
+                .put("coreHistoryChapters", 4).put("coreHistoryMaxCards", 11)
+                .put("passerbyHistoryChapters", 2).put("passerbyHistoryMaxCards", 6)
+                .put("backgroundAheadChapters", 3).put("audioDirectorPrompt", "声景提示词保留").toString())
+            val upgraded = AnalysisConfigStore(f.app).load()
+            assertEquals(14, upgraded.promptSchemaVersion)
+            assertEquals("", upgraded.stage1Prompt); assertEquals("", upgraded.stage2Prompt); assertEquals("", upgraded.stage3Prompt)
+            assertEquals(91, upgraded.timeoutSec); assertEquals(77, upgraded.waitAnalysisSec)
+            assertEquals(321, upgraded.prevLimit); assertEquals(123, upgraded.nextLimit)
+            assertEquals(4, upgraded.coreHistoryChapters); assertEquals(11, upgraded.coreHistoryMaxCards)
+            assertEquals(2, upgraded.passerbyHistoryChapters); assertEquals(6, upgraded.passerbyHistoryMaxCards)
+            assertEquals(3, upgraded.backgroundAheadChapters); assertEquals("声景提示词保留", upgraded.audioDirectorPrompt)
+            val persisted = JSONObject(file.readText())
+            assertEquals(14, persisted.getInt("promptSchemaVersion"))
+            assertEquals("", persisted.getString("stage1Prompt")); assertEquals(3, persisted.getInt("backgroundAheadChapters"))
         }
     }
 }

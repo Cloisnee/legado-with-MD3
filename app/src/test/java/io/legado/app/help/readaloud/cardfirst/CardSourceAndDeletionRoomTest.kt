@@ -145,6 +145,19 @@ class CardSourceAndDeletionRoomTest {
             assertFalse(File(f.base, "data/books/${f.bookKey}").exists())
         }
     }
+    @Test fun customBareWordIsMatchedAfterChapterAndLetterSuffixNormalization() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            assertEquals(1, f.wordLibrary.append(WordLibraryRepository.BARE_WORDS_FILE, listOf("巡夜人")))
+            assertTrue(f.wordLibrary.isGeneric("巡夜人【第一章】"))
+            assertTrue(f.wordLibrary.isGeneric("巡夜人B【第2章】"))
+            listOf("路人A", "员工B", "保安C【第一章】").forEach {
+                assertTrue("$it must be a modern generic name", f.wordLibrary.isGeneric(it))
+            }
+            assertFalse(f.wordLibrary.isGeneric("林砚A"))
+            assertFalse(f.wordLibrary.isGeneric("小A"))
+        }
+    }
+
     @Test fun customBareWordSkipsDetailFreePasserbyButDoesNotFilterS1ExistingOfficialId() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val bare = "巡夜人"

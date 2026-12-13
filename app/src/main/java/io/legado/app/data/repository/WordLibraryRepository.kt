@@ -3,6 +3,7 @@ package io.legado.app.data.repository
 import android.app.Application
 import com.github.jing332.compat.fs.TtsDirProvider
 import io.legado.app.domain.gateway.GenericNameClassifier
+import io.legado.app.help.readaloud.cardfirst.CardTextUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -72,13 +73,13 @@ class WordLibraryRepository(private val app: Application) : GenericNameClassifie
     private fun specialExtra(): Set<String> = cachedExtra(SPECIAL_WORDS_FILE, specialCache)
 
     override suspend fun isGeneric(name: String): Boolean = withContext(Dispatchers.IO) {
-        val normalized = normalizeWord(name)
-        normalized.length <= 1 || normalized in BARE_WORDS || normalized in bareExtra()
+        val normalized = normalizeWord(CardTextUtils.genericBaseName(name))
+        normalized.length > 1 && (normalized in BARE_WORDS || normalized in bareExtra())
     }
 
     suspend fun isBareClassWord(word: String): Boolean = withContext(Dispatchers.IO) {
-        val normalized = normalizeWord(word)
-        normalized.isNotEmpty() && (normalized in BARE_WORDS || normalized in bareExtra())
+        val normalized = normalizeWord(CardTextUtils.genericBaseName(word))
+        normalized.length > 1 && (normalized in BARE_WORDS || normalized in bareExtra())
     }
 
     suspend fun isSpecialClassWord(word: String): Boolean = withContext(Dispatchers.IO) {
