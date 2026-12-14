@@ -102,8 +102,11 @@ class CardCharacterUiTest {
         compose.onNodeWithText("编辑性别").assertExists()
         compose.onNodeWithText("男", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("女", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("女", useUnmergedTree = true).performClick()
         compose.onNodeWithText("未知", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithText("保存").performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("性别：女").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("年龄：青年").assertExists()
         compose.onNodeWithText("年龄：青年").performClick()
         compose.onNodeWithText("编辑年龄").assertExists()
         listOf("幼年", "少年", "青年", "中年", "老年").forEach {

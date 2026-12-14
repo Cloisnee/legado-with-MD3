@@ -194,7 +194,7 @@ class CardFirstCoordinatorRoomTest {
             f.book.totalChapterNum = 4
             f.db.bookDao.update(f.book)
             f.cacheChapters(0..3)
-            f.aloud.update { it.copy(audioPreDownloadNum = 0) }
+            f.aloud.update { it.copy(audioPreDownloadNum = 1) }
             f.config.save(f.config.load().copy(backgroundAheadChapters = 2))
             assertTrue(f.pipeline.ensureCards(f.input(1), io.legado.app.help.readaloud.analysis.AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
             f.coordinator.startSession(f.book, 0)
