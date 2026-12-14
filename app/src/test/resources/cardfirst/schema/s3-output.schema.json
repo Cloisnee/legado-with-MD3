@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:character-cards-v1:s3",
+  "$id": "urn:character-cards-v2:s3",
   "title": "S3闭集话语输出(v1.1)",
   "type": "object",
   "properties": {

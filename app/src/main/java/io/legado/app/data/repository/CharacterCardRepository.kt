@@ -234,12 +234,22 @@ class CharacterCardRepository(
                     }
                 }
             }
+            val overridesByCard = database.raPlanADao.overridesOfBook(bookKey).groupBy { it.subjectKey }
+            val versionsByCard = allCards.associate { card ->
+                card.internalId to cardDao.latestVersionBefore(bookKey, card.internalId, chapterIndex)
+            }
             val documents = HashMap<String, CardDocument>()
             allCards.forEach { card ->
-                val version = cardDao.latestVersionBefore(bookKey, card.internalId, chapterIndex)
-                val document = version?.cardDocumentJson?.let(::decode)
+                val version = versionsByCard[card.internalId]
+                val baseDoc = version?.cardDocumentJson?.let(::decode)
                     ?: card.takeIf { it.userEdited && it.currentChapter < chapterIndex }?.cardDocumentJson?.let(::decode)
-                if (document != null) documents[card.internalId] = document
+                if (baseDoc != null) {
+                    documents[card.internalId] = applyUserOverrides(
+                        baseDoc,
+                        snapshotCreatedAt = version?.createdAt ?: 0L,
+                        overrides = overridesByCard[card.internalId].orEmpty(),
+                    )
+                }
             }
             val links = projectLinks(cardDao.linksOfBook(bookKey).filter { it.sourceChapter < chapterIndex }, redirects)
             val linksByCard = HashMap<String, MutableList<Pair<String, String>>>()
@@ -295,6 +305,61 @@ class CharacterCardRepository(
                 )
             }
         }
+
+    private fun applyUserOverrides(
+        baseDoc: CardDocument,
+        snapshotCreatedAt: Long,
+        overrides: List<io.legado.app.data.entities.readaloud.RaUserOverrideEntity>,
+    ): CardDocument {
+        var base = baseDoc.base
+        val deletions = overrides.filter { it.fieldKey.startsWith("alias:") && it.deleted && it.locked }
+        val deletedKeys = deletions.flatMap { override ->
+            listOf(override.fieldKey.removePrefix("alias:"), CardAliasProjection.normalize(override.value))
+        }.filter(String::isNotEmpty).toSet()
+        overrides.forEach { override ->
+            if (override.fieldKey in setOf("name", "roleType", "gender", "age") &&
+                !override.deleted && override.value.isNotBlank() &&
+                (override.locked || override.updatedAt > snapshotCreatedAt)
+            ) {
+                val old = when (override.fieldKey) {
+                    "name" -> base.name
+                    "roleType" -> base.roleType
+                    "gender" -> base.gender
+                    else -> base.age
+                }
+                val fact = old.copy(value = override.value.trim(), reason = "用户手动修改")
+                base = when (override.fieldKey) {
+                    "name" -> base.copy(name = fact)
+                    "roleType" -> base.copy(roleType = fact)
+                    "gender" -> base.copy(gender = fact)
+                    else -> base.copy(age = fact)
+                }
+            }
+        }
+        var aliases = base.aliases.filterNot { alias ->
+            CardAliasProjection.normalize(alias.value) in deletedKeys
+        }
+        if (base.roleType.value != "路人") {
+            overrides.asSequence()
+                .filter { it.fieldKey.startsWith("alias:") && !it.deleted && it.locked }
+                .forEach { override ->
+                    val value = override.value.trim()
+                    val normalized = CardAliasProjection.normalize(value)
+                    val main = CardAliasProjection.normalize(base.name.value)
+                    if (value.isNotEmpty() && normalized !in deletedKeys && normalized != main &&
+                        aliases.none { CardAliasProjection.normalize(it.value) == normalized }
+                    ) {
+                        aliases = aliases + CardFact(value, "用户手动添加")
+                    }
+                }
+        }
+        base = base.copy(
+            aliases = if (base.roleType.value == "路人") emptyList() else aliases.filterNot {
+                CardAliasProjection.normalize(it.value) == CardAliasProjection.normalize(base.name.value)
+            },
+        )
+        return baseDoc.copy(base = base)
+    }
 
     suspend fun historyView(bookKey: String, internalId: String, chapterIndex: Int): CardHistoryView? =
         withContext(Dispatchers.IO) {

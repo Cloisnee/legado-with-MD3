@@ -22,49 +22,9 @@
           }
         ]
       },
-      "detailRemoves": {
-        "identity": [
-          {
-            "value": "司机",
-            "reason": "已经辞去司机职务",
-            "ev": [
-              2
-            ]
-          }
-        ],
-        "faction": [
-          {
-            "value": "天宇公司",
-            "reason": "已不再属于该组织",
-            "ev": [
-              2
-            ]
-          }
-        ],
-        "personality": [
-          {
-            "value": "腼腆",
-            "reason": "性格由腼腆转为果断",
-            "ev": [
-              3
-            ]
-          }
-        ]
-      },
-      "detailAdds": {
-        "personality": [
-          {
-            "value": "果断",
-            "reason": "原文明确他处事变得果断",
-            "ev": [
-              3
-            ]
-          }
-        ]
-      },
       "doubtUpdates": [
         {
-          "action": "resolve",
+          "action": "update",
           "target": "疑似与老张同人",
           "value": "确认为同人",
           "reason": "正文直接说明从前叫老张",
@@ -79,6 +39,41 @@
           1,
           2,
           3
+        ]
+      },
+      "detailUpdates": {
+        "identity": [
+          {
+            "action": "remove",
+            "target": "司机",
+            "value": "",
+            "reason": "已经辞去司机职务",
+            "ev": [
+              2
+            ]
+          }
+        ],
+        "faction": [
+          {
+            "action": "remove",
+            "target": "天宇公司",
+            "value": "",
+            "reason": "已不再属于该组织",
+            "ev": [
+              2
+            ]
+          }
+        ],
+        "personality": [
+          {
+            "action": "update",
+            "target": "腼腆",
+            "value": "果断",
+            "reason": "原文明确他处事变得果断",
+            "ev": [
+              3
+            ]
+          }
         ]
       }
     },

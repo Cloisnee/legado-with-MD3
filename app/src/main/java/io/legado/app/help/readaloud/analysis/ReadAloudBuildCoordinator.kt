@@ -519,9 +519,6 @@ class ReadAloudBuildCoordinator(
                     s.bgWake.receive()
                     continue
                 }
-                val rangeLabel = runCatching {
-                    "${catalog.chapterShortLabel(s.book.bookUrl, start)}～${catalog.chapterShortLabel(s.book.bookUrl, end)}"
-                }.getOrDefault("第${start + 1}～${end + 1}章")
                 val rangeKey = "${s.anchor}:$start:$end"
                 var blockedByCache = false
                 var waitingForModels = false
@@ -547,7 +544,14 @@ class ReadAloudBuildCoordinator(
                     if ((build?.state == "CARDS_READY" || build?.state == "SCRIPT_READY") && build.contentHash == text.contentHash) continue
                     if (announcedStartRange != rangeKey) {
                         announcedStartRange = rangeKey
-                        AppLog.putAnalysis("【后台预建】前台窗口就绪，开始预建 $rangeLabel（阶段1～2）")
+                        val firstLabel = runCatching { catalog.chapterShortLabel(s.book.bookUrl, chapter) }
+                            .getOrDefault("第${chapter + 1}章")
+                        val actualRangeLabel = if (chapter == end) firstLabel else {
+                            val lastLabel = runCatching { catalog.chapterShortLabel(s.book.bookUrl, end) }
+                                .getOrDefault("第${end + 1}章")
+                            "$firstLabel～$lastLabel"
+                        }
+                        AppLog.putAnalysis("【后台预建】前台窗口就绪，开始预建 $actualRangeLabel（阶段1～2）")
                     }
                     s.backgroundChapter = chapter
                     val attempt = async { runPipeline(text, s, AiPriority.P3_BACKGROUND, foreground = false) }
@@ -590,10 +594,10 @@ class ReadAloudBuildCoordinator(
                             announcedReadyRange = rangeKey
                             val lastLabel = runCatching { catalog.chapterShortLabel(s.book.bookUrl, end) }
                                 .getOrDefault("第${end + 1}章")
-                            if (ahead == 0 || end == s.book.totalChapterNum - 1) {
-                                AppLog.putAnalysis("【朗读分析】当前窗口已就绪")
-                            } else {
-                                AppLog.putAnalysis("【后台预建】缓冲已就绪（已预建至 $lastLabel）")
+                            when {
+                                ahead == 0 -> AppLog.putAnalysis("【朗读分析】当前窗口已就绪")
+                                end == s.book.totalChapterNum - 1 -> AppLog.putAnalysis("【后台预建】缓冲已就绪（已预建至 $lastLabel，已达全书末章）")
+                                else -> AppLog.putAnalysis("【后台预建】缓冲已就绪（已预建至 $lastLabel）")
                             }
                         }
                     }

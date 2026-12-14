@@ -25,13 +25,149 @@ class CardTemporalRoomTest {
             .put("tempId", "临时编号_$number")
     private fun response(vararg people: JSONObject) = JSONObject().put("newCards", JSONArray(people.toList())).toString()
     private fun revisions(vararg changes: JSONObject) = JSONObject().put("revisions", JSONArray(changes.toList())).toString()
-    private suspend fun publish(f: CardFirstIntegrationFixture, chapter: Int, raw: String): CardsOutcome {
+    private suspend fun publish(f: CardFirstIntegrationFixture, chapter: Int, raw: String, text: String = "林砚说道：“你好。”"): CardsOutcome {
         f.response = { request -> if (request.getString("model") == "stage1") raw else f.defaultResponse(request) }
-        return f.pipeline.ensureCards(f.input(chapter), AiPriority.P3_BACKGROUND)
+        return f.pipeline.ensureCards(f.input(chapter, text), AiPriority.P3_BACKGROUND)
     }
-    private suspend fun ready(f: CardFirstIntegrationFixture, chapter: Int, raw: String) {
-        val result = publish(f, chapter, raw)
+    private suspend fun ready(f: CardFirstIntegrationFixture, chapter: Int, raw: String, text: String = "林砚说道：“你好。”") {
+        val result = publish(f, chapter, raw, text)
         assertTrue(result.toString(), result is CardsOutcome.Ready)
+    }
+
+    @Test fun aliasTombstoneAndUnlockedAgeEditAreProjectedToS1AndSurvivePublication() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val initial = person(f, "林砚").also { card ->
+                card.getJSONObject("base").put("age", fact("少年")).put("alias", fact("小胖"))
+            }
+            ready(f, 0, response(initial))
+            val card = f.room.cards.cards(f.bookKey).single()
+            val firstVersion = requireNotNull(f.room.cards.versionAt(f.bookKey, card.internalId, 0))
+            f.db.characterCardDao.upsertVersion(firstVersion.copy(createdAt = 1L))
+            val aliasKey = "alias:${io.legado.app.domain.model.readaloud.cards.CardAliasProjection.normalize("小胖")}"
+            f.planA.applyUserOverride(f.bookKey, card.internalId, aliasKey, "小胖", deleted = true, locked = true) {
+                f.room.cards.removeAlias(f.bookKey, card.internalId, "小胖")
+            }
+            f.planA.applyUserOverride(f.bookKey, card.internalId, "age", "青年", deleted = false, locked = false) {
+                f.room.cards.updateBase(f.bookKey, card.internalId, ageBand = "青年")
+            }
+            val resurrect = revisions(JSONObject().put("id", card.cardId).put("baseUpdates", JSONObject()
+                .put("addAliases", JSONArray().put(fact("小胖")))))
+            ready(f, 1, resurrect)
+            val historyRequest = f.requests.last { it.getString("model") == "stage1" }
+            val historyCard = f.user(historyRequest).getJSONArray("historyCards").getJSONObject(0)
+            assertEquals("青年", historyCard.getJSONObject("base").getString("age"))
+            assertFalse(historyCard.toString().contains("小胖"))
+            val current = requireNotNull(f.room.cards.document(f.room.cards.card(card.internalId)!!))
+            val version = requireNotNull(f.room.cards.versionAt(f.bookKey, card.internalId, 1))
+            assertEquals("青年", current.base.age.value)
+            assertFalse(current.base.aliases.any { it.value == "小胖" })
+            assertFalse(version.cardDocumentJson.contains("小胖"))
+
+            f.planA.applyUserOverride(f.bookKey, card.internalId, aliasKey, "小胖", deleted = false, locked = true) {
+                f.room.cards.addAlias(f.bookKey, card.internalId, "小胖")
+            }
+            val tryRemove = revisions(JSONObject().put("id", card.cardId)
+                .put("baseUpdates", JSONObject().put("age", fact("中年")).put("removeAliases", JSONArray().put(fact("小胖")))))
+            ready(f, 2, tryRemove)
+            val nextHistory = f.requests.last { it.getString("model") == "stage1" }
+            assertTrue(f.user(nextHistory).getJSONArray("historyCards").getJSONObject(0).toString().contains("小胖"))
+            val restored = requireNotNull(f.room.cards.document(f.room.cards.card(card.internalId)!!))
+            val version2 = requireNotNull(f.room.cards.versionAt(f.bookKey, card.internalId, 2))
+            assertEquals("中年", restored.base.age.value)
+            assertTrue(restored.base.aliases.any { it.value == "小胖" })
+            assertTrue(version2.cardDocumentJson.contains("小胖"))
+        }
+    }
+
+    @Test fun detailAndDoubtUpdatesMergeEvidenceReplaceReasonAndRemoveWithoutValue() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val five = "甲。乙。丙。丁。戊。"
+            val eight = "甲。乙。丙。丁。戊。己。庚。辛。"
+            val initial = person(f, "任星宜").also { card ->
+                card.put("details", JSONObject().put("identity", JSONArray().put(fact("上班族").put("ev", JSONArray().put(2)))))
+                card.put("doubts", JSONArray().put(fact("疑似兼职").put("ev", JSONArray().put(2))))
+            }
+            ready(f, 0, response(initial), five)
+            val card = f.room.cards.cards(f.bookKey).single()
+            val update = JSONObject().put("id", card.cardId)
+                .put("detailUpdates", JSONObject().put("identity", JSONArray().put(JSONObject()
+                    .put("action", "update").put("target", "上班族").put("value", "互联网策划")
+                    .put("reason", "最新综合理由").put("ev", JSONArray().put(5)))))
+                .put("doubtUpdates", JSONArray().put(JSONObject().put("action", "update").put("target", "疑似兼职")
+                    .put("value", "确认兼职").put("reason", "最新疑点理由").put("ev", JSONArray().put(5))))
+            ready(f, 1, revisions(update), five)
+            val updated = requireNotNull(f.room.cards.document(f.room.cards.card(card.internalId)!!))
+            assertEquals(1, updated.details.identity.size)
+            assertEquals("互联网策划", updated.details.identity.single().value)
+            assertEquals("最新综合理由", updated.details.identity.single().reason)
+            assertEquals(setOf(0, 1), updated.details.identity.single().refs.map { it.chapterIndex }.toSet())
+            assertEquals(setOf(2, 5), updated.details.identity.single().refs.map { it.sliceNo }.toSet())
+            assertEquals("确认兼职", updated.doubts.single().value)
+            assertEquals("最新疑点理由", updated.doubts.single().reason)
+            assertEquals(setOf(0, 1), updated.doubts.single().refs.map { it.chapterIndex }.toSet())
+            val correction = JSONObject().put("id", card.cardId)
+                .put("detailUpdates", JSONObject().put("identity", JSONArray()
+                    .put(JSONObject().put("action", "remove").put("target", "互联网策划").put("reason", "事实被推翻").put("ev", JSONArray().put(8)))
+                    .put(JSONObject().put("action", "add").put("value", "自由插画师").put("reason", "新职业已确认").put("ev", JSONArray().put(8)))))
+                .put("doubtUpdates", JSONArray().put(JSONObject().put("action", "remove").put("target", "确认兼职")
+                    .put("reason", "疑点已澄清").put("ev", JSONArray().put(8))))
+            ready(f, 2, revisions(correction), eight)
+            val corrected = requireNotNull(f.room.cards.document(f.room.cards.card(card.internalId)!!))
+            assertEquals(listOf("自由插画师"), corrected.details.identity.map { it.value })
+            assertEquals(listOf(2), corrected.details.identity.single().refs.map { it.chapterIndex }.distinct())
+            assertEquals(listOf(8), corrected.details.identity.single().refs.map { it.sliceNo }.distinct())
+            assertTrue(corrected.doubts.isEmpty())
+            val duplicate = JSONObject().put("id", card.cardId).put("detailUpdates", JSONObject()
+                .put("identity", JSONArray().put(JSONObject().put("action", "add").put("value", "自由插画师")
+                    .put("reason", "同词补充证据").put("ev", JSONArray().put(1)))))
+            ready(f, 3, revisions(duplicate), eight)
+            val deduped = requireNotNull(f.room.cards.document(f.room.cards.card(card.internalId)!!))
+            assertEquals(1, deduped.details.identity.size)
+            assertEquals("同词补充证据", deduped.details.identity.single().reason)
+            assertEquals(setOf(2, 3), deduped.details.identity.single().refs.map { it.chapterIndex }.toSet())
+        }
+    }
+
+    @Test fun linkedSameNameDifferentAgeGetsRetiredBracketAndHonorsLockedName() = runBlocking {
+        suspend fun case(nameLocked: Boolean) {
+            CardFirstIntegrationFixture().use { f ->
+                val first = person(f, "叶濯").also { it.getJSONObject("base").put("age", fact("少年")) }
+                ready(f, 0, response(first))
+                val old = f.room.cards.cards(f.bookKey).single()
+                if (nameLocked) f.planA.setOverride(f.bookKey, old.internalId, "name", "叶濯", false, true)
+                val next = person(f, "叶濯").also { card ->
+                    card.getJSONObject("base").put("age", fact("青年"))
+                    card.put("linkedCards", JSONArray().put(JSONObject().put("id", old.cardId).put("label", "叶濯")
+                        .put("reason", "同一人物成长为新阶段").put("ev", JSONArray().put(1))))
+                }
+                f.response = { request ->
+                    when (request.getString("model")) {
+                        "stage1" -> response(next)
+                        "stage2" -> {
+                            val user = f.user(request)
+                            JSONObject().put("results", JSONArray((0 until user.getJSONArray("groups").length()).map { i ->
+                                val group = user.getJSONArray("groups").getJSONObject(i)
+                                JSONObject().put("tempId", group.getString("tempId")).put("decision", "A")
+                                    .put("targetId", JSONObject.NULL).put("reason", "年龄阶段新卡")
+                            })).toString()
+                        }
+                        else -> f.defaultResponse(request)
+                    }
+                }
+                val result = f.pipeline.ensureCards(f.input(1), AiPriority.P3_BACKGROUND)
+                assertTrue(result.toString(), result is CardsOutcome.Ready)
+                val cards = f.room.cards.cards(f.bookKey)
+                assertEquals(2, cards.size)
+                val oldDoc = requireNotNull(f.room.cards.document(cards.single { it.internalId == old.internalId }))
+                val newDoc = requireNotNull(f.room.cards.document(cards.single { it.internalId != old.internalId }))
+                assertEquals(if (nameLocked) "叶濯" else "叶濯(少年)", oldDoc.base.name.value)
+                assertEquals(if (nameLocked) "叶濯(青年)" else "叶濯", newDoc.base.name.value)
+                assertEquals("青年", newDoc.base.age.value)
+                assertEquals(1, f.room.cards.linksOfBook(f.bookKey).size)
+            }
+        }
+        case(false)
+        case(true)
     }
 
     @Test fun revisionWithOnlyIdAndEmptyDeltasKeepFactsButExplicitRemoveDeletesOnlyNamedValue() = runBlocking {
@@ -41,10 +177,13 @@ class CardTemporalRoomTest {
             ready(f, 1, revisions(JSONObject().put("id", "正式编号_1")))
             val row = requireNotNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1).contentHash))
             assertEquals(1, JSONArray(row.cardIdsJson).length())
-            ready(f, 2, revisions(JSONObject().put("id", "正式编号_1").put("detailAdds", JSONObject().put("ability", JSONArray()))
-                .put("detailRemoves", JSONObject().put("ability", JSONArray()))))
+            ready(f, 2, revisions(JSONObject().put("id", "正式编号_1").put("detailUpdates", JSONObject()
+                .put("ability", JSONArray().put(JSONObject().put("action", "add").put("value", "医术")
+                    .put("reason", "新增医术事实").put("ev", JSONArray()))))))
             assertEquals(listOf("剑术", "医术"), f.room.cards.document(f.room.cards.cards(f.bookKey).single())!!.details.ability.map { it.value })
-            ready(f, 3, revisions(JSONObject().put("id", "正式编号_1").put("detailRemoves", JSONObject().put("ability", JSONArray().put(fact("剑术"))))))
+            ready(f, 3, revisions(JSONObject().put("id", "正式编号_1").put("detailUpdates", JSONObject()
+                .put("ability", JSONArray().put(JSONObject().put("action", "remove").put("target", "剑术")
+                    .put("reason", "原文推翻剑术").put("ev", JSONArray()))))))
             assertEquals(listOf("医术"), f.room.cards.document(f.room.cards.cards(f.bookKey).single())!!.details.ability.map { it.value })
         }
     }

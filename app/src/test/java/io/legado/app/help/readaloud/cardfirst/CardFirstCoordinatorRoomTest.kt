@@ -168,6 +168,8 @@ class CardFirstCoordinatorRoomTest {
     @Test fun successfulBackgroundWindowLogsChineseReadyStageWithoutEnumTransitions() = runBlocking {
         AppLog.clear()
         CardFirstIntegrationFixture().use { f ->
+            f.book.totalChapterNum = 4
+            f.db.bookDao.update(f.book)
             f.cacheChapters(0..3)
             f.config.save(f.config.load().copy(backgroundAheadChapters=1))
             f.coordinator.startSession(f.book,0)
@@ -175,13 +177,33 @@ class CardFirstCoordinatorRoomTest {
             waitBuild(f,3,"CARDS_READY")
             withTimeout(10_000) {
                 while (AppLog.logs.none { it.category==AppLog.Category.ANALYSIS &&
-                    it.message.contains("【后台预建】缓冲已就绪（已预建至 第4章）") }) delay(10)
+                    (it.message.contains("【后台预建】缓冲已就绪（已预建至 第4章，已达全书末章）") ||
+                        it.message.contains("【朗读分析】当前窗口已就绪")) }) delay(10)
             }
             val logs=AppLog.logs.filter { it.category==AppLog.Category.ANALYSIS }.map { it.message }
             assertTrue(logs.any { it.contains("【朗读分析】管线启动：当前 第1章") })
-            assertTrue(logs.any { it.contains("【后台预建】前台窗口就绪，开始预建 第4章～第4章（阶段1～2）") })
-            assertTrue(logs.any { it.contains("【后台预建】缓冲已就绪（已预建至 第4章）") })
+            assertTrue(logs.any { it.contains("【后台预建】前台窗口就绪，开始预建 第4章（阶段1～2）") })
+            assertTrue(logs.any { it.contains("【后台预建】缓冲已就绪（已预建至 第4章，已达全书末章）") })
             assertFalse(logs.any { it.contains("BUFFER_READY→RUNNING") || it.contains("RUNNING→BUFFER_READY") })
+        }
+    }
+
+    @Test fun backgroundStartRangeUsesFirstPendingChapterAfterReadyOnes() = runBlocking {
+        AppLog.clear()
+        CardFirstIntegrationFixture().use { f ->
+            f.book.totalChapterNum = 4
+            f.db.bookDao.update(f.book)
+            f.cacheChapters(0..3)
+            f.aloud.update { it.copy(audioPreDownloadNum = 0) }
+            f.config.save(f.config.load().copy(backgroundAheadChapters = 2))
+            assertTrue(f.pipeline.ensureCards(f.input(1), io.legado.app.help.readaloud.analysis.AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
+            f.coordinator.startSession(f.book, 0)
+            withTimeout(25_000) {
+                while (AppLog.logs.none { it.category == AppLog.Category.ANALYSIS && it.message.contains("前台窗口就绪，开始预建") }) delay(10)
+            }
+            val line = AppLog.logs.last { it.category == AppLog.Category.ANALYSIS && it.message.contains("前台窗口就绪，开始预建") }.message
+            assertTrue(line, line.contains("开始预建 第3章（阶段1～2）"))
+            assertFalse(line, line.contains("开始预建 第2章"))
         }
     }
 
@@ -210,7 +232,7 @@ class CardFirstCoordinatorRoomTest {
             assertEquals("CardsOutcome.Failed 必须休眠等待明确唤醒",count,f.requests.size)
             val logs=AppLog.logs.filter { it.category==AppLog.Category.ANALYSIS }.map { it.message }
             assertTrue(logs.any { it=="【朗读分析】管线启动：当前 第1章（前台 3 章 / 后台预建 1 章）" })
-            assertTrue(logs.any { it.contains("【后台预建】前台窗口就绪，开始预建 第4章～第4章（阶段1～2）") })
+            assertTrue(logs.any { it.contains("【后台预建】前台窗口就绪，开始预建 第4章（阶段1～2）") })
             assertFalse(logs.any { it.contains("BUFFER_READY→RUNNING") || it.contains("RUNNING→BUFFER_READY") })
         }
     }

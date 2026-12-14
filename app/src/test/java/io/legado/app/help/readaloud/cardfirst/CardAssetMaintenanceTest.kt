@@ -20,6 +20,29 @@ import java.io.File
 class CardAssetMaintenanceTest {
     private suspend fun seed(f:CardFirstIntegrationFixture) = f.room.cards.createCard(f.bookKey,"林砚","核心","男","青年",0,emptyList())
     private suspend fun import(f:CardFirstIntegrationFixture,pkg:ExportPackageV6) = f.maintenance.importBooksJson(RaJsonCodec.encode(pkg).byteInputStream())
+    @Test fun exportByBookKeyContainsRealRoomAssetsForChineseBookName() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            f.book.name = "网恋对象不是人"
+            f.db.bookDao.update(f.book)
+            f.db.raBuildDao.upsertIdentity(RaBookIdentityEntity(
+                bookUrl = f.book.bookUrl, bookKey = f.bookKey, sourceKey = f.sourceKey,
+                bookName = f.book.name, author = f.book.author,
+            ))
+            assertTrue(f.pipeline.ensureScript(f.input(), AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            val out = ByteArrayOutputStream()
+            assertEquals(1, f.maintenance.exportBooksJson(listOf(f.bookKey), out))
+            val exported = RaJsonCodec.decode<ExportPackageV6>(out.toString("UTF-8")).books.single()
+            assertEquals(f.bookKey, exported.bookKey)
+            assertEquals("网恋对象不是人", exported.identities.single().bookName)
+            assertTrue(exported.cards.isNotEmpty())
+            assertTrue(exported.cardVersions.isNotEmpty())
+            assertTrue(exported.slices.isNotEmpty())
+            assertTrue(exported.segments.isNotEmpty())
+            assertTrue(exported.builds.isNotEmpty())
+            assertEquals(f.room.cards.cards(f.bookKey).map { it.internalId }.toSet(), exported.cards.map { it.internalId }.toSet())
+        }
+    }
+
     @Test fun v6RoundTripKeepsUnvoicedCardsLinksRedirectsAndOneVoicePerCard() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val one=seed(f);val two=f.room.cards.createCard(f.bookKey,"伪装","核心","男","青年",0,emptyList())

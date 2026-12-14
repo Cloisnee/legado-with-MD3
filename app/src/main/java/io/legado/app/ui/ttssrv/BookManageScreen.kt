@@ -185,6 +185,10 @@ fun BookManageScreen(
         vm.effects.collect { context.toastOnUi(it) }
     }
     LaunchedEffect(refreshKey) { vm.load() }
+    LaunchedEffect(state.books) {
+        val existingKeys = state.books.mapTo(HashSet()) { it.bookKey }
+        exportSel = exportSel.intersect(existingKeys)
+    }
     LaunchedEffect(state.selectedChapter) {
         pending.clear()
         pendingIds.clear()
@@ -793,7 +797,7 @@ fun BookManageScreen(
                     description = "含人物身份 / 台词分析 / 发声方案（JSON，不含音频）",
                     onClick = {
                         showExportAssetSheet = false
-                        pendingExportBooks = exportable.map { it.name }
+                        pendingExportBooks = exportable.map { it.bookKey }
                         exportJsonLauncher.launch("legado-book-analysis.json")
                     },
                 )
@@ -803,13 +807,13 @@ fun BookManageScreen(
                     title = b.name,
                     trailingContent = {
                         AppCheckbox(
-                            checked = b.name in exportSel,
+                            checked = b.bookKey in exportSel,
                             onCheckedChange = null,
                             includeStateSemantics = false,
                         )
                     },
                     onClick = {
-                        exportSel = if (b.name in exportSel) exportSel - b.name else exportSel + b.name
+                        exportSel = if (b.bookKey in exportSel) exportSel - b.bookKey else exportSel + b.bookKey
                     },
                 )
             }

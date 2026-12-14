@@ -219,7 +219,7 @@ class CardFirstPipelineRoomTest {
                 .put("nextLimit",0).put("audioDirectorPrompt","声景保留").toString())
             val reset=AnalysisConfigStore(f.app).load()
             assertEquals("",reset.stage1Prompt);assertEquals("",reset.stage2Prompt);assertEquals("",reset.stage3Prompt)
-            assertEquals(14,reset.promptSchemaVersion);assertEquals(90,reset.timeoutSec);assertEquals("声景保留",reset.audioDirectorPrompt)
+            assertEquals(15,reset.promptSchemaVersion);assertEquals(90,reset.timeoutSec);assertEquals("声景保留",reset.audioDirectorPrompt)
             val custom="自定义提示词\n请完整返回人物卡🙂"
             f.config.save(reset.copy(stage1Prompt=custom))
             assertTrue(f.newPipeline().ensureCards(f.input(),AiPriority.P0_CURRENT) is CardsOutcome.Ready)
@@ -229,17 +229,17 @@ class CardFirstPipelineRoomTest {
         }
     }
 
-    @Test fun promptSchemaThirteenUpgradeClearsOnlyThreeStagePromptsAndPreservesAllOtherSettings() = runBlocking {
+    @Test fun promptSchemaFourteenUpgradeClearsOnlyThreeStagePromptsAndPreservesAllOtherSettings() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val file = java.io.File(f.base, "_store/analysis_config.json")
-            file.writeText(JSONObject().put("promptSchemaVersion", 13).put("stage1Prompt", "旧S1")
+            file.writeText(JSONObject().put("promptSchemaVersion", 14).put("stage1Prompt", "旧S1")
                 .put("stage2Prompt", "旧S2").put("stage3Prompt", "旧S3")
                 .put("timeoutSec", 91).put("waitAnalysisSec", 77).put("prevLimit", 321).put("nextLimit", 123)
                 .put("coreHistoryChapters", 4).put("coreHistoryMaxCards", 11)
                 .put("passerbyHistoryChapters", 2).put("passerbyHistoryMaxCards", 6)
                 .put("backgroundAheadChapters", 3).put("audioDirectorPrompt", "声景提示词保留").toString())
             val upgraded = AnalysisConfigStore(f.app).load()
-            assertEquals(14, upgraded.promptSchemaVersion)
+            assertEquals(15, upgraded.promptSchemaVersion)
             assertEquals("", upgraded.stage1Prompt); assertEquals("", upgraded.stage2Prompt); assertEquals("", upgraded.stage3Prompt)
             assertEquals(91, upgraded.timeoutSec); assertEquals(77, upgraded.waitAnalysisSec)
             assertEquals(321, upgraded.prevLimit); assertEquals(123, upgraded.nextLimit)
@@ -247,7 +247,7 @@ class CardFirstPipelineRoomTest {
             assertEquals(2, upgraded.passerbyHistoryChapters); assertEquals(6, upgraded.passerbyHistoryMaxCards)
             assertEquals(3, upgraded.backgroundAheadChapters); assertEquals("声景提示词保留", upgraded.audioDirectorPrompt)
             val persisted = JSONObject(file.readText())
-            assertEquals(14, persisted.getInt("promptSchemaVersion"))
+            assertEquals(15, persisted.getInt("promptSchemaVersion"))
             assertEquals("", persisted.getString("stage1Prompt")); assertEquals(3, persisted.getInt("backgroundAheadChapters"))
         }
     }

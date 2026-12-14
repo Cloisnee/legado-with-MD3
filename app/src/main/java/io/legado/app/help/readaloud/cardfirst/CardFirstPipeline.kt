@@ -19,6 +19,7 @@ import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.cards.CardDocument
+import io.legado.app.domain.model.readaloud.cards.CardAliasProjection
 import io.legado.app.domain.model.readaloud.cards.ClosedScriptLine
 import io.legado.app.domain.model.readaloud.cards.MatchDecision
 import io.legado.app.domain.model.readaloud.cards.NewCard
@@ -58,7 +59,7 @@ class CardFirstPipeline(
 
     companion object {
         const val RESOLVER_VERSION = "cards_v1.0"
-        const val PROTOCOL = "character-cards-v1"
+        const val PROTOCOL = "character-cards-v2"
         const val STAGE_CARDS_DRAFT = "CARDS_DRAFT"
         const val STAGE_CARDS_MATCHED = "CARDS_MATCHED"
         const val STAGE_SCRIPT_DRAFT = "SCRIPT_DRAFT"
@@ -244,7 +245,7 @@ class CardFirstPipeline(
             val extraction = draft.extraction
 
             val revisionUpdates = extraction.revisions.count {
-                it.baseUpdates != null || it.detailAdds.effectiveCount > 0 || it.detailRemoves.effectiveCount > 0 ||
+                it.baseUpdates != null || it.detailUpdates.totalCount > 0 ||
                     it.relationAdds.isNotEmpty() || it.relationRemoves.isNotEmpty() || it.event != null ||
                     it.summary != null || it.doubtUpdates.isNotEmpty() || it.linkedCardAdds.isNotEmpty() ||
                     it.linkedCardRemoves.isNotEmpty() || it.voiceFrom != null || it.mergeInto != null
@@ -822,6 +823,13 @@ class CardFirstPipeline(
             .map { it.value.trim() }
             .filter { it.isNotEmpty() }
             .toSet()
+        val lockedAliases = rows.asSequence()
+            .filter { it.fieldKey.startsWith("alias:") && !it.deleted && it.locked }
+            .map { it.value.trim() }.filter(String::isNotEmpty).distinct().toList()
+        val deletedAliases = rows.asSequence()
+            .filter { it.fieldKey.startsWith("alias:") && it.deleted && it.locked }
+            .flatMap { sequenceOf(it.fieldKey.removePrefix("alias:"), CardAliasProjection.normalize(it.value)) }
+            .filter(String::isNotEmpty).toSet()
         CardUserConstraint(
             internalId = view.internalId,
             cardId = view.cardId,
@@ -834,6 +842,8 @@ class CardFirstPipeline(
             voiceLocked = voice?.locked == true || lockedRows.any { it.fieldKey.startsWith("voice") },
             lockedValues = lockedValues,
             cannotMergeWith = cannot,
+            lockedAliases = lockedAliases,
+            deletedAliases = deletedAliases,
         )
     }
 

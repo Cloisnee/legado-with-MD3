@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:character-cards-v1:s2",
+  "$id": "urn:character-cards-v2:s2",
   "title": "S2历史比对输出(v1.1轻校验)",
   "type": "object",
   "properties": {

@@ -5,7 +5,8 @@ import io.legado.app.domain.model.readaloud.cards.CardExtraction
 import io.legado.app.domain.model.readaloud.cards.CardIds
 import io.legado.app.domain.model.readaloud.cards.CardMerge
 import io.legado.app.domain.model.readaloud.cards.CardRevision
-import io.legado.app.domain.model.readaloud.cards.DoubtUpdate
+import io.legado.app.domain.model.readaloud.cards.DetailUpdates
+import io.legado.app.domain.model.readaloud.cards.FactUpdate
 import io.legado.app.domain.model.readaloud.cards.ExtractionBase
 import io.legado.app.domain.model.readaloud.cards.ExtractionDetails
 import io.legado.app.domain.model.readaloud.cards.ExtractionFact
@@ -35,7 +36,7 @@ object CardExtractionContract {
     private val ROLE_TYPES = setOf("核心", "路人", "特殊")
     private val GENDERS = setOf("男", "女")
     private val AGES = setOf("幼年", "少年", "青年", "中年", "老年")
-    private val DOUBT_ACTIONS = setOf("add", "update", "resolve")
+    private val UPDATE_ACTIONS = setOf("add", "update", "remove")
 
     fun decode(
         raw: String,
@@ -176,13 +177,11 @@ object CardExtractionContract {
                 },
             )
         }
-        val counters = intArrayOf(0, 0)
-        val detailAdds = sanitizeDetails(revision.detailAdds, "$path.detailAdds", sliceCount, counters)
-        val detailRemoves = sanitizeDetails(revision.detailRemoves, "$path.detailRemoves", sliceCount, counters)
+        val detailUpdates = sanitizeDetailUpdates(revision.detailUpdates, "$path.detailUpdates", sliceCount)
         val relationAdds = sanitizeRelations(revision.relationAdds, "$path.relationAdds", sliceCount, allowed)
         val relationRemoves = sanitizeRelations(revision.relationRemoves, "$path.relationRemoves", sliceCount, allowed)
         val doubtUpdates = revision.doubtUpdates.mapIndexed { i, update ->
-            sanitizeDoubtUpdate(update, "$path.doubtUpdates[$i]", sliceCount)
+            sanitizeFactUpdate(update, "$path.doubtUpdates[$i]", sliceCount, short = false)
         }
         val linkedAdds = sanitizeLinks(revision.linkedCardAdds, "$path.linkedCardAdds", sliceCount, allowed, revision.id)
         val linkedRemoves = sanitizeLinks(
@@ -224,8 +223,7 @@ object CardExtractionContract {
         val summary = revision.summary?.let { sanitizeText(it, "$path.summary", sliceCount) }
         return revision.copy(
             baseUpdates = updates,
-            detailAdds = detailAdds,
-            detailRemoves = detailRemoves,
+            detailUpdates = detailUpdates,
             relationAdds = relationAdds,
             relationRemoves = relationRemoves,
             event = event,
@@ -238,21 +236,42 @@ object CardExtractionContract {
         )
     }
 
-    private fun sanitizeDoubtUpdate(update: DoubtUpdate, path: String, sliceCount: Int): DoubtUpdate {
-        if (update.action !in DOUBT_ACTIONS) {
-            throw CardContractException("$path.action", "非法动作：${update.action}")
+    private fun sanitizeDetailUpdates(raw: DetailUpdates, path: String, sliceCount: Int): DetailUpdates {
+        val cleaned = raw.fields().mapValues { (field, updates) ->
+            updates.mapIndexed { index, update ->
+                sanitizeFactUpdate(update, "$path.$field[$index]", sliceCount, short = true)
+            }
+        }
+        return DetailUpdates(
+            identity = cleaned["identity"].orEmpty(), faction = cleaned["faction"].orEmpty(),
+            ability = cleaned["ability"].orEmpty(), appearance = cleaned["appearance"].orEmpty(),
+            personality = cleaned["personality"].orEmpty(), speech = cleaned["speech"].orEmpty(),
+            behavior = cleaned["behavior"].orEmpty(),
+        )
+    }
+
+    private fun sanitizeFactUpdate(update: FactUpdate, path: String, sliceCount: Int, short: Boolean): FactUpdate {
+        if (update.action !in UPDATE_ACTIONS) {
+            throw CardContractException("$path.action", "非法动作：${update.action}；合法动作：add / update / remove")
         }
         val target = update.target.trim()
         val value = update.value.trim()
-        CardContractJson.requireNonBlank(value, "$path.value")
         CardContractJson.requireNonBlank(update.reason, "$path.reason")
-        if (update.action != "add") {
-            CardContractJson.requireNonBlank(target, "$path.target")
+        when (update.action) {
+            "add" -> {
+                if (value.isEmpty() || value == "无") throw CardContractException("$path.value", "add 的 value 不能为空或无")
+                if (short) CardContractJson.requireShort(value, "$path.value")
+            }
+            "update" -> {
+                CardContractJson.requireNonBlank(target, "$path.target")
+                if (value.isEmpty() || value == "无") throw CardContractException("$path.value", "update 的 value 不能为空或无")
+                if (short) CardContractJson.requireShort(value, "$path.value")
+            }
+            "remove" -> CardContractJson.requireNonBlank(target, "$path.target")
         }
         return update.copy(
-            action = update.action,
-            target = target,
-            value = value,
+            target = if (update.action == "add") "" else target,
+            value = if (update.action == "remove") "" else value,
             reason = update.reason.trim(),
             ev = CardContractJson.ev(update.ev, sliceCount, "$path.ev"),
         )

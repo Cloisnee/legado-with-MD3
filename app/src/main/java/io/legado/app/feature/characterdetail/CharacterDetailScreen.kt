@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -861,7 +862,7 @@ private fun RefButtons(refs: List<CardRef>, labels: Map<Int, String>, onIntent: 
         AppText("参考文/推断，无本章切片", style = io.legado.app.ui.theme.LegadoTheme.typography.bodySmall)
         return
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         refs.distinct().forEach { ref ->
             SmallPlainButton(
                 onClick = { onIntent(ArchiveIntent.OpenReference(ref)) },

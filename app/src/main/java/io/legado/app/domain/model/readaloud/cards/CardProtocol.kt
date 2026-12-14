@@ -88,13 +88,31 @@ data class BaseUpdates(
 )
 
 @Serializable
-data class DoubtUpdate(
+data class FactUpdate(
     @SerialName("action") val action: String,
     @SerialName("target") val target: String = "",
-    @SerialName("value") val value: String,
+    @SerialName("value") val value: String = "",
     @SerialName("reason") val reason: String,
     @SerialName("ev") val ev: List<Int>,
 )
+
+@Serializable
+data class DetailUpdates(
+    @SerialName("identity") val identity: List<FactUpdate> = emptyList(),
+    @SerialName("faction") val faction: List<FactUpdate> = emptyList(),
+    @SerialName("ability") val ability: List<FactUpdate> = emptyList(),
+    @SerialName("appearance") val appearance: List<FactUpdate> = emptyList(),
+    @SerialName("personality") val personality: List<FactUpdate> = emptyList(),
+    @SerialName("speech") val speech: List<FactUpdate> = emptyList(),
+    @SerialName("behavior") val behavior: List<FactUpdate> = emptyList(),
+) {
+    fun fields(): Map<String, List<FactUpdate>> = linkedMapOf(
+        "identity" to identity, "faction" to faction, "ability" to ability,
+        "appearance" to appearance, "personality" to personality,
+        "speech" to speech, "behavior" to behavior,
+    )
+    val totalCount: Int get() = fields().values.sumOf { it.size }
+}
 
 @Serializable
 data class CardMerge(
@@ -107,13 +125,12 @@ data class CardMerge(
 data class CardRevision(
     @SerialName("id") val id: String,
     @SerialName("baseUpdates") val baseUpdates: BaseUpdates? = null,
-    @SerialName("detailAdds") val detailAdds: ExtractionDetails = ExtractionDetails(),
-    @SerialName("detailRemoves") val detailRemoves: ExtractionDetails = ExtractionDetails(),
+    @SerialName("detailUpdates") val detailUpdates: DetailUpdates = DetailUpdates(),
     @SerialName("relationAdds") val relationAdds: List<ExtractionRelation> = emptyList(),
     @SerialName("relationRemoves") val relationRemoves: List<ExtractionRelation> = emptyList(),
     @SerialName("event") val event: ExtractionText? = null,
     @SerialName("summary") val summary: ExtractionText? = null,
-    @SerialName("doubtUpdates") val doubtUpdates: List<DoubtUpdate> = emptyList(),
+    @SerialName("doubtUpdates") val doubtUpdates: List<FactUpdate> = emptyList(),
     @SerialName("linkedCardAdds") val linkedCardAdds: List<ExtractionLink> = emptyList(),
     @SerialName("linkedCardRemoves") val linkedCardRemoves: List<ExtractionLink> = emptyList(),
     /** null reference = absent; JsonNull = explicit clear. */

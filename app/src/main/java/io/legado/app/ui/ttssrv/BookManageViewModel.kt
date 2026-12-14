@@ -328,9 +328,9 @@ class BookManageViewModel : ViewModel() {
         return created.id to finalName
     }
 
-    fun exportBooks(names: List<String>, uri: Uri) {
+    fun exportBooks(bookKeys: List<String>, uri: Uri) {
         viewModelScope.launch {
-            val count = doExportBooks(names, uri)
+            val count = doExportBooks(bookKeys, uri)
             _effects.tryEmit(
                 when {
                     count < 0 -> "导出失败"
@@ -341,10 +341,10 @@ class BookManageViewModel : ViewModel() {
         }
     }
 
-    private suspend fun doExportBooks(names: List<String>, uri: Uri): Int = withContext(Dispatchers.IO) {
+    private suspend fun doExportBooks(bookKeys: List<String>, uri: Uri): Int = withContext(Dispatchers.IO) {
         runCatching {
             app.contentResolver.openOutputStream(uri)?.use { out ->
-                maintenance.exportBooksJson(names, out)
+                maintenance.exportBooksJson(bookKeys, out)
             } ?: -1
         }.getOrDefault(-1)
     }

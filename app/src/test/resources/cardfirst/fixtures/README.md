@@ -7,7 +7,7 @@
 - 05：最终S2跳过真值表与新设置默认。
 - 06：滑动窗口/缓存断口/不配后台S3、未来版本不倒灌。
 - 07：别名全层去主名、无声线角色隐藏但全库保留、幼年四路与换声策略。
-- 08：真实可变卡delta（含 `constraints` 精确格式、删旧身份/势力、更新性格、别名移除、疑点resolve、AI将两旧卡合并）与5个动态结构反例（含细节超20字拒收）；区别“省略不变”和“明确删除”。
+- 08：真实可变卡delta（含 `constraints` 精确格式、删旧身份/势力、更新性格、别名移除、疑点三动作订正、AI将两旧卡合并）与5个动态结构反例（含细节超20字拒收）；区别“省略不变”和“明确删除”。
 - 09：轻校验专项样例——省略空 `revisions`、空 `details` 子数组、空 `relations/doubts/linkedCards` 与 `alias/voiceFrom`，验证宽松补默认放行。
 
 `tools/build_fixtures.py`可重生成，`tools/validate_package.py`可做不依赖第三方库的结构/引用/真值表检查。schema里的标准JSON Schema技术键`type`不是新人物采集字段；不要把它误当违反“不加观察type”。

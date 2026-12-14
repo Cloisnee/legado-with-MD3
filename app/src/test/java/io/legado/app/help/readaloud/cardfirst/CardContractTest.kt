@@ -9,6 +9,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.nio.file.Files
+import java.nio.file.Path
 
 class CardContractTest {
 
@@ -57,7 +59,55 @@ class CardContractTest {
             val bytes = requireNotNull(javaClass.classLoader?.getResourceAsStream("cardfirst/$path")).use { it.readBytes() }
             assertArrayEquals(path, bytes, prompt.toByteArray(Charsets.UTF_8))
         }
-        assertEquals(14, CardPrompts.SCHEMA_VERSION)
+        assertEquals(15, CardPrompts.SCHEMA_VERSION)
+        resources.forEach { (path, prompt) ->
+            listOf("阶段1", "阶段2", "阶段3", "阶段一", "阶段二", "阶段三", "detailAdds", "detailRemoves", "\"resolve\"")
+                .forEach { forbidden -> assertFalse("$path contains forbidden token $forbidden", prompt.contains(forbidden)) }
+        }
+    }
+
+    @Test fun bookAssetExportUsesBookKeysInsteadOfAmbiguousDisplayNames() {
+        val root = Path.of(System.getProperty("user.dir"))
+        val screen = Files.readString(root.resolve("src/main/java/io/legado/app/ui/ttssrv/BookManageScreen.kt"))
+        val viewModel = Files.readString(root.resolve("src/main/java/io/legado/app/ui/ttssrv/BookManageViewModel.kt"))
+        val exportAll = screen.substringAfter("title = \"导出全部书籍")
+            .substringBefore("exportable.forEach")
+        val exportSelected = screen.substringAfter("title = \"导出所选")
+            .substringBefore("// ---------------- 导入确认")
+        assertTrue(exportAll, exportAll.contains("pendingExportBooks = exportable.map { it.bookKey }"))
+        assertTrue(exportSelected, exportSelected.contains("pendingExportBooks = exportSel.toList()"))
+        assertTrue(viewModel.contains("maintenance.exportBooksJson(bookKeys, out)"))
+        assertFalse(exportAll, Regex("pendingExportBooks\\s*=\\s*[^\\n]*\\.name").containsMatchIn(exportAll))
+        assertFalse(exportSelected, Regex("pendingExportBooks\\s*=\\s*[^\\n]*\\.name").containsMatchIn(exportSelected))
+    }
+
+    @Test fun unifiedUpdatesRejectResolveAndInvalidActionsButAllowValueOmissionForRemove() {
+        fun decodeUpdate(update: String, field: String = "identity") = CardExtractionContract.decode(
+            """{"revisions":[{"id":"正式编号_1","detailUpdates":{"$field":[$update]}}]}""",
+            2, listOf("正式编号_1"),
+        )
+        val resolve = assertThrows(CardContractException::class.java) {
+            decodeUpdate("""{"action":"resolve","target":"旧","value":"新","reason":"依据","ev":[1]}""")
+        }
+        assertTrue(resolve.message.orEmpty().contains("add / update / remove"))
+        assertThrows(CardContractException::class.java) {
+            decodeUpdate("""{"action":"update","value":"新","reason":"依据","ev":[1]}""")
+        }
+        assertThrows(CardContractException::class.java) {
+            decodeUpdate("""{"action":"update","target":"旧","value":"","reason":"依据","ev":[1]}""")
+        }
+        assertThrows(CardContractException::class.java) {
+            decodeUpdate("""{"action":"remove","value":"","reason":"依据","ev":[1]}""")
+        }
+        val removed = decodeUpdate("""{"action":"remove","target":"旧","reason":"已不成立","ev":[2]}""")
+            .extraction.revisions.single().detailUpdates.identity.single()
+        assertEquals("remove", removed.action)
+        assertEquals("", removed.value)
+        val doubt = CardExtractionContract.decode(
+            """{"revisions":[{"id":"正式编号_1","doubtUpdates":[{"action":"remove","target":"旧疑点","reason":"已澄清","ev":[2]}]}]}""",
+            2, listOf("正式编号_1"),
+        ).extraction.revisions.single().doubtUpdates.single()
+        assertEquals("", doubt.value)
     }
 
     @Test fun rejectsWindowOutOfficialIdWithActionableNewCardGuidance() {

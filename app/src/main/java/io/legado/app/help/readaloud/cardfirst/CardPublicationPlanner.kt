@@ -13,7 +13,8 @@ import io.legado.app.domain.model.readaloud.cards.CardRef
 import io.legado.app.domain.model.readaloud.cards.CardRelation
 import io.legado.app.domain.model.readaloud.cards.CardRevision
 import io.legado.app.domain.model.readaloud.cards.CardText
-import io.legado.app.domain.model.readaloud.cards.DoubtUpdate
+import io.legado.app.domain.model.readaloud.cards.DetailUpdates
+import io.legado.app.domain.model.readaloud.cards.FactUpdate
 import io.legado.app.domain.model.readaloud.cards.ExtractionDetails
 import io.legado.app.domain.model.readaloud.cards.ExtractionFact
 import io.legado.app.domain.model.readaloud.cards.MatchDecision
@@ -67,6 +68,8 @@ data class CardUserConstraint(
     val voiceLocked: Boolean,
     val lockedValues: Map<String, String>,
     val cannotMergeWith: Set<String>,
+    val lockedAliases: List<String> = emptyList(),
+    val deletedAliases: Set<String> = emptySet(),
 )
 
 data class CardPublicationPlan(
@@ -256,13 +259,12 @@ class CardPublicationPlanner(
             val incoming = newDocument(card, "", null, ::resolveId)
             var mergedDetails = original.details
             incoming.details.fields().forEach { (field, facts) ->
-                val combined = (mergedDetails.fields()[field].orEmpty() + facts)
-                    .distinctBy { CardAliasProjection.normalize(it.value) }
+                val combined = mergeFactLists(mergedDetails.fields()[field].orEmpty(), facts)
                 mergedDetails = withField(mergedDetails, field, combined)
             }
             val summaryTexts = listOf(original.summary.text, incoming.summary.text)
                 .filter { it.isNotBlank() }.distinct()
-            val merged = original.copy(
+            val mergedUnprotected = original.copy(
                 details = mergedDetails,
                 relations = (original.relations + incoming.relations)
                     .distinctBy { Triple(it.targetId, it.targetName, it.relation) },
@@ -270,6 +272,8 @@ class CardPublicationPlanner(
                 summary = CardText(summaryTexts.joinToString("\n"),
                     (original.summary.refs + incoming.summary.refs).distinct()),
             )
+            val merged = userConstraints.firstOrNull { it.internalId == internal }
+                ?.let { preserveUserLocks(original, mergedUnprotected, it) } ?: mergedUnprotected
             docs[internal] = merged
             plannedCards.replaceAll { planned ->
                 if (planned.internalId == internal) planned.copy(document = merged) else planned
@@ -378,6 +382,64 @@ class CardPublicationPlanner(
                 val selfInternal = tempInternal[card.tempId] ?: return@forEach
                 val target = historyByOfficial[decision.targetId]?.internalId ?: return@forEach
                 addLink(selfInternal, target, decision.reason, emptyList())
+            }
+        }
+
+        // 5.5) 同名互连兜底：只为明确不同年龄段的无括号同体卡标注退场阶段。
+        val newIds = plannedCards.filter { it.isNew }.mapTo(HashSet()) { it.internalId }
+        val lockedNameIds = userConstraints.filter { "name" in it.lockedValues }.mapTo(HashSet()) { it.internalId }
+        fun ageRank(age: String): Int = listOf("幼年", "少年", "青年", "中年", "老年").indexOf(age)
+        links.values.forEach { link ->
+            val leftId = link.lowInternalId
+            val rightId = link.highInternalId
+            if (leftId in mergedTo || rightId in mergedTo) return@forEach
+            val leftDoc = docs[leftId] ?: historyByInternal[leftId]?.document ?: return@forEach
+            val rightDoc = docs[rightId] ?: historyByInternal[rightId]?.document ?: return@forEach
+            val leftName = leftDoc.base.name.value
+            val rightName = rightDoc.base.name.value
+            val leftAge = leftDoc.base.age.value
+            val rightAge = rightDoc.base.age.value
+            val validAges = setOf("幼年", "少年", "青年", "中年", "老年")
+            if (leftDoc.base.roleType.value == "路人" || rightDoc.base.roleType.value == "路人" ||
+                leftName.isBlank() || leftName != rightName ||
+                listOf('(', ')', '（', '）').any { it in leftName || it in rightName } ||
+                leftAge == rightAge || leftAge !in validAges || rightAge !in validAges
+            ) return@forEach
+            val olderId = when {
+                leftId in historyByInternal && leftId !in newIds && rightId in newIds -> leftId
+                rightId in historyByInternal && rightId !in newIds && leftId in newIds -> rightId
+                ageRank(leftAge) < ageRank(rightAge) -> leftId
+                ageRank(rightAge) < ageRank(leftAge) -> rightId
+                else -> leftId
+            }
+            val otherId = if (olderId == leftId) rightId else leftId
+            val retiredId = when {
+                olderId !in lockedNameIds -> olderId
+                otherId !in lockedNameIds -> otherId
+                else -> return@forEach
+            }
+            val retiredDoc = if (retiredId == leftId) leftDoc else rightDoc
+            val stageName = "${retiredDoc.base.name.value}(${retiredDoc.base.age.value})"
+            val changed = retiredDoc.copy(base = retiredDoc.base.copy(
+                name = retiredDoc.base.name.copy(value = stageName),
+                aliases = retiredDoc.base.aliases.filterNot {
+                    CardAliasProjection.normalize(it.value) == CardAliasProjection.normalize(stageName)
+                },
+            ))
+            docs[retiredId] = changed
+            chapterInternal.add(retiredId)
+            val plannedIndex = plannedCards.indexOfFirst { it.internalId == retiredId }
+            if (plannedIndex >= 0) plannedCards[plannedIndex] = plannedCards[plannedIndex].copy(document = changed)
+            else {
+                val history = historyByInternal[retiredId] ?: return@forEach
+                plannedCards.add(PlannedCard(
+                    internalId = history.internalId,
+                    cardId = history.cardId,
+                    document = changed,
+                    isNew = false,
+                    changeOp = "UPDATE",
+                    changeReason = "同名互连年龄阶段兜底",
+                ))
             }
         }
 
@@ -506,16 +568,8 @@ class CardPublicationPlanner(
         var summary = document.summary
         var voiceFrom = document.voiceFrom
 
-        revision.detailAdds.fields().forEach { (field, facts) ->
-            val current = details.fields()[field].orEmpty().toMutableList()
-            facts.forEach { fact ->
-                if (current.none { it.value == fact.value }) current.add(fact(fact))
-            }
-            details = withField(details, field, current)
-        }
-        revision.detailRemoves.fields().forEach { (field, facts) ->
-            val removes = facts.map { it.value }.toSet()
-            details = withField(details, field, details.fields()[field].orEmpty().filterNot { it.value in removes })
+        revision.detailUpdates.fields().forEach { (field, updates) ->
+            details = withField(details, field, applyFactUpdates(details.fields()[field].orEmpty(), updates))
         }
         revision.relationAdds.forEach { add ->
             val target = resolve(add.targetId)
@@ -532,7 +586,7 @@ class CardPublicationPlanner(
             val target = resolve(remove.targetId)
             relations = relations.filterNot { sameRelation(it, target, remove.targetName, remove.relation) }
         }
-        revision.doubtUpdates.forEach { update -> doubts = applyDoubt(doubts, update) }
+        doubts = applyFactUpdates(doubts, revision.doubtUpdates)
         revision.event?.let { event ->
             events = events.filterNot { it.chapterIndex == chapterIndex } +
                 CardEvent(chapterIndex, event.text, refs(event.ev))
@@ -576,12 +630,28 @@ class CardPublicationPlanner(
             val value = constraint.lockedValues[field] ?: return current
             return if (current.value == value) current else CardFact(value = value, reason = "用户锁定")
         }
-        val base = updated.base.copy(
+        var base = updated.base.copy(
             name = lockedFact("name", updated.base.name),
             roleType = lockedFact("roleType", updated.base.roleType),
             gender = lockedFact("gender", updated.base.gender),
             age = lockedFact("age", updated.base.age),
         )
+        val mainKey = CardAliasProjection.normalize(base.name.value)
+        var aliases = base.aliases.filterNot {
+            CardAliasProjection.normalize(it.value) in constraint.deletedAliases ||
+                CardAliasProjection.normalize(it.value) == mainKey
+        }.toMutableList()
+        if (base.roleType.value != "路人") {
+            constraint.lockedAliases.forEach { raw ->
+                val alias = raw.trim()
+                val key = CardAliasProjection.normalize(alias)
+                if (alias.isNotEmpty() && key !in constraint.deletedAliases && key != mainKey &&
+                    aliases.none { CardAliasProjection.normalize(it.value) == key }
+                ) aliases.add(CardFact(alias, "用户锁定"))
+            }
+        }
+        if (base.roleType.value == "路人") aliases = mutableListOf()
+        base = base.copy(aliases = aliases)
         return updated.copy(
             base = base,
             voiceFrom = if (constraint.voiceLocked) original.voiceFrom else updated.voiceFrom,
@@ -615,13 +685,69 @@ class CardPublicationPlanner(
         return base.copy(name = name, roleType = roleType, gender = gender, age = age, aliases = aliases)
     }
 
-    private fun applyDoubt(doubts: List<CardFact>, update: DoubtUpdate): List<CardFact> = when (update.action) {
-        "add" -> doubts + fact(update.value, update.reason, update.ev)
-        "update" -> doubts.map {
-            if (it.value == update.target) fact(update.value, update.reason, update.ev) else it
+    private fun factNormKey(raw: String): String = CardTextUtils.normalize(raw).ifEmpty { raw.trim() }
+
+    private fun mergeRefs(old: List<CardRef>, incoming: List<CardRef>): List<CardRef> =
+        (old + incoming).distinct()
+
+    private fun mergeFactLists(existing: List<CardFact>, incoming: List<CardFact>): List<CardFact> {
+        val merged = existing.toMutableList()
+        incoming.forEach { fact ->
+            val index = merged.indexOfFirst { factNormKey(it.value) == factNormKey(fact.value) }
+            if (index < 0) merged.add(fact)
+            else merged[index] = merged[index].copy(refs = mergeRefs(merged[index].refs, fact.refs))
         }
-        "resolve" -> doubts.filterNot { it.value == update.target }
-        else -> doubts
+        return merged
+    }
+
+    private fun applyFactUpdates(existing: List<CardFact>, updates: List<FactUpdate>): List<CardFact> {
+        val current = existing.toMutableList()
+        updates.forEach { update ->
+            val targetKey = factNormKey(update.target)
+            val valueKey = factNormKey(update.value)
+            when (update.action) {
+                "add" -> {
+                    val idx = current.indexOfFirst { factNormKey(it.value) == valueKey }
+                    val incomingRefs = refs(update.ev)
+                    if (idx < 0) current.add(CardFact(update.value, update.reason, incomingRefs))
+                    else current[idx] = current[idx].copy(
+                        reason = update.reason,
+                        refs = mergeRefs(current[idx].refs, incomingRefs),
+                    )
+                }
+                "update" -> {
+                    val targetIdx = current.indexOfFirst { it.value == update.target }
+                        .takeIf { it >= 0 }
+                        ?: current.indexOfFirst { factNormKey(it.value) == targetKey }
+                    val incomingRefs = refs(update.ev)
+                    if (targetIdx >= 0) {
+                        val old = current[targetIdx]
+                        val mergedRefs = mergeRefs(old.refs, incomingRefs)
+                        val duplicateIdx = current.indices.firstOrNull { it != targetIdx && factNormKey(current[it].value) == valueKey }
+                        if (duplicateIdx == null) {
+                            current[targetIdx] = CardFact(update.value, update.reason, mergedRefs)
+                        } else {
+                            val duplicate = current[duplicateIdx]
+                            current[duplicateIdx] = CardFact(
+                                update.value,
+                                update.reason,
+                                mergeRefs(duplicate.refs, mergedRefs),
+                            )
+                            current.removeAt(targetIdx)
+                        }
+                    } else {
+                        val sameValue = current.indexOfFirst { factNormKey(it.value) == valueKey }
+                        if (sameValue >= 0) current[sameValue] = current[sameValue].copy(
+                            value = update.value,
+                            reason = update.reason,
+                            refs = mergeRefs(current[sameValue].refs, incomingRefs),
+                        ) else current.add(CardFact(update.value, update.reason, incomingRefs))
+                    }
+                }
+                "remove" -> current.removeAll { it.value == update.target || factNormKey(it.value) == targetKey }
+            }
+        }
+        return current
     }
 
     private fun fact(value: String, reason: String, ev: List<Int>): CardFact =

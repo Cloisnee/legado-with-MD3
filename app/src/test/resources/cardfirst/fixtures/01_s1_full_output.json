@@ -28,26 +28,6 @@
           }
         ]
       },
-      "detailAdds": {
-        "faction": [
-          {
-            "value": "做得好家政公司",
-            "reason": "原文交代她在该家政公司当保姆",
-            "ev": [
-              2
-            ]
-          }
-        ],
-        "appearance": [
-          {
-            "value": "头发花白、眉毛黝黑",
-            "reason": "原文直接描写其外貌特征（9字短语合法接收）",
-            "ev": [
-              1
-            ]
-          }
-        ]
-      },
       "relationAdds": [
         {
           "targetId": "临时编号_3",
@@ -71,7 +51,7 @@
       },
       "doubtUpdates": [
         {
-          "action": "resolve",
+          "action": "update",
           "target": "疑似被附身",
           "value": "确认存在独立大能残魂附身",
           "reason": "原文明确交代独立意识残魂强占躯壳开口",
@@ -102,7 +82,31 @@
             8
           ]
         }
-      ]
+      ],
+      "detailUpdates": {
+        "faction": [
+          {
+            "action": "add",
+            "target": "",
+            "value": "做得好家政公司",
+            "reason": "原文交代她在该家政公司当保姆",
+            "ev": [
+              2
+            ]
+          }
+        ],
+        "appearance": [
+          {
+            "action": "add",
+            "target": "",
+            "value": "头发花白、眉毛黝黑",
+            "reason": "原文直接描写其外貌特征（9字短语合法接收）",
+            "ev": [
+              1
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "正式编号_10"
