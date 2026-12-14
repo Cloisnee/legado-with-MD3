@@ -191,19 +191,19 @@ class CardFirstCoordinatorRoomTest {
     @Test fun backgroundStartRangeUsesFirstPendingChapterAfterReadyOnes() = runBlocking {
         AppLog.clear()
         CardFirstIntegrationFixture().use { f ->
-            f.book.totalChapterNum = 4
+            f.book.totalChapterNum = 5
             f.db.bookDao.update(f.book)
-            f.cacheChapters(0..3)
-            f.aloud.update { it.copy(audioPreDownloadNum = 1) }
+            f.cacheChapters(0..4)
             f.config.save(f.config.load().copy(backgroundAheadChapters = 2))
-            assertTrue(f.pipeline.ensureCards(f.input(1), io.legado.app.help.readaloud.analysis.AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
+            assertTrue(f.pipeline.ensureCards(f.input(0), io.legado.app.help.readaloud.analysis.AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
+            assertTrue(f.pipeline.ensureCards(f.input(3), io.legado.app.help.readaloud.analysis.AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
             f.coordinator.startSession(f.book, 0)
             withTimeout(25_000) {
                 while (AppLog.logs.none { it.category == AppLog.Category.ANALYSIS && it.message.contains("前台窗口就绪，开始预建") }) delay(10)
             }
             val line = AppLog.logs.last { it.category == AppLog.Category.ANALYSIS && it.message.contains("前台窗口就绪，开始预建") }.message
-            assertTrue(line, line.contains("开始预建 第3章（阶段1～2）"))
-            assertFalse(line, line.contains("开始预建 第2章"))
+            assertTrue(line, line.contains("开始预建 第5章（阶段1～2）"))
+            assertFalse(line, line.contains("开始预建 第4章"))
         }
     }
 
