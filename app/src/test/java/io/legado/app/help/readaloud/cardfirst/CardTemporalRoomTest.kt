@@ -125,6 +125,21 @@ class CardTemporalRoomTest {
             assertEquals(1, deduped.details.identity.size)
             assertEquals("同词补充证据", deduped.details.identity.single().reason)
             assertEquals(setOf(2, 3), deduped.details.identity.single().refs.map { it.chapterIndex }.toSet())
+            val sibling = JSONObject().put("id", card.cardId).put("detailUpdates", JSONObject()
+                .put("identity", JSONArray().put(JSONObject().put("action", "add").put("value", "插画师")
+                    .put("reason", "新增兼职").put("ev", JSONArray().put(2)))))
+            ready(f, 4, revisions(sibling), eight)
+            val collision = JSONObject().put("id", card.cardId).put("detailUpdates", JSONObject()
+                .put("identity", JSONArray().put(JSONObject().put("action", "update")
+                    .put("target", "自由插画师").put("value", "插画师")
+                    .put("reason", "近义词合并").put("ev", JSONArray().put(6)))))
+            ready(f, 5, revisions(collision), eight)
+            val mergedIdentity = requireNotNull(f.room.cards.document(f.room.cards.card(card.internalId)!!))
+            assertEquals(listOf("插画师"), mergedIdentity.details.identity.map { it.value })
+            assertEquals("近义词合并", mergedIdentity.details.identity.single().reason)
+            assertEquals(setOf(2, 3, 4, 5), mergedIdentity.details.identity.single().refs.map { it.chapterIndex }.toSet())
+            val refs = mergedIdentity.details.identity.single().refs
+            assertEquals(refs.size, refs.distinct().size)
         }
     }
 
@@ -168,6 +183,42 @@ class CardTemporalRoomTest {
         }
         case(false)
         case(true)
+    }
+
+    @Test fun linkedBracketedNamesAreNotModifiedBySameNameFallback() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val first = person(f, "叶濯").also { it.getJSONObject("base").put("age", fact("少年")) }
+            ready(f, 0, response(first))
+            val old = f.room.cards.cards(f.bookKey).single()
+            val next = person(f, "叶濯(老年幻象)").also { card ->
+                card.getJSONObject("base").put("age", fact("老年"))
+                card.put("linkedCards", JSONArray().put(JSONObject().put("id", old.cardId).put("label", "叶濯")
+                    .put("reason", "同人不同时期").put("ev", JSONArray().put(1))))
+            }
+            f.response = { request ->
+                when (request.getString("model")) {
+                    "stage1" -> response(next)
+                    "stage2" -> {
+                        val user = f.user(request)
+                        JSONObject().put("results", JSONArray((0 until user.getJSONArray("groups").length()).map { i ->
+                            val group = user.getJSONArray("groups").getJSONObject(i)
+                            JSONObject().put("tempId", group.getString("tempId")).put("decision", "A")
+                                .put("targetId", JSONObject.NULL).put("reason", "显式带括号副卡")
+                        })).toString()
+                    }
+                    else -> f.defaultResponse(request)
+                }
+            }
+            val result = f.pipeline.ensureCards(f.input(1), AiPriority.P3_BACKGROUND)
+            assertTrue(result.toString(), result is CardsOutcome.Ready)
+            val cards = f.room.cards.cards(f.bookKey)
+            assertEquals(2, cards.size)
+            val oldDoc = requireNotNull(f.room.cards.document(cards.single { it.internalId == old.internalId }))
+            val newDoc = requireNotNull(f.room.cards.document(cards.single { it.internalId != old.internalId }))
+            assertEquals("叶濯", oldDoc.base.name.value)
+            assertEquals("叶濯(老年幻象)", newDoc.base.name.value)
+            assertEquals(1, f.room.cards.linksOfBook(f.bookKey).size)
+        }
     }
 
     @Test fun revisionWithOnlyIdAndEmptyDeltasKeepFactsButExplicitRemoveDeletesOnlyNamedValue() = runBlocking {
