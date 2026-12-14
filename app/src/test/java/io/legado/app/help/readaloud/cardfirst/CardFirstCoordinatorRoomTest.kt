@@ -195,16 +195,18 @@ class CardFirstCoordinatorRoomTest {
             f.db.bookDao.update(f.book)
             f.cacheChapters(0..4)
             f.config.save(f.config.load().copy(backgroundAheadChapters = 2))
-            assertTrue(f.pipeline.ensureCards(f.input(0), io.legado.app.help.readaloud.analysis.AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
-            val pendingText = requireNotNull(f.textProvider.load(f.book, 3, allowDownload = false))
-            val pendingInput = f.input(3).copy(
-                contentHash = pendingText.contentHash,
-                paragraphs = pendingText.paragraphs,
-                prevText = pendingText.prevText,
-                nextText = pendingText.nextText,
-                matchesContent = pendingText.matchesContent,
-            )
-            assertTrue(f.pipeline.ensureCards(pendingInput, io.legado.app.help.readaloud.analysis.AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
+            suspend fun canonicalInput(chapter: Int): ChapterCardInput {
+                val text = requireNotNull(f.textProvider.load(f.book, chapter, allowDownload = false))
+                return f.input(chapter).copy(
+                    contentHash = text.contentHash,
+                    paragraphs = text.paragraphs,
+                    prevText = text.prevText,
+                    nextText = text.nextText,
+                    matchesContent = text.matchesContent,
+                )
+            }
+            assertTrue(f.pipeline.ensureCards(canonicalInput(0), io.legado.app.help.readaloud.analysis.AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
+            assertTrue(f.pipeline.ensureCards(canonicalInput(3), io.legado.app.help.readaloud.analysis.AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
             f.coordinator.startSession(f.book, 0)
             withTimeout(25_000) {
                 while (AppLog.logs.none { it.category == AppLog.Category.ANALYSIS && it.message.contains("前台窗口就绪，开始预建") }) delay(10)
