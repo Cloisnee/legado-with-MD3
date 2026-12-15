@@ -28,7 +28,7 @@ class V12MigrationTest {
             for (table in listOf("ra_card", "ra_card_version")) {
                 sql.query("select count(*) from $table").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
             }
-            assertEquals(54, sql.query("select count(*) from sqlite_master where type='table' and name not like 'android_%' and name not like 'room_%' and name not like 'sqlite_%'")
+            assertEquals(57, sql.query("select count(*) from sqlite_master where type='table' and name not like 'android_%' and name not like 'room_%' and name not like 'sqlite_%'")
                 .use { it.moveToFirst(); it.getInt(0) })
         } finally { db.close(); copy.delete() }
     }
@@ -46,7 +46,7 @@ class V12MigrationTest {
             for (table in listOf("ra_card", "ra_card_version")) {
                 sql.query("select count(*) from $table").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
             }
-            assertEquals(54, sql.query("select count(*) from sqlite_master where type='table' and name not like 'android_%' and name not like 'room_%' and name not like 'sqlite_%'")
+            assertEquals(57, sql.query("select count(*) from sqlite_master where type='table' and name not like 'android_%' and name not like 'room_%' and name not like 'sqlite_%'")
                 .use { it.moveToFirst(); it.getInt(0) })
         } finally { db.close(); copy.delete() }
     }
