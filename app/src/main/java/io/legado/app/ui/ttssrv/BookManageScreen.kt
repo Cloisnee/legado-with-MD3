@@ -1,6 +1,7 @@
 package io.legado.app.ui.ttssrv
 
 import android.app.Application
+import io.legado.app.feature.audiovisual.AudioVisualRoute
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -113,9 +114,9 @@ fun BookManageScreen(
     // 宿主（剧本审查）提供的 bookUrl；null = 按当前书解析（二合一面）
     externalBookUrl: String? = null,
     refreshKey: Int = 0,
-    hostTab: Int = 0,
+    hostTab: Int = 1,
+    onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
     onHostTabSelected: (Int) -> Unit = {},
-    bookTabLabel: String = "剧本",
 ) {
     val context = LocalContext.current
     val vm: BookManageViewModel = koinViewModel()
@@ -189,7 +190,7 @@ fun BookManageScreen(
         val existingKeys = state.books.mapTo(HashSet()) { it.bookKey }
         exportSel = exportSel.intersect(existingKeys)
     }
-    LaunchedEffect(state.selectedChapter) {
+    LaunchedEffect(state.currentBookKey, state.selectedChapter) {
         pending.clear()
         pendingIds.clear()
         selLines = emptySet()
@@ -203,6 +204,12 @@ fun BookManageScreen(
 
     val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
     val listState = rememberLazyListState()
+    LaunchedEffect(hostTab) {
+        selLines = emptySet()
+        searchMode = false
+        query = ""
+        listState.scrollToItem(0)
+    }
 
     // 书籍分析数据导出 / 导入（JSON · SAF）
     val exportJsonLauncher = rememberLauncherForActivityResult(
@@ -227,7 +234,7 @@ fun BookManageScreen(
                 title = if (selLines.isNotEmpty()) {
                     stringResource(R.string.list_selected_count, selLines.size, shown.size)
                 } else {
-                    bookTabLabel
+                    "影视中心"
                 },
                 useCharMode = selLines.isNotEmpty(),
                 subtitle = if (embedded) {
@@ -248,7 +255,7 @@ fun BookManageScreen(
                     }
                 },
                 actions = {
-                    TopBarActionButton(
+                    if (hostTab == 1) TopBarActionButton(
                         onClick = {
                             searchMode = !searchMode
                             if (!searchMode) query = ""
@@ -257,7 +264,7 @@ fun BookManageScreen(
                         contentDescription = "搜索",
                     )
                     // 独立入口（二合一面）顶栏只保留搜索：重析仅剧本审查（嵌入）提供
-                    if (embedded) {
+                    if (embedded && hostTab == 1) {
                         Box {
                             TopBarActionButton(
                                 onClick = { showReanalysisMenu = true },
@@ -321,7 +328,6 @@ fun BookManageScreen(
                     RoleScriptTabRow(
                         selectedTabIndex = hostTab,
                         onTabSelected = onHostTabSelected,
-                        bookTabLabel = bookTabLabel,
                     )
                 },
             )
@@ -470,7 +476,18 @@ fun BookManageScreen(
                     }
 
                 }
-                if (state.chapters.isEmpty()) {
+                if (embedded && state.chapters.isNotEmpty()) {
+                    item(key = "chapter") {
+                        TinyClickableSettingItem(title = state.selectedChapter?.let { chFullTitle(it) } ?: "选择章节",
+                            onClick = { showChapterSheet = true })
+                    }
+                }
+                if (hostTab >= 2) {
+                    item(key = "visual_$hostTab") {
+                        AudioVisualRoute(state.currentBookKey, state.currentBookUrl, state.currentSourceKey,
+                            state.selectedChapter, hostTab == 3, onOpenCharacterDetail)
+                    }
+                } else if (state.chapters.isEmpty()) {
                     item(key = "empty") {
                         TinyClickableSettingItem(
                             title = "暂无剧本",
@@ -495,6 +512,10 @@ fun BookManageScreen(
                                 .fillMaxWidth()
                                 .padding(vertical = 2.dp),
                         ) {
+                            if (row.shotBadge.isNotEmpty()) {
+                                AppText(row.shotBadge, style = LegadoTheme.typography.labelSmallEmphasized,
+                                    color = LegadoTheme.colorScheme.tertiary, modifier = Modifier.padding(6.dp))
+                            }
                             // 卡片上方独立一行小字：旁白 / 人物名（+情绪异色）
                             Row(
                                 modifier = Modifier
@@ -600,7 +621,7 @@ fun BookManageScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 AnimatedVisibility(
-                    visible = selLines.isNotEmpty() || pending.isNotEmpty(),
+                    visible = hostTab == 1 && (selLines.isNotEmpty() || pending.isNotEmpty()),
                     enter = slideInVertically { it } + fadeIn(),
                     exit = slideOutVertically { it } + fadeOut(),
                 ) {

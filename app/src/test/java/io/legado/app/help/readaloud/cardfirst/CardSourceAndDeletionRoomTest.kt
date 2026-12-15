@@ -124,14 +124,13 @@ class CardSourceAndDeletionRoomTest {
                 if (request.getString("model") == "director") {
                     arrived.countDown()
                     check(release.await(12, TimeUnit.SECONDS))
-                    JSONObject().put("items", JSONArray().put(JSONObject().put("para", 1).put("frag", 1)
-                        .put("type", "sfx").put("tag", "敲门").put("pos", "前"))).toString()
+                    f.visualResponse(request)
                 } else f.defaultResponse(request)
             }
             val analysisId = requireNotNull(f.room.chapters.build(f.bookKey, f.sourceKey, 0)?.analysisId)
             val segments = f.room.chapters.scripts(analysisId)
-            f.soundscape.ensureLegacyForReady(f.book.bookUrl, f.book.name, f.bookKey, f.sourceKey, 0,
-                input.contentHash, analysisId, input.paragraphs, segments, input.generation,
+            f.soundscape.schedule(f.book.bookUrl, f.bookKey, f.sourceKey, 0,
+                input.contentHash, analysisId, segments, input.generation,
                 AiSchedulerContext(AiTaskKind.DIRECTOR, AiPriority.P4_DIRECTOR, f.bookKey, listOf(0), preemptible = true))
             assertTrue(withContext(Dispatchers.IO) { arrived.await(8, TimeUnit.SECONDS) })
             val jobsField = f.soundscape.javaClass.getDeclaredField("deferredJobs").apply { isAccessible = true }

@@ -252,8 +252,8 @@ abstract class BaseReadAloudService : BaseService(),
     /** ROOM114：当前章稳定 bookKey（音频缓存与声景目录唯一归属）。 */
     @Volatile
     internal var activeBookKey: String = ""
+    protected var currentChapterScriptHash: String = ""
     protected var chapterSoundscape: io.legado.app.help.readaloud.audio.AudioPlan? = null
-        private set
     internal var playbackCursor: ReadAloudPlaybackCursor? = null
     internal var nowSpeak: Int = 0
     internal var readAloudNumber: Int = 0
@@ -769,12 +769,13 @@ abstract class BaseReadAloudService : BaseService(),
             } else if (usePreparedPlaybackQueue) {
                 preparedContentChapterPositions = preparedPlaybackQueue.cues.map { it.chapterStart }
             }
-            // Capture once with the speech queue. Null is also a frozen choice (use local rules).
+            val scriptHash = io.legado.app.domain.model.readaloud.SpeechIdentity
+                .chapterContentHash(preparedChapter.canonicalSpeechParagraphs())
             val preparedSoundscape = io.legado.app.help.readaloud.audio.AudioPlanStore.load(activeBookKey, book.bookUrl, input.chapter.index)
-                ?.takeIf { plan -> plan.scriptHash == io.legado.app.domain.model.readaloud.SpeechIdentity
-                    .chapterContentHash(preparedChapter.canonicalSpeechParagraphs()) }
+                ?.takeIf { it.scriptHash == scriptHash }
             withContext(Main.immediate) {
                 if (!currentPreparation()) return@withContext
+                currentChapterScriptHash = scriptHash
                 chapterSoundscape = preparedSoundscape
                 this@BaseReadAloudService.pageIndex = pageIndex
                 readerReadAloudChapter = preparedChapter

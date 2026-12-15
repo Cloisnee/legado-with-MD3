@@ -51,11 +51,15 @@ interface RaDirectionDao {
 
     @Transaction
     suspend fun deletePlanCompletely(planId: String) {
+        deleteStoryboard(planId)
         deleteLines(planId)
         deleteAudio(planId)
         deleteScenes(planId)
         deletePlanById(planId)
     }
+
+    @Query("delete from ra_storyboard_shot where planId = :planId")
+    suspend fun deleteStoryboard(planId: String)
 
     @Query("delete from ra_direction_plan where id = :planId")
     suspend fun deletePlanById(planId: String)

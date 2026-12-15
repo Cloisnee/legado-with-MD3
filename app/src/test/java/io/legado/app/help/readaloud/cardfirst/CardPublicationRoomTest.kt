@@ -140,12 +140,13 @@ class CardPublicationRoomTest {
         val dbFile = File(app.cacheDir, "card-first-115-116-${System.nanoTime()}.db")
         File("src/test/resources/fourstage-v12/full-room114.db").copyTo(dbFile)
         val migrated = Room.databaseBuilder(app, AppDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116)
+            .addMigrations(DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117)
             .allowMainThreadQueries()
             .build()
         try {
             val sql = migrated.openHelper.writableDatabase
-            assertEquals(116, sql.version)
+            assertEquals(117, sql.version)
+            assertEquals(3, sql.query("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('ra_visual_asset','ra_storyboard_shot','ra_book_visual_style')").use { it.moveToFirst(); it.getInt(0) })
             val tables = buildSet {
                 sql.query("select name from sqlite_master where type='table'").use { cursor ->
                     while (cursor.moveToNext()) add(cursor.getString(0))

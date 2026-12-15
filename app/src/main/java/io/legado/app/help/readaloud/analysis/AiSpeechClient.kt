@@ -168,7 +168,7 @@ class AiSpeechClient(
                 }
                 if (outcome.data != null) {
                     summaries.add("${ref.model.name} 通过（响应重试 $respFails、校验重试 $validFails、限流 $rateLimits）")
-                    if (logSuccess) AppLog.putAnalysis("【$logTag】${summaries.joinToString(" → ")}")
+                    if (logSuccess && context?.kind != AiTaskKind.DIRECTOR) AppLog.putAnalysis("【$logTag】${summaries.joinToString(" → ")}")
                     return@withContext outcome.data
                 }
                 validFails++
@@ -179,7 +179,7 @@ class AiSpeechClient(
             }
             summaries.add("${ref.model.name} 失败（响应 $respFails、校验 $validFails、限流 $rateLimits）：${lastReason.take(160)}")
         }
-        AppLog.putAnalysis("【$logTag】${summaries.joinToString(" → ")}，队列耗尽")
+        if (context?.kind != AiTaskKind.DIRECTOR) AppLog.putAnalysis("【$logTag】${summaries.joinToString(" → ")}，队列耗尽")
         null
     }
 
@@ -579,19 +579,11 @@ class ValidateOutcome<T>(val data: T?, val failReason: String = "")
 /** 阶段队列 → 模型引用（队列顺序，过滤禁用模型/服务商） */
 suspend fun AiModelRepository.queueRefs(key: String): List<AiSpeechClient.ModelRef> {
     val cfg = load()
-    val ids = when (key) {
-        "stage1" -> cfg.stages.stage1
-        "stage2" -> cfg.stages.stage2
-        "stage3" -> cfg.stages.stage3
-        "audioDirector" -> cfg.stages.audioDirector
-        "synthSfx" -> cfg.stages.synthSfx
-        "synthBgm" -> cfg.stages.synthBgm
-        "synthAmb" -> cfg.stages.synthAmb
-        else -> emptyList()
-    }
+    val ids = cfg.stages.queue(key)
+    val kind = io.legado.app.data.repository.AiStageAssignments.kindFor(key)
     return ids.mapNotNull { id -> cfg.models.firstOrNull { it.id == id && (it.enabled || it.testOk == true) && it.testOk != false } }
         .mapNotNull { m ->
-            val p = cfg.providers.firstOrNull { it.id == m.providerId && it.enabled }
+            val p = cfg.providers.firstOrNull { it.id == m.providerId && it.enabled && it.kind == kind }
             if (p == null) null else AiSpeechClient.ModelRef(m, p)
         }
 }

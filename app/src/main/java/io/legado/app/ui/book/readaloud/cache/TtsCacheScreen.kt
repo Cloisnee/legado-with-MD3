@@ -54,7 +54,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
-import io.legado.app.constant.AppLog
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.widget.components.ActionItem
@@ -113,10 +112,7 @@ fun TtsCacheScreen(
     val selectionActive = state.selectedIds.isNotEmpty()
     val displayed = remember(state.logs, state.activeTab, state.searchKey) {
         state.logs.filter { entry ->
-            val tabMatched = when (state.activeTab) {
-                TtsCacheTab.Analysis -> entry.category == AppLog.Category.ANALYSIS
-                TtsCacheTab.Audio -> entry.category == AppLog.Category.AUDIO
-            }
+            val tabMatched = entry.category == state.activeTab.category
             val searchMatched = state.searchKey.isBlank() ||
                 entry.fullContent.contains(state.searchKey, ignoreCase = true)
             tabMatched && searchMatched
@@ -235,13 +231,14 @@ fun TtsCacheScreen(
                     AppTabRow(
                         tabTitles = listOf(
                             stringResource(R.string.tts_log_tab_analysis),
+                            stringResource(R.string.tts_log_tab_audio_visual),
                             stringResource(R.string.tts_log_tab_audio),
                         ),
-                        selectedTabIndex = if (state.activeTab == TtsCacheTab.Analysis) 0 else 1,
+                        selectedTabIndex = state.activeTab.ordinal,
                         onTabSelected = { index ->
                             onIntent(
                                 TtsCacheIntent.SelectTab(
-                                    if (index == 0) TtsCacheTab.Analysis else TtsCacheTab.Audio
+                                    TtsCacheTab.entries[index]
                                 )
                             )
                         },
@@ -278,6 +275,8 @@ fun TtsCacheScreen(
                             TtsCacheTab.Analysis -> stringResource(R.string.tts_log_empty_analysis) to
                                     stringResource(R.string.tts_log_empty_analysis_summary)
 
+                            TtsCacheTab.AudioVisual -> stringResource(R.string.tts_log_empty_visual) to
+                                stringResource(R.string.tts_log_empty_visual_summary)
                             TtsCacheTab.Audio -> stringResource(R.string.tts_log_empty_audio) to
                                     stringResource(R.string.tts_log_empty_audio_summary)
                         }

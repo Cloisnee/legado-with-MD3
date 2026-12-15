@@ -2778,6 +2778,9 @@
     <string name="tts_audio_delete_chapter_message">Delete all cached audio of chapter %1$d?</string>
     <string name="tts_audio_chapter">Chapter %1$d</string>
     <string name="tts_log_tab_analysis">Analysis</string>
+    <string name="tts_log_tab_audio_visual">Audio-visual</string>
+    <string name="tts_log_empty_visual">No audio-visual logs yet</string>
+    <string name="tts_log_empty_visual_summary">Style, storyboard, music and sound updates will appear here</string>
     <string name="tts_log_tab_audio">Audio cache</string>
     <string name="tts_log_search_hint">Search logs</string>
     <string name="tts_log_clear">Clear logs</string>

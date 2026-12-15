@@ -2774,6 +2774,9 @@
     <string name="tts_audio_delete_chapter_message">删除第%1$d章的全部朗读音频缓存？</string>
     <string name="tts_audio_chapter">第%1$d章</string>
     <string name="tts_log_tab_analysis">朗读分析</string>
+    <string name="tts_log_tab_audio_visual">视听规划</string>
+    <string name="tts_log_empty_visual">暂无视听规划日志</string>
+    <string name="tts_log_empty_visual_summary">画风、分镜、选曲与声效挂载记录会显示在这里</string>
     <string name="tts_log_tab_audio">音频缓存</string>
     <string name="tts_log_search_hint">搜索日志内容</string>
     <string name="tts_log_clear">清空日志</string>

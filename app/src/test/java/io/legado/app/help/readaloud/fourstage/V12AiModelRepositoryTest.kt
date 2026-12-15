@@ -186,4 +186,48 @@ class V12AiModelRepositoryTest {
     }
     @org.junit.After fun stopAudioHttpDependency() { org.koin.core.context.stopKoin() }
 
+    @Test fun imageProviderRoundTripsAndDeletesBothQueuesWithoutLosingDirector() = runBlocking {
+        val old = JSONObject().put("stages", JSONObject("""{"audioDirector":["a"]}"""))
+        assertTrue(repo.importJson(old.toString()).first)
+        val legacy = repo.load().stages
+        assertEquals(listOf("a"), legacy.audioDirector)
+        assertTrue(legacy.synthPortrait.isEmpty() && legacy.synthStoryboard.isEmpty())
+        val image = provider.copy(id = "im", kind = "image", platform = "openai_image", maxConcurrency = 8, supportsImg2Img = false)
+        val model = b.copy(providerId = image.id, modelId = "flux", modality = "image")
+        assertTrue(repo.save(AiModelsConfig(listOf(provider, image), listOf(a, model), legacy)))
+        assertFalse(repo.updateStage("stage1", listOf("b")))
+        assertFalse(repo.updateStage("synthPortrait", listOf("a")))
+        assertTrue(repo.updateStage("synthPortrait", listOf("b")))
+        assertTrue(repo.updateStage("synthStoryboard", listOf("b")))
+        val json = repo.exportJson()
+        assertTrue(repo.importJson(json).first)
+        assertEquals(image, repo.load().providers.single { it.kind == "image" })
+        assertEquals(legacy.copy(synthPortrait = listOf("b"), synthStoryboard = listOf("b")), repo.load().stages)
+        assertTrue(repo.deleteModel("b"))
+        assertEquals(legacy, repo.load().stages)
+        assertTrue(repo.importJson(json).first)
+        assertTrue(repo.deleteProvider("im"))
+        assertEquals(legacy, repo.load().stages)
+        assertTrue(repo.deleteModel("a"))
+        assertEquals(AiStageAssignments(), repo.load().stages)
+    }
+
+    @Test fun imageProbeUsesOnlyModelsGetAndClassifiesFailure() {
+        assertEquals(6, ImageSynthPlatforms.templates.map { it.id }.distinct().size)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        server.createContext("/") { exchange ->
+            calls.add("${exchange.requestMethod} ${exchange.requestURI}")
+            exchange.sendResponseHeaders(if (exchange.requestHeaders.containsKey("x-goog-api-key")) 200 else 401, 0)
+            exchange.responseBody.use { it.write("{}".toByteArray()) }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val platform = provider.copy(kind = "image", baseUrl = "http://127.0.0.1:${server.address.port}/v1")
+            assertEquals(AiModelTestCategory.AUTH, runBlocking { repo.testModel(a, platform) }.category)
+            assertTrue(runBlocking { repo.testModel(a, platform.copy(protocol = "google")) }.ok)
+            assertEquals(listOf("GET /v1/models", "GET /v1/models"), calls)
+        } finally { server.stop(0) }
+    }
 }

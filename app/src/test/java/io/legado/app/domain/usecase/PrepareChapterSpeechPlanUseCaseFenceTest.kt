@@ -43,7 +43,7 @@ class PrepareChapterSpeechPlanUseCaseFenceTest {
                 if (request.getString("model") == "director") {
                     arrived.countDown()
                     check(release.await(15, TimeUnit.SECONDS))
-                    """{"items":[{"para":1,"frag":1,"type":"sfx","tag":"脚步声","desc":"脚步"}]}"""
+                    f.visualResponse(request)
                 } else f.defaultResponse(request)
             }
             val fence = AnalysisDispatchFence()

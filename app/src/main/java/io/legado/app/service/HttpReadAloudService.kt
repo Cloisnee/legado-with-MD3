@@ -56,11 +56,9 @@ import io.legado.app.data.repository.TtsServerCenterRepository
 import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
 import io.legado.app.help.readaloud.audio.AudioChapterPrelude
 import io.legado.app.help.readaloud.audio.AudioLaneEngine
-import io.legado.app.help.readaloud.audio.AudioNetStore
-import io.legado.app.help.readaloud.audio.AudioPlan
+import io.legado.app.help.readaloud.audio.AudioPlanStore
 import io.legado.app.help.readaloud.audio.AudioSynthQueue
 import io.legado.app.help.readaloud.audio.SfxLoudnessNormalizer
-import io.legado.app.help.readaloud.audio.SynthLane
 import io.legado.app.help.readaloud.playback.LoudnessNormalizer
 import io.legado.app.help.readaloud.playback.ReadAloudAudioCacheKeys
 import io.legado.app.help.readaloud.playback.ReadAloudAudioStore
@@ -241,7 +239,9 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private fun laneCueStarted() {
         val engine = laneEngineOrCreate() ?: return
-        runCatching { engine.onCue(nowSpeak, laneCueInfo(nowSpeak)) }
+        val cue = laneCueInfo(nowSpeak)
+        playingPara = cue?.para ?: 0
+        runCatching { engine.onCue(nowSpeak, cue) }
     }
 
     /** B8.6：单次合成超时（秒→毫秒，设置 5–120 秒） */
@@ -262,8 +262,25 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
+    private var destroyed = false
+    private var playingPara = 0
+
+    private fun attachPlan(ev: AudioPlanStore.PlanUpdated) {
+        if (destroyed || !ev.matches(activeBookKey, ReadBook.book?.bookUrl, readerReadAloudChapter?.chapterIndex,
+                currentChapterScriptHash, chapterSoundscape?.directorRevision ?: 0L)) return
+        chapterSoundscape = ev.plan
+        val key = "${ev.bookUrl}|${ev.chapterIndex}"
+        if (!readAloudSettings.alEnabled || currentAudioChapterKey != key) return
+        runCatching {
+            laneEngineOrCreate()?.onChapterPlan(ev.plan, currentPara = playingPara) ?: return
+            audioPreludeOrCreate()?.startChapter(key, emptyList(), ev.plan, chapterTag())
+            AppLog.putAudioVisual("【视听规划·${chapterTag()}】声效已热挂载到当前朗读（第 ${playingPara.coerceAtLeast(1)} 句起生效）")
+        }.onFailure { AppLog.putAudioVisual("声效挂载失败：${it.localizedMessage}") }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        lifecycleScope.launch { AudioPlanStore.updates.collect { attachPlan(it) } }
         exoPlayer.addListener(this)
         exoPlayer.setPlaybackSpeed(globalPlaybackSpeed)
         lifecycleScope.launch {
@@ -284,6 +301,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun onDestroy() {
+        destroyed = true
         super.onDestroy()
         downloadTask?.cancel()
         preDownloadJob?.cancel()
@@ -336,7 +354,17 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     override fun onPlaybackStateReplaced() {
         super.onPlaybackStateReplaced()
+        currentAudioChapterKey = ""
+        playingPara = 0
         val chapter = readerReadAloudChapter ?: return
+        // 关闭准备期读取文件与主线程发布章节之间的事件窗口。
+        val key = activeBookKey
+        val url = ReadBook.book?.bookUrl.orEmpty()
+        lifecycleScope.launch {
+            AudioPlanStore.load(key, url, chapter.chapterIndex)?.let {
+                attachPlan(AudioPlanStore.PlanUpdated(key, url, chapter.chapterIndex, it))
+            }
+        }
         AppLog.putAudio(
             "【音频缓存·${chapterTag()}】播放队列就绪：${contentList.size}条"
         )
@@ -346,6 +374,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         exoPlayer.stop()
         playIndexJob?.cancel()
         preDownloadJob?.cancel()
+        currentAudioChapterKey = ""
         runCatching { audioPrelude?.finishChapter() }
         runCatching { laneEngine?.onStopped() }
     }
@@ -651,8 +680,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 val audioBookKey = activeBookKey
                 val audioChapter = readerReadAloudChapter?.chapterIndex ?: ReadBook.durChapterIndex
                 val audioGeneration = raBuild.generation()
-                // M1-B 播放门：本章计划（本行声效终态查询用；null=无计划层→不设门）
-                val gatePlan = chapterSoundscape
+
 
                 // B8.6：本章合成检查计数（预合成失败条目的补合成情况可见化）
                 var chapterNew = 0
@@ -767,8 +795,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     val mediaItem = MediaItem.fromUri(
                         Uri.fromFile(if (cacheFile.isValidAudio()) cacheFile else silentFile)
                     ).buildUpon().setMediaId(cueGainMb.toString()).build()
-                    // M1-B 播放门：推进前等本行音效到合成终态（成功→放、失败→跳；不设上限）
-                    gateCueSfxTerminal(gatePlan, index)
+
                     launch(Main) {
                         if (readAloudSettings.ttsParagraphInterval > 0) {
                             if (index == nowSpeak && exoPlayer.mediaItemCount == 0) {
@@ -958,15 +985,15 @@ class HttpReadAloudService : BaseReadAloudService(),
                 )
                 val chapterFailed = synthesizeChapterCues(prepared, concurrency, chapterLabel)
                 consecutiveFailures = if (chapterFailed) consecutiveFailures + 1 else 0
-                // B33.4-前置：本章人声完成 → 音效/背景音预合成（远程→合成），全部到终态才进入下一章（同步闸门）
-                runCatching {
+                // 声效预取独立运行，下一章人声无需等待。
+                lifecycleScope.launch { runCatching {
                     audioPreludeOrCreate()?.prepareAhead(
                         chapterKey = "${book.bookUrl}|$targetIndex",
                         texts = prepared.queue.cues.map { it.text },
                         book = prepared.bookKey,
                         label = chapterLabel,
                     )
-                }
+                } }
             }
         } catch (e: CancellationException) {
             // P1.4：服务停止/任务取消属正常路径，静默（不再记「异常」）
@@ -1167,37 +1194,6 @@ class HttpReadAloudService : BaseReadAloudService(),
         preparedChapterShortLabel.ifBlank {
             readerReadAloudChapter?.let { ChapterLabels.of(null, it.chapterIndex) } ?: "第?章"
         }
-
-    /**
-     * M1-B 播放门：朗读推进（追加媒体项）前，等本行挂钩音效到合成终态（done/failed），不设上限。
-     * 成功 → 该行播放时正常出声；失败 → 跳过。pending/running → 卡住推进（与等人声同款体感）。
-     * 未入队/无计划层（plan=null）→ 不等待。
-     */
-    private suspend fun gateCueSfxTerminal(plan: AudioPlan?, cueIndex: Int) {
-        if (!readAloudSettings.alEnabled) return
-        val q = synthQueueOrCreate() ?: return
-        val cue = playbackQueue.cues.getOrNull(cueIndex) ?: return
-        if (cue.isChapterTitle) return
-        val para = cueIndex - playbackQueue.leadingTitleCueCount + 1
-        val items = plan?.sfx?.filter { it.para == para } ?: return
-        if (items.isEmpty()) return
-        val keys = items.flatMap { item ->
-            listOfNotNull(
-                item.tag.takeIf { it.isNotBlank() },
-                // P1.5：同栏严格（等待键=音效轨规范名）
-                AudioNetStore.lookupForLane(item.tag, SynthLane.SFX)?.name?.takeIf { n -> n != item.tag },
-            )
-        }.distinct()
-        if (keys.isEmpty()) return
-        val blocked = keys.any { q.entryInFlight(SynthLane.SFX, it) }
-        if (blocked) {
-            AppLog.putAudio("【音频缓存·${chapterTag()}】播放门：等待本行音效合成 #$cueIndex（${keys.size} 键）…")
-        }
-        val waited = q.awaitKeywordsTerminal(SynthLane.SFX, keys)
-        if (blocked) {
-            AppLog.putAudio("【音频缓存·${chapterTag()}】播放门：音效已终态，放行 #$cueIndex（${waited}ms）")
-        }
-    }
 
     /** 音频日志中的文本摘要（单行、截断） */
     private fun snippet(text: String, max: Int = 24): String {

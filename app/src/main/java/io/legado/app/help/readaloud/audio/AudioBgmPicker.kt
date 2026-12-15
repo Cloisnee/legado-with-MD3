@@ -3,20 +3,7 @@ package io.legado.app.help.readaloud.audio
 import android.content.Context
 import io.legado.app.help.readaloud.analysis.AudioDirectorContract
 
-/**
- * P1.6.1 · BGM 选曲器 v3（四段关键词 · **分层降级**匹配；批214 定稿）。
- *
- * - 关键词 = {题材, 场景, 情绪, 速度}（值集见 [AudioDirectorContract]）——对应素材库 BGM 文件名
- *   「题材-场景-情绪-速度-循环-描述」的前四段；
- * - 匹配 = 对曲目「文件名 + name + aliases」逐维子串命中，**分层降级**（实测 95% 命中）：
- *     L1 四维全中（含宽松维：某维无标注则不拦）
- *     L2 放宽速度（速度维不拦）
- *     L3 放宽速度+情绪（只锁 题材+场景）
- *   取命中的最高层（最严）；组内随机（优先排除最近使用曲）；
- * - 选取 = 同池内「层级最高优先」；组内随机（优先排除最近使用曲，防连续轰炸）；
- * - **已砍掉**旧「字符串包含兜底」（曾以"现代"二字乱命中）——未命中转词网/合成；
- * - 调用顺序（引擎/预合成）：[pickLocal] → [pickNet] → 缺失上报（平台合成）。
- */
+/** 本地和词网使用同一个四维排序，优先精确匹配，只有平分时偏向本地。 */
 object AudioBgmPicker {
 
     data class Query(
@@ -45,7 +32,8 @@ object AudioBgmPicker {
      * - [strict]：无任何宽松维（每维都有标注且精确命中；L1 内的最高质量）
      * - [softDims]：宽松维数量（L1 内排序用）
      */
-    data class MatchInfo(val level: Int?, val strict: Boolean, val softDims: Int) {
+    data class MatchInfo(val level: Int?, val strict: Boolean, val softDims: Int) : Comparable<MatchInfo> {
+        override fun compareTo(other: MatchInfo) = compareValuesBy(this, other, { it.level ?: Int.MAX_VALUE }, { it.softDims })
         val matched: Boolean get() = level != null
     }
 
@@ -129,62 +117,64 @@ object AudioBgmPicker {
             a.aliases.forEach { append(' ').append(it) }
         }
 
-    /** 本地库选曲：严格优先、其次宽松；文件缺失的条目跳过。 */
-    fun pickLocal(context: Context, q: Query): AudioLibrary.ResolvedAsset? {
-        if (q.isBlank) return null
-        val candidates = ArrayList<Pair<AudioLibrary.ResolvedAsset, MatchInfo>>(8)
-        AudioLibrary.snapshot().forEach { a ->
-            if (a.category != "BGM" || !a.enabled || a.zipRel.isNotBlank()) return@forEach
-            val info = matchOf(haystackOf(a), q)
-            if (!info.matched) return@forEach
-            val f = AudioLibrary.fileOf(context, a)
-            if (!f.isFile) return@forEach
-            candidates += AudioLibrary.ResolvedAsset(a, f) to info
-        }
-        val pick = choose(candidates) { it.asset.id } ?: return null
-        remember(pick.asset.id)
-        return pick
+    sealed interface BestPick {
+        val info: MatchInfo
+        data class Local(val resolved: AudioLibrary.ResolvedAsset, override val info: MatchInfo) : BestPick
+        data class Remote(val asset: AudioNetStore.NetAsset, override val info: MatchInfo) : BestPick
     }
 
-    /**
-     * 远程词网 BGM 池选曲（命中后由调用方 [AudioNetStore.fetchAsset] 下载落库）。
-     *
-     * 批214b · **优中选优 + 首选定盘**（甲方定稿）：
-     * - 先取"层级最高（L1>L2>L3）"的候选组；组内"宽松维最少"优先；
-     * - 该组**仅 1 条 → 直接选它**；多条 → **随机选一条**（一次性）；
-     * - 选定结果**按查询记忆**（同查询后续直接返回同一条）——保证最多下载 1 条、播放稳定。
-     */
-    fun pickNet(q: Query): AudioNetStore.NetAsset? {
-        if (q.isBlank) return null
-        val key = "net|${q.theme}|${q.scene}|${q.mood}|${q.speed}"
-        // 首选定盘：同查询已有选定 → 直接复用（对象仍有效时）
-        pickMemo[key]?.let { id -> AudioNetStore.snapshot().firstOrNull { it.id == id }?.let { return it } }
-        val candidates = ArrayList<Pair<AudioNetStore.NetAsset, MatchInfo>>(8)
-        AudioNetStore.snapshot().forEach { a ->
-            if (a.lane != "bgm") return@forEach
-            val info = matchOf(haystackOf(a), q)
-            if (info.matched) candidates += a to info
-        }
-        val pick = choose(candidates) { it.id } ?: return null
-        pickMemo[key] = pick.id
-        return pick
-    }
-
-    /** 首选定盘（批214b）：查询键 → 选定条目 id（防重复触发时重选/重复下载） */
     private val pickMemo = HashMap<String, String>()
 
-    /** 同池选取（批214）：命中层级最高优先（L1>L2>L3）；同级内宽松维最少优先；组内随机（优先排除最近使用） */
-    private fun <T> choose(candidates: List<Pair<T, MatchInfo>>, idOf: (T) -> String): T? {
-        if (candidates.isEmpty()) return null
-        val bestLevel = candidates.minOf { it.second.level ?: Int.MAX_VALUE }
-        val atLevel = candidates.filter { it.second.level == bestLevel }
-        val minSoft = atLevel.minOf { it.second.softDims }
-        val pool = atLevel.filter { it.second.softDims == minSoft }
-        val recentSet = recentSet()
-        val prefer = pool.filter { idOf(it.first) !in recentSet }
-        val finals = if (prefer.isNotEmpty()) prefer else pool
-        return finals.random().first
+    fun pickBest(context: Context, q: Query): BestPick? =
+        pickBest(q, AudioLibrary.snapshot(), AudioNetStore.snapshot()) { AudioLibrary.fileOf(context, it) }
+
+    internal fun preview(context: Context, q: Query): BestPick? =
+        pickBest(q, AudioLibrary.snapshot(), AudioNetStore.snapshot(), record = false) { AudioLibrary.fileOf(context, it) }
+
+    internal fun pickBest(
+        q: Query,
+        local: List<AudioLibrary.AudioAsset>,
+        remote: List<AudioNetStore.NetAsset>,
+        record: Boolean = true,
+        file: (AudioLibrary.AudioAsset) -> java.io.File,
+    ): BestPick? {
+        if (q.isBlank) return null
+        val library = local.filter { it.category == "BGM" && it.enabled && it.zipRel.isBlank() }
+        val candidates = library.mapNotNull { asset ->
+            val info = matchOf(haystackOf(asset), q)
+            if (!info.matched) return@mapNotNull null
+            val path = file(asset)
+            if (path.isFile) BestPick.Local(AudioLibrary.ResolvedAsset(asset, path), info) else null
+        }
+        val cloud = remote.mapNotNull { asset ->
+            if (asset.lane != "bgm") return@mapNotNull null
+            val info = matchOf(haystackOf(asset), q)
+            if (info.matched) BestPick.Remote(asset, info) else null
+        }
+        val score = listOfNotNull(candidates.minOfOrNull { it.info }, cloud.minOfOrNull { it.info }).minOrNull()
+            ?: return null
+        val bestLocal = candidates.filter { it.info == score }
+        if (bestLocal.isNotEmpty()) {
+            val recentIds = recentSet()
+            return bestLocal.filterNot { it.resolved.asset.id in recentIds }.ifEmpty { bestLocal }.random()
+                .also { if (record) remember(it.resolved.asset.id) }
+        }
+        val pool = cloud.filter { it.info == score }
+        val chosen = synchronized(pickMemo) {
+            val key = q.displayName
+            pool.firstOrNull { it.asset.id == pickMemo[key] } ?: pool.random().also { if (record) pickMemo[key] = it.asset.id }
+        }
+        val downloaded = library.firstOrNull { it.name == chosen.asset.name && file(it).isFile }
+            ?: return chosen
+        if (record) remember(downloaded.id)
+        return BestPick.Local(AudioLibrary.ResolvedAsset(downloaded, file(downloaded)), score)
     }
+
+    fun pickLocal(context: Context, q: Query): AudioLibrary.ResolvedAsset? =
+        (pickBest(q, AudioLibrary.snapshot(), emptyList()) { AudioLibrary.fileOf(context, it) } as? BestPick.Local)?.resolved
+
+    fun pickNet(q: Query): AudioNetStore.NetAsset? =
+        (pickBest(q, emptyList(), AudioNetStore.snapshot()) { error("No local pool") } as? BestPick.Remote)?.asset
 
     // ---------------- 轮换（进程内小窗） ----------------
 

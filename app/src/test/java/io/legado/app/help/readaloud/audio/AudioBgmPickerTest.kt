@@ -119,4 +119,23 @@ class AudioBgmPickerTest {
         // 悬疑(题材位) 取走后不再复用；紧张(场景位词表内) 与 中速(速度)
         assertEquals(listOf("悬疑", "紧张", "中速"), AudioBgmPicker.dimsOf("悬疑-紧张-中速-循环-氛围"))
     }
+
+    @Test fun crossPoolRanksByLevelThenPrecisionThenLocalAndReusesDownloads() {
+        val q = query(scene = "夜晚", speed = "中速")
+        val exact = "古风-夜晚-紧张-中速"
+        val wildcard = "通用-夜晚-紧张-中速"
+        val file = java.io.File.createTempFile("bgm", ".mp3")
+        try {
+            fun choose(local: String, cloud: String, name: String = cloud) = AudioBgmPicker.pickBest(
+                q, listOf(AudioLibrary.AudioAsset(local, "music.mp3", "BGM")),
+                listOf(AudioNetStore.NetAsset("cloud", name, "bgm", "$cloud.mp3")),
+            ) { file }
+            assertTrue(choose("通用-日常-平静-中速", exact) is AudioBgmPicker.BestPick.Remote)
+            assertTrue(choose(wildcard, exact) is AudioBgmPicker.BestPick.Remote)
+            assertTrue(choose(exact, exact) is AudioBgmPicker.BestPick.Local)
+            assertTrue(choose("古风-夜晚-紧张-快速", wildcard) is AudioBgmPicker.BestPick.Remote)
+            assertEquals(null, choose("都市-战斗", "都市-日常"))
+            assertTrue(choose("已下载", exact, "已下载") is AudioBgmPicker.BestPick.Local)
+        } finally { file.delete() }
+    }
 }

@@ -29,6 +29,10 @@ import io.legado.app.data.dao.readaloud.CharacterCardDao
 import io.legado.app.data.dao.readaloud.ChapterCardDao
 import io.legado.app.data.dao.readaloud.RaBuildDao
 import io.legado.app.data.dao.readaloud.RaDirectionDao
+import io.legado.app.data.dao.readaloud.RaVisualDao
+import io.legado.app.data.entities.readaloud.RaBookVisualStyleEntity
+import io.legado.app.data.entities.readaloud.RaStoryboardShotEntity
+import io.legado.app.data.entities.readaloud.RaVisualAssetEntity
 import io.legado.app.data.dao.readaloud.RaPlanADao
 import io.legado.app.data.dao.ReadRecordDao
 import io.legado.app.data.dao.ReplaceRuleDao
@@ -113,7 +117,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 116,
+    version = 117,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -131,6 +135,7 @@ val appDb by lazy {
         // V4 朗读分析（Room 唯一真源；116 起只保留书身份/构建/切片/段/演绎）
         RaBookIdentityEntity::class, RaChapterBuildEntity::class, RaChapterAnalysisEntity::class,
         RaSegmentEntity::class, RaSegmentOverrideEntity::class, RaSceneEntity::class,
+        RaBookVisualStyleEntity::class, RaStoryboardShotEntity::class, RaVisualAssetEntity::class,
         RaDirectionPlanEntity::class, RaDirectionLineEntity::class,
         RaDirectionAudioEntity::class, RaDirectionSceneEntity::class,
         RaStageCheckpointEntity::class, RaUserOverrideEntity::class, RaIdentityEventEntity::class,
@@ -220,6 +225,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract val bookContentProcessDao: BookContentProcessDao
     abstract val readAloudVoiceDao: ReadAloudVoiceDao
     abstract val raBuildDao: RaBuildDao
+    abstract val raVisualDao: RaVisualDao
     abstract val raDirectionDao: RaDirectionDao
     abstract val raPlanADao: RaPlanADao
     abstract val characterCardDao: CharacterCardDao

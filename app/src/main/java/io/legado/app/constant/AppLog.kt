@@ -22,6 +22,7 @@ object AppLog {
     enum class Category {
         GENERAL,
         ANALYSIS,
+        AUDIO_VISUAL,
         AUDIO,
     }
 
@@ -60,6 +61,11 @@ object AppLog {
     @Synchronized
     fun putAnalysis(message: String?, throwable: Throwable? = null, toast: Boolean = false) {
         putInternal(message, throwable, toast = toast, category = Category.ANALYSIS)
+    }
+
+    @Synchronized
+    fun putAudioVisual(message: String?, throwable: Throwable? = null, toast: Boolean = false) {
+        putInternal(message, throwable, toast = toast, category = Category.AUDIO_VISUAL)
     }
 
     /** 音频合成 / 缓存日志（合成结果、失败原因、静音占位、跳过原因等） */

@@ -42,7 +42,7 @@ class AudioChapterPrelude(
         val label: String,
         val resolved: Boolean,
         val desc: String,
-        val bgm: AudioBgmPicker.Query?,
+        val bgm: AudioBgmPicker.BestPick.Remote?,
     )
 
     @Volatile
@@ -86,10 +86,10 @@ class AudioChapterPrelude(
     /** 当前章：开章触发（不阻塞播放；章尾未完成则至多补一条失败汇总） */
     fun startChapter(chapterKey: String, texts: List<String>, plan: AudioPlan?, label: String = "") {
         if (label.isNotBlank()) chapterLabels[chapterKey] = label
-        if (!enabled() || chapterKey.isBlank() || texts.isEmpty()) return
+        if (!enabled() || chapterKey.isBlank() || (plan == null && texts.isEmpty())) return
         finishChapter()
         // 已预合成完成的章：朗读到达时与「音频缓存」一致，只打一条合成总结
-        preparedTotals[chapterKey]?.let { totals ->
+        if (plan == null) preparedTotals[chapterKey]?.let { totals ->
             AppLog.putAudio("【音效与背景音·合成总结·${chapterNo(chapterKey)}】${laneText(totals)}。")
             return
         }
@@ -225,18 +225,15 @@ class AudioChapterPrelude(
         // P1.5：同栏严格——计划条目 fetch 仅认同轨素材；异栏命中忽略（转补缺队列走合成）
         miss.forEach { (lane, list) ->
             list.forEach { item ->
-                var fetched: File? = null
-                if (item.bgm == null) {
-                    val net = AudioNetStore.lookupForLane(item.label, item.lane)
-                    if (net == null) logCrossLaneIgnore(item.lane, item.label)
-                    fetched = if (net != null) {
-                        runCatching {
-                            AudioNetStore.fetchAsset(appContext, AudioNetStore.rollVariant(appContext, net))
-                        }.getOrNull()
+                val fetched = runCatching {
+                    if (lane == SynthLane.BGM) {
+                        item.bgm?.let { AudioNetStore.fetchAsset(appContext, it.asset) }
                     } else {
-                        null
+                        val net = AudioNetStore.lookupForLane(item.label, item.lane)
+                        if (net == null) logCrossLaneIgnore(item.lane, item.label)
+                        net?.let { AudioNetStore.fetchAsset(appContext, AudioNetStore.rollVariant(appContext, it)) }
                     }
-                }
+                }.getOrNull()
                 if (fetched != null) {
                     prep.remoteHit.merge(lane, 1, Int::plus)
                 } else {
@@ -251,31 +248,8 @@ class AudioChapterPrelude(
         if (q != null && pendingTotal > 0) {
             prep.pending.forEach { (lane, list) ->
                 list.forEach { item ->
-                    var fetched = false
-                    runCatching {
-                        val net = if (item.bgm != null) {
-                            // P1.6.1：BGM 四段关键词选曲（词网 BGM 池；严格→宽松）
-                            AudioBgmPicker.pickNet(item.bgm)
-                        } else {
-                            // P1.5：同栏严格（异栏素材不采用 → 落补缺队列走合成）
-                            AudioNetStore.lookupForLane(item.label, item.lane)
-                        }
-                        // 批214b：BGM 不走 rollVariant（pickNet 已确定性）；音效/环境保持多变体随机
-                        if (net != null) {
-                            fetched = if (item.bgm != null) {
-                                AudioNetStore.fetchAsset(appContext, net) != null
-                            } else {
-                                AudioNetStore.fetchAsset(appContext, AudioNetStore.rollVariant(appContext, net)) != null
-                            }
-                            // 批215：二段链命中（含 BGM 下载）同样计入「远程命中」，口径与一段链统一
-                            if (fetched) prep.remoteHit.merge(lane, 1, Int::plus)
-                        }
-                    }
-                    if (!fetched) {
-                        // P1.4：同步注册（否则后续终态等待会在注册完成前空转）
-                        q.enqueueAwait(lane.label, item.label, chapterKey, item.desc)
-                        prep.enqueued.getOrPut(lane) { mutableListOf() }.add(item.label)
-                    }
+                    q.enqueueAwait(lane.label, item.label, chapterKey, item.desc)
+                    prep.enqueued.getOrPut(lane) { mutableListOf() }.add(item.label)
                 }
             }
         }
@@ -355,14 +329,14 @@ class AudioChapterPrelude(
                     )
                 }
                 plan.bgm.forEach { item ->
-                    val q = AudioBgmPicker.queryOf(item)
+                    val best = AudioBgmPicker.pickBest(appContext, AudioBgmPicker.queryOf(item))
                     out += Item(
                         lane = SynthLane.BGM,
                         label = item.displayName,
                         // 批214：BGM 只认四维（本地分层匹配）；不再字符串 resolve（防跨轨/乱命中）
-                        resolved = AudioBgmPicker.pickLocal(appContext, q) != null,
+                        resolved = best is AudioBgmPicker.BestPick.Local,
                         desc = item.desc,
-                        bgm = q,
+                        bgm = best as? AudioBgmPicker.BestPick.Remote,
                     )
                 }
                 plan.sfx.forEach { item ->

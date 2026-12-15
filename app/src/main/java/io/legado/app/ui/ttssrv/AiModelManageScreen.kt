@@ -75,6 +75,9 @@ import io.legado.app.data.repository.AiModelModalityClassifier
 import io.legado.app.data.repository.TestResult
 import io.legado.app.data.repository.AiThinkingMode
 import io.legado.app.data.repository.AudioSynthPlatforms
+import io.legado.app.data.repository.ImageSynthPlatforms
+import io.legado.app.data.repository.AiStageAssignments
+import io.legado.app.ui.widget.components.settingItem.TinySwitchSettingItem
 import org.koin.compose.koinInject
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.adaptiveContentPadding
@@ -132,17 +135,15 @@ internal sealed interface TestUi {
 }
 
 private val STAGE_CARDS = listOf(
-    "stage1" to "阶段 1·人物建卡与修订",
-    "stage2" to "阶段 2·历史人物卡比对",
-    "stage3" to "阶段 3·闭集话语归属",
-)
-
-/** B33 背景音乐与音效：分析（音频导演·判插点）+ 三路合成（音效/BGM/环境声），均可多选轮换 */
-private val SOUND_CARDS = listOf(
-    "audioDirector" to "音频导演 · 分析模型",
+    "stage1" to "1 · 人物建卡与修订",
+    "stage2" to "2 · 历史人物卡比对",
+    "stage3" to "3 · 闭集话语归属",
+    "audioDirector" to "4 · 视听规划（声音设计 + 分镜头）",
     "synthSfx" to "合成 · 音效",
     "synthBgm" to "合成 · BGM",
     "synthAmb" to "合成 · 环境声",
+    "synthPortrait" to "合成 · 人物立绘",
+    "synthStoryboard" to "合成 · 分镜场景图",
 )
 
 /** 关闭思考方式 → 下拉显示文案（顺序与 AiThinkingMode.ALL 一致） */
@@ -159,10 +160,7 @@ private val THINKING_MODE_LABELS = linkedMapOf(
 )
 
 private fun stageTitle(key: String?): String =
-    (STAGE_CARDS + SOUND_CARDS).firstOrNull { it.first == key }?.second ?: "阶段"
-
-private fun isSynthStage(key: String?): Boolean =
-    key == "synthSfx" || key == "synthBgm" || key == "synthAmb"
+    STAGE_CARDS.firstOrNull { it.first == key }?.second ?: "阶段"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -198,6 +196,8 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
     var veProtocol by remember { mutableStateOf("openai") }
     var veKind by remember { mutableStateOf("chat") }
     var vePlatform by remember { mutableStateOf("custom") }
+    var veImg2Img by remember { mutableStateOf(true) }
+    var veImageModel by remember { mutableStateOf("") }
     var veMaxConcurrency by remember { mutableStateOf(1) }
 
     // 模型分配：阶段队列选择上下文
@@ -241,16 +241,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
         clearSel()
     }
 
-    fun stageIds(c: AiModelsConfig, key: String): List<String> = when (key) {
-        "stage1" -> c.stages.stage1
-        "stage2" -> c.stages.stage2
-        "stage3" -> c.stages.stage3
-        "audioDirector" -> c.stages.audioDirector
-        "synthSfx" -> c.stages.synthSfx
-        "synthBgm" -> c.stages.synthBgm
-        "synthAmb" -> c.stages.synthAmb
-        else -> emptyList()
-    }
+    fun stageIds(c: AiModelsConfig, key: String) = c.stages.queue(key)
 
     // ---------------- 选择操作（上下文隔离） ----------------
 
@@ -376,6 +367,8 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
         veBase = p?.baseUrl.orEmpty()
         veKey = p?.apiKey.orEmpty()
         veProtocol = p?.protocol ?: "openai"
+        veImg2Img = p?.supportsImg2Img ?: true
+        veImageModel = ""
         veKind = p?.kind ?: "chat"
         vePlatform = p?.platform.orEmpty().ifBlank { "custom" }
         veMaxConcurrency = p?.maxConcurrency?.coerceIn(1, 8) ?: 1
@@ -388,15 +381,16 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
             return
         }
         val isNew = veId.isBlank()
-        val isAudio = veKind == "audio"
+        val manualModel = veImageModel.trim()
         val draft = AiProvider(
             id = veId,
             name = veName.trim(),
             baseUrl = veBase.trim(),
             apiKey = veKey.trim(),
             protocol = veProtocol,
-            kind = if (isAudio) "audio" else "chat",
-            platform = if (isAudio) vePlatform else "",
+            kind = veKind,
+            supportsImg2Img = veImg2Img,
+            platform = if (veKind != "chat") vePlatform else "",
             maxConcurrency = veMaxConcurrency.coerceIn(1, 8),
         )
         vendorSheet = false
@@ -405,6 +399,9 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
             if (id == null) {
                 context.toastOnUi("保存失败")
                 return@launch
+            }
+            if (draft.kind == "image" && manualModel.isNotBlank()) {
+                repo.addModelsFromProvider(id, listOf(io.legado.app.data.repository.FetchedModel(manualModel, "image")))
             }
             reload()
             if (isNew) {
@@ -886,15 +883,36 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                     singleLine = true,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                if (veId.isBlank()) {
+                TinyDropdownSettingItem(
+                    title = "类型",
+                    selectedValue = veKind,
+                    displayEntries = arrayOf("文本分析模型", "音频合成平台", "图像合成平台"),
+                    entryValues = arrayOf("chat", "audio", "image"),
+                    onValueChange = { veKind = it; vePlatform = "custom" },
+                )
+                if (veKind == "image") {
+                    val templates = ImageSynthPlatforms.templates
                     TinyDropdownSettingItem(
-                        title = "类型",
-                        selectedValue = veKind,
-                        displayEntries = arrayOf("分析模型", "音频合成平台"),
-                        entryValues = arrayOf("chat", "audio"),
-                        description = "分析模型=参与文本/音频分析；音频合成平台=缺失素材补缺用",
-                        onValueChange = { veKind = it },
+                        title = "图像平台模板",
+                        selectedValue = vePlatform,
+                        displayEntries = templates.map { it.name }.toTypedArray(),
+                        entryValues = templates.map { it.id }.toTypedArray(),
+                        onValueChange = { id ->
+                            val template = templates.first { it.id == id }
+                            vePlatform = id
+                            if (template.baseUrl.isNotEmpty()) {
+                                if (veBase != template.baseUrl) veKey = ""
+                                veBase = template.baseUrl
+                                veName = template.name
+                            }
+                            veProtocol = template.protocol
+                            veImg2Img = template.img2Img
+                        },
                     )
+                    TinySwitchSettingItem(title = "支持图生图", checked = veImg2Img, onCheckedChange = { veImg2Img = it })
+                    AppTextField(value = veImageModel, onValueChange = { veImageModel = it },
+                        modifier = Modifier.fillMaxWidth(), backgroundColor = LegadoTheme.colorScheme.surface,
+                        label = "手动添加模型 ID（可选）", singleLine = true)
                 }
                 TinyDropdownSettingItem(
                     title = "协议",
@@ -945,11 +963,11 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                     color = LegadoTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
-                val synthTarget = isSynthStage(addKey)
+                val kind = AiStageAssignments.kindFor(addKey)
                 var any = false
                 c.providers.forEach { p ->
-                    if (if (synthTarget) p.kind != "audio" else p.kind != "chat") return@forEach
-                    val models = c.models.filter { it.providerId == p.id && it.testOk == true }
+                    if (p.kind != kind) return@forEach
+                    val models = c.models.filter { it.providerId == p.id && it.testOk == true && AiModelModalityClassifier.matches(it, p) }
                     if (models.isNotEmpty()) {
                         any = true
                         AppText(
@@ -1030,7 +1048,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
         },
     ) {
         val quotaIsAudio = quotaTarget?.let { m ->
-            cfg?.providers?.firstOrNull { it.id == m.providerId }?.kind == "audio"
+            cfg?.providers?.firstOrNull { it.id == m.providerId }?.kind != "chat"
         } ?: false
         Box(modifier = Modifier.fillMaxWidth()) {
             Column(
@@ -1221,12 +1239,12 @@ internal fun ModelLibraryPage(
         // 分组标题按固定栏目输出：分析模型 → 音频合成平台。
         // 原实现依赖「同 kind 相邻」推断分组，一旦 providers 顺序交错（新增服务商追加到末尾、
         // 或删除中间条目）就会重复产出同一个 LazyColumn key，触发 IllegalArgumentException 崩溃。
-        listOf("chat" to "分析模型", "audio" to "音频合成平台").forEach { (vKind, vTitle) ->
+        listOf("chat" to "文本分析厂商", "audio" to "音频合成平台", "image" to "图像合成平台").forEach { (vKind, vTitle) ->
             val kindProviders = config.providers.filter {
-                (if (it.kind == "audio") "audio" else "chat") == vKind
+                it.kind == vKind
             }
+            item(key = "sec_$vKind") { SectionTitle(vTitle) }
             if (kindProviders.isNotEmpty()) {
-                item(key = "sec_$vKind") { SectionTitle(vTitle) }
                 kindProviders.forEach { p ->
                     item(key = "vendor_${p.id}") {
                         val models = config.models.filter { it.providerId == p.id &&
@@ -1368,14 +1386,7 @@ internal fun ModelLibraryPage(
                 }
             }
         }
-        item(key = "sec_image") { SectionTitle("图像生成") }
-        item(key = "image_placeholder") {
-            TinyClickableSettingItem(
-                title = "暂未开放",
-                description = "预留板块，后续版本接入",
-                onClick = {},
-            )
-        }
+
     }
 }
 
@@ -1508,16 +1519,15 @@ private fun AllocationPage(
         }
         val byId = config.models.associateBy { it.id }
 
-        item(key = "section_text") {
-            SectionTitle("文本分析")
-        }
         STAGE_CARDS.forEach { (key, title) ->
-            val queue = when (key) {
-                "stage1" -> config.stages.stage1
-                "stage2" -> config.stages.stage2
-                "stage3" -> config.stages.stage3
-                else -> emptyList()
+            val section = when (key) {
+                "stage1" -> "剧本生成中枢"
+                "synthSfx" -> "音频合成（可选）"
+                "synthPortrait" -> "图像合成（可选）"
+                else -> null
             }
+            if (section != null) item(key = "section_$key") { SectionTitle(section) }
+            val queue = config.stages.queue(key)
             item(key = "stage_$key") {
                 val expanded = key in expandedStages
                 val rotation by animateFloatAsState(
@@ -1593,102 +1603,7 @@ private fun AllocationPage(
                         SelectionItemCardContent(
                             title = "$index. ${m?.name ?: modelId}",
                             subtitle = m?.let {
-                                "${it.modelId} · 尝试${it.requestAttempts}/校验${it.validateRetries} · ${it.timeoutMs / 1000}s"
-                            },
-                            inSelectionMode = thisCtx && selQueue.isNotEmpty(),
-                            isSelected = selected,
-                        )
-                    }
-                }
-            }
-        }
-
-        item(key = "section_bgm") {
-            SectionTitle("背景音乐与音效")
-        }
-        SOUND_CARDS.forEach { (key, title) ->
-            val queue = when (key) {
-                "audioDirector" -> config.stages.audioDirector
-                "synthSfx" -> config.stages.synthSfx
-                "synthBgm" -> config.stages.synthBgm
-                else -> config.stages.synthAmb
-            }
-            item(key = "stage_$key") {
-                val expanded = key in expandedStages
-                val rotation by animateFloatAsState(
-                    targetValue = if (expanded) 0f else -90f,
-                    label = "stageArrow",
-                )
-                GlassCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    cornerRadius = 12.dp,
-                    containerColor = LegadoTheme.colorScheme.surfaceContainer,
-                    onClick = { onOpenAddSheet(key) },
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            AppText(
-                                text = title,
-                                style = LegadoTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            AppText(
-                                text = if (queue.isEmpty()) {
-                                    "未配置模型（点卡片添加；失败时走兜底策略）"
-                                } else {
-                                    queue.map { byId[it]?.name ?: it }.joinToString(" → ")
-                                },
-                                style = LegadoTheme.typography.bodySmall,
-                                color = LegadoTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (queue.isNotEmpty()) {
-                            CountTag(queue.count { byId[it]?.testOk == true }, queue.size)
-                        }
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = if (expanded) "收起" else "展开",
-                            modifier = Modifier
-                                .rotate(rotation)
-                                .clickable { onToggleExpand(key) }
-                                .padding(4.dp),
-                        )
-                    }
-                }
-            }
-            if (key in expandedStages) {
-                items(queue, key = { "q_${key}_$it" }) { modelId ->
-                    val m = byId[modelId]
-                    val thisCtx = queueCtx == key
-                    val selected = thisCtx && modelId in selQueue
-                    val index = queue.indexOf(modelId) + 1
-                    GlassCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp),
-                        cornerRadius = 12.dp,
-                        containerColor = if (selected) {
-                            LegadoTheme.colorScheme.secondaryContainer
-                        } else {
-                            LegadoTheme.colorScheme.surfaceContainer
-                        },
-                        onClick = { onQueueItemClick(key, modelId) },
-                        onLongClick = { onQueueItemLongClick(key, modelId) },
-                    ) {
-                        SelectionItemCardContent(
-                            title = "$index. ${m?.name ?: modelId}",
-                            subtitle = m?.let {
-                                if (isSynthStage(key)) {
+                                if (AiStageAssignments.kindFor(key) != "chat") {
                                     "${it.modelId} · 尝试${it.requestAttempts} · ${it.timeoutMs / 1000}s"
                                 } else {
                                     "${it.modelId} · 尝试${it.requestAttempts}/校验${it.validateRetries} · ${it.timeoutMs / 1000}s"
@@ -1702,29 +1617,10 @@ private fun AllocationPage(
             }
         }
 
-        item(key = "section_image") {
-            SectionTitle("图像生成")
-        }
-        item(key = "image_placeholder") {
-            TinyClickableSettingItem(
-                title = "暂未开放",
-                description = "预留板块，后续版本接入",
-                onClick = {},
-            )
-        }
     }
         val ctx0 = queueCtx
         if (ctx0 != null && selQueue.isNotEmpty()) {
-            val queueForCtx0 = when (ctx0) {
-                "stage1" -> config?.stages?.stage1
-                "stage2" -> config?.stages?.stage2
-                "stage3" -> config?.stages?.stage3
-                "audioDirector" -> config?.stages?.audioDirector
-                "synthSfx" -> config?.stages?.synthSfx
-                "synthBgm" -> config?.stages?.synthBgm
-                "synthAmb" -> config?.stages?.synthAmb
-                else -> null
-            }.orEmpty()
+            val queueForCtx0 = config?.stages?.queue(ctx0).orEmpty()
             DraggableSelectionHandler(
                 listState = listState,
                 items = queueForCtx0,

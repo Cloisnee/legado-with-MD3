@@ -101,7 +101,6 @@ fun CharacterManageScreen(
     refreshKey: Int = 0,
     hostTab: Int = 0,
     onHostTabSelected: (Int) -> Unit = {},
-    bookTabLabel: String = "剧本",
     onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
     onOpenCharacterArchive: (String) -> Unit = {},
 ) {
@@ -183,7 +182,7 @@ fun CharacterManageScreen(
                 title = if (sel.isNotEmpty()) {
                     stringResource(R.string.list_selected_count, sel.size, filtered.size)
                 } else {
-                    "角色管理"
+                    "影视中心"
                 },
                 useCharMode = sel.isNotEmpty(),
                 subtitle = "当前书：${state.currentBookName} · ${visibleRecords.size} 个角色",
@@ -263,7 +262,6 @@ fun CharacterManageScreen(
                     RoleScriptTabRow(
                         selectedTabIndex = hostTab,
                         onTabSelected = onHostTabSelected,
-                        bookTabLabel = bookTabLabel,
                     )
                 },
             )

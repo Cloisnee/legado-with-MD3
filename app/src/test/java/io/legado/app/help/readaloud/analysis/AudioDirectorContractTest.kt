@@ -23,7 +23,7 @@ class AudioDirectorContractTest {
 
     @Test
     fun `合法返回 段片段定位与归一`() {
-        val items = AudioDirectorContract.validate(
+        val items = LegacyAudioContractFixture.validate(
             root(
                 """
                 {"para":1,"frag":2,"type":"ambience","tag":"客栈大堂","desc":"大堂环境底噪"},
@@ -52,7 +52,7 @@ class AudioDirectorContractTest {
 
     @Test
     fun `片段号 缺省与越界钳制`() {
-        val items = AudioDirectorContract.validate(
+        val items = LegacyAudioContractFixture.validate(
             root(
                 """
                 {"para":10,"type":"sfx","tag":"剑鸣","desc":"剑出鞘"},
@@ -69,7 +69,7 @@ class AudioDirectorContractTest {
 
     @Test
     fun `音效pos片内映射 缺省与非法为零`() {
-        val items = AudioDirectorContract.validate(
+        val items = LegacyAudioContractFixture.validate(
             root(
                 """
                 {"para":1,"frag":1,"type":"sfx","tag":"剑鸣","desc":"剑出鞘","pos":"后"},
@@ -88,7 +88,7 @@ class AudioDirectorContractTest {
 
     @Test
     fun `非法条目剔除 其余保留`() {
-        val items = AudioDirectorContract.validate(
+        val items = LegacyAudioContractFixture.validate(
             root(
                 """
                 {"para":99,"frag":1,"type":"sfx","tag":"越界"},
@@ -109,14 +109,14 @@ class AudioDirectorContractTest {
 
     @Test
     fun `空 items 判失败`() {
-        val out = AudioDirectorContract.validate(root(""), unitCounts)
+        val out = LegacyAudioContractFixture.validate(root(""), unitCounts)
         assertNull(out.data)
         assertTrue(out.failReason.contains("为空"))
     }
 
     @Test
     fun `全空 或 错误过多 判失败`() {
-        val out = AudioDirectorContract.validate(
+        val out = LegacyAudioContractFixture.validate(
             root(
                 """
                 {"para":1,"type":"nope"},
@@ -132,7 +132,7 @@ class AudioDirectorContractTest {
 
     @Test
     fun `枚举非法 提示含值集`() {
-        val out = AudioDirectorContract.validate(
+        val out = LegacyAudioContractFixture.validate(
             root("""{"para":1,"frag":1,"type":"bgm","theme":"x","scene":"y","mood":"z","speed":"w"}"""),
             unitCounts,
         )
@@ -142,7 +142,7 @@ class AudioDirectorContractTest {
 
     @Test
     fun `去重`() {
-        val items = AudioDirectorContract.validate(
+        val items = LegacyAudioContractFixture.validate(
             root(
                 """
                 {"para":4,"frag":1,"type":"sfx","tag":"剑鸣","desc":"剑出鞘"},

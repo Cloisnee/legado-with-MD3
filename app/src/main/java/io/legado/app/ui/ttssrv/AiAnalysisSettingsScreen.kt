@@ -57,7 +57,7 @@ import org.koin.core.context.GlobalContext
 /**
  * 「AI 分析设置」独立页（B10.4·A1-A5）——我的 → 朗读 →「AI 分析设置」：
  *  - 请求：统一超时（覆盖模型级 timeoutMs）· 等分析就绪最长等待；
- *  - 提示词：stage1 人物建卡 / stage2 历史比对 / stage3 闭集剧本 / 音频导演（留空 = 内置默认）；
+ *  - 提示词：stage1 人物建卡 / stage2 历史比对 / stage3 闭集剧本 / 视听规划（留空 = 内置默认）；
  *  - 取文与窗口：前情/后续参考字数 · 历史窗口/候选数 · 后台超前缓冲。
  * 全部落盘 `_store/analysis_config.json`，保存即生效（下次分析）。
  */
@@ -72,7 +72,7 @@ private enum class PromptTarget(val title: String, val key: String) {
     Stage1("阶段1 人物建卡与修订 提示词", "stage1"),
     Stage2("阶段2 历史人物卡比对 提示词", "stage2"),
     Stage3("阶段3 闭集话语归属 提示词", "stage3"),
-    AudioDirector("音频导演 提示词", "audioDirector"),
+    AudioDirector("视听规划 提示词", "audioDirector"),
 }
 
 private fun AnalysisConfigStore.Config.withPrompt(key: String, value: String): AnalysisConfigStore.Config =
@@ -123,6 +123,7 @@ fun AiAnalysisSettingsScreen(
         "stage1" -> CardPrompts.DEFAULT_S1
         "stage2" -> CardPrompts.DEFAULT_S2
         "stage3" -> CardPrompts.DEFAULT_S3
+        "audioDirector" -> io.legado.app.help.readaloud.audio.AudioDirectorPrompt.DEFAULT
         else -> CardPrompts.defaultPrompt(key)
     }
 

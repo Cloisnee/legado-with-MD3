@@ -37,6 +37,8 @@ import io.legado.app.data.repository.ChangeSourceSettingsRepository
 import io.legado.app.data.repository.RaBookIdentityRepository
 import io.legado.app.data.repository.RaBuildGenerationGate
 import io.legado.app.data.repository.RaBookMaintenanceRepository
+import io.legado.app.data.repository.RaVisualRepository
+import io.legado.app.help.readaloud.visual.VisualStyleStore
 import io.legado.app.data.repository.RaBuildRepository
 import io.legado.app.data.repository.RaPlanARepository
 import io.legado.app.feature.characterdetail.CharacterDetailViewModel
@@ -244,6 +246,7 @@ import io.legado.app.ui.book.readRecord.ReadRecordOverviewViewModel
 import io.legado.app.ui.book.readRecord.ReadRecordViewModel
 import io.legado.app.ui.book.readaloud.cache.TtsCacheViewModel
 import io.legado.app.ui.ttssrv.BookManageViewModel
+import io.legado.app.feature.audiovisual.AudioVisualPlanViewModel
 import io.legado.app.ui.ttssrv.CharacterManageViewModel
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerCoordinator
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerViewModel
@@ -412,6 +415,8 @@ val appModule = module {
     singleOf(::RaBuildGenerationGate)
     singleOf(::RaBuildRepository)
     singleOf(::RaPlanARepository)
+    singleOf(::VisualStyleStore)
+    singleOf(::RaVisualRepository)
     singleOf(::RaBookMaintenanceRepository)
     singleOf(::CharacterCardRepository)
     singleOf(::ChapterCardRepository)
@@ -626,6 +631,7 @@ val appModule = module {
     viewModelOf(::CharacterDetailViewModel)
     viewModelOf(::BookCharacterArchiveViewModel)
     viewModelOf(::BookManageViewModel)
+    viewModelOf(::AudioVisualPlanViewModel)
     singleOf(::ReadAloudPlayerCoordinator)
     /**
      * 朗读播放界面状态宿主。

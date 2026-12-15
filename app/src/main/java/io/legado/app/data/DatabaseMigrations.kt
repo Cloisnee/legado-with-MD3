@@ -25,7 +25,7 @@ object DatabaseMigrations {
             migration_108_109, migration_109_110, migration_110_111, migration_111_112, migration_112_113,
             migration_113_114,
             migration_114_115,
-            migration_115_116,
+            migration_115_116, migration_116_117,
         )
     }
 
@@ -1416,4 +1416,86 @@ object DatabaseMigrations {
         }
     }
 
+    val migration_116_117 = object : Migration(116, 117) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("""
+                CREATE TABLE `ra_book_visual_style` (
+                    `id` TEXT NOT NULL PRIMARY KEY,
+                    `bookKey` TEXT NOT NULL,
+                    `effectiveChapter` INTEGER NOT NULL,
+                    `styleCardId` TEXT NOT NULL,
+                    `eraNote` TEXT NOT NULL,
+                    `customArtSuffix` TEXT NOT NULL,
+                    `dialogSkinOverride` TEXT NOT NULL,
+                    `aspectMode` TEXT NOT NULL,
+                    `source` TEXT NOT NULL,
+                    `locked` INTEGER NOT NULL,
+                    `reason` TEXT NOT NULL,
+                    `createdAt` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL
+                )
+            """.trimIndent())
+            db.execSQL("CREATE UNIQUE INDEX `index_ra_book_visual_style_bookKey_source_effectiveChapter` ON `ra_book_visual_style` (`bookKey`, `source`, `effectiveChapter`)")
+            db.execSQL("CREATE INDEX `index_ra_book_visual_style_bookKey_effectiveChapter` ON `ra_book_visual_style` (`bookKey`, `effectiveChapter`)")
+            db.execSQL("""
+                CREATE TABLE `ra_storyboard_shot` (
+                    `id` TEXT NOT NULL PRIMARY KEY,
+                    `planId` TEXT NOT NULL,
+                    `analysisId` TEXT NOT NULL,
+                    `bookKey` TEXT NOT NULL,
+                    `chapterIndex` INTEGER NOT NULL,
+                    `shotNo` INTEGER NOT NULL,
+                    `startLine` INTEGER NOT NULL,
+                    `endLine` INTEGER NOT NULL,
+                    `startSlice` INTEGER NOT NULL,
+                    `endSlice` INTEGER NOT NULL,
+                    `shotType` TEXT NOT NULL,
+                    `aspect` TEXT NOT NULL,
+                    `sceneName` TEXT NOT NULL,
+                    `camera` TEXT NOT NULL,
+                    `transition` TEXT NOT NULL,
+                    `moodColor` TEXT NOT NULL,
+                    `presentCardIdsJson` TEXT NOT NULL,
+                    `imagePrompt` TEXT NOT NULL,
+                    `styleCardId` TEXT NOT NULL,
+                    `status` TEXT NOT NULL,
+                    `imagePath` TEXT NOT NULL,
+                    `modelId` TEXT NOT NULL,
+                    `failReason` TEXT NOT NULL,
+                    `createdAt` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL
+                )
+            """.trimIndent())
+            db.execSQL("CREATE UNIQUE INDEX `index_ra_storyboard_shot_planId_shotNo` ON `ra_storyboard_shot` (`planId`, `shotNo`)")
+            db.execSQL("CREATE INDEX `index_ra_storyboard_shot_bookKey_chapterIndex` ON `ra_storyboard_shot` (`bookKey`, `chapterIndex`)")
+            db.execSQL("CREATE INDEX `index_ra_storyboard_shot_analysisId` ON `ra_storyboard_shot` (`analysisId`)")
+            db.execSQL("""
+                CREATE TABLE `ra_visual_asset` (
+                    `id` TEXT NOT NULL PRIMARY KEY,
+                    `bookKey` TEXT NOT NULL,
+                    `kind` TEXT NOT NULL,
+                    `internalCardId` TEXT NOT NULL,
+                    `appearanceVersion` INTEGER NOT NULL,
+                    `effectiveChapter` INTEGER NOT NULL,
+                    `emotionBucket` TEXT NOT NULL,
+                    `styleCardId` TEXT NOT NULL,
+                    `changeSummary` TEXT NOT NULL,
+                    `promptText` TEXT NOT NULL,
+                    `referenceAssetId` TEXT,
+                    `status` TEXT NOT NULL,
+                    `filePath` TEXT NOT NULL,
+                    `width` INTEGER NOT NULL,
+                    `height` INTEGER NOT NULL,
+                    `modelId` TEXT NOT NULL,
+                    `source` TEXT NOT NULL,
+                    `failReason` TEXT NOT NULL,
+                    `createdAt` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL
+                )
+            """.trimIndent())
+            db.execSQL("CREATE UNIQUE INDEX `index_ra_visual_asset_bookKey_internalCardId_appearanceVersion_emotionBucket` ON `ra_visual_asset` (`bookKey`, `internalCardId`, `appearanceVersion`, `emotionBucket`)")
+            db.execSQL("CREATE INDEX `index_ra_visual_asset_bookKey_internalCardId` ON `ra_visual_asset` (`bookKey`, `internalCardId`)")
+            db.execSQL("CREATE INDEX `index_ra_visual_asset_bookKey_status` ON `ra_visual_asset` (`bookKey`, `status`)")
+        }
+    }
 }

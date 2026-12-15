@@ -15,6 +15,9 @@ import io.legado.app.data.entities.readaloud.RaDirectionPlanEntity
 import io.legado.app.data.entities.readaloud.RaSegmentEntity
 import io.legado.app.data.entities.readaloud.RaSegmentOverrideEntity
 import io.legado.app.data.entities.readaloud.RaUserOverrideEntity
+import io.legado.app.data.entities.readaloud.RaBookVisualStyleEntity
+import io.legado.app.data.entities.readaloud.RaStoryboardShotEntity
+import io.legado.app.data.entities.readaloud.RaVisualAssetEntity
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import io.legado.app.domain.model.readaloud.cards.*
@@ -57,6 +60,9 @@ data class ExportBookV6(
     @SerialName("directionLines") val directionLines: List<RaDirectionLineEntity> = emptyList(),
     @SerialName("segmentOverrides") val segmentOverrides: List<RaSegmentOverrideEntity> = emptyList(),
     @SerialName("userOverrides") val userOverrides: List<RaUserOverrideEntity> = emptyList(),
+    @SerialName("visualStyles") val visualStyles: List<RaBookVisualStyleEntity> = emptyList(),
+    @SerialName("storyboardShots") val storyboardShots: List<RaStoryboardShotEntity> = emptyList(),
+    @SerialName("visualAssets") val visualAssets: List<RaVisualAssetEntity> = emptyList(),
     @SerialName("portraits") val portraits: List<ExportPortraitV6> = emptyList(),
 ) {
     /** 全批拒绝：每一行归属、唯一键、文档与引用必须闭合，之后才允许替换数据。 */
@@ -76,7 +82,12 @@ data class ExportBookV6(
             cardVoices.map { it.bookKey } + cardChanges.map { it.bookKey } + builds.map { it.bookKey } +
             analyses.map { it.bookKey } + slices.map { it.bookKey } + segments.map { it.bookKey } +
             directionPlans.map { it.bookKey } + segmentOverrides.map { it.bookKey } + userOverrides.map { it.bookKey } + scenes.map { it.bookKey }).any { it != bookKey }) return "资产行跨书"
-        val keys = listOf(identities.map { it.bookUrl },cardVersions.map { it.id },chapterCards.map { it.id },
+        if (visualStyles.any { it.bookKey != bookKey } || storyboardShots.any { it.bookKey != bookKey } ||
+            visualAssets.any { it.bookKey != bookKey }) return "视听资产跨书"
+        val keys = listOf(visualStyles.map { it.id }, storyboardShots.map { it.id }, visualAssets.map { it.id },
+            visualStyles.map { "${it.source}|${it.effectiveChapter}" }, storyboardShots.map { "${it.planId}|${it.shotNo}" },
+            visualAssets.map { "${it.internalCardId}|${it.appearanceVersion}|${it.emotionBucket}" },
+            identities.map { it.bookUrl },cardVersions.map { it.id },chapterCards.map { it.id },
             cardLinks.map { it.id },cardRedirects.map { it.fromCardId },cardVoices.map { it.internalCardId },
             cardChanges.map { it.id },analyses.map { it.id },segments.map { it.id },directionPlans.map { it.id },scenes.map { it.id },
             portraits.map { it.cardId },slices.map { "${it.analysisId}|${it.sliceNo}" })
@@ -86,6 +97,23 @@ data class ExportBookV6(
         if (cardVoices.any { it.internalCardId !in ids } || cardChanges.any { it.internalCardId !in ids }) return "声线或变更引用悬空"
         if (cardRedirects.any { it.fromCardId !in ids || it.toCardId !in ids }) return "重定向引用悬空"
         val planIds = directionPlans.map { it.id }.toSet()
+        val plans = directionPlans.associateBy { it.id }
+        val assets = visualAssets.associateBy { it.id }
+        fun badPath(path: String) = path.isNotEmpty() && (!path.startsWith("data/visual/$bookKey/") || ".." in path.split('/'))
+        if (visualStyles.any {
+            it.source == "user" && it.effectiveChapter != -1 || it.source == "ai" && (it.effectiveChapter < 0 || it.locked) ||
+                it.source !in setOf("user", "ai") || it.aspectMode !in setOf("", "auto", "9:16", "16:9")
+        }) return "画风时间轴非法"
+        if (storyboardShots.any { shot ->
+            val plan = plans[shot.planId]
+            plan?.analysisId != shot.analysisId || plan.chapterIndex != shot.chapterIndex || plan.module != "PLAYBACK_BASE" ||
+                badPath(shot.imagePath) || RaJsonCodec.decode<List<String>>(shot.presentCardIdsJson).any { it !in ids }
+        }) return "分镜引用非法"
+        if (visualAssets.any { row ->
+            row.internalCardId !in ids || badPath(row.filePath) || row.effectiveChapter < 0 ||
+                row.referenceAssetId?.let { ref -> ref == row.id || assets[ref]?.internalCardId != row.internalCardId ||
+                    assets[ref]?.kind != "portrait_base" } == true
+        }) return "外观资产引用非法"
         val segmentIds = segments.map { it.id }.toSet()
         val analysisMap = analyses.associateBy { it.id }
         if (segments.any { it.characterId != null && it.characterId !in ids || it.analysisId !in analysisMap }) return "台词引用悬空"

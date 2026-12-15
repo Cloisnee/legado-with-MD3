@@ -38,6 +38,7 @@ class RaBookMaintenanceRepository(
     private val generationGate: RaBuildGenerationGate,
     private val coordinator: ReadAloudBuildCoordinator,
     private val soundscape: SoundscapeDirectorService,
+    private val raVisual: RaVisualRepository,
 ) {
 
     suspend fun deleteChapters(
@@ -58,8 +59,13 @@ class RaBookMaintenanceRepository(
         coordinator.stopBook(bookKey)
         soundscape.cancelBook(bookKey)
         AudioSynthRegistry.cancelBook(bookKey)
-        chapterCards.deleteChapters(bookKey, sourceKey, chapterIndexes, rollbackFrom)
+        val obsolete = database.withTransaction {
+            val files = raVisual.deleteChapters(bookKey, chapterIndexes, rollbackFrom)
+            chapterCards.deleteChapters(bookKey, sourceKey, chapterIndexes, rollbackFrom)
+            files
+        }
         var failed = false
+        obsolete.forEach { if (it.isFile && !it.delete()) failed = true }
         targetChapters.forEach { chapter ->
             val dir = audioCache.chapterDir(bookKey, chapter)
             if (dir.exists() && !audioCache.deleteChapter(bookKey, chapter)) failed = true
@@ -81,6 +87,7 @@ class RaBookMaintenanceRepository(
         soundscape.cancelBook(bookKey)
         AudioSynthRegistry.cancelBook(bookKey)
         var failed = false
+        runCatching { if (!raVisual.deleteBook(bookKey)) failed = true }.onFailure { failed = true }
         runCatching { chapterCards.deleteBook(bookKey) }.onFailure { failed = true }
         runCatching { if (!audioCache.deleteBook(bookKey)) failed = true }.onFailure { failed = true }
         runCatching { if (!AudioPlanStore.deleteBook(bookKey)) failed = true }.onFailure { failed = true }
@@ -121,6 +128,9 @@ class RaBookMaintenanceRepository(
                 analyses = buildDao.allAnalysesOf(bookKey),
                 slices = chapterCardDao.slicesOfBook(bookKey),
                 segments = buildDao.allSegmentsOf(bookKey),
+                visualStyles = database.raVisualDao.stylesOfBook(bookKey),
+                storyboardShots = database.raVisualDao.shotsOfBook(bookKey),
+                visualAssets = raVisual.assetsOfBook(bookKey),
                 directionPlans = directionDao.plansOfBook(bookKey),
                 directionLines = directionDao.linesOfBook(bookKey),
                 directionAudio = directionDao.plansOfBook(bookKey).flatMap { directionDao.audio(it.id) },
@@ -167,8 +177,12 @@ class RaBookMaintenanceRepository(
                         book.cardLinks.map { "ra_card_link" to it.id } + book.cardChanges.map { "ra_card_change" to it.id } +
                         book.analyses.map { "ra_chapter_analysis" to it.id } + book.segments.map { "ra_segment" to it.id } +
                         book.directionPlans.map { "ra_direction_plan" to it.id } + book.scenes.map { "ra_scene" to it.id } +
+                        book.visualStyles.map { "ra_book_visual_style" to it.id } +
+                        book.storyboardShots.map { "ra_storyboard_shot" to it.id } +
+                        book.visualAssets.map { "ra_visual_asset" to it.id } +
                         book.userOverrides.map { "ra_user_override" to it.id }
                     ids.forEach { (table,id) ->
+                        check(owners.put("$table/$id", book.bookKey) == null) { "资产ID跨书重复" }
                         database.openHelper.writableDatabase.query("SELECT bookKey FROM `$table` WHERE id = ?",arrayOf(id)).use { cursor ->
                             check(!cursor.moveToFirst() || cursor.getString(0) == book.bookKey) { "资产ID与其他书冲突" }
                         }
@@ -181,6 +195,7 @@ class RaBookMaintenanceRepository(
     }
 
     private suspend fun clearBook(bookKey: String) {
+        raVisual.clear(bookKey)
         buildDao.identitiesOf(bookKey).forEach { buildDao.deleteIdentity(it.bookUrl) }
         cardDao.deleteChangesOfBook(bookKey)
         cardDao.deleteRedirectsOfBook(bookKey)
@@ -226,6 +241,9 @@ class RaBookMaintenanceRepository(
         book.analyses.forEach { buildDao.upsertAnalysis(it) }
         if (book.slices.isNotEmpty()) chapterCardDao.upsertSlices(book.slices)
         if (book.segments.isNotEmpty()) buildDao.upsertSegments(book.segments)
+        book.visualStyles.forEach { database.raVisualDao.saveStyle(it) }
+        database.raVisualDao.saveShots(book.storyboardShots)
+        database.raVisualDao.saveAssets(book.visualAssets)
         book.directionPlans.forEach { directionDao.upsertPlan(it) }
         if (book.directionAudio.isNotEmpty()) directionDao.upsertAudio(book.directionAudio)
         if (book.directionScenes.isNotEmpty()) directionDao.upsertScenes(book.directionScenes)

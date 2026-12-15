@@ -19,13 +19,7 @@ import io.legado.app.ui.widget.components.text.AppText
 import org.koin.core.context.GlobalContext
 
 
-/**
- * 剧本审查页（B10.2·U3 改版）——从听书播放器「剧本审查」按钮进入的全屏页：
- *  - 顶栏下 AppTabRow 双栏（角色管理 / 剧本），点按切换、无左右滑动；
- *  - 进入时把正在朗读的书切换为「当前书」，保证两栏上下文一致；
- *  - 顶栏 FindReplace 图标：角色栏=切换类型、剧本栏=重析本章；
- *  - 分析调度完成事件 → 自动刷新（新角色/新剧本自动出现）。
- */
+/** 影视中心 · 演员、剧本、视听规划、图集。 */
 @Composable
 fun ScriptReviewRouteScreen(
     bookName: String,
@@ -60,7 +54,7 @@ fun ScriptReviewScreen(
     val catalog = remember { GlobalContext.get().get<ReadAloudCatalogRepository>() }
     var ready by remember(bookName) { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
-    var tab by remember { mutableStateOf(0) }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
 
     // 进入即把当前朗读书切换为「当前书」（bookKey 由 bookUrl 解析）
     LaunchedEffect(bookUrl) {
@@ -101,6 +95,7 @@ fun ScriptReviewScreen(
             onOpenCharacterArchive = onOpenCharacterArchive,
         )
         else -> BookManageScreen(
+            onOpenCharacterDetail = onOpenCharacterDetail,
             app = app,
             onBack = onBack,
             embedded = true,

@@ -226,7 +226,7 @@ fun MyScreen(
                     onClick = { onNavigate(PrefClickEvent.OpenAudioLibrary) }
                 )
                 ClickableSettingItem(
-                    title = "角色与剧本",
+                    title = "影视中心",
                     imageVector = Icons.Default.TheaterComedy,
                     onClick = { onNavigate(PrefClickEvent.OpenRoleScriptManage) }
                 )

@@ -56,6 +56,7 @@ class BookManageViewModel : ViewModel() {
 
     private val catalog by lazy { GlobalContext.get().get<ReadAloudCatalogRepository>() }
     private val raBuild by lazy { GlobalContext.get().get<RaBuildGateway>() }
+    private val visual by lazy { GlobalContext.get().get<io.legado.app.data.repository.RaVisualRepository>() }
     private val raDirection by lazy { GlobalContext.get().get<RaDirectionGateway>() }
     private val characters by lazy { GlobalContext.get().get<RaCharacterGateway>() }
     private val maintenance by lazy { GlobalContext.get().get<RaBookMaintenanceRepository>() }
@@ -68,6 +69,15 @@ class BookManageViewModel : ViewModel() {
     private var externalBookUrl: String? = null
     private var embedded = false
     private var initialChapter: Int? = null
+
+    init {
+        viewModelScope.launch {
+            io.legado.app.help.readaloud.audio.AudioPlanStore.updates.collect { event ->
+                val state = uiState.value
+                if (state.currentBookKey == event.bookKey && state.selectedChapter == event.chapterIndex) reloadLines()
+            }
+        }
+    }
 
     fun configure(externalBookUrl: String?, embedded: Boolean, initialChapter: Int?) {
         this.externalBookUrl = externalBookUrl
@@ -98,8 +108,8 @@ class BookManageViewModel : ViewModel() {
             val resolvedChapters = if (bookUrl.isBlank()) emptyMap() else catalog.resolvedChapters(bookUrl)
             val previous = _uiState.value.selectedChapter
             val selected = when {
+                bookKey == _uiState.value.currentBookKey && previous != null && previous in chapters -> previous
                 embedded && initialChapter != null -> initialChapter
-                previous != null && previous in chapters -> previous
                 else -> chapters.lastOrNull()
             }
             _uiState.update {
@@ -157,9 +167,9 @@ class BookManageViewModel : ViewModel() {
             return
         }
         val chapterCardIds = raBuild.chapterCardIds(state.currentBookKey, state.currentSourceKey, ch)
-        _uiState.update { it.copy(chapterCardIds = chapterCardIds) }
         val segments = raBuild.segmentsOfChapter(state.currentBookKey, state.currentSourceKey, ch)
         val analysisId = raBuild.getBuild(state.currentBookKey, state.currentSourceKey, ch)?.analysisId
+        val cues = visual.cues(analysisId)
         val directionLines = analysisId?.let { id ->
             raDirection.plan(id, "LINE_PERFORMANCE")?.let { plan -> raDirection.lines(plan.id) }
         }.orEmpty().associateBy { it.segmentId }
@@ -184,10 +194,15 @@ class BookManageViewModel : ViewModel() {
                 characterId = segment.characterId,
                 text = segment.text,
                 emotion = directionLines[segment.id]?.emotionTag.orEmpty(),
+                audio = cues.tags(index + 1),
+                shotBadge = cues.badge(index + 1),
                 overrideKey = segment.spanOverrideKey(),
             )
         }
-        _uiState.update { it.copy(lines = rows) }
+        _uiState.update {
+            if (it.currentBookKey == state.currentBookKey && it.selectedChapter == ch && it.currentSourceKey == state.currentSourceKey)
+                it.copy(lines = rows, chapterCardIds = chapterCardIds) else it
+        }
     }
 
     /** 保存说话人修改；只处理实际改动的行。 */

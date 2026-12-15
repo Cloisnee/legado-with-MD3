@@ -4,6 +4,8 @@ import android.content.Context
 import com.github.jing332.compat.fs.TtsDirProvider
 import io.legado.app.constant.AppLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -69,6 +71,15 @@ data class AudioPlan(
  * - 分析侧无 Context 场景（管线）：由 [remember] 记住应用上下文（与 [AudioLaneScan] 同款口径）。
  */
 object AudioPlanStore {
+    data class PlanUpdated(val bookKey: String, val bookUrl: String, val chapterIndex: Int, val plan: AudioPlan) {
+        fun matches(book: String, url: String?, chapter: Int?, hash: String, revision: Long) =
+            bookKey == book && bookUrl == url && chapterIndex == chapter && hash.isNotEmpty() &&
+                plan.scriptHash == hash && plan.directorRevision > revision
+    }
+
+    private val _updates = MutableSharedFlow<PlanUpdated>(extraBufferCapacity = 16)
+    val updates = _updates.asSharedFlow()
+
 
     private const val FILE_VERSION = 1
     private val bookLocks = ConcurrentHashMap<String, Mutex>()
@@ -118,9 +129,11 @@ object AudioPlanStore {
                 root.put("plans", plans)
                 if (!isCurrent()) return@runCatching false
                 write(f, root)
+                val update = PlanUpdated(book, bookUrl, chapterIndex, plan)
+                if (!_updates.tryEmit(update)) _updates.emit(update)
                 true
             }.getOrElse { e ->
-                AppLog.putAudio("【音效与背景音】音频计划写入失败：${e.localizedMessage}")
+                AppLog.putAudioVisual("【音效与背景音】音频计划写入失败：${e.localizedMessage}")
                 false
             }
         }

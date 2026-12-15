@@ -114,14 +114,7 @@ class CardFirstPipelineRoomTest {
                             }
                         }).toString()
                     }
-                    "director" -> JSONObject().put("items",JSONArray().apply {
-                        paragraphs.forEach { paragraph ->
-                            QuoteSpeechRules.splitToUnits(paragraph.text).forEachIndexed { unitIndex, _ ->
-                                put(JSONObject().put("para",paragraph.index+1).put("frag",unitIndex+1)
-                                    .put("type","sfx").put("tag","动静${paragraph.index}_${unitIndex}").put("desc","顺序验收"))
-                            }
-                        }
-                    }).toString()
+                    "director" -> f.visualResponse(aiRequest, allLines = true)
                     else -> f.defaultResponse(aiRequest)
                 }
             }
@@ -135,8 +128,8 @@ class CardFirstPipelineRoomTest {
             assertEquals(expectedKeys,f.room.chapters.scripts(analysisId)
                 .map { Triple(it.paragraphIndex,it.start,it.sliceNoStart) })
 
-            f.soundscape.ensureLegacyForReady(f.book.bookUrl,f.book.name,f.bookKey,f.sourceKey,0,request.contentHash,
-                analysisId,paragraphs,daoRows,f.room.gate.generation())
+            f.soundscape.schedule(f.book.bookUrl,f.bookKey,f.sourceKey,0,request.contentHash,
+                analysisId,daoRows,f.room.gate.generation())
             val planId="dp_${analysisId}_${io.legado.app.help.readaloud.audio.SoundscapeDirectorService.MODULE}"
             withTimeout(15_000) {
                 while((f.db.raDirectionDao.plan(analysisId,io.legado.app.help.readaloud.audio.SoundscapeDirectorService.MODULE)?.directorRevision ?: 0L)<2L) delay(20)
@@ -219,7 +212,7 @@ class CardFirstPipelineRoomTest {
                 .put("nextLimit",0).put("audioDirectorPrompt","声景保留").toString())
             val reset=AnalysisConfigStore(f.app).load()
             assertEquals("",reset.stage1Prompt);assertEquals("",reset.stage2Prompt);assertEquals("",reset.stage3Prompt)
-            assertEquals(15,reset.promptSchemaVersion);assertEquals(90,reset.timeoutSec);assertEquals("声景保留",reset.audioDirectorPrompt)
+            assertEquals(16,reset.promptSchemaVersion);assertEquals(90,reset.timeoutSec);assertEquals("",reset.audioDirectorPrompt)
             val custom="自定义提示词\n请完整返回人物卡🙂"
             f.config.save(reset.copy(stage1Prompt=custom))
             assertTrue(f.newPipeline().ensureCards(f.input(),AiPriority.P0_CURRENT) is CardsOutcome.Ready)
@@ -229,7 +222,7 @@ class CardFirstPipelineRoomTest {
         }
     }
 
-    @Test fun promptSchemaFourteenUpgradeClearsOnlyThreeStagePromptsAndPreservesAllOtherSettings() = runBlocking {
+    @Test fun promptSchemaFourteenUpgradeClearsFourPromptsAndPreservesAllOtherSettings() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val file = java.io.File(f.base, "_store/analysis_config.json")
             file.writeText(JSONObject().put("promptSchemaVersion", 14).put("stage1Prompt", "旧S1")
@@ -239,16 +232,52 @@ class CardFirstPipelineRoomTest {
                 .put("passerbyHistoryChapters", 2).put("passerbyHistoryMaxCards", 6)
                 .put("backgroundAheadChapters", 3).put("audioDirectorPrompt", "声景提示词保留").toString())
             val upgraded = AnalysisConfigStore(f.app).load()
-            assertEquals(15, upgraded.promptSchemaVersion)
+            assertEquals(16, upgraded.promptSchemaVersion)
             assertEquals("", upgraded.stage1Prompt); assertEquals("", upgraded.stage2Prompt); assertEquals("", upgraded.stage3Prompt)
             assertEquals(91, upgraded.timeoutSec); assertEquals(77, upgraded.waitAnalysisSec)
             assertEquals(321, upgraded.prevLimit); assertEquals(123, upgraded.nextLimit)
             assertEquals(4, upgraded.coreHistoryChapters); assertEquals(11, upgraded.coreHistoryMaxCards)
             assertEquals(2, upgraded.passerbyHistoryChapters); assertEquals(6, upgraded.passerbyHistoryMaxCards)
-            assertEquals(3, upgraded.backgroundAheadChapters); assertEquals("声景提示词保留", upgraded.audioDirectorPrompt)
+            assertEquals(3, upgraded.backgroundAheadChapters); assertEquals("", upgraded.audioDirectorPrompt)
             val persisted = JSONObject(file.readText())
-            assertEquals(15, persisted.getInt("promptSchemaVersion"))
+            assertEquals(16, persisted.getInt("promptSchemaVersion"))
             assertEquals("", persisted.getString("stage1Prompt")); assertEquals(3, persisted.getInt("backgroundAheadChapters"))
+        }
+    }
+
+    @Test fun schemaFifteenResetsOnlyDirectorIncludingOnDisk() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val file = java.io.File(f.base, "_store/analysis_config.json")
+            val saved = JSONObject(file.readText()).put("promptSchemaVersion", 15).put("unknown", true)
+                .put("stage1Prompt", "甲").put("stage2Prompt", "乙").put("stage3Prompt", "丙")
+                .put("timeoutSec", 83).put("audioDirectorPrompt", "过期")
+            file.writeText(saved.toString())
+            val cfg = f.config.load()
+            assertEquals(16, cfg.promptSchemaVersion)
+            assertEquals(listOf("甲", "乙", "丙", ""), listOf(cfg.stage1Prompt, cfg.stage2Prompt, cfg.stage3Prompt, cfg.audioDirectorPrompt))
+            assertEquals(83, cfg.timeoutSec)
+            val upgraded = JSONObject(file.readText())
+            assertEquals("", upgraded.getString("audioDirectorPrompt"))
+            assertEquals(16, upgraded.getInt("promptSchemaVersion"))
+            saved.keys().forEach { key -> if (key !in setOf("audioDirectorPrompt", "promptSchemaVersion"))
+                assertEquals(key, saved.get(key), upgraded.get(key)) }
+            assertTrue(f.config.save(cfg.copy(audioDirectorPrompt = "自定义")))
+            assertEquals("自定义", f.config.load().audioDirectorPrompt)
+        }
+    }
+
+    @Test fun scriptReadyWithoutModelPlaysWithoutDirectorOrLocalPlan() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val input = f.input()
+            assertTrue(f.pipeline.ensureScript(input, AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            val id = requireNotNull(f.room.chapters.build(f.bookKey, f.sourceKey, 0)?.analysisId)
+            val rows = f.room.chapters.scripts(id)
+            assertTrue(rows.isNotEmpty())
+            f.soundscape.schedule(f.book.bookUrl, f.bookKey, f.sourceKey, 0, input.contentHash, id, rows, input.generation)
+            delay(250)
+            assertNull(f.db.raDirectionDao.plan(id, "PLAYBACK_BASE"))
+            assertFalse(f.requests.any { it.getString("model") == "director" })
+            assertEquals(rows, f.room.chapters.scripts(id))
         }
     }
 }

@@ -15,8 +15,7 @@ import java.io.File
  * 分析配置（提示词/上下文/窗口参数）· `_store/analysis_config.json`。
  *
  * - stage1Prompt/stage2Prompt/stage3Prompt：留空 = 三阶段内置提示词正典；
- * - promptSchemaVersion：15；读到 <15（含手机残留 `逐号剧本` 自定义提示词）时，
- *   必须把三份提示词清空并回写 15，绝不能把旧协议提示词发给新 S1；
+ * - v16 只替换视听规划提示词。v15 之前的三阶段旧协议也必须清空。
  * - prevLimit/nextLimit：S1/S3 前情/后续参考码点上限（0..3000，默认 600/600，0=关闭）；
  * - timeoutSec/waitAnalysisSec/fallbackDefaultVoice/audioDirectorPrompt：原语义保留；
  * - coreHistoryChapters/coreHistoryMaxCards/passerbyHistoryChapters/passerbyHistoryMaxCards：
@@ -26,7 +25,7 @@ import java.io.File
  */
 class AnalysisConfigStore(private val app: Application) {
     companion object {
-        const val PROMPT_SCHEMA_VERSION = 15
+        const val PROMPT_SCHEMA_VERSION = 16
 
         private val _changes = MutableStateFlow(0L)
         internal val changes = _changes.asStateFlow()
@@ -67,11 +66,10 @@ class AnalysisConfigStore(private val app: Application) {
             val cleaned = schema < PROMPT_SCHEMA_VERSION
             val cfg = Config(
                 // 旧协议（<15）提示词全部作废：手机里的旧 S1 逐号剧本提示词不能污染新人物建卡。
-                stage1Prompt = if (cleaned) "" else o.optString("stage1Prompt"),
-                stage2Prompt = if (cleaned) "" else o.optString("stage2Prompt"),
-                stage3Prompt = if (cleaned) "" else (o.opt("stage3Prompt") as? String).orEmpty(),
-                audioDirectorPrompt = o.optString("audioDirectorPrompt")
-                    .ifBlank { AudioDirectorPrompt.DEFAULT },
+                stage1Prompt = if (schema < 15) "" else o.optString("stage1Prompt"),
+                stage2Prompt = if (schema < 15) "" else o.optString("stage2Prompt"),
+                stage3Prompt = if (schema < 15) "" else (o.opt("stage3Prompt") as? String).orEmpty(),
+                audioDirectorPrompt = if (cleaned) "" else o.optString("audioDirectorPrompt"),
                 promptSchemaVersion = PROMPT_SCHEMA_VERSION,
                 prevLimit = o.optInt("prevLimit", 600).coerceIn(0, 3000),
                 nextLimit = o.optInt("nextLimit", 600).coerceIn(0, 3000),
@@ -88,7 +86,11 @@ class AnalysisConfigStore(private val app: Application) {
                 backgroundAheadChapters = o.optInt("backgroundAheadChapters", 10).coerceIn(0, 200),
             )
             // 首次读到旧协议配置时立即回写，保证任何后续读取都不再看到旧提示词。
-            if (cleaned) write(cfg)
+            if (cleaned) {
+                o.put("promptSchemaVersion", PROMPT_SCHEMA_VERSION).put("audioDirectorPrompt", "")
+                if (schema < 15) for (stage in 1..3) o.put("stage${stage}Prompt", "")
+                f.writeText(o.toString())
+            }
             cfg
         }.getOrDefault(Config())
     }

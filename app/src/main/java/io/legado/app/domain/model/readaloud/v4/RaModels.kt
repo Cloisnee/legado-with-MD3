@@ -158,6 +158,7 @@ data class RaScriptLineRow(
     val text: String,
     val emotion: String = "",
     val audio: String = "",
+    val shotBadge: String = "",
     val overrideKey: String = "",
 )
 

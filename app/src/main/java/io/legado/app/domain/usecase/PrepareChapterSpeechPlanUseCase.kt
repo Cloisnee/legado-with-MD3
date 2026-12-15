@@ -101,7 +101,7 @@ class PrepareChapterSpeechPlanUseCase(
         val build = chapterCards.build(bookKey, sourceKey, chapterIndex)
         val ready = build?.takeIf { it.state == "SCRIPT_READY" && it.contentHash == contentHash }
         if (ready != null) {
-            readyItems(bookUrl, bookName, bookKey, sourceKey, chapterIndex, contentHash, ready.analysisId.orEmpty(), paragraphs, useMultiSpeaker, analysisContext)
+            readyItems(bookUrl, bookKey, sourceKey, chapterIndex, contentHash, ready.analysisId.orEmpty(), useMultiSpeaker, analysisContext)
                 ?.let { return it }
         }
         if (!useMultiSpeaker) {
@@ -126,8 +126,8 @@ class PrepareChapterSpeechPlanUseCase(
                     val current = chapterCards.build(bookKey, sourceKey, chapterIndex)
                     if (current?.state == "SCRIPT_READY") {
                         readyItems(
-                            bookUrl, bookName, bookKey, sourceKey, chapterIndex, contentHash,
-                            current.analysisId.orEmpty(), paragraphs, useMultiSpeaker, analysisContext,
+                            bookUrl, bookKey, sourceKey, chapterIndex, contentHash,
+                            current.analysisId.orEmpty(), useMultiSpeaker, analysisContext,
                         )?.let { return it }
                     }
                     return blocked(BlockReason.ANALYSIS_FAILED, "【朗读准备·$label】剧本结果为空，已暂停朗读")
@@ -162,13 +162,11 @@ class PrepareChapterSpeechPlanUseCase(
 
     private suspend fun readyItems(
         bookUrl: String,
-        bookName: String,
         bookKey: String,
         sourceKey: String,
         chapterIndex: Int,
         contentHash: String,
         analysisId: String,
-        paragraphs: List<CanonicalSpeechParagraph>,
         useMultiSpeaker: Boolean,
         analysisContext: AiSchedulerContext?,
     ): PlanOutcome.Ready? {
@@ -183,26 +181,8 @@ class PrepareChapterSpeechPlanUseCase(
             line.instruction.takeIf { it.isNotBlank() }?.let { line.segmentId to it }
         }.toMap()
         val segments = entities.map { it.toDomain() }
-        val label = runCatching { catalog.chapterShortLabel(bookUrl, chapterIndex) }
-            .getOrDefault("第${chapterIndex + 1}章")
-        runCatching {
-            soundscape.ensureLegacyForReady(
-                bookUrl = bookUrl,
-                bookName = bookName,
-                bookKey = bookKey,
-                sourceKey = sourceKey,
-                chapterIndex = chapterIndex,
-                contentHash = contentHash,
-                analysisId = analysisId,
-                paragraphs = paragraphs,
-                segments = entities,
-                generation = raBuild.generation(),
-                aiContext = analysisContext,
-            )
-        }.onFailure {
-            if (it is CancellationException) throw it
-            AppLog.putAnalysis("【音效与背景音·$label】准备失败：${it.localizedMessage}")
-        }
+        soundscape.schedule(bookUrl, bookKey, sourceKey, chapterIndex, contentHash, analysisId,
+            entities, raBuild.generation(), analysisContext)
         return PlanOutcome.Ready(
             buildSpeechPlan(
                 bookKey = bookKey,

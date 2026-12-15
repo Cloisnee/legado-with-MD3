@@ -40,7 +40,7 @@ import java.util.concurrent.Executors
 class CardFirstIntegrationFixture : AutoCloseable {
     val app: Application = ApplicationProvider.getApplicationContext()
     val base: File = TtsDirProvider.baseDir(app)
-    private val storeNames = listOf("ai_models.json", "analysis_config.json", "readaloud_ext.json", "voices.json", "plugins.json")
+    private val storeNames = listOf("visual_styles.json", "ai_models.json", "analysis_config.json", "readaloud_ext.json", "voices.json", "plugins.json")
     private val saved = storeNames.associateWith { File(base,"_store/$it").takeIf(File::isFile)?.readBytes() }
     private val savedBareWords = File(base, "data/${WordLibraryRepository.BARE_WORDS_FILE}").takeIf(File::isFile)?.readBytes()
     private val memory = InMemoryAppDatabaseFixture(app)
@@ -54,7 +54,9 @@ class CardFirstIntegrationFixture : AutoCloseable {
     val catalog = ReadAloudCatalogRepository(db.bookDao,db.bookChapterDao,db.raBuildDao,room.builds)
     val casting = CardVoiceCasting(ReadAloudVoicePoolRepository(app),room.cards,db,room.gate)
     val planA = RaPlanARepository(db,db.raPlanADao)
-    val soundscape = SoundscapeDirectorService(db.raDirectionDao,models,ai,config,catalog,room.builds,db,room.gate)
+    val styles = io.legado.app.help.readaloud.visual.VisualStyleStore(app)
+    val visual = RaVisualRepository(db, styles, app)
+    val soundscape = SoundscapeDirectorService(db.raDirectionDao,models,ai,config,catalog,room.builds,db,room.gate,visual,styles)
     val aloud = AloudSettings()
     val reading = ReadingSettings()
     val wordLibrary = WordLibraryRepository(app)
@@ -64,7 +66,7 @@ class CardFirstIntegrationFixture : AutoCloseable {
     val coordinator = ReadAloudBuildCoordinator(pipeline,textProvider,room.builds,identities,db.bookDao,db.bookChapterDao,aloud,config,catalog,room.chapters,soundscape)
     val maintenance = RaBookMaintenanceRepository(db,room.chapters,db.characterCardDao,db.chapterCardDao,
         db.raBuildDao,db.raDirectionDao,db.raPlanADao,RaPortraitRepository(app),ReadAloudAudioCacheRepository(app),
-        db.readAloudAudioDownloadDao,room.gate,coordinator,soundscape)
+        db.readAloudAudioDownloadDao,room.gate,coordinator,soundscape,visual)
     val requests = CopyOnWriteArrayList<JSONObject>()
     private val executor = Executors.newCachedThreadPool { Thread(it,"card-first-http").apply { isDaemon=true } }
     val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1",0),0)
@@ -120,6 +122,27 @@ class CardFirstIntegrationFixture : AutoCloseable {
     }
     fun user(request:JSONObject): JSONObject = JSONObject(request.getJSONArray("messages").getJSONObject(1).getString("content").substringBefore("\n\n【上次结构错误】"))
     fun system(request:JSONObject):String = request.getJSONArray("messages").getJSONObject(0).getString("content")
+    fun visualResponse(request: JSONObject, allLines: Boolean = false): String {
+        val input = user(request)
+        val count = input.getInt("lineCount")
+        val example = JSONObject(AudioDirectorPrompt.DEFAULT.substringAfter("\n```json\n").substringBefore("\n```"))
+        val audio = example.getJSONObject("audio")
+        audio.put("bgm", JSONArray())
+        if (allLines) {
+            // 一条环境声占第 1 行，其余行各一条音效，精确验证有序行锚点。
+            audio.put("sfx", JSONArray((2..count).map { line ->
+                JSONObject().put("line", line).put("pos", "中").put("tag", "动静$line").put("desc", "顺序验收")
+            }))
+        } else {
+            audio.getJSONArray("sfx").getJSONObject(0).put("line", 1)
+        }
+        val shots = example.getJSONArray("storyboard")
+        val shot = shots.getJSONObject(0).put("endLine", count)
+        example.put("storyboard", JSONArray().put(shot))
+        example.put("characterVisualUpdates", JSONArray().put(JSONObject().put("cardId", "正式编号_1").put("changeSummary", "换上银甲")))
+        return example.toString()
+    }
+
     fun defaultResponse(request:JSONObject):String {
         val user=user(request)
         return when(request.getString("model")) {

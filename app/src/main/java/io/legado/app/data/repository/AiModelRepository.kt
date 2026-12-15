@@ -34,12 +34,13 @@ data class AiProvider(
     val apiKey: String,
     val protocol: String = "openai",
     val enabled: Boolean = true,
-    /** 类型：chat=分析模型（文本/音频分析）；audio=音频合成平台 */
+    /** 类型：chat=分析模型（文本/音频分析）；audio=音频合成平台；image=图像合成平台 */
     val kind: String = "chat",
     /** 音频平台类型：stepfun / senseaudio / elevenlabs / custom（kind=audio 时有值） */
     val platform: String = "",
     /** 该服务商的最大并发请求数（1..8；AiRequestScheduler 按此控制许可池） */
     val maxConcurrency: Int = 1,
+    val supportsImg2Img: Boolean = true,
 )
 
 /**
@@ -113,7 +114,7 @@ data class AiStageAssignments(
     /** 三阶段：S3 闭集话语归属剧本。 */
     val stage3: List<String> = emptyList(),
     // ---- B33 背景音乐与音效（2026-09-30）----
-    /** 音频导演（判插点）分析模型队列（chat 模型，可多选轮换） */
+    /** 视听规划分析模型队列（chat 模型，可多选轮换） */
     val audioDirector: List<String> = emptyList(),
     /** 合成 · 音效 模型队列（audio 平台模型，可多选轮换） */
     val synthSfx: List<String> = emptyList(),
@@ -121,7 +122,30 @@ data class AiStageAssignments(
     val synthBgm: List<String> = emptyList(),
     /** 合成 · 环境声 模型队列 */
     val synthAmb: List<String> = emptyList(),
-)
+    val synthPortrait: List<String> = emptyList(),
+    val synthStoryboard: List<String> = emptyList(),
+) {
+    fun queue(key: String): List<String> = when (key) {
+        "stage1" -> stage1
+        "stage2" -> stage2
+        "stage3" -> stage3
+        "audioDirector" -> audioDirector
+        "synthSfx" -> synthSfx
+        "synthBgm" -> synthBgm
+        "synthAmb" -> synthAmb
+        "synthPortrait" -> synthPortrait
+        "synthStoryboard" -> synthStoryboard
+        else -> emptyList()
+    }
+
+    companion object {
+        fun kindFor(key: String) = when (key) {
+            "synthSfx", "synthBgm", "synthAmb" -> "audio"
+            "synthPortrait", "synthStoryboard" -> "image"
+            else -> "chat"
+        }
+    }
+}
 
 data class AiModelsConfig(
     val providers: List<AiProvider> = emptyList(),
@@ -233,6 +257,7 @@ class AiModelRepository(private val app: Application) {
                         enabled = p.optBoolean("enabled", true),
                         kind = p.optNonNullString("kind").ifBlank { "chat" },
                         platform = p.optNonNullString("platform"),
+                        supportsImg2Img = p.optBoolean("supportsImg2Img", true),
                         maxConcurrency = p.optInt("maxConcurrency", 1).coerceIn(1, 8),
                     )
                 )
@@ -295,6 +320,8 @@ class AiModelRepository(private val app: Application) {
                 synthSfx = ids("synthSfx"),
                 synthBgm = ids("synthBgm"),
                 synthAmb = ids("synthAmb"),
+                synthPortrait = ids("synthPortrait"),
+                synthStoryboard = ids("synthStoryboard"),
             ),
         )
     }
@@ -308,6 +335,7 @@ class AiModelRepository(private val app: Application) {
                     put("id", p.id); put("name", p.name); put("baseUrl", p.baseUrl)
                     put("apiKey", p.apiKey); put("protocol", p.protocol); put("enabled", p.enabled)
                     put("kind", p.kind); put("platform", p.platform)
+                    put("supportsImg2Img", p.supportsImg2Img)
                     put("maxConcurrency", p.maxConcurrency.coerceIn(1, 8))
                 })
             }
@@ -338,6 +366,8 @@ class AiModelRepository(private val app: Application) {
                 put("synthSfx", JSONArray(cfg.stages.synthSfx))
                 put("synthBgm", JSONArray(cfg.stages.synthBgm))
                 put("synthAmb", JSONArray(cfg.stages.synthAmb))
+                put("synthPortrait", JSONArray(cfg.stages.synthPortrait))
+                put("synthStoryboard", JSONArray(cfg.stages.synthStoryboard))
             })
             o.put("audioSeeded", true)
             val f = file()
@@ -371,7 +401,7 @@ class AiModelRepository(private val app: Application) {
      * 这里用稳定排序保持同栏目内的相对顺序（用户调整过的次序不被破坏）。
      */
     private fun normalizeProviderOrder(list: List<AiProvider>): List<AiProvider> =
-        list.sortedBy { if (it.kind == "audio") 1 else 0 }
+        list.sortedBy { when (it.kind) { "image" -> 2; "audio" -> 1; else -> 0 } }
 
     // ---------------- provider / model 增删改 ----------------
 
@@ -400,6 +430,8 @@ class AiModelRepository(private val app: Application) {
                     synthSfx = cfg.stages.synthSfx.filterNot { it in modelIds },
                     synthBgm = cfg.stages.synthBgm.filterNot { it in modelIds },
                     synthAmb = cfg.stages.synthAmb.filterNot { it in modelIds },
+                    synthPortrait = cfg.stages.synthPortrait.filterNot { it in modelIds },
+                    synthStoryboard = cfg.stages.synthStoryboard.filterNot { it in modelIds },
                 ),
             )
         )
@@ -428,6 +460,8 @@ class AiModelRepository(private val app: Application) {
                     synthSfx = cfg.stages.synthSfx.filterNot { it == id },
                     synthBgm = cfg.stages.synthBgm.filterNot { it == id },
                     synthAmb = cfg.stages.synthAmb.filterNot { it == id },
+                    synthPortrait = cfg.stages.synthPortrait.filterNot { it == id },
+                    synthStoryboard = cfg.stages.synthStoryboard.filterNot { it == id },
                 ),
             )
         )
@@ -438,6 +472,12 @@ class AiModelRepository(private val app: Application) {
     suspend fun updateStage(stageKey: String, ids: List<String>): Boolean {
         val cfg = load()
         val s = cfg.stages
+        if (ids.distinct().size != ids.size || ids.any { id ->
+            val model = cfg.models.find { it.id == id }
+            val provider = cfg.providers.find { it.id == model?.providerId }
+            model == null || provider == null || provider.kind != AiStageAssignments.kindFor(stageKey) ||
+                !AiModelModalityClassifier.matches(model, provider)
+        }) return false
         val newStages = when (stageKey) {
             "stage1" -> s.copy(stage1 = ids)
             "stage2" -> s.copy(stage2 = ids)
@@ -446,6 +486,8 @@ class AiModelRepository(private val app: Application) {
             "synthSfx" -> s.copy(synthSfx = ids)
             "synthBgm" -> s.copy(synthBgm = ids)
             "synthAmb" -> s.copy(synthAmb = ids)
+            "synthPortrait" -> s.copy(synthPortrait = ids)
+            "synthStoryboard" -> s.copy(synthStoryboard = ids)
             else -> return false
         }
         return save(cfg.copy(stages = newStages))
@@ -504,6 +546,7 @@ class AiModelRepository(private val app: Application) {
     /** 单模型连通性测试（最小请求；返回延迟与错误信息） */
     suspend fun testModel(m: AiModelEntry, p: AiProvider): TestResult =
         withContext(Dispatchers.IO) {
+            if (p.kind == "image") return@withContext ImageSynthPlatforms.probeProvider(p)
             val start = System.currentTimeMillis()
             try {
                 val base = p.baseUrl.trim().trimEnd('/')

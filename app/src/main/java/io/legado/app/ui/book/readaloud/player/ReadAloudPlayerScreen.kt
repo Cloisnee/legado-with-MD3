@@ -373,7 +373,7 @@ fun ReadAloudPlayerScreenContent(
                             containerColor = Color.Transparent,
                             checked = false,
                             icon = Icons.Default.TheaterComedy,
-                            text = "剧本审查",
+                            text = "影视中心",
                             contentDescription = "剧本审查",
                             onCheckedChange = {
                                 onOpenScriptReview(state.bookName, state.bookUrl, state.chapterIndex)

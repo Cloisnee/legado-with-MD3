@@ -170,19 +170,18 @@ class AudioSynthQueue(
         save()
         // P1.2：补缺链第二环——词网直连（免费；不需要合成模型）
         // P1.5：同栏严格——仅取任务同轨素材（异栏命中视为未命中，继续走合成）
-        // 批214：BGM 走四维选曲（keyword=四维名 → parseQuery → pickNet），
-        // 不再字符串 lookup（防"现代"二字包含兜底乱命中）；未命中转合成。
         val remoteFile = runCatching {
-            val net = if (task.lane == SynthLane.BGM) {
-                AudioBgmPicker.parseQuery(task.keyword)?.let { AudioBgmPicker.pickNet(it) }
+            if (task.lane == SynthLane.BGM) {
+                when (val pick = AudioBgmPicker.parseQuery(task.keyword)?.let { AudioBgmPicker.pickBest(appContext, it) }) {
+                    is AudioBgmPicker.BestPick.Local -> pick.resolved.file
+                    is AudioBgmPicker.BestPick.Remote -> AudioNetStore.fetchAsset(appContext, pick.asset)
+                    null -> null
+                }
             } else {
-                AudioNetStore.lookupForLane(task.keyword, task.lane)
+                AudioNetStore.lookupForLane(task.keyword, task.lane)?.let {
+                    AudioNetStore.fetchAsset(appContext, AudioNetStore.rollVariant(appContext, it))
+                }
             }
-            // 批214b：BGM 不走 rollVariant（pickNet 已确定性）
-            if (net != null) {
-                if (task.lane == SynthLane.BGM) AudioNetStore.fetchAsset(appContext, net)
-                else AudioNetStore.fetchAsset(appContext, AudioNetStore.rollVariant(appContext, net))
-            } else null
         }.getOrNull()
         if (remoteFile != null) {
             val rel = runCatching {
@@ -339,23 +338,6 @@ class AudioSynthQueue(
     suspend fun awaitChapterTerminal(chapterKey: String) {
         if (chapterKey.isBlank()) return
         while (lock.withLock { chapterBusy(chapterKey) }) delay(500)
-    }
-
-    /** M1-B：某关键词条目是否仍在途（pending/running）。未入队/已终态 = false（不等待） */
-    fun entryInFlight(lane: SynthLane, keyword: String): Boolean = runCatching {
-        when (entries["${lane.name}|$keyword"]?.status) {
-            "pending", "running" -> true
-            else -> false
-        }
-    }.getOrDefault(false)
-
-    /** M1-B：等待一组关键词全部离开在途态（不设上限）；返回等待毫秒 */
-    suspend fun awaitKeywordsTerminal(lane: SynthLane, keywords: Collection<String>): Long {
-        val keys = keywords.filter { it.isNotBlank() }.distinct()
-        if (keys.isEmpty()) return 0L
-        val t0 = System.currentTimeMillis()
-        while (keys.any { entryInFlight(lane, it) }) delay(500)
-        return System.currentTimeMillis() - t0
     }
 
     /** 某条目当前状态（""=未入队；供预合成总结统计） */

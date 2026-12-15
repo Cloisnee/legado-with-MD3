@@ -31,7 +31,7 @@ import kotlin.math.pow
  *
  * 职责：在朗读人声（HttpReadAloudService 既有 dialogue 轨）之上叠加——
  *   · ambience 环境声（loop）                → 1 个 ExoPlayer
- *   · bgm 背景音乐（loop + 行数到期淡出；BGM 起乐时环境暂停）→ 1 个 ExoPlayer
+ *   · bgm 背景音乐（loop + 行数到期淡出）→ 1 个 ExoPlayer
  *   · sfx 音效（点状，低延迟池）              → ExoPlayer 复用池（P1.6.2：可挂 LoudnessEnhancer）
  *
  * 设计要点：
@@ -192,11 +192,52 @@ class AudioLaneEngine(
     }
 
     /** B33.4b：装载本章音频计划（服务异步推送；null=回退规则层） */
-    fun onChapterPlan(plan: AudioPlan?) {
+    fun onChapterPlan(plan: AudioPlan?, currentPara: Int = 0) {
         audioPlan = plan
         planAmbByPara = plan?.ambience?.associateBy { it.para }.orEmpty()
         planBgmByPara = plan?.bgm?.associateBy { it.para }.orEmpty()
-        planSfxByPara = plan?.sfx?.groupBy { it.para }.orEmpty()
+        planSfxByPara = plan?.sfx?.filter { it.para > currentPara }?.groupBy { it.para }.orEmpty()
+        if (plan != null && currentPara > 0) {
+            desiredAmbience = plan.ambience.lastOrNull { it.para <= currentPara }?.tag
+            ambienceDwellAt = System.currentTimeMillis()
+            ambMissRetryAt = 0L
+            val music = plan.bgm.lastOrNull { it.para <= currentPara && it.para + it.hold.coerceAtLeast(1) > currentPara }
+            desiredBgm = null
+            desiredBgmQuery = null
+            bgmHoldRemaining = 0
+            music?.let { startBgm(it, it.para + it.hold.coerceAtLeast(1) - currentPara, hot = true) }
+            tick()
+        }
+    }
+
+    private var selectedBgm: AudioLibrary.ResolvedAsset? = null
+    private fun startBgm(item: AudioPlanItem, remaining: Int, hot: Boolean = false) {
+        val query = AudioBgmPicker.queryOf(item)
+        val best = AudioBgmPicker.pickBest(appContext, query)
+        val local = (best as? AudioBgmPicker.BestPick.Local)?.resolved
+        val keyword = local?.asset?.name ?: item.displayName
+        val now = System.currentTimeMillis()
+        if (!hot && keyword != desiredBgm && now - (lastBgmByKeyword[keyword] ?: 0L) < config.bgmCooldownMs) return
+        selectedBgm = local
+        desiredBgm = keyword
+        desiredBgmQuery = query
+        bgmHoldRemaining = remaining
+        lastBgmByKeyword[keyword] = now
+        bgmMissRetryAt = 0L
+        if (best == null) markMissing("BGM", keyword, item.desc)
+        val source = when (best) {
+            is AudioBgmPicker.BestPick.Remote -> "云端词网 ${best.asset.name}"
+            is AudioBgmPicker.BestPick.Local -> "本地库 $keyword"
+            null -> "待合成"
+        }
+        AppLog.putAudioVisual("【BGM·${chapterLabel}】${query.displayName} → $source，持续 $remaining 行")
+    }
+
+    internal fun activeLanes() = Triple(desiredAmbience, desiredBgmQuery, bgmHoldRemaining)
+    internal fun effectsAt(para: Int) = planSfxByPara[para].orEmpty()
+
+    private fun resetBgmSelection() {
+        selectedBgm = null
     }
 
     /** 暂停——ticker 会依据 serviceActive 自动压低；此处仅加速一次对账 */
@@ -276,46 +317,19 @@ class AudioLaneEngine(
         // 2) BGM：起乐 / 刷新持续；无触发 → 行数倒计时，归零淡出
         val bgmItem = planBgmByPara[para]
         if (bgmItem != null) {
-            // 批214：四维优先——本地库（分层降级）→ 远程词网 BGM 池（命中即异步下载）
-            // → 四维名兜底（缺失链/合成；不再走 tag 字符串直连，防跨轨乱命中）
-            val q = AudioBgmPicker.queryOf(bgmItem)
-            val local = AudioBgmPicker.pickLocal(appContext, q)
-            val net = if (local == null) AudioBgmPicker.pickNet(q) else null
-            if (local == null && net != null) {
-                // 批214b：BGM 不走 rollVariant（pickNet 已确定性）；fetchAsset 幂等 → 最多下载 1 条
-                scope.launch { runCatching { AudioNetStore.fetchAsset(appContext, net) } }
-            }
-            // 批214：本地未命中 → 缺失链（词网同栏/合成）；keyword 恒为四维显示名（可被 parseQuery 还原）
-            // desc=AI 配乐描述（平台合成提示词，与预合成链一致）
-            if (local == null && net == null) {
-                markMissing("BGM", bgmItem.displayName, bgmItem.desc)
-            }
-            val keyword = local?.asset?.name ?: bgmItem.displayName
-            if (keyword != desiredBgm) {
-                val now = System.currentTimeMillis()
-                if (now - (lastBgmByKeyword[keyword] ?: 0L) >= config.bgmCooldownMs) {
-                    desiredBgm = keyword
-                    desiredBgmQuery = q
-                    bgmHoldRemaining = bgmItem.hold.coerceAtLeast(1)
-                    lastBgmByKeyword[keyword] = now
-                    bgmMissRetryAt = 0L
-                    laneLog(index, "BGM=$keyword（持续 $bgmHoldRemaining 行 · Ai导演）")
-                } else {
-                    laneLog(index, "BGM=$keyword（冷却中，跳过）")
-                }
-            } else {
-                bgmHoldRemaining = maxOf(bgmHoldRemaining, bgmItem.hold.coerceAtLeast(1))
-            }
+            startBgm(bgmItem, bgmItem.hold.coerceAtLeast(1))
         } else if (desiredBgm != null) {
             bgmHoldRemaining--
             if (bgmHoldRemaining <= 0) {
                 laneLog(index, "BGM 到期淡出（$desiredBgm）")
                 desiredBgm = null
+                desiredBgmQuery = null
+                resetBgmSelection()
             }
         }
 
         // 3) 音效：点事件逐条（同款闸门：全局间隔 + 同素材冷却）
-        planSfxByPara[para]?.forEach { item ->
+        effectsAt(para).forEach { item ->
             // P1：词网归一——自由说法拉回库内规范名；词网有货则异步下载（落库后自动接上）
             // P1.6.2+：本地优先——本地（主名/别名/用户挂词）先于远程词网；词网仅同栏
             val localFirst = resolveLocalFirst(item.tag, SynthLane.SFX)
@@ -363,12 +377,11 @@ class AudioLaneEngine(
         refreshLoudnessFlag()
         val active = serviceActive()
 
-        // 环境轨：目标 = 轨音量；暂停/停播 → 0；BGM 起乐时固定暂停环境（结束后恢复；B34 已拔除选项）
-        val bgmAudible = desiredBgm != null && (bgmLane.player?.volume ?: 0f) > 0.02f
+        // 环境轨：目标 = 轨音量；暂停/停播 → 0
         driveLane(
             lane = ambLane,
             desired = desiredAmbience,
-            target = if (active && !bgmAudible) config.ambVolume else 0f,
+            target = if (active) config.ambVolume else 0f,
             active = active,
             kind = "环境",
         )
@@ -403,49 +416,21 @@ class AudioLaneEngine(
             val now = System.currentTimeMillis()
             val retryAt = if (kind == "BGM") bgmMissRetryAt else ambMissRetryAt
             if (now >= retryAt) {
-                // P1.5：环境轨同栏严格（异栏素材忽略 → 转补缺）；BGM 维持既有链
-                // P1.6.2+：本地优先——本地（主名/别名 → 用户挂词桥）先于词网
-                var resolved = if (kind == "环境") {
-                    resolveLocalFirst(desired, SynthLane.AMB).first
-                } else {
-                    // 批214：BGM 同栏严格 + 四维优先——
-                    // ①有 Query（Ai 导演）→ 四维分层重匹配（只认 BGM 池，环境声永不乱入）
-                    // ②无 Query → 退化字符串解析（规则层/旧格式），仍限 BGM 池
-                    val bq = desiredBgmQuery
-                    if (bq != null) {
-                        AudioBgmPicker.pickLocal(appContext, bq)
-                    } else {
-                        AudioLibrary.resolveForLane(appContext, desired, SynthLane.BGM)
-                            ?: AudioNetStore.localAssetName(desired)?.let {
-                                AudioLibrary.resolveForLane(appContext, it, SynthLane.BGM)
-                            }
-                    }
+                val music = if (kind == "BGM" && selectedBgm == null) {
+                    desiredBgmQuery?.let { AudioBgmPicker.pickBest(appContext, it) }
+                } else null
+                val resolved = if (kind == "环境") resolveLocalFirst(desired, SynthLane.AMB).first
+                    else selectedBgm ?: (music as? AudioBgmPicker.BestPick.Local)?.resolved
+                val net = when {
+                    resolved != null -> null
+                    kind == "环境" -> AudioNetStore.lookupForLane(desired, SynthLane.AMB)
+                    else -> (music as? AudioBgmPicker.BestPick.Remote)?.asset
                 }
-                if (resolved == null) {
-                    // P1：词网归一——有货则异步下载（落库后由 10s 重试自动接上）
-                    // 批214：BGM 走四维词网选曲（pickNet），不再用字符串 lookup（防"现代"乱命中）
-                    val net = if (kind == "环境") {
-                        AudioNetStore.lookupForLane(desired, SynthLane.AMB).also {
-                            if (it == null) logCrossLaneIgnore(SynthLane.AMB, desired)
-                        }
-                    } else {
-                        desiredBgmQuery?.let { bq -> AudioBgmPicker.pickNet(bq) }
-                    }
-                    if (net != null) {
-                        // 批214b：BGM 不走 rollVariant（pickNet 已确定性）
-                        scope.launch {
-                            runCatching {
-                                if (kind == "环境") {
-                                    AudioNetStore.fetchAsset(appContext, AudioNetStore.rollVariant(appContext, net))
-                                } else {
-                                    AudioNetStore.fetchAsset(appContext, net)
-                                }
-                            }
-                        }
-                        resolved = if (kind == "环境") {
-                            AudioLibrary.resolveForLane(appContext, net.name, SynthLane.AMB)
-                        } else {
-                            AudioLibrary.resolveForLane(appContext, net.name, SynthLane.BGM)
+                if (net != null) {
+                    scope.launch {
+                        val asset = if (kind == "环境") AudioNetStore.rollVariant(appContext, net) else net
+                        if (runCatching { AudioNetStore.fetchAsset(appContext, asset) }.getOrNull() != null) {
+                            if (kind == "BGM") bgmMissRetryAt = 0L else ambMissRetryAt = 0L
                         }
                     }
                 }
@@ -457,7 +442,7 @@ class AudioLaneEngine(
                 } else {
                     // 解析失败：10s 内不重复扫描；文件（合成/下载）落库后自动接上
                     if (kind == "BGM") bgmMissRetryAt = now + MISS_RETRY_MS else ambMissRetryAt = now + MISS_RETRY_MS
-                    markMissing(kind, desired)
+                    if (net == null) markMissing(kind, desired)
                 }
             }
         }
@@ -621,7 +606,7 @@ class AudioLaneEngine(
         val key = "$kind|$keyword"
         if (missingLogged.add(key)) {
             if (!quietChapter) {
-                AppLog.putAudio("【音效与背景音${chapterSuffix()}】缺失 $kind「$keyword」")
+                AppLog.putAudioVisual("【音效与背景音${chapterSuffix()}】缺失 $kind「$keyword」")
             }
             runCatching { onMissing(kind, keyword, desc) }
         }
@@ -640,16 +625,17 @@ class AudioLaneEngine(
         val msg = AudioNetStore.crossLaneMessage(lane, keyword) ?: return
         crossLaneLogged.add(key)
         if (quietChapter) return
-        AppLog.putAudio("【音效与背景音${chapterSuffix()}】$msg")
+        AppLog.putAudioVisual("【音效与背景音${chapterSuffix()}】$msg")
     }
 
     /** 章级四轨日志（预合成完成的章静默；格式：【音效与背景音·第N章】#i ×××） */
     private fun laneLog(index: Int, msg: String) {
         if (quietChapter) return
-        AppLog.putAudio("【音效与背景音${chapterSuffix()}】#$index $msg")
+        AppLog.putAudioVisual("【音效与背景音${chapterSuffix()}】#$index $msg")
     }
 
     private fun resetAll() {
+        resetBgmSelection()
         desiredAmbience = null
         desiredBgm = null
         desiredBgmQuery = null
