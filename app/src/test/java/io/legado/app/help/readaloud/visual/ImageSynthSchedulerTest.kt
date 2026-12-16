@@ -121,6 +121,9 @@ class ImageSynthSchedulerTest {
             withTimeout(3000){while(failed.isBlank())delay(10)}
             assertTrue(failed.contains("保存生成结果失败"))
             assertFalse(observed.any{it.taskKey==failedKey&&it.state=="READY"})
+            withTimeout(3_000) {
+                while (observed.none { it.taskKey == failedKey && it.state == "FAILED" }) delay(10)
+            }
             assertTrue(observed.any{it.taskKey==failedKey&&it.state=="FAILED"})
 
             val readyKey="${f.bookKey}|0|listener-race"
