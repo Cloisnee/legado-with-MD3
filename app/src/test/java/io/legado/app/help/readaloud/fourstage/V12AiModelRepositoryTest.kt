@@ -102,14 +102,18 @@ class V12AiModelRepositoryTest {
         }
     }
 
-    @Test fun V09_modalityMetadataHasPriorityAndUnknownUsesProviderKind() {
+    @Test fun V09_modalityMetadataHasPriorityAndUnknownModelsDefaultToChat() {
         assertEquals("image", AiModelModalityClassifier.classify("agnes-image-2.1-flash"))
         assertEquals("video", AiModelModalityClassifier.classify("agnes-video-2.5"))
         assertEquals("audio", AiModelModalityClassifier.classify("stepaudio-3-gen"))
         assertEquals("chat", AiModelModalityClassifier.classify("qwen3"))
         assertEquals("chat", AiModelModalityClassifier.classify("qwen-omni-audio"))
         assertEquals("chat", AiModelModalityClassifier.classify("agnes-image-2", "chat"))
-        assertEquals("audio", AiModelModalityClassifier.classify("custom-model", providerKind = "audio"))
+        assertEquals("chat", AiModelModalityClassifier.classify("custom-model", providerKind = "audio"))
+        assertEquals("chat", AiModelModalityClassifier.classify("agnes-3.0-pro", providerKind = "image"))
+        assertEquals("image", AiModelModalityClassifier.classify("agnes-image-2.1-flash", providerKind = "image"))
+        assertEquals("video", AiModelModalityClassifier.classify("agnes-video-2.5", providerKind = "image"))
+        assertEquals("image", AiModelModalityClassifier.classify("nano-banana-pro", providerKind = "image"))
         assertEquals("image", AiModelModalityClassifier.serverHint(JSONObject("""{"type":"text","architecture":{"output_modalities":["image"]}}""")))
         assertEquals("chat", AiModelModalityClassifier.serverHint(JSONObject("""{"capabilities":{"image":false,"chat":true}}""")))
         assertEquals("chat", AiModelModalityClassifier.serverHint(JSONObject("""{"supportedGenerationMethods":["generateContent"]}""")))
@@ -213,7 +217,16 @@ class V12AiModelRepositoryTest {
     }
 
     @Test fun imageProbeUsesOnlyModelsGetAndClassifiesFailure() {
-        assertEquals(6, ImageSynthPlatforms.templates.map { it.id }.distinct().size)
+        assertEquals(7, ImageSynthPlatforms.templates.map { it.id }.distinct().size)
+        fun platform(url:String,protocol:String="openai")=AiProvider("p","p",url,"key",protocol=protocol,kind="image",platform="openai_image")
+        assertEquals("agnes_image",ImageSynthPlatforms.effectivePlatform(platform("https://api.agnes-ai.cn/v1")))
+        assertEquals("agnes_image",ImageSynthPlatforms.effectivePlatform(platform("https://api.agnes-ai.com/v1")))
+        assertEquals("gemini_image",ImageSynthPlatforms.effectivePlatform(platform("https://generativelanguage.googleapis.com/v1beta")))
+        assertEquals("gemini_image",ImageSynthPlatforms.effectivePlatform(platform("https://custom.test/v1","google")))
+        assertEquals("volc_seedream",ImageSynthPlatforms.effectivePlatform(platform("https://ark.cn-beijing.volces.com/api/v3")))
+        assertEquals("siliconflow_image",ImageSynthPlatforms.effectivePlatform(platform("https://api.siliconflow.cn/v1")))
+        assertEquals("dashscope_wanx",ImageSynthPlatforms.effectivePlatform(platform("https://dashscope.aliyuncs.com/api/v1")))
+        assertEquals("openai_image",ImageSynthPlatforms.effectivePlatform(platform("https://dashscope.aliyuncs.com/compatible-mode/v1")))
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
         server.createContext("/") { exchange ->
@@ -225,6 +238,9 @@ class V12AiModelRepositoryTest {
         server.start()
         try {
             val platform = provider.copy(kind = "image", baseUrl = "http://127.0.0.1:${server.address.port}/v1")
+            val noKey = runBlocking { ImageSynthPlatforms.probeProvider(platform.copy(apiKey="")) }
+            assertEquals(AiModelTestCategory.AUTH,noKey.category)
+            assertTrue("blank key must not issue HTTP",calls.isEmpty())
             assertEquals(AiModelTestCategory.AUTH, runBlocking { repo.testModel(a, platform) }.category)
             assertTrue(runBlocking { repo.testModel(a, platform.copy(protocol = "google")) }.ok)
             assertEquals(listOf("GET /v1/models", "GET /v1/models"), calls)

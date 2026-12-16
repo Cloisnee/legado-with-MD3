@@ -13,24 +13,41 @@ object ImageSynthPlatforms {
 
     val templates = listOf(
         Template("openai_image", "OpenAI 兼容", "https://api.openai.com/v1"),
+        Template("agnes_image", "Agnes AI（国际 / 国内站）", "https://api.agnes-ai.cn/v1"),
         Template("gemini_image", "Gemini 原生多模态生图", "https://generativelanguage.googleapis.com/v1beta", "google"),
         Template("volc_seedream", "火山即梦 Seedream", "https://ark.cn-beijing.volces.com/api/v3"),
         Template("siliconflow_image", "硅基流动 Flux / Kolors", "https://api.siliconflow.cn/v1", img2Img = false),
         Template("dashscope_wanx", "通义万相", "https://dashscope.aliyuncs.com/api/v1"),
         Template("custom", "自定义图像平台", ""),
     )
+    fun effectivePlatform(provider: AiProvider): String {
+        val url = runCatching { java.net.URI(provider.baseUrl.trim()) }.getOrNull()
+        val host = url?.host.orEmpty().lowercase()
+        fun domain(name: String) = host == name || host.endsWith(".$name")
+        return when {
+            domain("agnes-ai.cn") || domain("agnes-ai.com") -> "agnes_image"
+            provider.protocol == "google" || domain("generativelanguage.googleapis.com") -> "gemini_image"
+            domain("volces.com") -> "volc_seedream"
+            domain("siliconflow.cn") -> "siliconflow_image"
+            "compatible-mode" in url?.path.orEmpty() -> "openai_image"
+            domain("dashscope.aliyuncs.com") -> "dashscope_wanx"
+            else -> templates.firstOrNull { it.id == provider.platform && it.id != "custom" }?.id ?: "openai_image"
+        }
+    }
+
     private val client by lazy {
         OkHttpClient.Builder().followRedirects(false).callTimeout(15, TimeUnit.SECONDS).build()
     }
 
     suspend fun probeProvider(provider: AiProvider): TestResult = withContext(Dispatchers.IO) {
+        if (provider.apiKey.isBlank()) return@withContext TestResult(false, 0, "未填写 API Key", AiModelTestCategory.AUTH)
         val start = System.nanoTime()
         fun elapsed() = (System.nanoTime() - start) / 1_000_000
         try {
             val request = Request.Builder().url(provider.baseUrl.trim().trimEnd('/') + "/models").apply {
-                when (provider.protocol) {
+                when (if (effectivePlatform(provider) == "gemini_image") "google" else provider.protocol) {
                     "google" -> header("x-goog-api-key", provider.apiKey)
-                    "claude" -> header("x-api-key", provider.apiKey)
+                    "claude" -> header("x-api-key", provider.apiKey).header("anthropic-version", "2023-06-01")
                     else -> header("Authorization", "Bearer ${provider.apiKey}")
                 }
             }.get().build()

@@ -1,6 +1,6 @@
 package io.legado.app.help.readaloud.analysis
 
-import io.legado.app.data.repository.RaJsonCodec
+import io.legado.app.help.readaloud.cardfirst.CardJson
 import io.legado.app.help.readaloud.audio.AudioPlan
 import io.legado.app.help.readaloud.audio.AudioPlanItem
 import io.legado.app.help.readaloud.audio.AudioPositions
@@ -22,9 +22,9 @@ object AudioVisualDirectorContract {
     data class StyleUpdate(
         @SerialName("action") val action: String,
         @SerialName("styleCardId") val styleCardId: String,
-        @SerialName("eraNote") val eraNote: String,
-        @SerialName("customArtSuffix") val customArtSuffix: String,
-        @SerialName("reason") val reason: String,
+        @SerialName("eraNote") val eraNote: String = "",
+        @SerialName("customArtSuffix") val customArtSuffix: String = "",
+        @SerialName("reason") val reason: String = "",
     )
 
     @Serializable
@@ -35,10 +35,10 @@ object AudioVisualDirectorContract {
         @SerialName("shotType") val shotType: String,
         @SerialName("aspect") val aspect: String,
         @SerialName("sceneName") val sceneName: String,
-        @SerialName("camera") val camera: String,
-        @SerialName("transition") val transition: String,
-        @SerialName("moodColor") val moodColor: String,
-        @SerialName("presentCharacters") val presentCharacters: List<String>,
+        @SerialName("camera") val camera: String = "static",
+        @SerialName("transition") val transition: String = "fade",
+        @SerialName("moodColor") val moodColor: String = "#2C3E50",
+        @SerialName("presentCharacters") val presentCharacters: List<String> = emptyList(),
         @SerialName("imagePrompt") val imagePrompt: String,
     )
 
@@ -47,11 +47,11 @@ object AudioVisualDirectorContract {
 
     fun validate(raw: String, lineCount: Int, styleIds: Set<String>, characters: Map<String, String>,
         eligible: Set<String>, styleLocked: Boolean = false, preferredAspect: String = "auto"): ValidateOutcome<Result> = try {
-        require(lineCount > 0 && raw.trimStart().startsWith('{')) { "请返回纯 JSON 对象" }
-        val root = RaJsonCodec.json.parseToJsonElement(CardContractJson.decodeStrict(raw)).jsonObject
+        require(lineCount > 0) { "请返回纯 JSON 对象" }
+        val root = CardJson.parseToJsonElement(CardContractJson.decodeStrict(raw)).jsonObject
         require(root.keys == setOf("styleUpdate", "audio", "storyboard", "characterVisualUpdates")) { "顶层必须包含且仅包含四项" }
         val update = root.getValue("styleUpdate").takeUnless { styleLocked || it == JsonNull }?.let {
-            RaJsonCodec.json.decodeFromJsonElement<StyleUpdate>(it).also { style ->
+            CardJson.decodeFromJsonElement<StyleUpdate>(it).also { style ->
                 require(style.action == "set" && style.styleCardId in styleIds) { "画风卡不在目录中" }
             }
         }
@@ -78,7 +78,7 @@ object AudioVisualDirectorContract {
 
     private fun audio(audio: JsonObject, count: Int): AudioPlan {
         require(audio.keys == setOf("ambience", "bgm", "sfx")) { "缺少声音设计轨" }
-        fun lane(name: String, type: String) = audio.getValue(name).jsonArray.map { raw ->
+        fun lane(name: String, type: String) = audio.getValue(name).jsonArray.mapNotNull { raw ->
             val obj = raw.jsonObject
             val line = obj.number(if ("line" in obj) "line" else "slice")
             require(line in 1..count && obj.number("slice", line) == line) { "$name 行号越界或冲突" }
@@ -92,8 +92,11 @@ object AudioVisualDirectorContract {
                     hold = obj.number("holdLines").coerceIn(4, 60),
                 )
             } else {
-                val tag = obj.text("tag")
-                require(tag.length in 2..6 && tag.none { it in "[]\n\r\"“”" }) { "$name 标签非法" }
+                val clean = obj.text("tag").replace(Regex("[\\p{P}\\s]"), "")
+                val length = clean.codePointCount(0, clean.length)
+                if (length == 0) return@mapNotNull null
+                require(length <= 12) { "$name 标签过长" }
+                val tag = clean.substring(0, clean.offsetByCodePoints(0, minOf(length, 6)))
                 if (name == "sfx") {
                     val pos = obj.text("pos")
                     require(pos in setOf("前", "中", "后")) { "音效 pos 只能填前、中、后" }
@@ -104,16 +107,15 @@ object AudioVisualDirectorContract {
         }.sortedBy { it.para }.distinctBy { it.para }
         val ambience = lane("ambience", AudioTagCodec.TYPE_AMB)
         val music = lane("bgm", AudioTagCodec.TYPE_BGM)
-        require(ambience.size in 1..5 && music.size <= 2) { "环境声应有 1～5 条，BGM 最多 2 条" }
-        return AudioPlan(ambience = ambience, bgm = music, sfx = lane("sfx", AudioTagCodec.TYPE_SFX))
+        return AudioPlan(ambience = ambience.take(5), bgm = music.take(2), sfx = lane("sfx", AudioTagCodec.TYPE_SFX))
     }
 
     private fun storyboard(entries: JsonArray, count: Int, cards: Map<String, String>, aspect: String): List<Shot> {
         require(entries.size in 1..minOf(8, count)) { "分镜为空或数量超限" }
         var next = 1
         var cg = 0
-        return entries.mapIndexed { index, element ->
-            val shot = RaJsonCodec.json.decodeFromJsonElement<Shot>(element)
+        val shots = entries.mapIndexed { index, element ->
+            val shot = CardJson.decodeFromJsonElement<Shot>(element)
             val start = next
             val end = if (index == entries.lastIndex) count else shot.endLine
             require(shot.shotNo == index + 1 && shot.startLine in 1..count && shot.endLine in shot.startLine..count &&
@@ -122,17 +124,23 @@ object AudioVisualDirectorContract {
             }
             next = end + 1
             require(shot.shotType in setOf("scene", "cg") && (aspect in aspects || shot.aspect in aspects)) { "镜头类型或画幅非法" }
-            require(shot.sceneName.length in 1..16 && shot.moodColor.matches(Regex("#[0-9a-fA-F]{6}")) &&
+            require(shot.sceneName.isNotBlank() && shot.moodColor.matches(Regex("#[0-9a-fA-F]{6}")) &&
                 shot.imagePrompt.isNotBlank()) { "场景名称、氛围色或画面描述非法" }
             val extra = shot.shotType == "cg" && ++cg > 2
             val type = if (extra) "scene" else shot.shotType
             val prompt = if (extra) "${shot.sceneName}，场景空镜，保留环境和光影，无人物。" else shot.imagePrompt
             require(type != "scene" || !portrait.containsMatchIn(prompt)) { "空镜不得包含人物特写" }
-            shot.copy(startLine = start, endLine = end, shotType = type, imagePrompt = prompt,
+            shot.copy(sceneName = shot.sceneName.take(16), startLine = start, endLine = end, shotType = type, imagePrompt = prompt,
                 aspect = aspect.takeIf { it in aspects } ?: shot.aspect,
                 camera = shot.camera.takeIf { it in cameras } ?: "static",
                 transition = shot.transition.takeIf { it in transitions } ?: "fade",
                 presentCharacters = shot.presentCharacters.mapNotNull(cards::get).distinct())
         }
+        if (aspect != "auto" || shots.zipWithNext().count { (a, b) -> a.aspect != b.aspect } <= 1) return shots
+        // 平手随首镜。异画幅只可出现在一端，否则必然切换两次。
+        val main = shots.groupingBy { it.aspect }.eachCount().maxBy { it.value }.key
+        val edge = listOf(shots.takeWhile { it.aspect != main }, shots.takeLastWhile { it.aspect != main })
+            .maxWith(compareBy<List<Shot>> { run -> run.any { it.shotType == "cg" } }.thenBy { it.size })
+        return shots.map { if (it in edge) it else it.copy(aspect = main) }
     }
 }

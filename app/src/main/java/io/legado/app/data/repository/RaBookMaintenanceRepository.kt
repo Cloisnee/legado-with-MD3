@@ -39,6 +39,7 @@ class RaBookMaintenanceRepository(
     private val coordinator: ReadAloudBuildCoordinator,
     private val soundscape: SoundscapeDirectorService,
     private val raVisual: RaVisualRepository,
+    private val imageTasks: io.legado.app.help.readaloud.visual.ImageSynthScheduler,
 ) {
 
     suspend fun deleteChapters(
@@ -53,9 +54,10 @@ class RaBookMaintenanceRepository(
         val targetChapters = if (rollbackFrom != null) {
             (chapterCardDao.ofBook(bookKey).map { it.chapterIndex } +
                 buildDao.allBuildsOf(bookKey).map { it.chapterIndex } +
-                audioCache.listChapters(bookKey))
+                audioCache.listChapters(bookKey) + raVisual.visualChaptersOfBook(bookKey))
                 .filter { it >= rollbackFrom }.distinct().sorted()
         } else chapterIndexes.distinct()
+        targetChapters.forEach { imageTasks.cancelChapter(bookKey,it) }
         coordinator.stopBook(bookKey)
         soundscape.cancelBook(bookKey)
         AudioSynthRegistry.cancelBook(bookKey)
@@ -83,6 +85,7 @@ class RaBookMaintenanceRepository(
     suspend fun deleteBook(bookKey: String, bookName: String): Boolean = withContext(Dispatchers.IO) {
         val urls = buildDao.identitiesOf(bookKey).mapTo(LinkedHashSet()) { it.bookUrl }
         generationGate.withDeletion(bookKey, urls) {
+        imageTasks.cancelBook(bookKey)
         coordinator.stopBook(bookKey)
         soundscape.cancelBook(bookKey)
         AudioSynthRegistry.cancelBook(bookKey)

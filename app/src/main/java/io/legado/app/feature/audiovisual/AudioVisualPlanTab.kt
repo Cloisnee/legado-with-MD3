@@ -41,7 +41,7 @@ internal fun AudioVisualRoute(book: String, url: String, source: String, chapter
                 state.key != key -> AppText("正在读取本章…")
                 state.error != null -> TinyClickableSettingItem(title = "重新加载", description = state.error,
                     onClick = { vm.onIntent(PlanIntent.Open(key)) })
-                gallery -> VisualGalleryTab(state) { openCharacter(book, it) }
+                gallery -> VisualGalleryTab(state, { openCharacter(book, it) }, vm::onIntent)
                 else -> AudioVisualPlanTab(state, vm::onIntent)
             }
         }

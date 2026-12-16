@@ -377,8 +377,8 @@ class AiModelRepository(private val app: Application) {
             f.writeText(text)
             if (previous?.cardConfiguration() != cfg.cardConfiguration()) {
                 _cardRevision.update { it + 1 }
-                _changes.update { it + 1 }
             }
+            if (previous != cfg) _changes.update { it + 1 }
             true
         }.getOrDefault(false)
     }
@@ -597,6 +597,15 @@ class AiModelRepository(private val app: Application) {
                 )
             }
         }
+
+    /** 手填是显式模态确认；自动拉取不能反向覆盖此选择。 */
+    suspend fun confirmImageModel(providerId: String, modelId: String): Boolean {
+        val cfg = load()
+        if (cfg.providers.none { it.id == providerId && it.kind == "image" } || modelId.isBlank()) return false
+        val old = cfg.models.find { it.providerId == providerId && it.modelId == modelId }
+            ?: return addModelsFromProvider(providerId, listOf(FetchedModel(modelId, "image"))) == 1
+        return save(cfg.copy(models = cfg.models.map { if (it.id == old.id) it.copy(modality = "image") else it }))
+    }
 
     /** 批量写入厂商模型（已存在则跳过），返回新增数量 */
     suspend fun addModelsFromProvider(providerId: String, names: List<FetchedModel>): Int {

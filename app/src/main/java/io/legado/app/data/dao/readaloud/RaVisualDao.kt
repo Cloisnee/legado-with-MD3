@@ -37,6 +37,51 @@ interface RaVisualDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveAssets(rows: List<RaVisualAssetEntity>)
 
+    @Query("UPDATE ra_visual_asset SET status=:status,filePath=:path,width=:width,height=:height,modelId=:modelId,failReason=:reason,updatedAt=:updated WHERE id=:id AND source!='user'")
+    suspend fun updateGeneratedAsset(id:String,status:String,path:String,width:Int,height:Int,modelId:String,reason:String,updated:Long):Int
+
+    @Query("UPDATE ra_visual_asset SET status='GENERATING',failReason='',updatedAt=:updated WHERE id=:id AND source!='user' AND status IN ('PENDING','FAILED')")
+    suspend fun claimGeneratedAsset(id:String,updated:Long):Int
+
+    @Query("UPDATE ra_visual_asset SET status='FAILED',filePath='',width=0,height=0,modelId='',failReason=:reason,updatedAt=:updated WHERE id=:id AND source!='user' AND status!='READY'")
+    suspend fun failGeneratedAsset(id:String,reason:String,updated:Long):Int
+
+    @Query("UPDATE ra_visual_asset SET status=:status,promptText=:prompt,failReason='',updatedAt=:updated WHERE id=:id AND source!='user'")
+    suspend fun resetGeneratedAsset(id:String,status:String,prompt:String,updated:Long):Int
+
+    @Query("UPDATE ra_visual_asset SET status='READY',filePath=:path,width=:width,height=:height,modelId='user',source='user',failReason='',updatedAt=:updated WHERE id=:id")
+    suspend fun updateUserAsset(id:String,path:String,width:Int,height:Int,updated:Long):Int
+
+    @Query("DELETE FROM ra_visual_asset WHERE id=:id")
+    suspend fun deleteAsset(id:String):Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAssetIfMissing(row:RaVisualAssetEntity):Long
+
+    @Query("SELECT * FROM ra_visual_asset WHERE id=:id LIMIT 1")
+    suspend fun asset(id:String):RaVisualAssetEntity?
+
+    @Query("UPDATE ra_storyboard_shot SET status=:status,imagePath=:path,modelId=:modelId,failReason=:reason,updatedAt=:updated WHERE id=:id AND modelId!='user'")
+    suspend fun updateShotGenerated(id:String,status:String,path:String,modelId:String,reason:String,updated:Long):Int
+
+    @Query("UPDATE ra_storyboard_shot SET imagePrompt=:prompt,updatedAt=:updated WHERE id=:id AND modelId!='user'")
+    suspend fun updateShotPrompt(id:String,prompt:String,updated:Long):Int
+
+    @Query("UPDATE ra_storyboard_shot SET status='READY',imagePath=:path,modelId='user',failReason='',updatedAt=:updated WHERE id=:id")
+    suspend fun updateShotUser(id:String,path:String,updated:Long):Int
+
+    @Query("UPDATE ra_storyboard_shot SET status='PLANNED',imagePath='',modelId='',failReason='',updatedAt=:updated WHERE id=:id")
+    suspend fun clearShotImage(id:String,updated:Long):Int
+
+    @Query("DELETE FROM ra_storyboard_shot WHERE id=:id")
+    suspend fun deleteShot(id:String):Int
+
+    @Query("UPDATE ra_storyboard_shot SET status='GENERATING',failReason='',updatedAt=:updated WHERE id=:id AND modelId!='user' AND status IN ('PLANNED','FAILED')")
+    suspend fun claimShot(id:String,updated:Long):Int
+
+    @Query("SELECT * FROM ra_storyboard_shot WHERE id=:id LIMIT 1")
+    suspend fun shot(id:String):RaStoryboardShotEntity?
+
     @Query("DELETE FROM ra_storyboard_shot WHERE planId=:plan")
     suspend fun deleteShots(plan: String)
 

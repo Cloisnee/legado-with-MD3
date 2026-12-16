@@ -197,8 +197,8 @@ object AudioNetStore {
                         fetchText(BASE + encodePath(INDEX_DIR + "manifest.json"))
                     } catch (e: Exception) {
                         if (loaded) {
-                            AppLog.putAudio(
-                                "【音效与背景音】词网复核失败（保留本地 v$netVersion）：${e.localizedMessage}"
+                            AppLog.putAudioVisual(
+                                "【视听·词网】词网复核失败（保留本地 v$netVersion）：${e.localizedMessage}"
                             )
                         }
                         null
@@ -240,8 +240,8 @@ object AudioNetStore {
                                     adultFetched
                                         ?: adultFile.takeIf { it.isFile }?.readText()?.removePrefix("\uFEFF"),
                                 )
-                                AppLog.putAudio(
-                                    "【音效与背景音】词网更新 v$remoteVer：资产 ${byId.size}、" +
+                                AppLog.putAudioVisual(
+                                    "【视听·词网】更新 v$remoteVer：资产 ${byId.size}、" +
                                         "别名 ${aliasToIds.size}（ADULT ${aliasToIdsAdult.size} 另存，开关开才并入）" +
                                         (if (!rulesFetched.isNullOrBlank()) "；规则表已同步" else "")
                                 )

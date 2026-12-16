@@ -401,7 +401,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                 return@launch
             }
             if (draft.kind == "image" && manualModel.isNotBlank()) {
-                repo.addModelsFromProvider(id, listOf(io.legado.app.data.repository.FetchedModel(manualModel, "image")))
+                if (!repo.confirmImageModel(id, manualModel)) context.toastOnUi("模型保存失败")
             }
             reload()
             if (isNew) {
@@ -442,10 +442,13 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
         try {
             val result = if (p.kind == "audio") {
                 val probe = AudioSynthPlatforms.probeProvider(p)
-                AppLog.putAudio("【合成·测试】${p.name} · ${m.name} → " +
-                    "${if (probe.ok) "通过" else "失败"}（${probe.message} · ${probe.latencyMs}ms）")
                 TestResult(probe.ok, probe.latencyMs, probe.message, probe.category)
             } else repo.testModel(m, p)
+            if (p.kind == "audio" || p.kind == "image") {
+                val status = AiModelTestCategory.label(result.category)
+                val summary = "${p.name} · ${m.name} → $status（${result.latencyMs}ms）"
+                AppLog.putAudioVisual("【视听·引擎】测试：" + if (p.apiKey.isBlank()) summary else summary.replace(p.apiKey, "***"))
+            }
             repo.updateModelTest(m.id, result.ok, result.latencyMs, result.message, result.category)
             cfg = repo.load()
         } finally {
@@ -883,7 +886,10 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                     singleLine = true,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                TinyDropdownSettingItem(
+                if (veId.isNotBlank()) {
+                    val kind = when (veKind) { "image" -> "图像合成平台"; "audio" -> "音频合成平台"; else -> "文本分析模型" }
+                    AppText("类型 · $kind（已锁定）", modifier = Modifier.padding(12.dp))
+                } else TinyDropdownSettingItem(
                     title = "类型",
                     selectedValue = veKind,
                     displayEntries = arrayOf("文本分析模型", "音频合成平台", "图像合成平台"),

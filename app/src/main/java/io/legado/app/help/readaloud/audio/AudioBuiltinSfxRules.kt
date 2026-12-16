@@ -75,7 +75,7 @@ object AudioBuiltinSfxRules {
                 }.getOrNull()
             } ?: return
             pack = built
-            AppLog.putAudio("【音效与背景音】内置音效规则就绪：${built.rules.size}条（现行名重定向）")
+            AppLog.putAudioVisual("【视听·词网】内置音效规则就绪：${built.rules.size}条（现行名重定向）")
         }
     }
 
@@ -119,7 +119,7 @@ object AudioBuiltinSfxRules {
                 }
             }
         }
-        AppLog.putAudio("【音效与背景音】规则重定向：$o → $n")
+        AppLog.putAudioVisual("【视听·词网】规则重定向：$o → $n")
     }
 
     private suspend fun loadRedirectsOnce(context: Context) {

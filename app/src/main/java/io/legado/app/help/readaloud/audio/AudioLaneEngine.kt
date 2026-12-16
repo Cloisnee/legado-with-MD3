@@ -196,7 +196,7 @@ class AudioLaneEngine(
         audioPlan = plan
         planAmbByPara = plan?.ambience?.associateBy { it.para }.orEmpty()
         planBgmByPara = plan?.bgm?.associateBy { it.para }.orEmpty()
-        planSfxByPara = plan?.sfx?.filter { it.para > currentPara }?.groupBy { it.para }.orEmpty()
+        planSfxByPara = plan?.sfx?.groupBy { it.para }.orEmpty()
         if (plan != null && currentPara > 0) {
             desiredAmbience = plan.ambience.lastOrNull { it.para <= currentPara }?.tag
             ambienceDwellAt = System.currentTimeMillis()
@@ -230,7 +230,7 @@ class AudioLaneEngine(
             is AudioBgmPicker.BestPick.Local -> "本地库 $keyword"
             null -> "待合成"
         }
-        AppLog.putAudioVisual("【BGM·${chapterLabel}】${query.displayName} → $source，持续 $remaining 行")
+        laneLog(lastCueIndex.coerceAtLeast(0), "BGM ${query.displayName} → $source（持续 $remaining 行）")
     }
 
     internal fun activeLanes() = Triple(desiredAmbience, desiredBgmQuery, bgmHoldRemaining)
@@ -288,10 +288,10 @@ class AudioLaneEngine(
                 lastSfxAt = fireAt
                 lastSfxByKeyword[keyword] = fireAt
                 if (playSfx(pick, text.length)) {
-                    laneLog(index, "音效=$keyword（${pick.hit.source.label}）")
+                    laneLog(index, "音效 $keyword（${pick.hit.source.label}）")
                 }
             } else {
-                laneLog(index, "音效=$keyword（闸门跳过）")
+                laneLog(index, "音效 $keyword（闸门跳过）")
             }
         }
     }
@@ -307,7 +307,7 @@ class AudioLaneEngine(
                     desiredAmbience = keyword
                     ambienceDwellAt = now
                     ambMissRetryAt = 0L
-                    laneLog(index, "环境→$keyword（Ai导演）")
+                    laneLog(index, "环境 → $keyword（Ai导演）")
                 } else {
                     laneLog(index, "环境=$keyword（驻留未到，跳过）")
                 }
@@ -342,7 +342,7 @@ class AudioLaneEngine(
                 ?: AudioPositions.delayMs(text.length, item.posRatio, config.charsPerSec)
             val fireAt = System.currentTimeMillis() + delayMs
             if (!allowSfx(keyword, fireAt)) {
-                laneLog(index, "音效=$keyword（闸门跳过）")
+                laneLog(index, "音效 $keyword（闸门跳过）")
                 return@forEach
             }
             var resolved = localFirst.first ?: net?.let {
@@ -358,7 +358,7 @@ class AudioLaneEngine(
             lastSfxAt = fireAt
             lastSfxByKeyword[keyword] = fireAt
             if (fireSfx(resolved, gain = 1.0f, delayMs = delayMs)) {
-                laneLog(index, "音效=$keyword（Ai导演）")
+                laneLog(index, "音效 $keyword（Ai导演）")
             }
         }
     }
@@ -606,7 +606,7 @@ class AudioLaneEngine(
         val key = "$kind|$keyword"
         if (missingLogged.add(key)) {
             if (!quietChapter) {
-                AppLog.putAudioVisual("【音效与背景音${chapterSuffix()}】缺失 $kind「$keyword」")
+                AppLog.putAudioVisual("【视听·播控${chapterSuffix()}】缺失 $kind「$keyword」")
             }
             runCatching { onMissing(kind, keyword, desc) }
         }
@@ -625,13 +625,13 @@ class AudioLaneEngine(
         val msg = AudioNetStore.crossLaneMessage(lane, keyword) ?: return
         crossLaneLogged.add(key)
         if (quietChapter) return
-        AppLog.putAudioVisual("【音效与背景音${chapterSuffix()}】$msg")
+        AppLog.putAudioVisual("【视听·播控${chapterSuffix()}】$msg")
     }
 
-    /** 章级四轨日志（预合成完成的章静默；格式：【音效与背景音·第N章】#i ×××） */
+    /** 章级四轨日志（预合成完成的章静默；格式：【视听·播控·第N章】#i ×××） */
     private fun laneLog(index: Int, msg: String) {
         if (quietChapter) return
-        AppLog.putAudioVisual("【音效与背景音${chapterSuffix()}】#$index $msg")
+        AppLog.putAudioVisual("【视听·播控${chapterSuffix()}】#${index + 1} $msg")
     }
 
     private fun resetAll() {

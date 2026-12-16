@@ -33,6 +33,7 @@ class SoundscapeDirectorService(
     private val gate: RaBuildGenerationGate,
     private val visual: RaVisualRepository,
     private val styles: VisualStyleStore,
+    private val visualGeneration: io.legado.app.help.readaloud.visual.StoryboardVisualService? = null,
 ) {
     companion object { const val MODULE = "PLAYBACK_BASE" }
 
@@ -67,7 +68,7 @@ class SoundscapeDirectorService(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                AppLog.putAudioVisual("【视听规划·第${c.index + 1}章】失败：${e.message.orEmpty().take(200)}")
+                AppLog.putAudioVisual("【视听·规划·第${c.index + 1}章】失败：${e.message.orEmpty().take(200)}")
             }
         }
         val entry = DeferredAudio(c.book, parent?.fence, job)
@@ -199,7 +200,7 @@ class SoundscapeDirectorService(
                 val revision = maxOf(prior?.directorRevision ?: 0L,
                     direction.plan(c.id, "LINE_PERFORMANCE")?.directorRevision ?: 0L) + 1
                 val planId = "dp_${c.id}_$MODULE"
-                val audio = result.audio.copy(analysisId = c.id, scriptHash = c.hash, directorRevision = revision)
+                val audio = result.audio.snapAnchors(c.segments.map { it.text }).copy(analysisId = c.id, scriptHash = c.hash, directorRevision = revision)
                 val rows = (audio.ambience + audio.bgm + audio.sfx).mapIndexed { index, item ->
                     RaDirectionAudioEntity(planId, index, item.type, para = item.para, posRatio = item.posRatio,
                         tag = item.tag, desc = item.desc, delayMs = item.delayMs.toInt(), hold = item.hold,
@@ -221,8 +222,26 @@ class SoundscapeDirectorService(
             // 订阅者收到更新时，三张表和声音轨都必须已经可读。
             if (AudioPlanStore.saveIfCurrent(c.book, c.url, c.index, plan) { current(c, parent) }) {
                 val name = catalogSnapshot.cards.find { it.id == result.styleUpdate?.styleCardId }?.name ?: style.card.name
-                AppLog.putAudioVisual("【视听规划·$label】完成：画风 $name、镜头 ${result.storyboard.size} 镜、${plan.countsText()}")
+                AppLog.putAudioVisual("【视听·规划·$label】完成：画风 $name、镜头 ${result.storyboard.size} 镜、${plan.countsText()}")
+                visualGeneration?.let { service -> scope.launch {
+                    runCatching {
+                        val emotions=c.segments.mapNotNull { segment->segment.characterId?.let { id -> id to lines[segment.id]?.emotionTag.orEmpty() } }
+                            .groupBy({it.first},{it.second})
+                        service.scheduleChapterVisuals(c.book,c.source,c.index,c.segments.mapNotNull { it.characterId }.distinct(),emotions)
+                    }
+                } }
             }
         }
     }
+}
+
+/** 仅唯一命中才移动；不拿模型给的行号去索引切片。 */
+internal fun AudioPlan.snapAnchors(lines: List<String>): AudioPlan {
+    fun snap(items: List<AudioPlanItem>) = items.map { item ->
+        val core = item.anchor.trim { it.isWhitespace() || it in "“”‘’「」『』\"'" }.take(6)
+        if (core.length < 4 || core in lines.getOrNull(item.para - 1).orEmpty()) return@map item
+        val range = maxOf(1, item.para - 3)..minOf(lines.size, item.para + 3)
+        range.singleOrNull { core in lines[it - 1] }?.let { item.copy(para = it) } ?: item
+    }.sortedBy { it.para }.distinctBy { it.para }
+    return copy(ambience = snap(ambience), sfx = snap(sfx))
 }

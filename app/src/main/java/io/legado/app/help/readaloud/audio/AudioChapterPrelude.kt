@@ -7,18 +7,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.CancellationException
+import java.util.concurrent.ConcurrentHashMap
 
-/**
- * B33.4a · 「音效与背景音」章节预合成闭环（日志 v3）：
- *
- * 当前章 [startChapter]：剧本统计 → 远程命中 → （Ai补缺） → 合成总结（+补缺失败）。
- * 预合成章 [prepareAhead]：同上静默执行，全部入库后打印「预合成完成」（+补缺失败）；完成后该章播放时静默。
- * 散行补缺日志全部静默（队列/远程补缺不再单条打印）。
- * B33.4b：条目来源=本章音频计划（Ai）；无计划回退规则层扫描（[AudioLaneScan]）。
- * M1-A：预合成闸门硬化——等本章音效全部到终态（done/failed）才放行下一章（不设上限）；
- *       日志区分「真失败（终态）」与「未终态（后台继续）」。
- */
+/** 每份计划只报准备结果和必要的补缺终态，预热与当前章共用同一统计口径。 */
 class AudioChapterPrelude(
     private val appContext: Context,
     private val scope: CoroutineScope,
@@ -30,12 +24,6 @@ class AudioChapterPrelude(
         runCatching { AudioPlanStore.remember(appContext) }
     }
 
-    private class Prep(val key: String, val totals: Map<SynthLane, Int>) {
-        val remoteHit = HashMap<SynthLane, Int>()
-        val pending = HashMap<SynthLane, MutableList<Item>>()
-        val enqueued = HashMap<SynthLane, MutableList<String>>()
-    }
-
     /** 待补缺条目（计划/规则同构）：label=检索名（BGM=画像·情绪·强度）；desc=生成描述 */
     private class Item(
         val lane: SynthLane,
@@ -45,27 +33,12 @@ class AudioChapterPrelude(
         val bgm: AudioBgmPicker.BestPick.Remote?,
     )
 
-    @Volatile
-    private var activePrep: Prep? = null
     private var activeJob: Job? = null
+    private val quietChapters = ConcurrentHashMap<String, Long>()
+    private val attemptedAhead = ConcurrentHashMap.newKeySet<String>()
+    private val chapterLabels = ConcurrentHashMap<String, String>()
 
-    /** 预合成完成的章（bookUrl|idx → 播放时静默） */
-    private val quietChapters = HashSet<String>()
-
-    /** 预合成尝试去重（每章一次；避免多轮 sweep 重复日志） */
-    private val attemptedAhead = HashSet<String>()
-
-    /** P1.5 · 跨栏忽略日志去重（轨+词，每条一次） */
-    private val crossLaneLogged = HashSet<String>()
-
-    /** 已完成预合成的章 → 条目计数（朗读到达时只打一条合成总结） */
-    private val preparedTotals = HashMap<String, Map<SynthLane, Int>>()
-
-    fun isPreparedAhead(chapterKey: String): Boolean =
-        runCatching { chapterKey in quietChapters }.getOrDefault(false)
-
-    /** M2：章节显示名缓存（chapterKey → 显示名；由调用方注入；缺省回退「第N章」） */
-    private val chapterLabels = HashMap<String, String>()
+    fun isPreparedAhead(chapterKey: String) = quietChapters.containsKey(chapterKey)
 
     private fun chapterNo(chapterKey: String): String {
         chapterLabels[chapterKey]?.takeIf { it.isNotBlank() }?.let { return it }
@@ -73,236 +46,72 @@ class AudioChapterPrelude(
         return if (idx != null && idx >= 0) "第${idx + 1}章" else chapterKey
     }
 
-    private fun laneText(counts: Map<SynthLane, Int>): String =
-        "bgm${counts[SynthLane.BGM] ?: 0}条、环境声${counts[SynthLane.AMB] ?: 0}条、音效${counts[SynthLane.SFX] ?: 0}条"
-
-    /** 批215：命中口径统一——「远程命中」= 本地命中 + 远程（词网）下载（同为一个素材库，合并展示） */
-    private fun poolHitTotal(hit: Map<SynthLane, Int>, prep: Prep): Map<SynthLane, Int> =
-        HashMap<SynthLane, Int>().apply {
-            hit.forEach { (lane, cnt) -> merge(lane, cnt, Int::plus) }
-            prep.remoteHit.forEach { (lane, cnt) -> merge(lane, cnt, Int::plus) }
-        }
-
-    /** 当前章：开章触发（不阻塞播放；章尾未完成则至多补一条失败汇总） */
     fun startChapter(chapterKey: String, texts: List<String>, plan: AudioPlan?, label: String = "") {
-        if (label.isNotBlank()) chapterLabels[chapterKey] = label
         if (!enabled() || chapterKey.isBlank() || (plan == null && texts.isEmpty())) return
         finishChapter()
-        // 已预合成完成的章：朗读到达时与「音频缓存」一致，只打一条合成总结
-        if (plan == null) preparedTotals[chapterKey]?.let { totals ->
-            AppLog.putAudio("【音效与背景音·合成总结·${chapterNo(chapterKey)}】${laneText(totals)}。")
-            return
-        }
-        activeJob = scope.launch {
-            runCatching { runPrep(chapterKey, texts, plan, ahead = false) }
-        }
-    }
-
-    /** 预合成模式：本章人声完成后调用；全部到终态才返回（M1-A 串行同步闸门，无上限）；每章仅尝试一次 */
-    suspend fun prepareAhead(chapterKey: String, texts: List<String>, book: String = "", label: String = "") {
         if (label.isNotBlank()) chapterLabels[chapterKey] = label
-        if (!enabled() || chapterKey.isBlank() || texts.isEmpty()) return
-        if (!attemptedAhead.add(chapterKey)) return
-        runCatching { runPrep(chapterKey, texts, loadPlan(chapterKey, book), ahead = true) }
+        if (quietChapters[chapterKey] == (plan?.directorRevision ?: -1L)) return
+        activeJob = scope.launch { prepare(chapterKey, texts, plan, false) }
     }
 
-    /** 章/服务结束：仍未终态 → 仅补一条失败汇总 */
+    suspend fun prepareAhead(chapterKey: String, texts: List<String>, book: String = "", label: String = "") {
+        if (!enabled() || chapterKey.isBlank() || texts.isEmpty() || !attemptedAhead.add(chapterKey)) return
+        if (label.isNotBlank()) chapterLabels[chapterKey] = label
+        prepare(chapterKey, texts, loadPlan(chapterKey, book), true)
+    }
+
     fun finishChapter() {
-        val prep = activePrep ?: run {
-            activeJob?.cancel()
-            activeJob = null
-            return
-        }
-        activePrep = null
         activeJob?.cancel()
         activeJob = null
-        val q = queue() ?: return
-        val (termFailed, inflight, skipped) = splitUndone(prep, q)
-        logUndone(chapterNo(prep.key), termFailed, inflight, skipped)
     }
 
-    /** M1-A/P1.4：未完成条目分类——终态失败 / 未终态（后台继续）/ 未入队（跳过） */
-    private fun splitUndone(
-        prep: Prep,
-        q: AudioSynthQueue,
-    ): Triple<List<String>, List<String>, List<Pair<SynthLane, String>>> {
-        val failed = ArrayList<String>()
-        val inflight = ArrayList<String>()
-        val skipped = ArrayList<Pair<SynthLane, String>>()
-        prep.enqueued.forEach { (lane, labels) ->
-            labels.forEach { l ->
-                when (q.entryStatus(lane, l)) {
-                    "done" -> {}
-                    "failed" -> failed += l
-                    "pending", "running" -> inflight += l
-                    else -> skipped += lane to l
-                }
-            }
-        }
-        return Triple(failed, inflight, skipped)
-    }
-
-    /** M1-A/P1.4：补缺结果日志（真失败 / 未终态·后台继续 / 未入队·跳过） */
-    private fun logUndone(
-        no: String,
-        failed: List<String>,
-        inflight: List<String>,
-        skipped: List<Pair<SynthLane, String>>,
-    ) {
-        if (failed.isNotEmpty()) {
-            AppLog.putAudio(
-                "【音效与背景音·补缺失败·$no】${failed.size} 条：${failed.joinToString("、")}（终态失败）"
-            )
-        }
-        if (inflight.isNotEmpty()) {
-            AppLog.putAudio(
-                "【音效与背景音·未终态·$no】${inflight.size} 条：${inflight.joinToString("、")}（后台继续）"
-            )
-        }
-        if (skipped.isNotEmpty()) {
-            // H：跳过不再逐条刷屏——按原因分组，只打一条总账
-            val q = queue()
-            val groups = LinkedHashMap<String, MutableList<String>>()
-            skipped.forEach { (lane, label) ->
-                val reason = q?.entrySkipReason(lane, label).orEmpty()
-                groups.getOrPut(reasonGroup(reason)) { mutableListOf() }.add(label)
-            }
-            val detail = groups.entries.joinToString("；") { (group, names) ->
-                "$group ${names.size} 条（${names.joinToString("、")}）"
-            }
-            AppLog.putAudio("【音效与背景音·补缺跳过·$no】共 ${skipped.size} 条：$detail")
-        }
-    }
-
-    /** 跳过原因归类（无模型 / 达上限 / 已关闭 / 其它） */
-    private fun reasonGroup(reason: String): String = when {
-        reason.contains("未分配") -> "无模型"
-        reason.contains("上限") -> "达上限"
-        reason.contains("关闭") -> "已关闭"
-        reason.isBlank() -> "未记录"
-        else -> "其它"
-    }
-
-    /** P1.5 · 跨栏素材忽略日志（同轨未命中、异轨有材 → 转补缺合成；每条一次） */
-    private fun logCrossLaneIgnore(lane: SynthLane, keyword: String) {
-        if (keyword.isBlank()) return
-        val key = "${lane.name}|$keyword"
-        if (crossLaneLogged.contains(key)) return
-        val msg = AudioNetStore.crossLaneMessage(lane, keyword) ?: return
-        crossLaneLogged.add(key)
-        AppLog.putAudio("【音效与背景音】$msg")
-    }
-
-    /** 主流程：剧本统计 → 远程命中 → 入队 → 等待 → 总结（Ai 计划优先；无计划回退规则层） */
-    private suspend fun runPrep(chapterKey: String, texts: List<String>, plan: AudioPlan?, ahead: Boolean) {
-        // 1) 剧本统计（本章计划条目 / 全章文本过规则层；唯一条目按轨计数）
-        val items = scanItems(texts, plan)
-        val totals = HashMap<SynthLane, Int>()
-        val hit = HashMap<SynthLane, Int>()
-        val miss = HashMap<SynthLane, MutableList<Item>>()
-        items.forEach { item ->
-            totals.merge(item.lane, 1, Int::plus)
-            if (item.resolved) hit.merge(item.lane, 1, Int::plus)
-            else miss.getOrPut(item.lane) { mutableListOf() }.add(item)
-        }
-        if (!ahead) {
-            AppLog.putAudio(
-                "【音效与背景音·剧本统计·${chapterNo(chapterKey)}】${laneText(totals)}，" +
-                    "已命中${laneText(hit)}，未入库${laneText(miss.mapValues { it.value.size })}。"
-            )
-        }
-        val prep = Prep(chapterKey, totals)
-        if (!ahead) activePrep = prep
-
-        // B33.4a：当前章全命中 → 只打一条合成总结（与音频缓存同款）
-        if (!ahead && miss.isEmpty()) {
-            AppLog.putAudio("【音效与背景音·合成总结·${chapterNo(chapterKey)}】${laneText(totals)}。")
-            activePrep = null
-            return
-        }
-
-        // 2) 远程命中（逐条尝试；散行静默；BGM 走结构化选曲）
-        // P1.5：同栏严格——计划条目 fetch 仅认同轨素材；异栏命中忽略（转补缺队列走合成）
-        miss.forEach { (lane, list) ->
-            list.forEach { item ->
+    private suspend fun prepare(key: String, texts: List<String>, plan: AudioPlan?, ahead: Boolean) {
+        val label = chapterNo(key)
+        var filling = false
+        try {
+            val items = scanItems(texts, plan)
+            if (items.isEmpty()) return
+            val pending = mutableListOf<Item>()
+            val missing = items.filterNot { it.resolved }
+            for (item in missing) {
+                currentCoroutineContext().ensureActive()
                 val fetched = runCatching {
-                    if (lane == SynthLane.BGM) {
-                        item.bgm?.let { AudioNetStore.fetchAsset(appContext, it.asset) }
-                    } else {
-                        val net = AudioNetStore.lookupForLane(item.label, item.lane)
-                        if (net == null) logCrossLaneIgnore(item.lane, item.label)
-                        net?.let { AudioNetStore.fetchAsset(appContext, AudioNetStore.rollVariant(appContext, it)) }
-                    }
+                    val asset = if (item.lane == SynthLane.BGM) item.bgm?.asset else
+                        AudioNetStore.lookupForLane(item.label, item.lane)?.let { AudioNetStore.rollVariant(appContext, it) }
+                    asset?.let { AudioNetStore.fetchAsset(appContext, it) }
                 }.getOrNull()
-                if (fetched != null) {
-                    prep.remoteHit.merge(lane, 1, Int::plus)
-                } else {
-                    prep.pending.getOrPut(lane) { mutableListOf() }.add(item)
-                }
+                if (fetched == null) pending += item
             }
-        }
-
-        // 3) 入合成队列（P1：词网有货 → 直接按 file 下载（落库名=规范名），取代合成）
-        val q = queue()
-        val pendingTotal = prep.pending.values.sumOf { it.size }
-        if (q != null && pendingTotal > 0) {
-            prep.pending.forEach { (lane, list) ->
-                list.forEach { item ->
-                    q.enqueueAwait(lane.label, item.label, chapterKey, item.desc)
-                    prep.enqueued.getOrPut(lane) { mutableListOf() }.add(item.label)
-                }
-            }
-        }
-
-        // 批215：当前章「命中与待合成」日志移至两段链之后：命中口径=素材库命中总数
-        // （本地命中 + 远程/词网下载，合并展示——两者同为一个素材库，不再区分、不再打「（词网 …）」）；
-        // 「待合成」=实际补缺入队条数（两段 fetch 均失败者）。
-        if (!ahead) {
-            AppLog.putAudio(
-                "【音效与背景音·远程命中·${chapterNo(chapterKey)}】${laneText(poolHitTotal(hit, prep))}" +
-                    "，待合成${laneText(prep.enqueued.mapValues { it.value.size })}。"
-            )
-        }
-
-        // 4) 等待终态（M1-A：无上限——等本章音效全部成/败终态才放行下一章）
-        if (q != null && pendingTotal > 0) {
-            q.awaitChapterTerminal(chapterKey)
-        }
-
-        // 5) 总结（M1-A：done=成功；failed=真失败；其余=未终态）
-        val aiDone = HashMap<SynthLane, Int>()
-        prep.enqueued.forEach { (lane, labels) ->
-            labels.forEach { l ->
-                if (q != null && q.entryStatus(lane, l) == "done") aiDone.merge(lane, 1, Int::plus)
-            }
-        }
-        val (termFailed, inflight, skipped) = if (q != null) {
-            splitUndone(prep, q)
-        } else {
-            Triple(emptyList(), emptyList(), emptyList())
-        }
-        if (ahead) {
-            if (termFailed.isEmpty() && inflight.isEmpty() && skipped.isEmpty()) {
-                quietChapters.add(chapterKey)
-                preparedTotals[chapterKey] = totals
-                AppLog.putAudio(
-                    "【音效与背景音·${chapterNo(chapterKey)}】预合成完成：${laneText(totals)}，" +
-                        "远程命中${laneText(poolHitTotal(hit, prep))}" +
-                        "，Ai补缺${laneText(aiDone)}。"
-                )
+            currentCoroutineContext().ensureActive()
+            if (missing.isEmpty()) {
+                fun count(lane: SynthLane) = items.count { it.lane == lane }
+                AppLog.putAudioVisual("【视听·素材·$label】全命中：BGM ${count(SynthLane.BGM)}/环境 ${count(SynthLane.AMB)}/音效 ${count(SynthLane.SFX)}")
             } else {
-                logUndone(chapterNo(chapterKey), termFailed, inflight, skipped)
+                AppLog.putAudioVisual("【视听·素材·$label】本地 ${items.size - missing.size}、云端 ${missing.size - pending.size}、待补缺 ${pending.size}")
             }
-        } else {
-            if (prep.enqueued.isNotEmpty()) {
-                AppLog.putAudio("【音效与背景音·Ai补缺·${chapterNo(chapterKey)}】${laneText(aiDone)}。")
+            if (pending.isNotEmpty()) {
+                filling = true
+                val synth = queue()
+                pending.forEach { synth?.enqueueAwait(it.lane.label, it.label, key, it.desc) }
+                synth?.awaitChapterTerminal(key)
+                val counts = pending.groupingBy { item ->
+                    when (synth?.entryStatus(item.lane, item.label)) {
+                        "done" -> "完成"
+                        "failed" -> "合成失败"
+                        "pending", "running" -> "后台继续"
+                        else -> "跳过：" + synth?.entrySkipReason(item.lane, item.label).orEmpty().ifBlank { "未配置或关闭" }
+                    }
+                }.eachCount()
+                val detail = counts.filterKeys { it != "完成" }.entries.joinToString("") { "；${it.key} ${it.value} 条" }
+                AppLog.putAudioVisual("【视听·补缺·$label】完成 ${counts["完成"] ?: 0} 条$detail")
+                if (detail.isNotEmpty()) return
             }
-            if (termFailed.isEmpty() && inflight.isEmpty() && skipped.isEmpty()) {
-                AppLog.putAudio("【音效与背景音·合成总结·${chapterNo(chapterKey)}】${laneText(totals)}。")
-            } else {
-                logUndone(chapterNo(chapterKey), termFailed, inflight, skipped)
-            }
-            activePrep = null
+            if (ahead) quietChapters[key] = plan?.directorRevision ?: -1L
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (filling) AppLog.putAudioVisual("【视听·补缺·$label】失败：${e.localizedMessage}")
+            else AppLog.putAudioVisual("【视听·素材·$label】失败：${e.localizedMessage}")
         }
     }
 

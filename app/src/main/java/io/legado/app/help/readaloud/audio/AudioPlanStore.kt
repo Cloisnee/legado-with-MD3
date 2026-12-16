@@ -60,7 +60,7 @@ data class AudioPlan(
         val amb = ambience.distinctBy { it.tag }.size
         val sfxN = sfx.distinctBy { it.tag }.size
         val bgmN = bgm.distinctBy { it.displayName }.size
-        return "bgm ${bgmN}条、环境声 ${amb}条、音效 ${sfxN}条"
+        return "BGM $bgmN/环境 $amb/音效 $sfxN"
     }
 }
 
@@ -133,7 +133,7 @@ object AudioPlanStore {
                 if (!_updates.tryEmit(update)) _updates.emit(update)
                 true
             }.getOrElse { e ->
-                AppLog.putAudioVisual("【音效与背景音】音频计划写入失败：${e.localizedMessage}")
+                AppLog.putAudioVisual("【视听·规划】音频计划写入失败：${e.localizedMessage}")
                 false
             }
         }

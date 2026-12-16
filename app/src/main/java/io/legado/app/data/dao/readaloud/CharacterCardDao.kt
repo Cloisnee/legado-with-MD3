@@ -81,6 +81,9 @@ interface CharacterCardDao {
     @Query("update ra_card set portraitPath = :path, userEdited = 1, updatedAt = :updatedAt where internalId = :internalId")
     suspend fun updatePortrait(internalId: String, path: String, updatedAt: Long)
 
+    @Query("update ra_card set portraitPath=:newPath,updatedAt=:updatedAt where internalId=:internalId and portraitPath=:oldPath")
+    suspend fun replacePortraitIfSame(internalId:String,oldPath:String,newPath:String,updatedAt:Long):Int
+
     @Query("update ra_card set userEdited = 1, cardRevision = cardRevision + 1, updatedAt = :updatedAt where internalId = :internalId")
     suspend fun markUserEdited(internalId: String, updatedAt: Long)
 

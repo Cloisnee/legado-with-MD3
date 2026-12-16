@@ -5,6 +5,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.legado.app.data.repository.RaJsonCodec
 import io.legado.app.data.repository.RaVisualRepository
+import android.net.Uri
+import io.legado.app.data.entities.readaloud.RaVisualAssetEntity
+import io.legado.app.data.entities.readaloud.RaStoryboardShotEntity
+import io.legado.app.data.repository.AiModelRepository
+import io.legado.app.help.readaloud.visual.ImageSynthScheduler
+import io.legado.app.help.readaloud.visual.PortraitVisualService
+import io.legado.app.help.readaloud.visual.StoryboardVisualService
+import io.legado.app.help.readaloud.visual.ImageTaskPriority
+import io.legado.app.help.readaloud.analysis.queueRefs
 import io.legado.app.data.repository.cameraLabel
 import io.legado.app.data.repository.typeLabel
 import io.legado.app.help.readaloud.audio.AudioPlanStore
@@ -37,6 +46,10 @@ internal data class AudioVisualUiState(
     val shots: ImmutableList<PlanRow> = persistentListOf(),
     val updates: ImmutableList<PlanRow> = persistentListOf(),
     val portraits: ImmutableList<RaVisualRepository.Portrait> = persistentListOf(),
+    val assets: ImmutableList<RaVisualAssetEntity> = persistentListOf(),
+    val visualShots: ImmutableList<RaStoryboardShotEntity> = persistentListOf(),
+    val hasImageModels:Boolean = false,
+    val imageTasks:ImmutableList<String> = persistentListOf(),
     val error: String? = null,
 )
 
@@ -49,6 +62,19 @@ internal sealed interface PlanIntent {
     data class Save(val card: VisualStyleCard) : PlanIntent
     data class Restore(val id: String) : PlanIntent
     data class Delete(val id: String) : PlanIntent
+    data object GenerateMissing : PlanIntent
+    data object FillShots : PlanIntent
+    data object RedrawShots : PlanIntent
+    data object ClearBookImages : PlanIntent
+    data class GeneratePortrait(val cardId:String):PlanIntent
+    data class Evolve(val cardId:String,val summary:String):PlanIntent
+    data class RegenerateAsset(val id:String,val prompt:String?):PlanIntent
+    data class ReplacePortrait(val cardId:String,val uri:Uri):PlanIntent
+    data class ReplaceAsset(val id:String,val uri:Uri):PlanIntent
+    data class DeleteAsset(val id:String):PlanIntent
+    data class RegenerateShot(val id:String,val prompt:String?):PlanIntent
+    data class ReplaceShot(val id:String,val uri:Uri):PlanIntent
+    data class DeleteShot(val id:String):PlanIntent
     data object Rerun : PlanIntent
 }
 
@@ -56,6 +82,10 @@ internal class AudioVisualPlanViewModel(
     private val visual: RaVisualRepository,
     private val styles: VisualStyleStore,
     private val director: SoundscapeDirectorService,
+    private val models:AiModelRepository,
+    private val imageScheduler:ImageSynthScheduler,
+    private val portraitsService:PortraitVisualService,
+    private val storyboardService:StoryboardVisualService,
 ) : ViewModel() {
     private val state = MutableStateFlow(AudioVisualUiState())
     val uiState = state.asStateFlow()
@@ -71,6 +101,10 @@ internal class AudioVisualPlanViewModel(
             }
         }
         viewModelScope.launch { styles.config.collect { selection?.let(::reload) } }
+        viewModelScope.launch { AiModelRepository.changes.collect { selection?.let(::reload) } }
+        viewModelScope.launch { imageScheduler.events.collect { event ->
+            selection?.takeIf{it.book==event.bookKey&&(it.index==event.chapterIndex||event.chapterIndex==null)}?.let(::reload)
+        } }
     }
 
     fun onIntent(intent: PlanIntent) {
@@ -92,12 +126,36 @@ internal class AudioVisualPlanViewModel(
                     is PlanIntent.Restore -> styles.restore(intent.id)
                     is PlanIntent.Delete -> styles.delete(intent.id)
                     PlanIntent.Rerun -> key.index?.let { messages.emit(director.rerun(key.url, key.book, key.source, it)) }
+                    PlanIntent.GenerateMissing -> generateChapter(key, false)
+                    PlanIntent.FillShots -> generateChapter(key, false, onlyShots=true)
+                    PlanIntent.RedrawShots -> generateChapter(key, true, onlyShots=true)
+                    PlanIntent.ClearBookImages -> clearBook(key)
+                    is PlanIntent.GeneratePortrait -> key.index?.let { portraitsService.scheduleChapter(key.book,it,listOf(intent.cardId),priority=ImageTaskPriority.P0_MANUAL) }
+                    is PlanIntent.Evolve -> key.index?.let { portraitsService.evolveAppearance(key.book,intent.cardId,intent.summary,it) }
+                    is PlanIntent.RegenerateAsset -> portraitsService.regenerateAsset(intent.id,intent.prompt)
+                    is PlanIntent.ReplacePortrait -> portraitsService.replacePortraitFromUri(key.book,key.index?:0,intent.cardId,intent.uri)
+                    is PlanIntent.ReplaceAsset -> portraitsService.replaceAssetFromUri(intent.id,intent.uri)
+                    is PlanIntent.DeleteAsset -> portraitsService.deleteAssetFile(intent.id)
+                    is PlanIntent.RegenerateShot -> storyboardService.regenerateShot(intent.id,intent.prompt)
+                    is PlanIntent.ReplaceShot -> storyboardService.replaceShotFromUri(intent.id,intent.uri)
+                    is PlanIntent.DeleteShot -> storyboardService.deleteShotFile(intent.id)
                     is PlanIntent.Open -> return@launch
                 }
                 if (key == selection) reload(key)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { messages.emit(e.localizedMessage ?: "更新失败") }
         }
+    }
+
+    private suspend fun generateChapter(key:ChapterKey,redraw:Boolean,onlyShots:Boolean=false) {
+        val chapter=key.index?:return
+        val context=visual.chapterVisualContext(key.book,key.source,chapter)
+        val priority=ImageTaskPriority.P0_MANUAL
+        if(onlyShots) storyboardService.scheduleChapterShots(key.book,key.source,chapter,context.characters,context.emotions,priority,redraw)
+        else storyboardService.scheduleChapterVisuals(key.book,key.source,chapter,context.characters,context.emotions,priority)
+    }
+    private suspend fun clearBook(key:ChapterKey) {
+        storyboardService.clearBookImages(key.book)
     }
 
     private fun reload(key: ChapterKey) {
@@ -116,6 +174,9 @@ internal class AudioVisualPlanViewModel(
         val style = visual.effectiveStyleForChapter(key.book, chapter, cfg)
         val source = when { style.locked -> "用户锁定"; style.row == null -> "默认"; else -> "规划自动" }
         val portraits = visual.portraits(key.book)
+        val assets=visual.assetsOfBook(key.book).map { it.copy(filePath=visual.displayImagePath(it.filePath)) }
+        val hasImageModels=models.queueRefs("synthPortrait").isNotEmpty()||models.queueRefs("synthStoryboard").isNotEmpty()
+        val tasks=imageScheduler.taskCount(key.book).let{if(it>0) persistentListOf("$it 张图片正在排队或生成") else persistentListOf()}
         val names = portraits.associate { it.id to it.name }
         val cues = visual.chapterCues(key.book, key.source, chapter)
         val sounds = cues.audio.map { item ->
@@ -133,6 +194,7 @@ internal class AudioVisualPlanViewModel(
             .map { PlanRow("${names[it.internalCardId].orEmpty()} · 外观 v${it.appearanceVersion} · 待演进", it.changeSummary) }
         return AudioVisualUiState(key, "${style.card.name} · $source", style.row?.eraNote.orEmpty(), style.bookAspect,
             cfg.defaultAspectMode, cfg.passerbyPortraitMode, cfg.cards.toImmutableList(), sounds.toImmutableList(),
-            shots.toImmutableList(), updates.toImmutableList(), portraits.toImmutableList())
+            shots.toImmutableList(), updates.toImmutableList(), portraits.toImmutableList(), assets.toImmutableList(),
+            cues.shots.map { it.copy(imagePath=visual.displayImagePath(it.imagePath)) }.toImmutableList(),hasImageModels,tasks)
     }
 }

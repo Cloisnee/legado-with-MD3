@@ -97,6 +97,36 @@ class RaVisualRepository(
     }
 
     suspend fun assetsOfBook(bookKey: String) = dao.assetsOfBook(bookKey)
+    fun displayImagePath(path:String):String = if(path.isBlank()) "" else {
+        val file=File(path)
+        if(file.isAbsolute) file.absolutePath else File(TtsDirProvider.baseDir(app),path).absolutePath
+    }
+    suspend fun asset(id:String)=dao.asset(id)
+    suspend fun shot(id:String)=dao.shot(id)
+    suspend fun insertAsset(row:RaVisualAssetEntity)=dao.insertAssetIfMissing(row)!=-1L
+    suspend fun updateAsset(id:String,status:String,path:String,width:Int,height:Int,modelId:String,reason:String)=
+        dao.updateGeneratedAsset(id,status,path,width,height,modelId,reason,System.currentTimeMillis())
+    suspend fun claimAsset(id:String)=dao.claimGeneratedAsset(id,System.currentTimeMillis())==1
+    suspend fun failAsset(id:String,reason:String)=dao.failGeneratedAsset(id,reason,System.currentTimeMillis())
+    suspend fun resetGeneratedAsset(id:String,prompt:String)=dao.resetGeneratedAsset(id,"PENDING",prompt,System.currentTimeMillis())
+    suspend fun markAssetUser(id:String,path:String,width:Int,height:Int)=dao.updateUserAsset(id,path,width,height,System.currentTimeMillis())
+    suspend fun removeAsset(id:String):RaVisualAssetEntity? = database.withTransaction { dao.asset(id)?.also { dao.deleteAsset(id) } }
+    suspend fun removeShot(id:String):RaStoryboardShotEntity? = database.withTransaction { dao.shot(id)?.also { dao.deleteShot(id) } }
+    suspend fun setPortraitPathIfEmpty(id:String,path:String):Boolean = database.withTransaction {
+        val card=database.characterCardDao.cardByInternalId(id)?:return@withTransaction false
+        if(card.portraitPath.isNotBlank()) return@withTransaction false
+        database.characterCardDao.replacePortraitIfSame(id,"",path,System.currentTimeMillis())==1
+    }
+    suspend fun setPortraitPathIfSame(id:String,oldPath:String,newPath:String):Boolean=
+        database.characterCardDao.replacePortraitIfSame(id,oldPath,newPath,System.currentTimeMillis())==1
+    suspend fun setPortraitPath(id:String,path:String)=database.characterCardDao.updatePortrait(id,path,System.currentTimeMillis())
+    suspend fun clearPortraitPathIfSame(id:String,path:String)=database.characterCardDao.replacePortraitIfSame(id,displayImagePath(path),"",System.currentTimeMillis())
+    suspend fun updateShot(id:String,status:String,path:String,modelId:String,reason:String)=
+        dao.updateShotGenerated(id,status,path,modelId,reason,System.currentTimeMillis())
+    suspend fun updateShotPrompt(id:String,prompt:String)=dao.updateShotPrompt(id,prompt,System.currentTimeMillis())
+    suspend fun claimShot(id:String)=dao.claimShot(id,System.currentTimeMillis())==1
+    suspend fun markShotUser(id:String,path:String)=dao.updateShotUser(id,path,System.currentTimeMillis())
+    suspend fun clearShotImage(id:String)=dao.clearShotImage(id,System.currentTimeMillis())
 
     suspend fun shotsOfChapter(bookKey: String, chapterIndex: Int) =
         direction.latestPlan(bookKey, chapterIndex, SoundscapeDirectorService.MODULE)
@@ -130,13 +160,32 @@ class RaVisualRepository(
     suspend fun chapterCues(book: String, source: String, chapter: Int) =
         cues(database.raBuildDao.getBuild(book, source, chapter)?.analysisId)
 
+    data class ChapterVisualContext(val characters:List<String>,val emotions:Map<String,List<String>>)
+    suspend fun chapterVisualContext(book:String,source:String,chapter:Int):ChapterVisualContext {
+        val build=database.raBuildDao.getBuild(book,source,chapter)?.takeIf{it.state=="SCRIPT_READY"}?:return ChapterVisualContext(emptyList(),emptyMap())
+        val segments=database.raBuildDao.segments(build.analysisId?:return ChapterVisualContext(emptyList(),emptyMap()))
+        val characters=segments.mapNotNull{it.characterId}.distinct()
+        val linePlan=database.raDirectionDao.plan(build.analysisId,"LINE_PERFORMANCE")
+        val bySegment=linePlan?.let{database.raDirectionDao.lines(it.id)}.orEmpty().associateBy{it.segmentId}
+        val emotions=segments.mapNotNull { segment->segment.characterId?.let { it to (bySegment[segment.id]?.emotionTag.orEmpty()) } }
+            .groupBy({it.first},{it.second})
+        return ChapterVisualContext(characters,emotions)
+    }
+
     data class Portrait(val id: String, val name: String, val path: String)
 
     suspend fun portraits(book: String): List<Portrait> {
         val photos = RaPortraitRepository(app)
+        val assets=assetsOfBook(book)
         return dbCards(book).map { card ->
+            val user=assets.firstOrNull { it.internalCardId==card.internalId&&it.kind=="portrait_base"&&it.source=="user"&&it.status=="READY" }
+            val base=assets.filter { it.internalCardId==card.internalId&&it.kind=="portrait_base"&&it.status=="READY" }.maxByOrNull { it.appearanceVersion }
             Portrait(card.internalId, card.displayName,
-                photos.fileOf(book, card.internalId).takeIf { it.isFile }?.absolutePath.orEmpty())
+                user?.filePath?.let(::displayImagePath)
+                    ?:base?.filePath?.let(::displayImagePath)
+                    ?:card.portraitPath.takeIf { it.isNotBlank() && File(if(File(it).isAbsolute) it else File(TtsDirProvider.baseDir(app),it).path).isFile }
+                        ?.let(::displayImagePath)
+                    ?:photos.fileOf(book, card.internalId).takeIf { it.isFile }?.absolutePath.orEmpty())
         }
     }
 
@@ -187,6 +236,22 @@ class RaVisualRepository(
         database.withTransaction { clear(bookKey) }
         val dir = directory(bookKey)
         return !dir.exists() || dir.deleteRecursively()
+    }
+
+    suspend fun imagesOfBook(bookKey:String):List<RaStoryboardShotEntity> = dao.shotsOfBook(bookKey)
+    suspend fun visualChaptersOfBook(bookKey:String):List<Int> =
+        (dao.shotsOfBook(bookKey).map{it.chapterIndex}+dao.assetsOfBook(bookKey).map{it.effectiveChapter}).distinct()
+    suspend fun clearAiImageFiles(bookKey:String):List<String> = database.withTransaction {
+        val paths=dao.assetsOfBook(bookKey).filter{it.source!="user"&&it.filePath.isNotBlank()}.map{it.filePath}+
+            dao.shotsOfBook(bookKey).filter{it.modelId!="user"&&it.imagePath.isNotBlank()}.map{it.imagePath}
+        val now=System.currentTimeMillis()
+        dao.assetsOfBook(bookKey).filter{it.source!="user"}.forEach{row->
+            if(row.kind=="portrait_base"&&row.filePath.isNotBlank())
+                database.characterCardDao.replacePortraitIfSame(row.internalCardId,displayImagePath(row.filePath),"",now)
+            dao.updateGeneratedAsset(row.id,"PENDING","",0,0,"","",now)
+        }
+        dao.shotsOfBook(bookKey).filter{it.modelId!="user"}.forEach{dao.updateShotGenerated(it.id,"PLANNED","","","",System.currentTimeMillis())}
+        paths.distinct()
     }
 }
 

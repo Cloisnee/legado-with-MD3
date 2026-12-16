@@ -99,7 +99,7 @@ object AudioRuleEngine {
                     )
                 }
                 if (rule == null && invalidPatternLogged.add("${a.name}|$p")) {
-                    AppLog.putAudio("【音效与背景音】正则无效已跳过：${a.name}（$p）")
+                    AppLog.putAudioVisual("【视听·词网】正则无效已跳过：${a.name}（$p）")
                 }
                 rule
             }

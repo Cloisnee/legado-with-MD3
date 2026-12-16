@@ -37,7 +37,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
 /** Real Room + actual loopback HTTP. Only remote model responses and ordinary settings are fixtures. */
-class CardFirstIntegrationFixture : AutoCloseable {
+class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.help.readaloud.visual.ImageSynthClient?=null) : AutoCloseable {
     val app: Application = ApplicationProvider.getApplicationContext()
     val base: File = TtsDirProvider.baseDir(app)
     private val storeNames = listOf("visual_styles.json", "ai_models.json", "analysis_config.json", "readaloud_ext.json", "voices.json", "plugins.json")
@@ -56,7 +56,12 @@ class CardFirstIntegrationFixture : AutoCloseable {
     val planA = RaPlanARepository(db,db.raPlanADao)
     val styles = io.legado.app.help.readaloud.visual.VisualStyleStore(app)
     val visual = RaVisualRepository(db, styles, app)
-    val soundscape = SoundscapeDirectorService(db.raDirectionDao,models,ai,config,catalog,room.builds,db,room.gate,visual,styles)
+    val imageClients=imageClientOverride?:io.legado.app.help.readaloud.visual.ImageSynthClients()
+    val imageScheduler=io.legado.app.help.readaloud.visual.ImageSynthScheduler(models,imageClients)
+    val visualStorage=io.legado.app.data.repository.VisualAssetStorage(app)
+    val portraitVisual=io.legado.app.help.readaloud.visual.PortraitVisualService(app,db,room.cards,visual,visualStorage,styles,models,imageScheduler)
+    val storyboardVisual=io.legado.app.help.readaloud.visual.StoryboardVisualService(app,db,visual,visualStorage,models,imageScheduler,portraitVisual,styles)
+    val soundscape = SoundscapeDirectorService(db.raDirectionDao,models,ai,config,catalog,room.builds,db,room.gate,visual,styles,storyboardVisual)
     val aloud = AloudSettings()
     val reading = ReadingSettings()
     val wordLibrary = WordLibraryRepository(app)
@@ -66,7 +71,7 @@ class CardFirstIntegrationFixture : AutoCloseable {
     val coordinator = ReadAloudBuildCoordinator(pipeline,textProvider,room.builds,identities,db.bookDao,db.bookChapterDao,aloud,config,catalog,room.chapters,soundscape)
     val maintenance = RaBookMaintenanceRepository(db,room.chapters,db.characterCardDao,db.chapterCardDao,
         db.raBuildDao,db.raDirectionDao,db.raPlanADao,RaPortraitRepository(app),ReadAloudAudioCacheRepository(app),
-        db.readAloudAudioDownloadDao,room.gate,coordinator,soundscape,visual)
+        db.readAloudAudioDownloadDao,room.gate,coordinator,soundscape,visual,imageScheduler)
     val requests = CopyOnWriteArrayList<JSONObject>()
     private val executor = Executors.newCachedThreadPool { Thread(it,"card-first-http").apply { isDaemon=true } }
     val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1",0),0)
@@ -181,6 +186,9 @@ class CardFirstIntegrationFixture : AutoCloseable {
     override fun close() {
         runBlocking { coordinator.stopSession().forEach { it.join() } }
         soundscape.cancelBook(bookKey)
+        storyboardVisual.close()
+        runBlocking { imageScheduler.cancelBook(bookKey) }
+        imageScheduler.close()
         server.stop(0);executor.shutdownNow();memory.close();stopKoin()
         saved.forEach { (name,bytes) -> File(base,"_store/$name").let { file ->
             if(bytes==null) file.delete() else { file.parentFile?.mkdirs();file.writeBytes(bytes) }

@@ -39,6 +39,7 @@ import io.legado.app.data.repository.RaBuildGenerationGate
 import io.legado.app.data.repository.RaBookMaintenanceRepository
 import io.legado.app.data.repository.RaVisualRepository
 import io.legado.app.help.readaloud.visual.VisualStyleStore
+import io.legado.app.help.readaloud.visual.ImageSynthClient
 import io.legado.app.data.repository.RaBuildRepository
 import io.legado.app.data.repository.RaPlanARepository
 import io.legado.app.feature.characterdetail.CharacterDetailViewModel
@@ -247,6 +248,11 @@ import io.legado.app.ui.book.readRecord.ReadRecordViewModel
 import io.legado.app.ui.book.readaloud.cache.TtsCacheViewModel
 import io.legado.app.ui.ttssrv.BookManageViewModel
 import io.legado.app.feature.audiovisual.AudioVisualPlanViewModel
+import io.legado.app.data.repository.VisualAssetStorage
+import io.legado.app.help.readaloud.visual.ImageSynthClients
+import io.legado.app.help.readaloud.visual.ImageSynthScheduler
+import io.legado.app.help.readaloud.visual.PortraitVisualService
+import io.legado.app.help.readaloud.visual.StoryboardVisualService
 import io.legado.app.ui.ttssrv.CharacterManageViewModel
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerCoordinator
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerViewModel
@@ -408,6 +414,9 @@ val appModule = module {
     singleOf(::SpeechVoiceResolver)
     single<SpeechVoiceSource> { get<SpeechVoiceResolver>() }
     singleOf(::AiModelRepository)
+    single<ImageSynthClient> { ImageSynthClients() }
+    singleOf(::ImageSynthScheduler)
+    singleOf(::VisualAssetStorage)
     singleOf(::WordLibraryRepository)
     singleOf(::ReadAloudVoicePoolRepository)
     singleOf(::ReadAloudCatalogRepository)
@@ -417,6 +426,8 @@ val appModule = module {
     singleOf(::RaPlanARepository)
     singleOf(::VisualStyleStore)
     singleOf(::RaVisualRepository)
+    singleOf(::PortraitVisualService)
+    singleOf(::StoryboardVisualService)
     singleOf(::RaBookMaintenanceRepository)
     singleOf(::CharacterCardRepository)
     singleOf(::ChapterCardRepository)

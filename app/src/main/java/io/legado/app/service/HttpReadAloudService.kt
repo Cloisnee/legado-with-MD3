@@ -219,8 +219,8 @@ class HttpReadAloudService : BaseReadAloudService(),
             ).also {
                 it.applySettings(readAloudSettings)
                 laneEngine = it
-                AppLog.putAudio(
-                    "【音效与背景音】引擎就绪：音效 ${readAloudSettings.alSfxVolume}% · 环境 ${readAloudSettings.alAmbVolume}%" +
+                AppLog.putAudioVisual(
+                    "【视听·引擎】四轨就绪：音效 ${readAloudSettings.alSfxVolume}% · 环境 ${readAloudSettings.alAmbVolume}%" +
                         " · BGM ${readAloudSettings.alBgmVolume}%"
                 )
             }
@@ -242,6 +242,14 @@ class HttpReadAloudService : BaseReadAloudService(),
         val cue = laneCueInfo(nowSpeak)
         playingPara = cue?.para ?: 0
         runCatching { engine.onCue(nowSpeak, cue) }
+        if (cue != null && !cue.isChapterTitle && cue.para > 0) {
+            val chapter=readerReadAloudChapter?.chapterIndex ?: ReadBook.durChapterIndex
+            val book=activeBookKey;val source=ReadBook.book?.let(::sourceKeyOf).orEmpty()
+            if(book.isNotBlank()&&chapter>=0) lifecycleScope.launch {
+                runCatching { GlobalContext.get().get<io.legado.app.help.readaloud.visual.StoryboardVisualService>()
+                    .scheduleLive(book,source,chapter,cue.para,playbackQueue.cues.getOrNull(nowSpeak)?.characterId) }
+            }
+        }
     }
 
     /** B8.6：单次合成超时（秒→毫秒，设置 5–120 秒） */
@@ -274,8 +282,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         runCatching {
             laneEngineOrCreate()?.onChapterPlan(ev.plan, currentPara = playingPara) ?: return
             audioPreludeOrCreate()?.startChapter(key, emptyList(), ev.plan, chapterTag())
-            AppLog.putAudioVisual("【视听规划·${chapterTag()}】声效已热挂载到当前朗读（第 ${playingPara.coerceAtLeast(1)} 句起生效）")
-        }.onFailure { AppLog.putAudioVisual("声效挂载失败：${it.localizedMessage}") }
+            AppLog.putAudioVisual("【视听·挂载·${chapterTag()}】声效已热挂载到当前朗读（第 ${playingPara.coerceAtLeast(1)} 句起生效）")
+        }.onFailure { AppLog.putAudioVisual("【视听·挂载·${chapterTag()}】声效挂载失败：${it.localizedMessage}") }
     }
 
     override fun onCreate() {
@@ -822,7 +830,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 // 串行铁律：本章条目全部合成结束后，才启动后续章节预合成。
                 // 两者若并行，会同时调用同一插件引擎（音色插件普遍不耐并发）→ "No data written"。
                 AppLog.putAudio(
-                    "【音频缓存·音效与背景音·${chapterTag()}】条目合成结束，开始预合成后续章节"
+                    "【音频缓存·${chapterTag()}】条目合成结束，开始预合成后续章节"
                 )
                 launchPreDownload()
             }

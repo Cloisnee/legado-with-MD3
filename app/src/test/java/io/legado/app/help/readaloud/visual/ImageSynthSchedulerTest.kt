@@ -1,0 +1,180 @@
+package io.legado.app.help.readaloud.visual
+
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import com.sun.net.httpserver.HttpServer
+import io.legado.app.data.repository.*
+import io.legado.app.support.CardFirstIntegrationFixture
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import splitties.init.injectAsAppCtx
+import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class ImageSynthSchedulerTest {
+    private val png=byteArrayOf(0x89.toByte(),0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a)
+    private class TestClients(private val handler:suspend (AiProvider,ImageGenRequest)->Unit):ImageSynthClient {
+        override suspend fun synthesize(provider:AiProvider,model:AiModelEntry,input:ImageGenRequest):ImageGenResult {
+            handler(provider,input)
+            return ImageGenResult(byteArrayOf(1),"image/png",1,"fixture")
+        }
+    }
+    private suspend fun configure(repo:AiModelRepository,port:Int,concurrency:Int,ids:List<String> = listOf("img1","img2")) {
+        val provider=AiProvider("img","image","http://127.0.0.1:$port/v1","key",kind="image",maxConcurrency=concurrency)
+        val models=ids.mapIndexed { index,id->AiModelEntry(id,"img",id,"model-$id",enabled=true,testOk=true) }
+        assertTrue(repo.save(AiModelsConfig(listOf(provider),models,AiStageAssignments(synthStoryboard=ids))))
+    }
+    private fun okServer():HttpServer=HttpServer.create(InetSocketAddress("127.0.0.1",0),0).apply {
+        createContext("/") { ex -> val b="{}".toByteArray();ex.sendResponseHeaders(200,b.size.toLong());ex.responseBody.use{it.write(b)} }
+        start()
+    }
+
+    @Test fun providerNeverExceedsConfiguredConcurrencyAndReachesIt()=runBlocking {
+        val app=ApplicationProvider.getApplicationContext<Application>();app.injectAsAppCtx();val repo=AiModelRepository(app)
+        val server=okServer();val cap=3
+        try {
+            configure(repo,server.address.port,cap,listOf("img1"))
+            val active=AtomicInteger();val maximum=AtomicInteger();val firstThree=CountDownLatch(cap);val release=CountDownLatch(1)
+            val scheduler=ImageSynthScheduler(repo,TestClients { _,_->
+                val now=active.incrementAndGet();maximum.updateAndGet{maxOf(it,now)};firstThree.countDown()
+                withContext(Dispatchers.IO){release.await(5,TimeUnit.SECONDS)}
+                active.decrementAndGet()
+            })
+            repeat(8) { n -> scheduler.submit("book|1|$n","book",1,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("$n"),{_,_->}) }
+            assertTrue(firstThree.await(3,TimeUnit.SECONDS))
+            assertEquals(cap,maximum.get())
+            release.countDown();withTimeout(4000){while(scheduler.queuedCount()!=0)delay(20)}
+            scheduler.cancelBook("book");scheduler.close()
+        } finally {server.stop(0)}
+    }
+
+    @Test fun fallbackUsesNextModelAndTaskKeysAreIdempotentAndManualJumpsQueue()=runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val one=AiProvider("p1","primary","http://127.0.0.1:${f.server.address.port}","key",kind="image",maxConcurrency=1)
+            val two=one.copy(id="p2",name="backup")
+            val m1=AiModelEntry("im1","p1","p1","one",enabled=true,testOk=true)
+            val m2=AiModelEntry("im2","p2","p2","two",enabled=true,testOk=true)
+            assertTrue(f.models.save(AiModelsConfig(listOf(one,two),listOf(m1,m2),AiStageAssignments(synthStoryboard=listOf("im1","im2")))))
+            val calls=java.util.Collections.synchronizedList(mutableListOf<String>())
+            val scheduler=ImageSynthScheduler(f.models,TestClients { provider,_->
+                calls+=provider.id
+                if(provider.id=="p1") throw ImageSynthException(AiModelTestCategory.RATE_LIMIT,429)
+            })
+            val done=CompletableDeferred<Unit>()
+            assertTrue(scheduler.submit("${f.bookKey}|1|dup",f.bookKey,1,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("normal"),{_,_->done.complete(Unit)}))
+            assertTrue(scheduler.submit("${f.bookKey}|1|dup",f.bookKey,1,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("duplicate"),{_,_->fail("duplicate callback") }))
+            withTimeout(3000){done.await()}
+            assertEquals(listOf("p1","p2"),calls)
+            scheduler.close()
+        }
+    }
+
+    @Test fun manualPriorityPreemptsChapterAndUnconfiguredQueueMakesNoRequests()=runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            var requestCount=0
+            val empty=ImageSynthScheduler(f.models,TestClients { _,_->requestCount++ })
+            empty.submit("${f.bookKey}|1|none",f.bookKey,1,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("x"),{_,_->})
+            delay(150)
+            assertEquals(0,requestCount)
+            empty.close()
+
+            val provider=AiProvider("image","image","http://127.0.0.1:${f.server.address.port}","key",kind="image",maxConcurrency=1)
+            val model=AiModelEntry("im","image","im","image",enabled=true,testOk=true)
+            assertTrue(f.models.save(AiModelsConfig(listOf(provider),listOf(model),AiStageAssignments(synthStoryboard=listOf("im")))))
+            val entered=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>();val order=java.util.Collections.synchronizedList(mutableListOf<String>())
+            val scheduler=ImageSynthScheduler(f.models,TestClients { _,req->
+                order+=req.prompt
+                if(req.prompt=="first") { entered.complete(Unit);release.await() }
+            })
+            scheduler.submit("${f.bookKey}|1|first",f.bookKey,1,ImageTaskPriority.P3_PRELOAD,"synthStoryboard",ImageGenRequest("first"),{_,_->})
+            entered.await()
+            scheduler.submit("${f.bookKey}|1|chapter",f.bookKey,1,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("chapter"),{_,_->})
+            scheduler.submit("${f.bookKey}|1|manual",f.bookKey,1,ImageTaskPriority.P0_MANUAL,"synthStoryboard",ImageGenRequest("manual"),{_,_->})
+            release.complete(Unit)
+            withTimeout(3000){while(order.size<3)delay(10)}
+            assertEquals(listOf("first","manual","chapter"),order)
+            scheduler.cancelBook(f.bookKey);scheduler.close()
+        }
+    }
+
+    @Test fun completionCallbackFailureMarksTaskFailedAndNotifiesListenersOnlyAfterSuccess()=runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val provider=AiProvider("image","image","http://127.0.0.1:${f.server.address.port}","key",kind="image")
+            val model=AiModelEntry("im","image","im","image",enabled=true,testOk=true)
+            assertTrue(f.models.save(AiModelsConfig(listOf(provider),listOf(model),AiStageAssignments(synthStoryboard=listOf("im")))))
+            val scheduler=ImageSynthScheduler(f.models,TestClients { _,_-> })
+            var failed=""
+            var readyListenerCalls=0
+            val observed=java.util.Collections.synchronizedList(mutableListOf<ImageTaskEvent>())
+            val collector=launch(start=CoroutineStart.UNDISPATCHED){scheduler.events.collect{observed+=it}}
+            val failedKey="${f.bookKey}|0|callback-fails"
+            scheduler.submit(failedKey,f.bookKey,0,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("x"),{_,_->error("persist failed")},{failed=it})
+            withTimeout(3000){while(failed.isBlank())delay(10)}
+            assertTrue(failed.contains("保存生成结果失败"))
+            assertFalse(observed.any{it.taskKey==failedKey&&it.state=="READY"})
+            assertTrue(observed.any{it.taskKey==failedKey&&it.state=="FAILED"})
+
+            val readyKey="${f.bookKey}|0|listener-race"
+            scheduler.afterReady(readyKey){readyListenerCalls++}
+            scheduler.submit(readyKey,f.bookKey,0,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("ok"),{_,_->})
+            withTimeout(3000){while(readyListenerCalls==0)delay(10)}
+            assertEquals(1,readyListenerCalls)
+            collector.cancelAndJoin()
+            scheduler.close()
+        }
+    }
+
+    @Test fun startupFailureReleasesPermitAndEmitsOneFailureBeforeFollowingTaskRuns()=runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val provider=AiProvider("image","image","http://127.0.0.1:${f.server.address.port}","key",kind="image",maxConcurrency=1)
+            val model=AiModelEntry("im","image","im","image",enabled=true,testOk=true)
+            assertTrue(f.models.save(AiModelsConfig(listOf(provider),listOf(model),AiStageAssignments(synthStoryboard=listOf("im")))))
+            val calls=java.util.Collections.synchronizedList(mutableListOf<String>())
+            val scheduler=ImageSynthScheduler(f.models,TestClients { _,request->calls+=request.prompt })
+            val observed=java.util.Collections.synchronizedList(mutableListOf<ImageTaskEvent>())
+            val collector=launch(start=CoroutineStart.UNDISPATCHED){scheduler.events.collect{observed+=it}}
+            val failed=CompletableDeferred<String>();val completed=CompletableDeferred<Unit>()
+            val bad="${f.bookKey}|0|startup-fails"
+            try {
+                scheduler.submit(bad,f.bookKey,0,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("must-not-send"),
+                    {_,_->fail("startup failure must prevent image request")},
+                    {failed.complete(it)},{error("asset was replaced")})
+                withTimeout(3_000){failed.await()}
+                scheduler.submit("${f.bookKey}|0|following",f.bookKey,0,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("following"),
+                    {_,_->completed.complete(Unit)})
+                withTimeout(3_000){completed.await();while(observed.none{it.taskKey==bad&&it.state=="FAILED"})delay(10)}
+                assertEquals(listOf("following"),calls)
+                assertTrue(failed.await().contains("图像任务启动失败"))
+                assertEquals(1,observed.count{it.taskKey==bad&&it.state=="FAILED"})
+                assertFalse(observed.any{it.taskKey==bad&&it.state in setOf("RUNNING","READY")})
+            } finally {
+                collector.cancelAndJoin();scheduler.cancelBook(f.bookKey);scheduler.close()
+            }
+        }
+    }
+
+    @Test fun cancelBookWaitsForInFlightCallbacksToStop()=runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val provider=AiProvider("image","image","http://127.0.0.1:${f.server.address.port}","key",kind="image",maxConcurrency=1)
+            val model=AiModelEntry("im","image","im","image",enabled=true,testOk=true)
+            assertTrue(f.models.save(AiModelsConfig(listOf(provider),listOf(model),AiStageAssignments(synthStoryboard=listOf("im")))))
+            val started=CompletableDeferred<Unit>();val blocked=CompletableDeferred<Unit>();var completed=false
+            val scheduler=ImageSynthScheduler(f.models,TestClients { _,_->started.complete(Unit);blocked.await() })
+            scheduler.submit("${f.bookKey}|1|cancel",f.bookKey,1,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("blocked"),{_,_->completed=true})
+            started.await()
+            scheduler.cancelBook(f.bookKey)
+            assertFalse(completed)
+            assertEquals(0,scheduler.queuedCount())
+            scheduler.close()
+        }
+    }
+}

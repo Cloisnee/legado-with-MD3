@@ -73,7 +73,9 @@ data class FetchedModel(val modelId: String, val modalityHint: String = "")
 
 object AiModelModalityClassifier {
     private val video = listOf("video", "sora", "veo", "kling", "vidu", "wan-", "wan2", "t2v", "i2v", "runway")
-    private val image = listOf("image", "imagen", "dall-e", "dalle", "flux", "sdxl", "stable-diffusion", "midjourney", "kolors", "cogview", "jimeng", "seedream", "recraft", "ideogram")
+    private val image = listOf("image", "imagen", "dall-e", "dalle", "flux", "sdxl", "stable-diffusion", "midjourney", "kolors", "cogview", "jimeng", "seedream", "recraft", "ideogram",
+        "wanx", "nano-banana", "nanobanana", "sd3", "kontext", "hidream", "omnigen", "irag", "pixart",
+        "kandinsky", "bagel", "hunyuan-image", "qwen-image")
     private val audio = listOf("audio", "tts", "whisper", "music", "sfx", "sound", "speech", "cosyvoice", "eleven_", "realtime")
     private val embedding = listOf("embed", "bge-", "rerank", "moderation", "text-similarity")
 
@@ -86,7 +88,8 @@ object AiModelModalityClassifier {
             embedding.any { it in id } -> "embedding"
             "omni" in id -> "chat"
             audio.any { it in id } -> "audio"
-            else -> providerKind.takeIf { it in setOf("chat", "audio", "image") } ?: "chat"
+            providerKind == "audio" && AudioSynthPlatforms.TEMPLATES.any { t -> t.models.any { it.modelId == id } } -> "audio"
+            else -> "chat"
         }
     }
 

@@ -2,6 +2,8 @@ package io.legado.app.help.readaloud.analysis
 
 import android.app.Application
 import io.legado.app.help.readaloud.audio.AudioDirectorPrompt
+import io.legado.app.help.readaloud.audio.snapAnchors
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,12 +48,75 @@ class AudioVisualDirectorContractTest {
     }
 
     @Test fun invalidAnchorsDuplicateKeysAndBrokenShotsFailClosed() {
-        for (invalid in listOf(example.replace("guofeng_ink", "unknown"), example.replace("\"line\": 11", "\"line\": 25"),
+        val invalidInputs=listOf(example.replace("guofeng_ink", "unknown"), example.replace("\"line\": 11", "\"line\": 25"),
             example.replace("\"startLine\": 11", "\"startLine\": 14"), example.replace("\"line\": 1,", "\"line\": 1, \"line\": 2,"),
-            example.replace("无人物特写", "人物特写"), example.replace("\"shotNo\": 2", "\"shotNo\": 5"),
-            example.replace("\"line\": 1,", "\"slice\": 0,"), example.replace("\"line\": 11", "\"line\": 2.2"))) {
-            assertNull(invalid, parse(invalid).data)
+            example.replace("纯场景空景", "人物特写"), example.replace("\"shotNo\": 2", "\"shotNo\": 5"),
+            example.replace("\"line\": 1,", "\"slice\": 0,"), example.replace("\"line\": 11", "\"line\": 2.2"))
+        invalidInputs.forEachIndexed { index,invalid -> assertNull("invalid input case $index was accepted",parse(invalid).data) }
+    }
+
+    @Test fun fencedJsonMissingOptionalFieldsAndNullsAreAccepted() {
+        val root=kotlinx.serialization.json.Json.parseToJsonElement(example).jsonObject
+        val style=root.getValue("styleUpdate").jsonObject-setOf("eraNote","customArtSuffix","reason")
+        val first=root.getValue("storyboard").jsonArray.first().jsonObject
+        val shot=first+mapOf("camera" to kotlinx.serialization.json.JsonNull,"transition" to kotlinx.serialization.json.JsonNull,
+            "moodColor" to kotlinx.serialization.json.JsonNull,"presentCharacters" to kotlinx.serialization.json.JsonNull)
+        val shots=kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonObject(shot))+root.getValue("storyboard").jsonArray.drop(1))
+        val changed=root+mapOf("styleUpdate" to kotlinx.serialization.json.JsonObject(style),"storyboard" to shots)
+        val fenced="```json\n${kotlinx.serialization.json.JsonObject(changed)}\n```"
+        val result=requireNotNull(parse(fenced).data)
+        assertEquals("static",result.storyboard.first().camera)
+        assertEquals("fade",result.storyboard.first().transition)
+        assertEquals("#2C3E50",result.storyboard.first().moodColor)
+        assertTrue(result.storyboard.first().presentCharacters.isEmpty())
+    }
+
+    @Test fun ambienceMayBeEmptyAndLongLanesAreSoftCappedAndTagsTruncated() {
+        val root=kotlinx.serialization.json.Json.parseToJsonElement(example).jsonObject
+        val audio=root.getValue("audio").jsonObject
+        val amb=audio.getValue("ambience").jsonArray.first().jsonObject
+        val six=(1..6).map { i->kotlinx.serialization.json.JsonObject(amb+mapOf(
+            "line" to kotlinx.serialization.json.JsonPrimitive(i),"tag" to kotlinx.serialization.json.JsonPrimitive("环境$i"))) }
+        val bgm=audio.getValue("bgm").jsonArray.first().jsonObject
+        val three=(1..3).map { i->kotlinx.serialization.json.JsonObject(bgm+mapOf("line" to kotlinx.serialization.json.JsonPrimitive(i))) }
+        val sfx=audio.getValue("sfx").jsonArray.first().jsonObject+mapOf("tag" to kotlinx.serialization.json.JsonPrimitive("木门被猛烈推开"))
+        val capped=root+mapOf("audio" to kotlinx.serialization.json.JsonObject(audio+mapOf(
+            "ambience" to kotlinx.serialization.json.JsonArray(six),"bgm" to kotlinx.serialization.json.JsonArray(three),
+            "sfx" to kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonObject(sfx))))) )
+        val result=requireNotNull(parse(kotlinx.serialization.json.JsonObject(capped).toString()).data)
+        assertEquals(5,result.audio.ambience.size)
+        assertEquals(2,result.audio.bgm.size)
+        assertEquals(6,result.audio.sfx.single().tag.codePointCount(0,result.audio.sfx.single().tag.length))
+        val emptyAudio=kotlinx.serialization.json.JsonObject(audio+mapOf("ambience" to kotlinx.serialization.json.JsonArray(emptyList())))
+        assertTrue(requireNotNull(parse(kotlinx.serialization.json.JsonObject(root+mapOf("audio" to emptyAudio)).toString()).data).audio.ambience.isEmpty())
+    }
+
+    @Test fun autoAspectFlipsAreSmoothedAndKeepOneCgEdgeRun() {
+        val root=kotlinx.serialization.json.Json.parseToJsonElement(example).jsonObject
+        val aspects=listOf("16:9","9:16","16:9","9:16","9:16")
+        val bounds=listOf(1..5,6..10,11..15,16..20,21..24)
+        val shots=bounds.mapIndexed { i,range->
+            kotlinx.serialization.json.buildJsonObject {
+                put("shotNo",i+1);put("startLine",range.first);put("endLine",range.last)
+                put("shotType",if(i==4)"cg" else "scene");put("aspect",aspects[i]);put("sceneName","室内场景$i")
+                put("imagePrompt",if(i==4)"两人相遇" else "室内空景")
+            }
         }
+        val parsed=requireNotNull(parse(kotlinx.serialization.json.JsonObject(root+mapOf("storyboard" to kotlinx.serialization.json.JsonArray(shots))).toString()).data)
+        assertTrue(parsed.storyboard.zipWithNext().count{it.first.aspect!=it.second.aspect}<=1)
+        assertEquals("cg",parsed.storyboard.last().shotType)
+        assertEquals(listOf("9:16","9:16"),parsed.storyboard.takeLast(2).map{it.aspect})
+        assertTrue(parsed.storyboard.last().sceneName.length<=16)
+    }
+
+    @Test fun snapsOnlyUniqueNearbyAnchorsAndKeepsAmbiguousAnchors() {
+        val plan=io.legado.app.help.readaloud.audio.AudioPlan(
+            ambience=listOf(io.legado.app.help.readaloud.audio.AudioPlanItem(1,"amb",tag="风",anchor="门被轻轻推开")),
+            sfx=listOf(io.legado.app.help.readaloud.audio.AudioPlanItem(2,"sfx",tag="推门声",anchor="门被轻轻推开"),
+                io.legado.app.help.readaloud.audio.AudioPlanItem(2,"sfx",tag="歧义声",anchor="木门同时出现")))
+        val snapped=plan.snapAnchors(listOf("空白甲乙丙","前句甲乙丙","门被轻轻推开了","空白丁戊己"))
+        assertEquals(3,snapped.ambience.single().para)
+        assertEquals(listOf(2,3),snapped.sfx.map{it.para})
     }
 
     @Test fun normalizesFourDimensionsClampsAndDeduplicatesSfx() {
