@@ -9,8 +9,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.test.core.app.ApplicationProvider
 import io.legado.app.domain.model.settings.AppShellSettings
 import io.legado.app.domain.model.settings.AppUiConfiguration
+import io.legado.app.help.config.AppConfigStore
 import io.legado.app.help.readaloud.visual.VisualStyleStore
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerUiState
 import io.legado.app.ui.book.readaloud.player.TheaterCover
@@ -18,6 +20,7 @@ import io.legado.app.ui.book.readaloud.player.TheaterCoverStatus
 import io.legado.app.ui.book.readaloud.player.theaterCoverInfo
 import io.legado.app.ui.theme.AppTheme
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +28,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
+import splitties.init.injectAsAppCtx
 import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
@@ -34,6 +38,12 @@ import kotlin.math.abs
 class AudioVisualTheaterUiTest {
     @get:Rule val compose = createComposeRule()
     private val theme = AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))
+
+    @Before fun initializeThemeHost() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.injectAsAppCtx()
+        AppConfigStore.init(app)
+    }
 
     @Test fun coverBlocksEmptyAndBusyWithActionableDialogAndOpensOnlyWhenReady() {
         val info = mutableStateOf(theaterCoverInfo(0, 0, false, false, false))
