@@ -64,6 +64,9 @@ interface RaVisualDao {
     @Query("UPDATE ra_storyboard_shot SET status=:status,imagePath=:path,modelId=:modelId,failReason=:reason,updatedAt=:updated WHERE id=:id AND modelId!='user'")
     suspend fun updateShotGenerated(id:String,status:String,path:String,modelId:String,reason:String,updated:Long):Int
 
+    @Query("UPDATE ra_storyboard_shot SET status='FAILED',failReason=:reason,updatedAt=:updated WHERE id=:id AND modelId!='user'")
+    suspend fun failShotGenerated(id:String,reason:String,updated:Long):Int
+
     @Query("UPDATE ra_storyboard_shot SET imagePrompt=:prompt,updatedAt=:updated WHERE id=:id AND modelId!='user'")
     suspend fun updateShotPrompt(id:String,prompt:String,updated:Long):Int
 

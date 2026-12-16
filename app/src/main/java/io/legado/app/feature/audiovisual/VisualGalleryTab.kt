@@ -11,10 +11,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -35,7 +35,6 @@ import io.legado.app.ui.widget.components.alert.AppAlertDialog
 import io.legado.app.ui.widget.components.card.GlassCard
 import io.legado.app.ui.widget.components.tabRow.AppTabRow
 import io.legado.app.ui.widget.components.text.AppText
-import io.legado.app.ui.widget.components.settingItem.TinyClickableSettingItem
 
 private sealed interface GallerySelection {
     data class Portrait(val row:RaVisualAssetEntity):GallerySelection
@@ -82,13 +81,15 @@ internal fun VisualGalleryTab(state:AudioVisualUiState,open:(String)->Unit,send:
                             AppText(person.name,style=LegadoTheme.typography.titleSmall)
                             AppText(when {versions.any{it.status=="READY"}->"基准锚点与版本 ${versions.size} 张";person.path.isNotBlank()->"人物图片已就绪";else->"尚无立绘"},style=LegadoTheme.typography.bodySmall)
                         }
-                        TinyClickableSettingItem(title="角色详情",onClick={open(person.id)})
-                        if(versions.none{it.kind=="portrait_base"&&it.status=="READY"}) {
-                            TinyClickableSettingItem(title="生成立绘",onClick={send(PlanIntent.GeneratePortrait(person.id))})
-                            TinyClickableSettingItem(title="相册替换",onClick={
+                        TextButton(onClick={open(person.id)}) { Text("详情",maxLines=1) }
+                    }
+                    if(versions.none{it.kind=="portrait_base"&&it.status=="READY"}) {
+                        FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick={send(PlanIntent.GeneratePortrait(person.id))}) { Text("生成立绘",maxLines=1) }
+                            OutlinedButton(onClick={
                                 pickerTarget=null;pickerCard=person.id
                                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            })
+                            }) { Text("相册替换",maxLines=1) }
                         }
                     }
                     if(versions.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -109,10 +110,16 @@ internal fun VisualGalleryTab(state:AudioVisualUiState,open:(String)->Unit,send:
         }
     } else {
         val rows=state.visualShots
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-            TinyClickableSettingItem(title="补齐本章缺图",modifier=Modifier.weight(1f),onClick={send(PlanIntent.FillShots)})
-            TinyClickableSettingItem(title="重绘本章分镜",modifier=Modifier.weight(1f),onClick={send(PlanIntent.RedrawShots)})
-            TinyClickableSettingItem(title="清理本书图片",modifier=Modifier.weight(1f),onClick={confirmClear=true})
+        FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+            OutlinedButton(onClick={send(PlanIntent.FillShots)},contentPadding=PaddingValues(horizontal=10.dp,vertical=8.dp)) {
+                Text("补齐本章缺图",maxLines=1,style=LegadoTheme.typography.labelMedium)
+            }
+            OutlinedButton(onClick={send(PlanIntent.RedrawShots)},contentPadding=PaddingValues(horizontal=10.dp,vertical=8.dp)) {
+                Text("重绘本章分镜",maxLines=1,style=LegadoTheme.typography.labelMedium)
+            }
+            OutlinedButton(onClick={confirmClear=true},contentPadding=PaddingValues(horizontal=10.dp,vertical=8.dp)) {
+                Text("清理本书图片",maxLines=1,style=LegadoTheme.typography.labelMedium)
+            }
         }
         if(rows.isEmpty()) AppText("本章还没有分镜，请先完成视听规划",Modifier.padding(12.dp))
         rows.chunked(2).forEach { pair ->
@@ -140,7 +147,7 @@ internal fun VisualGalleryTab(state:AudioVisualUiState,open:(String)->Unit,send:
         null -> null
     }
     when(val item=refreshedSelection) {
-        is GallerySelection.Portrait -> ImagePreview(item.row.filePath,item.row.promptText,"${item.row.internalCardId} · ${portraitTitle(item.row)}",{
+        is GallerySelection.Portrait -> ImagePreview(item.row.filePath,item.row.promptText,"${state.portraits.firstOrNull{it.id==item.row.internalCardId}?.name?:"人物立绘"} · ${portraitTitle(item.row)}",{
             formText="";form=GalleryForm.Evolve(item.row.internalCardId)
         },if(item.row.source=="user") null else {
             { formText=item.row.promptText;form=GalleryForm.RedrawAsset(item.row) }

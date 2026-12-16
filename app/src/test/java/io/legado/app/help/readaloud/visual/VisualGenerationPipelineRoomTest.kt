@@ -6,6 +6,16 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import androidx.test.core.app.ApplicationProvider
+import androidx.lifecycle.ViewModelStore
+import io.legado.app.feature.audiovisual.AudioVisualPlanViewModel
+import io.legado.app.feature.audiovisual.ChapterKey
+import io.legado.app.feature.audiovisual.PlanIntent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import io.legado.app.data.entities.readaloud.RaChapterBuildEntity
 import io.legado.app.data.entities.readaloud.RaDirectionPlanEntity
 import io.legado.app.data.entities.readaloud.RaStoryboardShotEntity
@@ -36,6 +46,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 class VisualGenerationPipelineRoomTest {
     private class ImageFixtureClient : ImageSynthClient {
         val requests=CopyOnWriteArrayList<ImageGenRequest>()
+        @Volatile var failure:((ImageGenRequest)->Boolean)?=null
         @Volatile var hold:((ImageGenRequest)->Boolean)?=null
         @Volatile var entered:(kotlinx.coroutines.CompletableDeferred<Unit>)?=null
         @Volatile var release:(kotlinx.coroutines.CompletableDeferred<Unit>)?=null
@@ -50,16 +61,17 @@ class VisualGenerationPipelineRoomTest {
         override suspend fun synthesize(provider:AiProvider,model:AiModelEntry,input:ImageGenRequest):ImageGenResult {
             requests+=input
             if(hold?.invoke(input)==true) { entered?.complete(Unit);release?.await() }
+            if(failure?.invoke(input)==true) error("fixture image synthesis failure")
             return ImageGenResult(png,"image/png",1,"room-fixture")
         }
     }
 
-    private suspend fun configure(f:CardFirstIntegrationFixture) {
+    private suspend fun configure(f:CardFirstIntegrationFixture,portrait:Boolean=true) {
         val provider=AiProvider("image","Room 图像厂商","http://127.0.0.1:${f.server.address.port}/v1","fixture-key",
             kind="image",maxConcurrency=3,supportsImg2Img=true)
         val model=AiModelEntry("img","image","Room 图像模型","fixture-image",enabled=true,testOk=true,modality="image")
         assertTrue(f.models.save(AiModelsConfig(listOf(provider),listOf(model),
-            AiStageAssignments(synthPortrait=listOf("img"),synthStoryboard=listOf("img")))))
+            AiStageAssignments(synthPortrait=if(portrait)listOf("img")else emptyList(),synthStoryboard=listOf("img")))))
     }
 
     private suspend fun awaitAssets(f:CardFirstIntegrationFixture,predicate:(List<RaVisualAssetEntity>)->Boolean) {
@@ -325,5 +337,255 @@ class VisualGenerationPipelineRoomTest {
             assertFalse(dir.exists())
             assertTrue(f.visual.assetsOfBook(f.bookKey).isEmpty())
         }
+    }
+
+    private suspend fun characterWithAppearance(f:CardFirstIntegrationFixture,name:String,role:String="核心"):String {
+        val card=f.room.cards.createCard(f.bookKey,name,role,"女","青年",0,emptyList())
+        val doc=requireNotNull(f.room.cards.document(card)).let { it.copy(details=it.details.copy(
+            appearance=listOf(CardFact("银色长发与蓝色外套","本章正文")))) }
+        f.db.characterCardDao.updateHead(card.internalId,card.displayName,card.roleType,card.gender,card.ageBand,
+            card.aliasesJson,card.hasOpenDoubts,f.room.cards.encode(doc),card.lastChapter,card.currentChapter,
+            card.appearanceCount,System.currentTimeMillis())
+        return card.internalId
+    }
+
+    private fun cg(f:CardFirstIntegrationFixture,ids:List<String>)=RaStoryboardShotEntity(
+        "cg-closure-${f.bookKey}","closure-plan-${f.bookKey}","analysis-${f.bookKey}",f.bookKey,0,1,1,1,1,1,
+        shotType="cg",aspect="16:9",sceneName="相逢",presentCardIdsJson=RaJsonCodec.encode(ids),
+        imagePrompt="收口CG相逢",styleCardId=VisualStyleStore.DEFAULT)
+
+    @Test fun cgWithoutPortraitModelsUsesAvailableReferenceAndFullDescriptions()=runBlocking {
+        val client=ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f,portrait=false)
+            val one=characterWithAppearance(f,"有图角色")
+            val two=characterWithAppearance(f,"无图角色")
+            val stored=f.visualStorage.saveImage(f.bookKey,"portraits","existing_base",client.png,768)
+            f.visual.insertAsset(RaVisualAssetEntity("existing-${f.bookKey}",f.bookKey,"portrait_base",one,styleCardId=VisualStyleStore.DEFAULT,
+                status="READY",filePath=stored.relativePath))
+            val shot=cg(f,listOf(one,two));insertShotPlan(f,listOf(shot))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
+            awaitShots(f){it.single().status=="READY"}
+            val request=client.requests.single()
+            assertEquals(1,request.referenceImages.size)
+            assertTrue(request.prompt.contains("有图角色"))
+            assertTrue(request.prompt.contains("无图角色"))
+            assertTrue(request.prompt.contains("银色长发与蓝色外套"))
+            assertEquals(1,f.visual.assetsOfBook(f.bookKey).size)
+        }
+    }
+
+    @Test fun cgWithoutPortraitModelsOrReferencesStillGeneratesFromDescriptions()=runBlocking {
+        val client=ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f,portrait=false)
+            val id=characterWithAppearance(f,"纯描述角色")
+            insertShotPlan(f,listOf(cg(f,listOf(id))))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
+            awaitShots(f){it.single().status=="READY"}
+            assertTrue(client.requests.single().referenceImages.isEmpty())
+            assertTrue(client.requests.single().prompt.contains("纯描述角色（女、青年、银色长发与蓝色外套）"))
+        }
+    }
+
+    @Test fun cgPresentSilentCoreCharacterIsScheduledBeforeCgAndOnlyFirstTwoAreReferenced()=runBlocking {
+        val client=ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val id=characterWithAppearance(f,"无台词在场角色")
+            val second=characterWithAppearance(f,"第二在场角色")
+            val third=characterWithAppearance(f,"第三在场角色")
+            client.entered=kotlinx.coroutines.CompletableDeferred();client.release=kotlinx.coroutines.CompletableDeferred()
+            client.hold={it.prompt.contains("星露谷人物框")}
+            val shot=cg(f,listOf(id,second,third));insertShotPlan(f,listOf(shot))
+            // The chapter dialogue list is empty: CG attendance, not speech, must schedule these anchors.
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
+            withTimeout(3_000){client.entered!!.await()}
+            assertEquals("PLANNED",f.visual.shot(shot.id)?.status)
+            assertTrue(client.requests.none{it.prompt.contains("收口CG相逢")})
+            client.release!!.complete(Unit)
+            awaitShots(f){it.single().status=="READY"}
+            assertEquals(setOf(id,second),f.visual.assetsOfBook(f.bookKey).map{it.internalCardId}.toSet())
+            val request=client.requests.single{it.prompt.contains("收口CG相逢")}
+            assertEquals(2,request.referenceImages.size)
+            assertTrue(request.prompt.contains("无台词在场角色"))
+            assertTrue(request.prompt.contains("第二在场角色"))
+            assertFalse(request.prompt.contains("第三在场角色"))
+        }
+    }
+
+    @Test fun cgWithDisabledPasserbyUsesAppearanceWithoutSchedulingPortrait()=runBlocking {
+        val client=ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f);f.styles.update{it.copy(passerbyPortraitMode="off")}
+            val id=characterWithAppearance(f,"已关闭路人","路人")
+            // Even an old PENDING record is not a waitable dependency when passerby generation is disabled.
+            f.visual.insertAsset(RaVisualAssetEntity("disabled-${f.bookKey}",f.bookKey,"portrait_base",id,styleCardId=VisualStyleStore.DEFAULT,status="PENDING"))
+            insertShotPlan(f,listOf(cg(f,listOf(id))))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,listOf(id))
+            awaitShots(f){it.single().status=="READY"}
+            assertEquals(1,client.requests.size)
+            assertTrue(client.requests.single().referenceImages.isEmpty())
+            assertTrue(client.requests.single().prompt.contains("已关闭路人（女、青年、银色长发与蓝色外套）"))
+            assertEquals("PENDING",f.visual.assetsOfBook(f.bookKey).single().status)
+        }
+    }
+
+    @Test fun cgWithAlreadyFailedPortraitDegradesWithoutAutomaticPortraitRetry()=runBlocking {
+        val client=ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val id=characterWithAppearance(f,"已失败角色")
+            f.visual.insertAsset(RaVisualAssetEntity("failed-${f.bookKey}",f.bookKey,"portrait_base",id,styleCardId=VisualStyleStore.DEFAULT,
+                status="FAILED",failReason="previous portrait failure"))
+            insertShotPlan(f,listOf(cg(f,listOf(id))))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,listOf(id))
+            awaitShots(f){it.single().status=="READY"}
+            assertEquals(1,client.requests.size)
+            assertTrue(client.requests.single().referenceImages.isEmpty())
+            assertTrue(client.requests.single().prompt.contains("已失败角色（女、青年、银色长发与蓝色外套）"))
+            assertEquals("FAILED",f.visual.assetsOfBook(f.bookKey).single().status)
+        }
+    }
+
+    @Test fun cgWaitingOnPortraitFailureResumesAndDegradesAfterTerminalCallback()=runBlocking {
+        val client=ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val id=characterWithAppearance(f,"在途失败角色")
+            client.entered=kotlinx.coroutines.CompletableDeferred();client.release=kotlinx.coroutines.CompletableDeferred()
+            client.hold={it.prompt.contains("星露谷人物框")}
+            client.failure={it.prompt.contains("星露谷人物框")}
+            val shot=cg(f,listOf(id));insertShotPlan(f,listOf(shot))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
+            withTimeout(3_000){client.entered!!.await()}
+            assertEquals("PLANNED",f.visual.shot(shot.id)?.status)
+            client.release!!.complete(Unit)
+            awaitShots(f){it.single().status=="READY"}
+            assertEquals("FAILED",f.visual.assetsOfBook(f.bookKey).single().status)
+            assertEquals(2,client.requests.size)
+            val request=client.requests.single{it.prompt.contains("收口CG相逢")}
+            assertTrue(request.referenceImages.isEmpty())
+            assertTrue(request.prompt.contains("在途失败角色（女、青年、银色长发与蓝色外套）"))
+        }
+    }
+
+    @Test fun failedShotRedrawKeepsOriginalDatabasePathAndExactFileBytes()=runBlocking {
+        val client=ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val shot=cg(f,emptyList()).copy(shotType="scene");insertShotPlan(f,listOf(shot))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
+            awaitShots(f){it.single().status=="READY"}
+            withTimeout(3_000){while(f.imageScheduler.taskCount(f.bookKey)>0)delay(10)}
+            val old=requireNotNull(f.visual.shot(shot.id))
+            val file=File(f.visual.displayImagePath(old.imagePath));val bytes=file.readBytes()
+            client.failure={it.prompt.contains("失败重绘")}
+            f.storyboardVisual.regenerateShot(shot.id,"失败重绘")
+            awaitShots(f){it.single().status=="FAILED"}
+            val failed=requireNotNull(f.visual.shot(shot.id))
+            assertEquals(old.imagePath,failed.imagePath)
+            assertEquals(old.modelId,failed.modelId)
+            assertEquals("fixture image synthesis failure",failed.failReason)
+            assertTrue(file.isFile);assertArrayEquals(bytes,file.readBytes())
+        }
+    }
+
+    @Test fun redrawingBaseIsTextOnlyWhileEmotionAndAppearanceUseTheirAnchors()=runBlocking {
+        val client=ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val id=characterWithAppearance(f,"重画角色")
+            f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(id),mapOf(id to listOf("开心")))
+            awaitAssets(f){it.count{row->row.status=="READY"}==2}
+            withTimeout(3_000){while(f.imageScheduler.taskCount(f.bookKey)>0)delay(10)}
+            val rows=f.visual.assetsOfBook(f.bookKey);val base=rows.single{it.kind=="portrait_base"}
+            assertTrue(base.promptText.contains("1K 方形正面微侧半身肖像"))
+            assertFalse(base.promptText.contains("$1K"))
+            f.portraitVisual.regenerateAsset(base.id,"从零重画基准图")
+            awaitAssets(f){it.any{row->row.id==base.id&&row.status=="READY"&&row.filePath!=base.filePath}}
+            assertTrue(client.requests.single{it.prompt=="从零重画基准图"}.referenceImages.isEmpty())
+            val emotion=rows.single{it.kind=="portrait_emotion"}
+            f.portraitVisual.regenerateAsset(emotion.id,"重画表情差分")
+            awaitAssets(f){it.any{row->row.id==emotion.id&&row.status=="READY"&&row.filePath!=emotion.filePath}}
+            assertEquals(1,client.requests.single{it.prompt=="重画表情差分"}.referenceImages.size)
+            val appearance=f.portraitVisual.evolveAppearance(f.bookKey,id,"换上红色披风",0)
+            awaitAssets(f){it.any{row->row.id==appearance&&row.status=="READY"}}
+            val old=requireNotNull(f.visual.asset(appearance))
+            f.portraitVisual.regenerateAsset(appearance,"重画外观差分")
+            awaitAssets(f){it.any{row->row.id==appearance&&row.status=="READY"&&row.filePath!=old.filePath}}
+            assertEquals(1,client.requests.single{it.prompt=="重画外观差分"}.referenceImages.size)
+        }
+    }
+
+    @Test fun coldStartStoryboardLoadsPersistedCustomStyleBeforeFirstRequest()=runBlocking {
+        val client=ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f,portrait=false)
+            val custom=VisualStyleCard("closure-custom","冷启动画风","test","冷启动自定义水彩画风",negativePrompt="冷启动负面词")
+            f.styles.save(custom)
+            val cold=VisualStyleStore(f.app)
+            assertFalse(cold.config.value.cards.any{it.id==custom.id})
+            val service=StoryboardVisualService(f.app,f.db,f.visual,f.visualStorage,f.models,f.imageScheduler,f.portraitVisual,cold)
+            try {
+                val shot=cg(f,emptyList()).copy(shotType="scene",styleCardId=custom.id);insertShotPlan(f,listOf(shot))
+                service.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
+                awaitShots(f){it.single().status=="READY"}
+                assertTrue(client.requests.single().prompt.contains(custom.artPrompt))
+                assertEquals(custom.negativePrompt,client.requests.single().negativePrompt)
+                assertTrue(cold.config.value.cards.any{it.id==custom.id})
+            } finally { service.close() }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun chapterThreeGalleryRefreshesWhenChapterZeroPortraitBecomesReady()=runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val store=ViewModelStore()
+        try {
+            CardFirstIntegrationFixture(ImageFixtureClient()).use { f ->
+                configure(f);f.styles.load()
+                val id=characterWithAppearance(f,"跨章角色")
+                val vm=AudioVisualPlanViewModel(f.visual,f.styles,f.soundscape,f.models,f.imageScheduler,f.portraitVisual,f.storyboardVisual)
+                store.put("visual",vm)
+                val key=ChapterKey(f.bookKey,f.book.bookUrl,f.sourceKey,2)
+                vm.onIntent(PlanIntent.Open(key))
+                val before=withTimeout(8_000){vm.uiState.first{it.key==key}}
+                assertTrue(before.assets.isEmpty())
+                assertEquals("",before.portraits.single().path)
+                f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(id))
+                val after=withTimeout(8_000){vm.uiState.first{it.key==key&&it.assets.any{a->a.internalCardId==id&&a.status=="READY"}}}
+                assertEquals(2,after.key?.index)
+                assertEquals(0,after.assets.single().effectiveChapter)
+                assertTrue(after.portraits.single().path.isNotBlank())
+                assertTrue(File(after.portraits.single().path).isFile)
+                store.clear()
+            }
+        } finally {store.clear();Dispatchers.resetMain()}
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun portraitGenerationAndEvolutionWithoutSelectedChapterUseChapterZero()=runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val store=ViewModelStore()
+        try {
+            CardFirstIntegrationFixture(ImageFixtureClient()).use { f ->
+                configure(f);f.styles.load()
+                val id=characterWithAppearance(f,"空章角色")
+                val vm=AudioVisualPlanViewModel(f.visual,f.styles,f.soundscape,f.models,f.imageScheduler,f.portraitVisual,f.storyboardVisual)
+                store.put("visual",vm)
+                val key=ChapterKey(f.bookKey,f.book.bookUrl,f.sourceKey,null)
+                vm.onIntent(PlanIntent.Open(key))
+                withTimeout(8_000){vm.uiState.first{it.key==key}}
+                vm.onIntent(PlanIntent.GeneratePortrait(id))
+                awaitAssets(f){it.any{row->row.kind=="portrait_base"&&row.status=="READY"}}
+                vm.onIntent(PlanIntent.Evolve(id,"空章换装"))
+                awaitAssets(f){it.any{row->row.kind=="portrait_appearance"&&row.status=="READY"}}
+                val rows=f.visual.assetsOfBook(f.bookKey)
+                assertEquals(setOf("portrait_base","portrait_appearance"),rows.map{it.kind}.toSet())
+                assertTrue(rows.all{it.effectiveChapter==0})
+                store.clear()
+            }
+        } finally {store.clear();Dispatchers.resetMain()}
     }
 }

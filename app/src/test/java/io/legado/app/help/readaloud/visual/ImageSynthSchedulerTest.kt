@@ -180,4 +180,26 @@ class ImageSynthSchedulerTest {
             scheduler.close()
         }
     }
+
+    @Test fun finishedListenersReceiveFailureBeforeAndAfterTerminalButReadyListenersDoNot()=runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            configure(f.models,f.server.address.port,1)
+            val entered=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>()
+            val scheduler=ImageSynthScheduler(f.models,TestClients { _,_->entered.complete(Unit);release.await();error("portrait failed") })
+            val key="${f.bookKey}|0|portrait|failure-listener"
+            val before=CompletableDeferred<Boolean>();val after=CompletableDeferred<Boolean>()
+            val readyCalls=AtomicInteger()
+            try {
+                scheduler.afterFinished(key){before.complete(it)}
+                scheduler.afterReady(key){readyCalls.incrementAndGet()}
+                scheduler.submit(key,f.bookKey,0,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("failure"),{_,_->fail("must fail")})
+                withTimeout(3_000){entered.await()};release.complete(Unit)
+                assertFalse(withTimeout(3_000){before.await()})
+                scheduler.afterFinished(key){after.complete(it)}
+                assertFalse(withTimeout(3_000){after.await()})
+                withTimeout(3_000){while(scheduler.taskCount(f.bookKey)>0)delay(10)}
+                assertEquals(0,readyCalls.get())
+            } finally {scheduler.close()}
+        }
+    }
 }

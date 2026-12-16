@@ -123,6 +123,7 @@ class RaVisualRepository(
     suspend fun clearPortraitPathIfSame(id:String,path:String)=database.characterCardDao.replacePortraitIfSame(id,displayImagePath(path),"",System.currentTimeMillis())
     suspend fun updateShot(id:String,status:String,path:String,modelId:String,reason:String)=
         dao.updateShotGenerated(id,status,path,modelId,reason,System.currentTimeMillis())
+    suspend fun failShot(id:String,reason:String)=dao.failShotGenerated(id,reason,System.currentTimeMillis())
     suspend fun updateShotPrompt(id:String,prompt:String)=dao.updateShotPrompt(id,prompt,System.currentTimeMillis())
     suspend fun claimShot(id:String)=dao.claimShot(id,System.currentTimeMillis())==1
     suspend fun markShotUser(id:String,path:String)=dao.updateShotUser(id,path,System.currentTimeMillis())

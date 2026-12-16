@@ -121,7 +121,7 @@ class PortraitVisualService(
         afterReady:suspend ()->Unit={}):RaVisualAssetEntity? {
         val id=stable(book,card.internalId,"base")
         visual.asset(id)?.takeIf{it.status=="READY"}?.let{return it}
-        val basePrompt="星露谷人物框适用的 $1K 方形正面微侧半身肖像，清晰居中五官，柔焦纯色背景，无边框无文字。"
+        val basePrompt="星露谷人物框适用的 1K 方形正面微侧半身肖像，清晰居中五官，柔焦纯色背景，无边框无文字。"
         val desc=listOf(card.gender,card.ageBand,doc?.details?.appearance.orEmpty().joinToString("、"){it.value},
             doc?.details?.identity.orEmpty().joinToString("、"){it.value},doc?.details?.personality.orEmpty().joinToString("、"){it.value},
             oneShotEmotion?.let { emotion -> "本次肖像带有${emotion}表情" },style.row?.eraNote,style.row?.customArtSuffix,basePrompt).filterNotNull().filter{it.isNotBlank()}.joinToString("，")
@@ -174,7 +174,7 @@ class PortraitVisualService(
         val nextPrompt=prompt?.takeIf{it.isNotBlank()}?:old.promptText
         require(visual.resetGeneratedAsset(id,nextPrompt)==1) { "用户图片不可重画" }
         val row=old.copy(status="PENDING",promptText=nextPrompt,failReason="")
-        val ref=old.referenceAssetId?.let{visual.asset(it)}?:old.takeIf{it.filePath.isNotBlank()}
+        val ref=old.referenceAssetId?.let{visual.asset(it)}
         val bytes=ref?.filePath?.let{storage.readAsReferenceJpeg(it)}
         enqueue(row,ImageGenRequest(row.promptText,referenceImages=listOfNotNull(bytes)),ImageTaskPriority.P0_MANUAL)
     }
@@ -263,15 +263,21 @@ class StoryboardVisualService(
         val portraitReady=models.queueRefs("synthPortrait").isNotEmpty()
         val storyboardReady=models.queueRefs("synthStoryboard").isNotEmpty()
         if(!portraitReady&&!storyboardReady)return
-        val shots=visual.chapterCues(book,source,chapter).shots
-        if(portraitReady&&awaitPortraits)portraits.scheduleChapter(book,chapter,characterIds,emotions,priority) {
-            if(storyboardReady&&shots.any{it.shotType=="cg"&&it.imagePath.isBlank()})scope.launch {
-                scheduleChapterVisuals(book,source,chapter,characterIds,emotions,priority,redraw=false,awaitPortraits=false)
+        val shots=visual.chapterCues(book,source,chapter).shots.filter { onlyShotId==null || it.id==onlyShotId }
+        val config=styles.load()
+        val heads=database.characterCardDao.activeCards(book).associateBy{it.internalId}
+        if(portraitReady&&awaitPortraits) {
+            val present=shots.filter { it.shotType=="cg"&&it.modelId!="user"&&it.status!="GENERATING"&&(it.imagePath.isBlank()||redraw) }
+                .flatMap { runCatching{RaJsonCodec.decode<List<String>>(it.presentCardIdsJson)}.getOrDefault(emptyList()).take(2) }
+            val bases=visual.assetsOfBook(book).filter{it.kind=="portrait_base"}.associateBy{it.internalCardId}
+            // A failed base is a terminal dependency, not an automatic retry loop. Manual portrait generation can retry it.
+            val portraitIds=(characterIds+present).distinct().filter {
+                bases[portraits.resolvePortraitOwnerCardId(book,it)]?.status!="FAILED"
             }
+            portraits.scheduleChapter(book,chapter,portraitIds,emotions,priority)
         }
         if(!storyboardReady)return
-        val heads=database.characterCardDao.activeCards(book).associateBy{it.internalId}
-        for(shot in shots.filter { onlyShotId==null || it.id==onlyShotId }) {
+        for(shot in shots) {
             if((shot.imagePath.isNotBlank()&&!redraw)||shot.status=="GENERATING")continue
             if(shot.modelId=="user")continue
             if(redraw) {
@@ -280,20 +286,31 @@ class StoryboardVisualService(
             }
             if(shot.shotType=="scene") { enqueueShot(book,chapter,shot,emptyList(),"",priority);continue }
             val ids=runCatching{RaJsonCodec.decode<List<String>>(shot.presentCardIdsJson)}.getOrDefault(emptyList()).take(2)
-            val names=mutableListOf<String>();val refBytes=mutableListOf<ByteArray>();var missingReference=false
+            val names=mutableListOf<String>();val refBytes=mutableListOf<ByteArray>();val waiting=mutableListOf<RaVisualAssetEntity>()
             for(id in ids) {
                 val owner=portraits.resolvePortraitOwnerCardId(book,id)
-                val card=heads[owner]
-                if(card==null) { missingReference=true;continue }
+                val card=heads[owner]?:heads[id]?:continue
                 val doc=cardsDocument(card.cardDocumentJson)
-                names+="${card.displayName}（${doc?.details?.appearance.orEmpty().joinToString("、"){it.value}}）"
-                val row=visual.assetsOfBook(book).firstOrNull{it.internalCardId==owner&&it.kind=="portrait_base"&&it.status=="READY"}
+                names+="${card.displayName}（${listOf(card.gender,card.ageBand,doc?.details?.appearance.orEmpty().joinToString("、"){it.value}).filter{it.isNotBlank()}.joinToString("、")}）"
+                val row=visual.assetsOfBook(book).firstOrNull{it.internalCardId==owner&&it.kind=="portrait_base"}
                 val legacy=card.portraitPath.takeIf{it.isNotBlank()}?.let(visual::displayImagePath)?.takeIf{java.io.File(it).isFile}
-                val refPath=row?.filePath?:legacy
+                val refPath=row?.takeIf{it.status=="READY"}?.filePath?:legacy
                 val bytes=refPath?.let{storage.readAsReferenceJpeg(it)}
-                if(bytes!=null)refBytes+=bytes else missingReference=true
+                if(bytes!=null)refBytes+=bytes
+                else if(portraitReady&&row?.status in setOf("PENDING","GENERATING")&&
+                    !(heads[id]?.roleType=="路人"&&config.passerbyPortraitMode=="off")) waiting+=requireNotNull(row)
             }
-            if(missingReference&&ids.isNotEmpty())continue
+            if(waiting.isNotEmpty()) {
+                // Wait for one real dependency at a time; both success and failure re-evaluate the remaining anchors.
+                val dependency=waiting.first()
+                scheduler.afterFinished("$book|${dependency.effectiveChapter}|portrait|${dependency.id}") {
+                    val status=visual.asset(dependency.id)?.status
+                    if(status=="READY"||status=="FAILED")scope.launch {
+                        scheduleChapterVisuals(book,source,chapter,characterIds,emotions,priority,onlyShotId=shot.id,redraw=redraw,awaitPortraits=false)
+                    }
+                }
+                continue
+            }
             enqueueShot(book,chapter,shot,refBytes,"在场人物外貌：${names.joinToString("；")}。人物相貌、发型、衣着严格与参考图一致。",priority)
         }
     }
@@ -302,7 +319,7 @@ class StoryboardVisualService(
         scheduleChapterVisuals(book,source,chapter,characterIds,emotions,priority,redraw=redraw)
     private fun cardsDocument(raw:String):CardDocument?=runCatching{RaJsonCodec.decode<CardDocument>(raw)}.getOrNull()
     private suspend fun enqueueShot(book:String,chapter:Int,shot:RaStoryboardShotEntity,refs:List<ByteArray>,extra:String,priority:ImageTaskPriority) {
-        val config=styles.config.value;val style=config.cards.firstOrNull{it.id==shot.styleCardId}?:VisualStyleStore.defaults.first()
+        val config=styles.load();val style=config.cards.firstOrNull{it.id==shot.styleCardId}?:VisualStyleStore.defaults.first()
         val effective=visual.effectiveStyleForChapter(book,chapter)
         val era=effective.row?.let{"${it.eraNote} ${it.customArtSuffix}"}.orEmpty()
         val prompt=listOf(style.artPrompt,era,shot.imagePrompt,extra,if(shot.shotType=="scene")"纯空景，无人物、无人物特写、无文字界面" else "无人为文字和水印").filter{it.isNotBlank()}.joinToString("，")
@@ -318,7 +335,7 @@ class StoryboardVisualService(
                 else if(currentRow.imagePath.isNotBlank()&&currentRow.imagePath!=stored.relativePath)storage.delete(currentRow.imagePath)
             } catch(e:kotlinx.coroutines.CancellationException) { storage.delete(stored.relativePath);throw e }
             catch(e:Exception) { storage.delete(stored.relativePath);throw e }
-        },{reason->visual.updateShot(shot.id,"FAILED","",currentRow.modelId,reason)},{
+        },{reason->visual.failShot(shot.id,reason)},{
             val current=visual.shot(shot.id)?:error("分镜记录已删除")
             if(current.modelId=="user")error("分镜已被用户图片替换")
             if(current.status!="GENERATING"&&!visual.claimShot(shot.id))error("分镜状态已变更")

@@ -103,7 +103,7 @@ internal class AudioVisualPlanViewModel(
         viewModelScope.launch { styles.config.collect { selection?.let(::reload) } }
         viewModelScope.launch { AiModelRepository.changes.collect { selection?.let(::reload) } }
         viewModelScope.launch { imageScheduler.events.collect { event ->
-            selection?.takeIf{it.book==event.bookKey&&(it.index==event.chapterIndex||event.chapterIndex==null)}?.let(::reload)
+            selection?.takeIf{it.book==event.bookKey&&(it.index==event.chapterIndex||event.chapterIndex==null||event.taskKey.contains("|portrait|"))}?.let(::reload)
         } }
     }
 
@@ -130,8 +130,8 @@ internal class AudioVisualPlanViewModel(
                     PlanIntent.FillShots -> generateChapter(key, false, onlyShots=true)
                     PlanIntent.RedrawShots -> generateChapter(key, true, onlyShots=true)
                     PlanIntent.ClearBookImages -> clearBook(key)
-                    is PlanIntent.GeneratePortrait -> key.index?.let { portraitsService.scheduleChapter(key.book,it,listOf(intent.cardId),priority=ImageTaskPriority.P0_MANUAL) }
-                    is PlanIntent.Evolve -> key.index?.let { portraitsService.evolveAppearance(key.book,intent.cardId,intent.summary,it) }
+                    is PlanIntent.GeneratePortrait -> portraitsService.scheduleChapter(key.book,key.index?:0,listOf(intent.cardId),priority=ImageTaskPriority.P0_MANUAL)
+                    is PlanIntent.Evolve -> portraitsService.evolveAppearance(key.book,intent.cardId,intent.summary,key.index?:0)
                     is PlanIntent.RegenerateAsset -> portraitsService.regenerateAsset(intent.id,intent.prompt)
                     is PlanIntent.ReplacePortrait -> portraitsService.replacePortraitFromUri(key.book,key.index?:0,intent.cardId,intent.uri)
                     is PlanIntent.ReplaceAsset -> portraitsService.replaceAssetFromUri(intent.id,intent.uri)

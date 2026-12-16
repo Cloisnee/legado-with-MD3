@@ -24,7 +24,7 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
     private val serial=AtomicLong();private val pending=mutableListOf<Task>();private val running=linkedMapOf<String,Job>()
     private val permits=HashMap<String,Int>();private val _events=MutableSharedFlow<ImageTaskEvent>(extraBufferCapacity=64)
     val events=_events.asSharedFlow();private val keys=HashSet<String>()
-    private val readyListeners=HashMap<String,MutableList<suspend ()->Unit>>()
+    private val readyListeners=HashMap<String,MutableList<suspend (Boolean)->Unit>>()
     private val terminalStates=LinkedHashMap<String,Boolean>()
     init { scope.launch { AiModelRepository.changes.collect { lock.withLock { pump() } } } }
     suspend fun submit(taskKey:String,bookKey:String,chapterIndex:Int?,priority:ImageTaskPriority,slot:String,request:ImageGenRequest,
@@ -116,14 +116,17 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
         _events.tryEmit(ImageTaskEvent(task.key,task.book,task.chapter,"FAILED",terminalReason))
         terminalReason
     }
-    fun afterReady(taskKey:String,listener:suspend ()->Unit) {
+    fun afterReady(taskKey:String,listener:suspend ()->Unit) = afterFinished(taskKey) { ready ->
+        if(ready) listener()
+    }
+    fun afterFinished(taskKey:String,listener:suspend (Boolean)->Unit) {
         scope.launch {
-            val ready=lock.withLock {
-                val terminal=terminalStates[taskKey]
-                if(terminal==null) readyListeners.getOrPut(taskKey){mutableListOf()}+=listener
-                terminal==true
+            val terminal=lock.withLock {
+                terminalStates[taskKey].also { result ->
+                    if(result==null) readyListeners.getOrPut(taskKey){mutableListOf()}+=listener
+                }
             }
-            if(ready) runCatching { listener() }
+            if(terminal!=null) runCatching { listener(terminal) }
         }
     }
     private suspend fun notifyTerminal(taskKey:String,ready:Boolean) {
@@ -132,7 +135,7 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
             while(terminalStates.size>256) terminalStates.remove(terminalStates.keys.first())
             readyListeners.remove(taskKey).orEmpty().toList()
         }
-        if(ready) listeners.forEach { listener->runCatching { listener() } }
+        listeners.forEach { listener->runCatching { listener(ready) } }
     }
     private fun logTask(task:Task,state:String,detail:String) {
         val chapterTag=task.chapter?.let { "·第${it+1}章" }.orEmpty()
