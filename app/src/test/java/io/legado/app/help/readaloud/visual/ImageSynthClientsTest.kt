@@ -85,6 +85,7 @@ class ImageSynthClientsTest {
             assertEquals("IMAGE",request.getValue("generationConfig").jsonObject.getValue("responseModalities").jsonArray.first().jsonPrimitive.content)
             val parts=request.getValue("contents").jsonArray.first().jsonObject.getValue("parts").jsonArray
             assertTrue(parts.any { it.jsonObject.containsKey("inlineData") })
+            assertEquals("参考图1：", parts.first().jsonObject.getValue("text").jsonPrimitive.content)
         }
     }
 
@@ -133,6 +134,21 @@ class ImageSynthClientsTest {
             val error=runCatching { ImageSynthClients().synthesize(f.provider(),f.model(),ImageGenRequest("x")) }.exceptionOrNull()
             assertNotNull(error)
             assertFalse(error.toString().contains("fixture-secret"))
+        }
+    }
+
+    @Test fun geminiPairsEachLabelWithItsActualImage() = runBlocking {
+        Fixture({ 200 to """{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"${b64(png)}"}}]}}]}""" }).use { f ->
+            val refs = listOf(byteArrayOf(1, 2), byteArrayOf(3, 4))
+            val labels = listOf("参考图1（宫理）：", "参考图2（池昕）：")
+            ImageSynthClients().synthesize(f.provider("gemini_image"), f.model(),
+                ImageGenRequest("构图", referenceImages = refs, referenceLabels = labels))
+            val parts = json(f.hits.single()).getValue("contents").jsonArray.first().jsonObject.getValue("parts").jsonArray
+            assertEquals(5, parts.size)
+            for (i in refs.indices) {
+                assertEquals(labels[i], parts[2*i].jsonObject.getValue("text").jsonPrimitive.content)
+                assertEquals(b64(refs[i]), parts[2*i+1].jsonObject.getValue("inlineData").jsonObject.getValue("data").jsonPrimitive.content)
+            }
         }
     }
 }

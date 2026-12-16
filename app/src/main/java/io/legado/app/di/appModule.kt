@@ -248,6 +248,7 @@ import io.legado.app.ui.book.readRecord.ReadRecordViewModel
 import io.legado.app.ui.book.readaloud.cache.TtsCacheViewModel
 import io.legado.app.ui.ttssrv.BookManageViewModel
 import io.legado.app.feature.audiovisual.AudioVisualPlanViewModel
+import io.legado.app.feature.audiovisual.theater.AudioVisualTheaterViewModel
 import io.legado.app.data.repository.VisualAssetStorage
 import io.legado.app.help.readaloud.visual.ImageSynthClients
 import io.legado.app.help.readaloud.visual.ImageSynthScheduler
@@ -643,6 +644,7 @@ val appModule = module {
     viewModelOf(::BookCharacterArchiveViewModel)
     viewModelOf(::BookManageViewModel)
     viewModelOf(::AudioVisualPlanViewModel)
+    viewModelOf(::AudioVisualTheaterViewModel)
     singleOf(::ReadAloudPlayerCoordinator)
     /**
      * 朗读播放界面状态宿主。
@@ -651,7 +653,7 @@ val appModule = module {
      * 若各自持有实例，`activeSheet` 之类的瞬态状态与设置快照就会各改各的。
      * 播放状态本身在 `ReadAloudSessionStore`/服务里，这里只是界面投影。
      */
-    single { ReadAloudPlayerViewModel(get(), get(), get()) }
+    singleOf(::ReadAloudPlayerViewModel)
     viewModelOf(::MangaReaderViewModel)
     viewModelOf(::ReaderSessionViewModel)
     viewModel {

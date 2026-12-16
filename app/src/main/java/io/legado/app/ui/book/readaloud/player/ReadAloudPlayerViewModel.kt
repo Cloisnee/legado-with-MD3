@@ -16,6 +16,18 @@ import io.legado.app.ui.widget.components.player.PlayerChapterUi
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import io.legado.app.data.repository.AiModelRepository
+import io.legado.app.help.readaloud.audio.AudioPlanStore
+import io.legado.app.help.readaloud.audio.SoundscapeDirectorService
+import io.legado.app.help.readaloud.visual.ImageSynthScheduler
+import io.legado.app.help.readaloud.visual.StoryboardVisualService
+import io.legado.app.model.ReadAloudSessionStore
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,7 +41,33 @@ class ReadAloudPlayerViewModel(
     private val coordinator: ReadAloudPlayerCoordinator,
     private val readAloudSettingsGateway: ReadAloudSettingsGateway,
     private val readSettingsGateway: ReadSettingsGateway,
+    sessions: ReadAloudSessionStore,
+    storyboard: StoryboardVisualService,
+    scheduler: ImageSynthScheduler,
+    director: SoundscapeDirectorService,
 ) : ViewModel() {
+    private data class Chapter(val book: String, val url: String, val source: String, val index: Int)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val cover = sessions.state.map { it.playback.run { Chapter(bookKey, bookUrl, sourceKey, chapterIndex) } }
+        .distinctUntilChanged().flatMapLatest { key ->
+            val empty = key to theaterCoverInfo(0, 0, false, false, false)
+            if (key.book.isBlank() || key.index < 0) return@flatMapLatest flowOf(empty)
+            val changes = merge(
+                AudioPlanStore.updates.filter { it.bookKey == key.book && it.chapterIndex == key.index }.map { },
+                scheduler.events.filter { it.bookKey == key.book && it.chapterIndex == key.index }.map { },
+            ).onStart { emit(Unit) }
+            val planning = director.planning.map { active ->
+                SoundscapeDirectorService.PlanningChapter(key.book, key.source, key.index) in active.values
+            }.distinctUntilChanged()
+            val configured = AiModelRepository.changes.map { storyboard.hasStoryboardModel() }
+            combine(storyboard.playbackShots(key.book, key.source, key.index), changes, planning, configured) {
+                    shots, _, busy, hasModel ->
+                val generating = shots.any { it.status == "GENERATING" } || scheduler.queuedShots(key.book, key.index)
+                key to theaterCoverInfo(shots.count { it.imagePath.isNotBlank() }, shots.size, busy, generating, hasModel)
+            }.onStart { emit(empty) }
+        }.distinctUntilChanged()
+
 
     private val activeSheet = MutableStateFlow<ReadAloudPlayerSheet?>(null)
 
@@ -57,8 +95,12 @@ class ReadAloudPlayerViewModel(
         coordinator.state,
         AppConfigStore.observeInt(PreferKey.readAloudPlayerBgMode),
         activeSheet,
-    ) { source, bgMode, sheet ->
-        toUiState(source, bgMode ?: ReadAloudBgMode.Blur, sheet)
+        cover,
+    ) { source, bgMode, sheet, (chapter, signal) ->
+        val state = toUiState(source, bgMode ?: ReadAloudBgMode.Blur, sheet)
+        if (chapter.url == source.bookUrl && chapter.index == source.chapterIndex && state.readAloudRunning) {
+            state.copy(theaterStatus = signal.status, theaterHint = signal.hint)
+        } else state
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),

@@ -50,7 +50,7 @@ class AudioVisualDirectorContractTest {
     @Test fun invalidAnchorsDuplicateKeysAndBrokenShotsFailClosed() {
         val invalidInputs=listOf(example.replace("guofeng_ink", "unknown"), example.replace("\"line\": 11", "\"line\": 25"),
             example.replace("\"startLine\": 11", "\"startLine\": 14"), example.replace("\"line\": 1,", "\"line\": 1, \"line\": 2,"),
-            example.replace("纯场景空景", "人物特写"), example.replace("\"shotNo\": 2", "\"shotNo\": 5"),
+            example.replace("广角中景", "人物特写"), example.replace("\"shotNo\": 2", "\"shotNo\": 5"),
             example.replace("\"line\": 1,", "\"slice\": 0,"), example.replace("\"line\": 11", "\"line\": 2.2"))
         invalidInputs.forEachIndexed { index,invalid -> assertNull("invalid input case $index was accepted",parse(invalid).data) }
     }
@@ -129,5 +129,21 @@ class AudioVisualDirectorContractTest {
         assertEquals(60, plan.bgm.single().hold)
         assertEquals(2000L, plan.sfx.single().delayMs)
         assertEquals(11, plan.sfx.single().para)
+    }
+
+    @Test fun sceneRejectsChapterNamesFiguresIdentitiesAndActionsWithRepairHint() {
+        fun checkScene(description: String) = AudioVisualDirectorContract.validate(
+            example.replace("广角中景", description), 24, setOf("guofeng_ink"), emptyMap(), emptySet(),
+            characterNames = setOf("宫理（化名）", "宫理", "平树", "雪"),
+        )
+        for (invalid in listOf("宫理", "平树", "神父身影", "女子背影", "坐在驾驶位", "站在阴影", "剪影", "人影", "尸体",
+            "男子", "拾荒者", "劫匪", "干员", "行人", "人群", "坐在副驾", "在风中祈祷", "托腮", "侧目观看", "有人开车")) {
+            val outcome = checkScene("纯场景无人物，$invalid")
+            assertNull(invalid, outcome.data)
+            assertTrue(outcome.failReason, outcome.failReason.contains("镜1") && outcome.failReason.contains("改为 cg"))
+        }
+        for (valid in listOf("纯场景空镜", "雪，无人物", "不含人物", "不描绘人物", "无具体人物", "空镜无人物，无身影", "空置副驾驶座")) {
+            assertNotNull(valid, checkScene(valid).data)
+        }
     }
 }

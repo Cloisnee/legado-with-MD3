@@ -588,4 +588,92 @@ class VisualGenerationPipelineRoomTest {
             }
         } finally {store.clear();Dispatchers.resetMain()}
     }
+
+    private suspend fun anchor(f: CardFirstIntegrationFixture, owner: String, version: Int, chapter: Int, color: Int): ByteArray {
+        val id = "anchor-$owner-$version"
+        val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+        val bytes = ByteArrayOutputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it); it.toByteArray() }
+        bitmap.recycle()
+        val saved = f.visualStorage.saveImage(f.bookKey, "portraits", id, bytes, 768)
+        assertTrue(f.visual.insertAsset(RaVisualAssetEntity(id, f.bookKey,
+            if (version == 0) "portrait_base" else "portrait_appearance", owner, version, chapter,
+            styleCardId = VisualStyleStore.DEFAULT, status = "READY", filePath = saved.relativePath)))
+        return requireNotNull(f.visualStorage.readAsReferenceJpeg(saved.relativePath))
+    }
+
+    @Test fun firstChapterUsesFrozenFeaturesAndNeverUsesFifthChapterCoatOrImage() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val card = f.room.cards.createCard(f.bookKey, "宫理", "核心", "女", "青年", 0, emptyList())
+            val id = card.internalId
+            val doc = requireNotNull(f.room.cards.document(card))
+            val early = "美艳、无机质双眸"
+            val late = "$early、粉色貂毛大衣、额头血洞"
+            for ((index, look) in listOf(0 to early, 4 to late)) {
+                val json = f.room.cards.encode(doc.copy(details = doc.details.copy(appearance = listOf(CardFact(look, "正文")))))
+                f.db.characterCardDao.upsertVersion(io.legado.app.data.entities.readaloud.RaCardVersionEntity(
+                    "v$index", f.bookKey, id, card.cardId, index, "build$index", card.displayName, card.roleType,
+                    card.gender, card.ageBand, cardDocumentJson = json))
+                f.db.characterCardDao.updateHead(id, card.displayName, card.roleType, card.gender, card.ageBand,
+                    card.aliasesJson, false, json, index, index, 2, System.currentTimeMillis())
+            }
+            assertEquals(0, f.visual.cardVersion(f.bookKey, id, 3)?.chapterIndex)
+            f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(id))
+            awaitAssets(f) { rows -> rows.any { it.kind == "portrait_base" && it.status == "READY" } }
+            val base = requireNotNull(f.visualStorage.readAsReferenceJpeg(f.visual.assetsOfBook(f.bookKey).single().filePath))
+            val future = anchor(f, id, 1, 4, Color.MAGENTA)
+            assertFalse(base.contentEquals(future))
+            insertShotPlan(f, listOf(cg(f, listOf(id))))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, listOf(id), mapOf(id to listOf("愤怒")))
+            awaitShots(f) { it.single().status == "READY" }
+            awaitAssets(f) { rows -> rows.any { it.kind == "portrait_emotion" && it.status == "READY" } }
+            val request = client.requests.single { "收口CG" in it.prompt }
+            assertTrue(early in request.prompt)
+            assertTrue(early in client.requests.single { it.referenceImages.isEmpty() }.prompt)
+            assertTrue(client.requests.none { "粉色貂毛大衣" in it.prompt || "额头血洞" in it.prompt })
+            assertArrayEquals(base, request.referenceImages.single())
+            assertArrayEquals(base, client.requests.single { "愤怒" in it.prompt }.referenceImages.single())
+        }
+    }
+
+    @Test fun numberedBindingsFollowActualImagesAndPreferCurrentAppearance() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f, portrait = false)
+            val a = characterWithAppearance(f, "宫理")
+            val b = characterWithAppearance(f, "池昕")
+            anchor(f, a, 0, 0, Color.BLACK)
+            val first = anchor(f, a, 1, 0, Color.BLUE)
+            val second = anchor(f, b, 0, 0, Color.GREEN)
+            insertShotPlan(f, listOf(cg(f, listOf(a, b))))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, emptyList())
+            awaitShots(f) { it.single().status == "READY" }
+            val req = client.requests.single()
+            assertTrue("参考图1 = 宫理" in req.prompt && "参考图2 = 池昕" in req.prompt)
+            assertFalse("衣着严格与参考图一致" in req.prompt)
+            assertTrue("服饰、姿态、站位与伤势严格遵循下方画面描述" in req.prompt)
+            assertEquals(listOf("参考图1（宫理）：", "参考图2（池昕）："), req.referenceLabels)
+            assertArrayEquals(first, req.referenceImages[0])
+            assertArrayEquals(second, req.referenceImages[1])
+        }
+    }
+
+    @Test fun onlySecondPersonHasImageSoItIsReferenceOne() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f, portrait = false)
+            val a = characterWithAppearance(f, "宫理")
+            val b = characterWithAppearance(f, "池昕")
+            val bytes = anchor(f, b, 0, 0, Color.YELLOW)
+            insertShotPlan(f, listOf(cg(f, listOf(a, b))))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, emptyList())
+            awaitShots(f) { it.single().status == "READY" }
+            val req = client.requests.single()
+            assertTrue("无参考图角色：宫理" in req.prompt && "参考图1 = 池昕" in req.prompt)
+            assertFalse("参考图2" in req.prompt)
+            assertEquals("参考图1（池昕）：", req.referenceLabels.single())
+            assertArrayEquals(bytes, req.referenceImages.single())
+        }
+    }
 }

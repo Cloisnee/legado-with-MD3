@@ -16,7 +16,12 @@ object AudioVisualDirectorContract {
     private val cameras = setOf("static", "push_in", "pull_out", "pan_left", "pan_right", "shake_light", "shake_heavy", "flash")
     private val transitions = setOf("fade", "cut", "flash_white")
     private val aspects = setOf("9:16", "16:9")
-    private val portrait = Regex("(?<!无)(?<!非)(?<!避免)(人物特写|正脸特写|人物近景|脸部特写|正面特写|人脸特写)")
+    private val negativeFigure = Regex("(?:无|没有|不含|不描绘|不出现|避免|非)(?:任何|具体)?(?:人物特写|人物近景|人物|人脸|身影|背影|剪影|人影|行人|人群)")
+    private val portrait = Regex(
+        "(?<!无)(?<!非)(?<!避免)(?<!不含)(人物特写|正脸特写|人物近景|脸部特写|正面特写|人脸特写|身影|背影|剪影|人影|尸体|" +
+            "女子|男子|男人|女人|少年|少女|老者|神父|拾荒者|劫匪|干员|行人|人群|坐在驾驶|坐在副驾|站在阴影|在风中祈祷|" +
+            "手持.*正|托腮|侧目观看|司机|队长|路人|主角|站立|坐着|开车|奔跑|祈祷|手持|侧目)",
+    )
 
     @Serializable
     data class StyleUpdate(
@@ -46,7 +51,8 @@ object AudioVisualDirectorContract {
         val characterVisualUpdates: Map<String, String>)
 
     fun validate(raw: String, lineCount: Int, styleIds: Set<String>, characters: Map<String, String>,
-        eligible: Set<String>, styleLocked: Boolean = false, preferredAspect: String = "auto"): ValidateOutcome<Result> = try {
+        eligible: Set<String>, styleLocked: Boolean = false, preferredAspect: String = "auto",
+        characterNames: Set<String> = emptySet()): ValidateOutcome<Result> = try {
         require(lineCount > 0) { "请返回纯 JSON 对象" }
         val root = CardJson.parseToJsonElement(CardContractJson.decodeStrict(raw)).jsonObject
         require(root.keys == setOf("styleUpdate", "audio", "storyboard", "characterVisualUpdates")) { "顶层必须包含且仅包含四项" }
@@ -56,7 +62,7 @@ object AudioVisualDirectorContract {
             }
         }
         val audio = audio(root.getValue("audio").jsonObject, lineCount)
-        val shots = storyboard(root.getValue("storyboard").jsonArray, lineCount, characters, preferredAspect)
+        val shots = storyboard(root.getValue("storyboard").jsonArray, lineCount, characters, preferredAspect, characterNames)
         val changes = buildMap {
             for (entry in root.getValue("characterVisualUpdates").jsonArray) {
                 val card = entry.jsonObject.text("cardId")
@@ -110,7 +116,8 @@ object AudioVisualDirectorContract {
         return AudioPlan(ambience = ambience.take(5), bgm = music.take(2), sfx = lane("sfx", AudioTagCodec.TYPE_SFX))
     }
 
-    private fun storyboard(entries: JsonArray, count: Int, cards: Map<String, String>, aspect: String): List<Shot> {
+    private fun storyboard(entries: JsonArray, count: Int, cards: Map<String, String>, aspect: String,
+        characterNames: Set<String>): List<Shot> {
         require(entries.size in 1..minOf(8, count)) { "分镜为空或数量超限" }
         var next = 1
         var cg = 0
@@ -129,7 +136,12 @@ object AudioVisualDirectorContract {
             val extra = shot.shotType == "cg" && ++cg > 2
             val type = if (extra) "scene" else shot.shotType
             val prompt = if (extra) "${shot.sceneName}，场景空镜，保留环境和光影，无人物。" else shot.imagePrompt
-            require(type != "scene" || !portrait.containsMatchIn(prompt)) { "空镜不得包含人物特写" }
+            if (type == "scene") {
+                val scene = prompt.replace(negativeFigure, " ")
+                require(characterNames.none { it.length >= 2 && it in scene } && !portrait.containsMatchIn(scene)) {
+                    "镜${index + 1} 为 scene 空镜，严禁出现角色名、身影/背影/人物描写。纯环境请改写为无人物的场景物件，若必须画人物请改为 cg（全章最多2镜）"
+                }
+            }
             shot.copy(sceneName = shot.sceneName.take(16), startLine = start, endLine = end, shotType = type, imagePrompt = prompt,
                 aspect = aspect.takeIf { it in aspects } ?: shot.aspect,
                 camera = shot.camera.takeIf { it in cameras } ?: "static",

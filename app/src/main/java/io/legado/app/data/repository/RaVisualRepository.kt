@@ -23,9 +23,17 @@ class RaVisualRepository(
     private val database: AppDatabase,
     private val styles: VisualStyleStore,
     private val app: Application,
+    private val catalog: ReadAloudCatalogRepository,
 ) {
     private val dao get() = database.raVisualDao
     private val direction get() = database.raDirectionDao
+
+    suspend fun chapterLabel(book: String, chapter: Int) = catalog.visualChapterLabel(book, chapter)
+
+    /** 历史版本一旦存在，连空字段也以当时为准，不能用最新头表补值。 */
+    suspend fun cardVersion(book: String, owner: String, chapter: Int) =
+        database.characterCardDao.versionAt(book, owner, chapter)
+            ?: database.characterCardDao.latestVersionBefore(book, owner, chapter)
 
     data class EffectiveStyle(
         val card: VisualStyleCard,
@@ -106,7 +114,8 @@ class RaVisualRepository(
     suspend fun insertAsset(row:RaVisualAssetEntity)=dao.insertAssetIfMissing(row)!=-1L
     suspend fun updateAsset(id:String,status:String,path:String,width:Int,height:Int,modelId:String,reason:String)=
         dao.updateGeneratedAsset(id,status,path,width,height,modelId,reason,System.currentTimeMillis())
-    suspend fun claimAsset(id:String)=dao.claimGeneratedAsset(id,System.currentTimeMillis())==1
+    suspend fun claimAsset(id:String, prompt:String, reference:String?)=
+        dao.claimGeneratedAsset(id,prompt,reference,System.currentTimeMillis())==1
     suspend fun failAsset(id:String,reason:String)=dao.failGeneratedAsset(id,reason,System.currentTimeMillis())
     suspend fun resetGeneratedAsset(id:String,prompt:String)=dao.resetGeneratedAsset(id,"PENDING",prompt,System.currentTimeMillis())
     suspend fun markAssetUser(id:String,path:String,width:Int,height:Int)=dao.updateUserAsset(id,path,width,height,System.currentTimeMillis())
@@ -128,6 +137,12 @@ class RaVisualRepository(
     suspend fun claimShot(id:String)=dao.claimShot(id,System.currentTimeMillis())==1
     suspend fun markShotUser(id:String,path:String)=dao.updateShotUser(id,path,System.currentTimeMillis())
     suspend fun clearShotImage(id:String)=dao.clearShotImage(id,System.currentTimeMillis())
+
+    fun observeShots(book: String, source: String, chapter: Int) =
+        dao.observeShots(book, source, chapter, SoundscapeDirectorService.MODULE)
+
+    fun userPortrait(book: String, owner: String): String =
+        RaPortraitRepository(app).fileOf(book, owner).takeIf { it.isFile }?.absolutePath.orEmpty()
 
     suspend fun shotsOfChapter(bookKey: String, chapterIndex: Int) =
         direction.latestPlan(bookKey, chapterIndex, SoundscapeDirectorService.MODULE)

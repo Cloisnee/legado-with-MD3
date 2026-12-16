@@ -7,6 +7,7 @@ import io.legado.app.data.repository.*
 import io.legado.app.support.CardFirstIntegrationFixture
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -200,6 +201,24 @@ class ImageSynthSchedulerTest {
                 withTimeout(3_000){while(scheduler.taskCount(f.bookKey)>0)delay(10)}
                 assertEquals(0,readyCalls.get())
             } finally {scheduler.close()}
+        }
+    }
+
+    @Test fun taskLogUsesResolvedChapterLabelBeforeOrdinal() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            configure(f.models, f.server.address.port, 1)
+            val scheduler = ImageSynthScheduler(f.models, TestClients { _, _ -> })
+            try {
+                val key = "book|3|label-check"
+                scheduler.submit(key, "book", 3, ImageTaskPriority.P2_CHAPTER, "synthStoryboard",
+                    ImageGenRequest("空镜"), { _, _ -> }, chapterLabel = "第3章")
+                val log = withTimeout(4000) {
+                    io.legado.app.constant.AppLog.logsFlow.first { entries -> entries.any { key in it.message } }
+                        .first { key in it.message }.message
+                }
+                assertTrue(log, log.startsWith("【视听·分镜·第3章】"))
+                assertFalse(log.contains("第4章"))
+            } finally { scheduler.close() }
         }
     }
 }

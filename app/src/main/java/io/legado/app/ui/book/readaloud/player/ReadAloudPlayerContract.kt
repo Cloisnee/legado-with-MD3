@@ -12,8 +12,24 @@ data class ReadAloudTextLineUi(
     val chapterPosition: Int,
 )
 
+enum class TheaterCoverStatus { UNAVAILABLE, GENERATING, READY }
+
+internal data class TheaterCoverInfo(val status: TheaterCoverStatus, val hint: String)
+
+internal fun theaterCoverInfo(ready: Int, total: Int, planning: Boolean, generating: Boolean, configured: Boolean) =
+    when {
+        ready > 0 -> TheaterCoverInfo(TheaterCoverStatus.READY, "进入视听剧场，已完成 $ready/$total 镜")
+        planning -> TheaterCoverInfo(TheaterCoverStatus.GENERATING, "本章正在进行视听规划，请稍候")
+        generating -> TheaterCoverInfo(TheaterCoverStatus.GENERATING, "本章分镜生成中（已完成 $ready/$total 镜），请稍候")
+        total == 0 -> TheaterCoverInfo(TheaterCoverStatus.UNAVAILABLE, "本章尚未完成视听规划")
+        !configured -> TheaterCoverInfo(TheaterCoverStatus.UNAVAILABLE, "未配置图像合成模型，暂无分镜画面")
+        else -> TheaterCoverInfo(TheaterCoverStatus.UNAVAILABLE, "本章暂无可用分镜画面，可前往影视中心补图")
+    }
+
 @Stable
 data class ReadAloudPlayerUiState(
+    val theaterStatus: TheaterCoverStatus = TheaterCoverStatus.UNAVAILABLE,
+    val theaterHint: String = "本章尚未完成视听规划",
     val bookUrl: String = "",
     val bookName: String = "",
     val author: String = "",

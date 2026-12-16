@@ -1,8 +1,13 @@
 package io.legado.app.help.readaloud.visual
 
 import android.app.Application
+import android.graphics.BitmapFactory
+import java.io.File
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import android.net.Uri
 import io.legado.app.data.AppDatabase
+import io.legado.app.data.entities.readaloud.RaCardEntity
 import io.legado.app.data.entities.readaloud.RaStoryboardShotEntity
 import io.legado.app.data.entities.readaloud.RaVisualAssetEntity
 import io.legado.app.data.repository.AiModelRepository
@@ -25,11 +30,51 @@ import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.util.UUID
 
+/** Portrait generation, CG references and playback share this chapter boundary. */
+private fun List<RaVisualAssetEntity>.anchors(owner: String, chapter: Int) = filter {
+    it.internalCardId == owner && it.status == "READY" && it.filePath.isNotBlank() &&
+        (it.kind == "portrait_base" || it.kind == "portrait_appearance" && it.effectiveChapter <= chapter)
+}.sortedByDescending { it.appearanceVersion }
+
+private suspend fun RaVisualRepository.atChapter(card: RaCardEntity, chapter: Int): RaCardEntity {
+    val version = cardVersion(card.bookKey, card.internalId, chapter) ?: return card
+    return card.copy(displayName = version.displayName, gender = version.gender, ageBand = version.ageBand,
+        roleType = version.roleType, cardDocumentJson = version.cardDocumentJson)
+}
+
+private fun RaCardEntity.features(doc: CardDocument?, separator: String = "、"): String {
+    val traits = doc?.details?.appearance.orEmpty().joinToString("、") { it.value }
+    val profile = listOf(doc?.base?.gender?.value ?: gender, doc?.base?.age?.value ?: ageBand)
+        .filter { it.isNotBlank() }.joinToString("、")
+    return listOf(profile, traits).filter { it.isNotBlank() }.joinToString(separator)
+}
+
 class PortraitVisualService(
     private val app:Application, private val database:AppDatabase, private val cards:CharacterCardRepository,
     private val visual:RaVisualRepository, private val storage:VisualAssetStorage, private val styles:VisualStyleStore,
     private val models:AiModelRepository, private val scheduler:ImageSynthScheduler,
 ) {
+    /** Resolve a displayable frame without scheduling generation or changing the character card. */
+    suspend fun theaterPortrait(book: String, chapter: Int, character: String, bucket: EmotionBucket): String {
+        val owner = resolvePortraitOwnerCardId(book, character)
+        val assets = visual.assetsOfBook(book).filter { it.internalCardId == owner }
+        fun readable(path: String) = path.takeIf(String::isNotBlank)?.let(visual::displayImagePath)
+            ?.takeIf { File(it).isFile }
+        val anchor = assets.anchors(owner, chapter).firstOrNull { readable(it.filePath) != null }
+        if (anchor != null) {
+            if (bucket != EmotionBucket.平静) {
+                val expression = assets.firstOrNull {
+                    it.kind == "portrait_emotion" && it.status == "READY" && it.effectiveChapter <= chapter &&
+                        it.appearanceVersion == anchor.appearanceVersion && it.emotionBucket == bucket.name
+                }
+                expression?.filePath?.let(::readable)?.let { return it }
+            }
+            return visual.displayImagePath(anchor.filePath)
+        }
+        return database.characterCardDao.cardByInternalId(owner)?.portraitPath?.let(::readable)
+            ?: visual.userPortrait(book, owner)
+    }
+
     private fun stable(book:String,card:String,suffix:String)="va_${book}_${card}_${suffix}".replace(Regex("[^A-Za-z0-9_-]"),"_").take(230)
     private fun fileKey(id:String)=id.replace(Regex("[^A-Za-z0-9_-]"),"_").take(180)
     private fun emotionKey(bucket:String)=MessageDigest.getInstance("SHA-256").digest(bucket.toByteArray()).take(8).joinToString(""){"%02x".format(it)}
@@ -62,13 +107,13 @@ class PortraitVisualService(
         for(character in characterIds.distinct()) cardLoop@{
             val original=heads[character]?:continue
             if(original.roleType=="路人"&&config.passerbyPortraitMode=="off")continue
-            val owner=resolvePortraitOwnerCardId(book,character);val card=heads[owner]?:original
+            val owner=resolvePortraitOwnerCardId(book,character)
+            val card=visual.atChapter(heads[owner] ?: original, chapter)
             val existing=visual.assetsOfBook(book).filter{it.internalCardId==owner&&it.status=="READY"}
-            val manual=existing.firstOrNull{it.kind=="portrait_base"&&it.source=="user"}
             val legacyPath=card.portraitPath.takeIf { it.isNotBlank() }?.let(visual::displayImagePath)
                 ?.takeIf { java.io.File(it).isFile }
             val legacyUserPath=legacyPath.takeIf { card.userEdited }
-            val base=manual?:existing.filter{it.kind in setOf("portrait_base","portrait_appearance")}.maxByOrNull{it.appearanceVersion}
+            val base=existing.anchors(owner, chapter).firstOrNull()
             val doc=cards.decode(card.cardDocumentJson)
             val buckets=emotionTags[character].orEmpty().map{EmotionBucket.classify(it).name}.distinct()
             val oneShotPasserby=card.roleType=="路人"&&config.passerbyPortraitMode=="dialogue"&&buckets.size==1
@@ -79,16 +124,17 @@ class PortraitVisualService(
                 }
             if(baseRow==null)continue
             if(oneShotPasserby||card.roleType=="路人"&&config.passerbyPortraitMode=="single")continue
-            val appearanceRows=visual.assetsOfBook(book).filter{it.internalCardId==owner&&it.kind=="portrait_appearance"&&it.status in setOf("PENDING","FAILED")}
+            val appearanceRows=visual.assetsOfBook(book).filter{it.internalCardId==owner&&it.kind=="portrait_appearance"&&it.effectiveChapter<=chapter&&it.status in setOf("PENDING","FAILED")}
             for(appearance in appearanceRows) {
-                val anchor=visual.assetsOfBook(book).filter{it.internalCardId==owner&&it.kind in setOf("portrait_base","portrait_appearance")&&it.status=="READY"&&it.id!=appearance.id}
-                    .maxByOrNull{it.appearanceVersion}?:continue
+                val anchor = visual.assetsOfBook(book).anchors(owner, appearance.effectiveChapter)
+                    .firstOrNull { it.appearanceVersion < appearance.appearanceVersion } ?: continue
                 val bytes=storage.readAsReferenceJpeg(anchor.filePath)
                 if(bytes==null) {
                     visual.updateAsset(appearance.id,"FAILED","",0,0,"","参考立绘读取失败")
                     continue
                 }
-                val prompt=appearance.promptText.ifBlank{"严格保持参考图人物五官与画风，只按外观变化说明调整服饰：${appearance.changeSummary}"}
+                val prompt = appearancePrompt(book, owner, appearance.effectiveChapter,
+                    appearance.changeSummary.ifBlank { appearance.promptText })
                 enqueue(appearance.copy(referenceAssetId=anchor.id,promptText=prompt),ImageGenRequest(prompt,style.card.negativePrompt,"1:1",listOf(bytes)),priority)
             }
             for(bucket in buckets.filter{it!="平静"}) {
@@ -122,14 +168,14 @@ class PortraitVisualService(
         val id=stable(book,card.internalId,"base")
         visual.asset(id)?.takeIf{it.status=="READY"}?.let{return it}
         val basePrompt="星露谷人物框适用的 1K 方形正面微侧半身肖像，清晰居中五官，柔焦纯色背景，无边框无文字。"
-        val desc=listOf(card.gender,card.ageBand,doc?.details?.appearance.orEmpty().joinToString("、"){it.value},
+        val desc=listOf(card.features(doc),
             doc?.details?.identity.orEmpty().joinToString("、"){it.value},doc?.details?.personality.orEmpty().joinToString("、"){it.value},
             oneShotEmotion?.let { emotion -> "本次肖像带有${emotion}表情" },style.row?.eraNote,style.row?.customArtSuffix,basePrompt).filterNotNull().filter{it.isNotBlank()}.joinToString("，")
         val request=ImageGenRequest("${style.card.artPrompt}，$desc",style.card.negativePrompt,"1:1")
         val existing=visual.asset(id)
         if(existing!=null) {
             if(existing.source!="user"&&existing.status in setOf("PENDING","GENERATING","FAILED")) {
-                enqueue(existing,request,priority)
+                enqueue(existing.copy(promptText=request.prompt),request,priority)
                 scheduler.afterReady("$book|${existing.effectiveChapter}|portrait|$id",afterReady)
             }
             return null
@@ -139,7 +185,7 @@ class PortraitVisualService(
         if(!visual.insertAsset(row)) {
             visual.asset(id)?.let { current ->
                 if(current.source!="user"&&current.status in setOf("PENDING","GENERATING","FAILED")) {
-                    enqueue(current,request,priority)
+                    enqueue(current.copy(promptText=request.prompt),request,priority)
                     scheduler.afterReady("$book|${current.effectiveChapter}|portrait|$id",afterReady)
                 }
             }
@@ -149,15 +195,20 @@ class PortraitVisualService(
         return null
     }
 
+    private suspend fun appearancePrompt(book: String, owner: String, chapter: Int, change: String): String {
+        val card = cards.card(owner)?.takeIf { it.bookKey == book }?.let { visual.atChapter(it, chapter) }
+        val traits = card?.features(cards.decode(card.cardDocumentJson)).orEmpty()
+        return "严格保持参考图中的人物五官、发型基调和画风，本章特征：$traits。只按变化说明调整服装与造型：$change"
+    }
+
     suspend fun evolveAppearance(book:String,cardId:String,changeSummary:String,chapter:Int):String {
         require(changeSummary.isNotBlank())
         val owner=resolvePortraitOwnerCardId(book,cardId)
-        val anchor=visual.assetsOfBook(book).filter{it.internalCardId==owner&&it.kind in setOf("portrait_base","portrait_appearance")&&it.status=="READY"}
-            .maxByOrNull{it.appearanceVersion}?:error("人物基准图尚未就绪")
+        val anchor = visual.assetsOfBook(book).anchors(owner, chapter).firstOrNull() ?: error("人物基准图尚未就绪")
         val version=(visual.assetsOfBook(book).filter{it.internalCardId==owner&&it.kind=="portrait_appearance"}.maxOfOrNull{it.appearanceVersion}?:0)+1
         val row=RaVisualAssetEntity(stable(book,owner,"appearance_v$version"),book,"portrait_appearance",owner,version,chapter,
             styleCardId=anchor.styleCardId,changeSummary=changeSummary,
-            promptText="严格保持参考图中的人物五官、发型基调和画风，只按变化说明调整服装与造型：$changeSummary",referenceAssetId=anchor.id)
+            promptText=appearancePrompt(book, owner, chapter, changeSummary),referenceAssetId=anchor.id)
         require(visual.insertAsset(row)) { "该外观版本已存在" }
         val bytes=storage.readAsReferenceJpeg(anchor.filePath)
         if(bytes==null) {
@@ -173,8 +224,16 @@ class PortraitVisualService(
         scheduler.cancelTask("${old.bookKey}|${old.effectiveChapter}|portrait|${old.id}")
         val nextPrompt=prompt?.takeIf{it.isNotBlank()}?:old.promptText
         require(visual.resetGeneratedAsset(id,nextPrompt)==1) { "用户图片不可重画" }
-        val row=old.copy(status="PENDING",promptText=nextPrompt,failReason="")
-        val ref=old.referenceAssetId?.let{visual.asset(it)}
+        val ref = if (old.kind == "portrait_base") null else {
+            visual.assetsOfBook(old.bookKey).anchors(old.internalCardId, old.effectiveChapter).firstOrNull { anchor ->
+                when (old.kind) {
+                    "portrait_emotion" -> anchor.appearanceVersion == old.appearanceVersion
+                    "portrait_appearance" -> anchor.appearanceVersion < old.appearanceVersion
+                    else -> false
+                }
+            }
+        }
+        val row=old.copy(status="PENDING",promptText=nextPrompt,failReason="",referenceAssetId=ref?.id)
         val bytes=ref?.filePath?.let{storage.readAsReferenceJpeg(it)}
         enqueue(row,ImageGenRequest(row.promptText,referenceImages=listOfNotNull(bytes)),ImageTaskPriority.P0_MANUAL)
     }
@@ -245,8 +304,8 @@ class PortraitVisualService(
         },{error->visual.failAsset(row.id,error)},{
             val current=visual.asset(row.id)?:error("资产记录已删除")
             if(current.source=="user")error("资产已被用户图片替换")
-            if(current.status!="GENERATING"&&!visual.claimAsset(row.id))error("资产状态已变更")
-        })
+            if(current.status!="GENERATING"&&!visual.claimAsset(row.id, row.promptText, row.referenceAssetId))error("资产状态已变更")
+        }, chapterLabel = visual.chapterLabel(row.bookKey, row.effectiveChapter))
     }
 }
 
@@ -257,6 +316,25 @@ class StoryboardVisualService(
 ) {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     fun close() { scope.cancel() }
+    suspend fun hasStoryboardModel() = models.queueRefs("synthStoryboard").isNotEmpty()
+
+    /** Filter by published analysis, including manual gallery edits. Read headers only, off main. */
+    fun playbackShots(book: String, source: String, chapter: Int) =
+        visual.observeShots(book, source, chapter).distinctUntilChanged().map { rows ->
+            withContext(Dispatchers.IO) {
+                rows.map { row ->
+                    val path = visual.displayImagePath(row.imagePath)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    if (row.status == "READY" && path.isNotBlank() && File(path).isFile) {
+                        BitmapFactory.decodeFile(path, bounds)
+                    }
+                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        row.copy(imagePath = path, aspect = if (bounds.outWidth > bounds.outHeight) "16:9" else "9:16")
+                    } else row.copy(imagePath = "")
+                }
+            }
+        }
+
     suspend fun scheduleChapterVisuals(book:String,source:String,chapter:Int,characterIds:List<String>,
         emotions:Map<String,List<String>> = emptyMap(),priority:ImageTaskPriority=ImageTaskPriority.P2_CHAPTER,
         onlyShotId:String?=null,redraw:Boolean=false,awaitPortraits:Boolean=true) {
@@ -286,19 +364,30 @@ class StoryboardVisualService(
             }
             if(shot.shotType=="scene") { enqueueShot(book,chapter,shot,emptyList(),"",priority);continue }
             val ids=runCatching{RaJsonCodec.decode<List<String>>(shot.presentCardIdsJson)}.getOrDefault(emptyList()).take(2)
-            val names=mutableListOf<String>();val refBytes=mutableListOf<ByteArray>();val waiting=mutableListOf<RaVisualAssetEntity>()
-            for(id in ids) {
-                val owner=portraits.resolvePortraitOwnerCardId(book,id)
-                val card=heads[owner]?:heads[id]?:continue
-                val doc=cardsDocument(card.cardDocumentJson)
-                names+="${card.displayName}（${listOf(card.gender,card.ageBand,doc?.details?.appearance.orEmpty().joinToString("、"){it.value}).filter{it.isNotBlank()}.joinToString("、")}）"
-                val row=visual.assetsOfBook(book).firstOrNull{it.internalCardId==owner&&it.kind=="portrait_base"}
-                val legacy=card.portraitPath.takeIf{it.isNotBlank()}?.let(visual::displayImagePath)?.takeIf{java.io.File(it).isFile}
-                val refPath=row?.takeIf{it.status=="READY"}?.filePath?:legacy
-                val bytes=refPath?.let{storage.readAsReferenceJpeg(it)}
-                if(bytes!=null)refBytes+=bytes
-                else if(portraitReady&&row?.status in setOf("PENDING","GENERATING")&&
-                    !(heads[id]?.roleType=="路人"&&config.passerbyPortraitMode=="off")) waiting+=requireNotNull(row)
+            val bindings = mutableListOf<String>()
+            val missing = mutableListOf<String>()
+            val labels = mutableListOf<String>()
+            val refBytes = mutableListOf<ByteArray>()
+            val waiting = mutableListOf<RaVisualAssetEntity>()
+            val assets = visual.assetsOfBook(book)
+            for (id in ids) {
+                val owner = portraits.resolvePortraitOwnerCardId(book, id)
+                val card = visual.atChapter(heads[owner] ?: heads[id] ?: continue, chapter)
+                val name = if (id == owner) card.displayName else visual.cardVersion(book, id, chapter)?.displayName
+                    ?: heads[id]?.displayName ?: card.displayName
+                val doc = cardsDocument(card.cardDocumentJson)
+                val row = assets.firstOrNull { it.internalCardId == owner && it.kind == "portrait_base" }
+                val bytes = assets.anchors(owner, chapter).firstNotNullOfOrNull { storage.readAsReferenceJpeg(it.filePath) }
+                    ?: card.portraitPath.takeIf { it.isNotBlank() }?.let { storage.readAsReferenceJpeg(it) }
+                if (bytes != null) {
+                    refBytes += bytes
+                    val number = refBytes.size
+                    bindings += "参考图$number = $name（${card.features(doc, "，本章特征：")}）"
+                    labels += "参考图$number（$name）："
+                } else if (portraitReady && row?.status in setOf("PENDING", "GENERATING") &&
+                    !(heads[id]?.roleType == "路人" && config.passerbyPortraitMode == "off")) {
+                    waiting += requireNotNull(row)
+                } else missing += "$name（${card.features(doc)}）"
             }
             if(waiting.isNotEmpty()) {
                 // Wait for one real dependency at a time; both success and failure re-evaluate the remaining anchors.
@@ -311,22 +400,29 @@ class StoryboardVisualService(
                 }
                 continue
             }
-            enqueueShot(book,chapter,shot,refBytes,"在场人物外貌：${names.joinToString("；")}。人物相貌、发型、衣着严格与参考图一致。",priority)
+            val instructions = buildString {
+                if (bindings.isNotEmpty()) {
+                    append("【参考图绑定】${bindings.joinToString("；")}。人物五官、脸型与发色严格保持对应参考图一致。")
+                }
+                if (missing.isNotEmpty()) append("无参考图角色：${missing.joinToString("；")}。")
+                append("服饰、姿态、站位与伤势严格遵循下方画面描述，绝不张冠李戴或添加未描述的衣着。")
+            }
+            enqueueShot(book, chapter, shot, refBytes, instructions, priority, labels)
         }
     }
     suspend fun scheduleChapterShots(book:String,source:String,chapter:Int,characterIds:List<String>,
         emotions:Map<String,List<String>>,priority:ImageTaskPriority,redraw:Boolean) =
         scheduleChapterVisuals(book,source,chapter,characterIds,emotions,priority,redraw=redraw)
     private fun cardsDocument(raw:String):CardDocument?=runCatching{RaJsonCodec.decode<CardDocument>(raw)}.getOrNull()
-    private suspend fun enqueueShot(book:String,chapter:Int,shot:RaStoryboardShotEntity,refs:List<ByteArray>,extra:String,priority:ImageTaskPriority) {
+    private suspend fun enqueueShot(book:String,chapter:Int,shot:RaStoryboardShotEntity,refs:List<ByteArray>,extra:String,priority:ImageTaskPriority,labels:List<String> = emptyList()) {
         val config=styles.load();val style=config.cards.firstOrNull{it.id==shot.styleCardId}?:VisualStyleStore.defaults.first()
         val effective=visual.effectiveStyleForChapter(book,chapter)
         val era=effective.row?.let{"${it.eraNote} ${it.customArtSuffix}"}.orEmpty()
-        val prompt=listOf(style.artPrompt,era,shot.imagePrompt,extra,if(shot.shotType=="scene")"纯空景，无人物、无人物特写、无文字界面" else "无人为文字和水印").filter{it.isNotBlank()}.joinToString("，")
+        val prompt=listOf(style.artPrompt,era,extra,shot.imagePrompt,if(shot.shotType=="scene")"纯空景，无人物、无人物特写、无文字界面" else "无人为文字和水印").filter{it.isNotBlank()}.joinToString("，")
         val key="$book|$chapter|shot|${shot.id}"
         val currentRow=visual.shot(shot.id)?:return
         if(currentRow.status=="GENERATING")return
-        scheduler.submit(key,book,chapter,priority,"synthStoryboard",ImageGenRequest(prompt,style.negativePrompt,shot.aspect,refs),{result,ref->
+        scheduler.submit(key,book,chapter,priority,"synthStoryboard",ImageGenRequest(prompt,style.negativePrompt,shot.aspect,refs,referenceLabels=labels),{result,ref->
             val current=visual.shot(shot.id)?:return@submit
             if(current.modelId=="user")return@submit
             val stored=storage.saveImage(book,"shots","shot_${chapter}_${shot.shotNo}_"+UUID.randomUUID().toString().take(8),result.bytes,1600)
@@ -339,7 +435,7 @@ class StoryboardVisualService(
             val current=visual.shot(shot.id)?:error("分镜记录已删除")
             if(current.modelId=="user")error("分镜已被用户图片替换")
             if(current.status!="GENERATING"&&!visual.claimShot(shot.id))error("分镜状态已变更")
-        })
+        }, chapterLabel = visual.chapterLabel(book, chapter))
     }
     suspend fun regenerateShot(id:String,prompt:String?=null) {
         val old=visual.shot(id)?:error("分镜记录不存在");require(old.modelId!="user")

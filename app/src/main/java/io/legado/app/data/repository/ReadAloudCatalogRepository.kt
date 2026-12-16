@@ -85,6 +85,15 @@ class ReadAloudCatalogRepository(
             }.getOrDefault(emptyMap())
         }
 
+    suspend fun visualChapterLabel(bookKey: String, index: Int, bookUrl: String = ""): String {
+        val url = bookUrl.ifBlank {
+            bookByKey(bookKey)?.bookUrl.orEmpty().ifBlank {
+                identityDao.identitiesOf(bookKey).firstOrNull()?.bookUrl.orEmpty()
+            }
+        }
+        return chapterShortLabel(url, index)
+    }
+
     suspend fun chapterShortLabel(bookUrl: String, chapterIndex: Int): String =
         resolvedChapters(bookUrl)[chapterIndex]?.shortLabel ?: ChapterLabels.of(null, chapterIndex)
 

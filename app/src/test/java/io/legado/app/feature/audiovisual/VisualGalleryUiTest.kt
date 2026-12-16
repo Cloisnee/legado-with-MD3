@@ -119,4 +119,15 @@ class VisualGalleryUiTest {
         compose.onNodeWithText("清理",useUnmergedTree=true).performClick()
         compose.runOnIdle { assertEquals(PlanIntent.ClearBookImages,intents.last()) }
     }
+
+    @Test fun compactCinemaTabsHaveFourTwoCharacterTitles() {
+        compose.setContent {
+            AppTheme(AppUiConfiguration(appShell=AppShellSettings(composeEngine="md3", themeMode="1"))) {
+                io.legado.app.ui.ttssrv.RoleScriptTabRow(0) {}
+            }
+        }
+        val left = listOf("演员", "剧本", "规划", "图集").map { visiblePositiveWidth(it).fetchSemanticsNode().boundsInRoot.left }
+        assertTrue(left.zipWithNext().all { (a, b) -> a < b })
+        compose.onNodeWithText("视听规划").assertDoesNotExist()
+    }
 }

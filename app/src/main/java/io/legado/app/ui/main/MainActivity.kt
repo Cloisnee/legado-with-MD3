@@ -3,6 +3,8 @@ package io.legado.app.ui.main
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import io.legado.app.feature.audiovisual.theater.AudioVisualTheaterActivity
 import android.os.Bundle
 import android.text.format.DateUtils
 import android.view.InputDevice
@@ -561,6 +563,23 @@ open class MainActivity : BaseComposeActivity(), AudioPlay.CallBack {
             mutableStateOf(if (initialAudioRoute != null) PlaybackCapsuleSource.AudioBook else PlaybackCapsuleSource.ReadAloud)
         }
         val readAloudMorph = rememberReadAloudMorphState()
+        fun openScriptReview(bookName: String, bookUrl: String, chapterIndex: Int) {
+            pageShellCapsuleScope.launch {
+                readAloudMorph.animateTo(0f)
+                readAloudPlayerVisible = false
+                MainNavigator.navigateToRoute(
+                    backStack,
+                    MainRouteScriptReview(bookName, bookUrl, chapterIndex),
+                    navRouteTracker,
+                )
+            }
+        }
+        val theater = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK) {
+                val current = pageShellPlayerViewModel.uiState.value
+                openScriptReview(current.bookName, current.bookUrl, current.chapterIndex)
+            }
+        }
         val playbackGateway: PlaybackCapsuleGateway = org.koin.compose.koinInject()
         val playbackCapsuleState by playbackGateway.state.collectAsStateWithLifecycle()
         val playerOpenMutex = remember { Mutex() }
@@ -873,17 +892,8 @@ open class MainActivity : BaseComposeActivity(), AudioPlay.CallBack {
                                 navRouteTracker,
                             )
                         },
-                        onOpenScriptReview = { bookName, bookUrl, chapterIndex ->
-                            pageShellCapsuleScope.launch {
-                                readAloudMorph.animateTo(0f)
-                                readAloudPlayerVisible = false
-                                MainNavigator.navigateToRoute(
-                                    backStack,
-                                    MainRouteScriptReview(bookName, bookUrl, chapterIndex),
-                                    navRouteTracker,
-                                )
-                            }
-                        },
+                        onOpenScriptReview = ::openScriptReview,
+                        onOpenTheater = { theater.launch(AudioVisualTheaterActivity.intent(this@MainActivity)) },
                     )
                     if (playerSource == PlaybackCapsuleSource.AudioBook &&
                         (audioPlayerVisible || morphPresent)

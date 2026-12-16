@@ -244,7 +244,7 @@ class CardFirstPipelineRoomTest {
                 .put("nextLimit",0).put("audioDirectorPrompt","声景保留").toString())
             val reset=AnalysisConfigStore(f.app).load()
             assertEquals("",reset.stage1Prompt);assertEquals("",reset.stage2Prompt);assertEquals("",reset.stage3Prompt)
-            assertEquals(17,reset.promptSchemaVersion);assertEquals(90,reset.timeoutSec);assertEquals("",reset.audioDirectorPrompt)
+            assertEquals(18,reset.promptSchemaVersion);assertEquals(90,reset.timeoutSec);assertEquals("",reset.audioDirectorPrompt)
             val custom="自定义提示词\n请完整返回人物卡🙂"
             f.config.save(reset.copy(stage1Prompt=custom))
             assertTrue(f.newPipeline().ensureCards(f.input(),AiPriority.P0_CURRENT) is CardsOutcome.Ready)
@@ -264,7 +264,7 @@ class CardFirstPipelineRoomTest {
                 .put("passerbyHistoryChapters", 2).put("passerbyHistoryMaxCards", 6)
                 .put("backgroundAheadChapters", 3).put("audioDirectorPrompt", "声景提示词保留").toString())
             val upgraded = AnalysisConfigStore(f.app).load()
-            assertEquals(17, upgraded.promptSchemaVersion)
+            assertEquals(18, upgraded.promptSchemaVersion)
             assertEquals("", upgraded.stage1Prompt); assertEquals("", upgraded.stage2Prompt); assertEquals("", upgraded.stage3Prompt)
             assertEquals(91, upgraded.timeoutSec); assertEquals(77, upgraded.waitAnalysisSec)
             assertEquals(321, upgraded.prevLimit); assertEquals(123, upgraded.nextLimit)
@@ -272,7 +272,7 @@ class CardFirstPipelineRoomTest {
             assertEquals(2, upgraded.passerbyHistoryChapters); assertEquals(6, upgraded.passerbyHistoryMaxCards)
             assertEquals(3, upgraded.backgroundAheadChapters); assertEquals("", upgraded.audioDirectorPrompt)
             val persisted = JSONObject(file.readText())
-            assertEquals(17, persisted.getInt("promptSchemaVersion"))
+            assertEquals(18, persisted.getInt("promptSchemaVersion"))
             assertEquals("", persisted.getString("stage1Prompt")); assertEquals(3, persisted.getInt("backgroundAheadChapters"))
         }
     }
@@ -285,12 +285,12 @@ class CardFirstPipelineRoomTest {
                 .put("timeoutSec", 83).put("audioDirectorPrompt", "过期")
             file.writeText(saved.toString())
             val cfg = f.config.load()
-            assertEquals(17, cfg.promptSchemaVersion)
+            assertEquals(18, cfg.promptSchemaVersion)
             assertEquals(listOf("甲", "乙", "丙", ""), listOf(cfg.stage1Prompt, cfg.stage2Prompt, cfg.stage3Prompt, cfg.audioDirectorPrompt))
             assertEquals(83, cfg.timeoutSec)
             val upgraded = JSONObject(file.readText())
             assertEquals("", upgraded.getString("audioDirectorPrompt"))
-            assertEquals(17, upgraded.getInt("promptSchemaVersion"))
+            assertEquals(18, upgraded.getInt("promptSchemaVersion"))
             saved.keys().forEach { key -> if (key !in setOf("audioDirectorPrompt", "promptSchemaVersion"))
                 assertEquals(key, saved.get(key), upgraded.get(key)) }
             assertTrue(f.config.save(cfg.copy(audioDirectorPrompt = "自定义")))
@@ -305,10 +305,10 @@ class CardFirstPipelineRoomTest {
                 .put("stage2Prompt","S2").put("stage3Prompt","S3").put("audioDirectorPrompt","old")
                 .put("timeoutSec",83).put("prevLimit",321).put("unknown","kept").toString())
             val config=f.config.load()
-            assertEquals(17,config.promptSchemaVersion)
+            assertEquals(18,config.promptSchemaVersion)
             assertEquals(listOf("S1","S2","S3",""),listOf(config.stage1Prompt,config.stage2Prompt,config.stage3Prompt,config.audioDirectorPrompt))
             assertEquals(83,config.timeoutSec);assertEquals(321,config.prevLimit)
-            val disk=JSONObject(file.readText());assertEquals("",disk.getString("audioDirectorPrompt"));assertEquals(17,disk.getInt("promptSchemaVersion"))
+            val disk=JSONObject(file.readText());assertEquals("",disk.getString("audioDirectorPrompt"));assertEquals(18,disk.getInt("promptSchemaVersion"))
             assertEquals("kept",disk.getString("unknown"))
         }
     }
@@ -325,6 +325,28 @@ class CardFirstPipelineRoomTest {
             assertNull(f.db.raDirectionDao.plan(id, "PLAYBACK_BASE"))
             assertFalse(f.requests.any { it.getString("model") == "director" })
             assertEquals(rows, f.room.chapters.scripts(id))
+        }
+    }
+
+    @Test fun schemaSeventeenResetsOnlyDirectorIncludingOnDisk() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val file = java.io.File(f.base, "_store/analysis_config.json")
+            val saved = JSONObject(file.readText()).put("promptSchemaVersion", 17).put("unknown", true)
+                .put("stage1Prompt", "甲").put("stage2Prompt", "乙").put("stage3Prompt", "丙")
+                .put("timeoutSec", 83).put("audioDirectorPrompt", "过期")
+            file.writeText(saved.toString())
+            val cfg = f.config.load()
+            assertEquals(18, io.legado.app.help.readaloud.analysis.AnalysisConfigStore.PROMPT_SCHEMA_VERSION)
+            assertEquals(18, cfg.promptSchemaVersion)
+            assertEquals(listOf("甲", "乙", "丙", ""), listOf(cfg.stage1Prompt, cfg.stage2Prompt, cfg.stage3Prompt, cfg.audioDirectorPrompt))
+            assertEquals(83, cfg.timeoutSec)
+            val upgraded = JSONObject(file.readText())
+            assertEquals("", upgraded.getString("audioDirectorPrompt"))
+            assertEquals(18, upgraded.getInt("promptSchemaVersion"))
+            saved.keys().forEach { key -> if (key !in setOf("audioDirectorPrompt", "promptSchemaVersion"))
+                assertEquals(key, saved.get(key), upgraded.get(key)) }
+            assertTrue(f.config.save(cfg.copy(audioDirectorPrompt = "自定义")))
+            assertEquals("自定义", f.config.load().audioDirectorPrompt)
         }
     }
 }

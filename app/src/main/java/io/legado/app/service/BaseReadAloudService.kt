@@ -1183,16 +1183,22 @@ abstract class BaseReadAloudService : BaseService(),
 
     private fun publishPlaybackInfo(cursor: ReadAloudPlaybackCursor) {
         val cue = playbackQueue.cues.getOrNull(cursor.cueIndex) ?: return
+        val book = bookSession.book
+        val bodyIndex = cursor.cueIndex - playbackQueue.leadingTitleCueCount
         sessionStore.updatePlayback(ReadAloudPlaybackInfo(
+            bookKey = activeBookKey,
+            bookUrl = book?.bookUrl.orEmpty(),
+            sourceKey = book?.let(::sourceKeyOf).orEmpty(),
+            lineOrdinal = if (cue.isChapterTitle) 0 else bodyIndex + 1,
+            characterId = cue.characterId,
+            emotionTag = cue.emotion,
             chapterTitle = readerReadAloudChapter?.title.orEmpty(),
             chapterIndex = readerReadAloudChapter?.chapterIndex ?: -1,
             chapterPosition = cue.chapterStart + cursor.offset,
             chapterLength = playbackQueue.cues.lastOrNull()?.chapterEnd ?: cue.chapterEnd,
             text = cue.text,
             engineName = cue.voice?.displayName.orEmpty(),
-            characterName = speechPlan.getOrNull(
-                cursor.cueIndex - playbackQueue.leadingTitleCueCount
-            )?.characterDisplayName.orEmpty(),
+            characterName = speechPlan.getOrNull(bodyIndex)?.characterDisplayName.orEmpty(),
             roleType = cue.roleType,
         ))
         refreshMediaSessionPlaybackState()

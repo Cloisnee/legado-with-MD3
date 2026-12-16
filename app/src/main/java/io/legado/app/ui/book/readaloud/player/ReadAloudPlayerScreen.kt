@@ -9,7 +9,15 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.platform.testTag
+import io.legado.app.ui.widget.components.alert.AppAlertDialog
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -128,6 +136,7 @@ fun ReadAloudPlayerScreenContent(
     state: ReadAloudPlayerUiState,
     onIntent: (ReadAloudPlayerIntent) -> Unit,
     onBack: () -> Unit,
+    onOpenTheater: () -> Unit,
     onOpenScriptReview: (bookName: String, bookUrl: String, chapterIndex: Int) -> Unit = { _, _, _ -> },
 ) {
     val horizontalPagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
@@ -414,7 +423,9 @@ fun ReadAloudPlayerScreenContent(
                         contentPadding = pageContentPadding,
                     )
 
-                    1 -> CoverPage(state, pageContentPadding, flowingTextModifier)
+                    1 -> CoverPage(state, pageContentPadding, flowingTextModifier, onOpenTheater) {
+                        onOpenScriptReview(state.bookName, state.bookUrl, state.chapterIndex)
+                    }
                     else -> ChapterTextPage(
                         state = state,
                         contentPadding = pageContentPadding,
@@ -456,10 +467,46 @@ fun ReadAloudPlayerScreenContent(
 
 
 @Composable
+internal fun TheaterCover(
+    state: ReadAloudPlayerUiState,
+    onOpenTheater: () -> Unit,
+    onOpenCenter: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val ready = state.theaterStatus == TheaterCoverStatus.READY
+    var showReason by remember(state.bookUrl, state.chapterIndex, ready) { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth(0.52f).aspectRatio(5f / 7f).testTag("theater-cover")
+        .clickable(onClickLabel = state.theaterHint) {
+            if (ready) onOpenTheater() else showReason = true
+        }) {
+        content()
+        Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(34.dp)
+            .background(if (ready) colors.primaryContainer else Color.Black.copy(alpha = 0.46f), CircleShape),
+            contentAlignment = Alignment.Center) {
+            if (state.theaterStatus == TheaterCoverStatus.GENERATING) {
+                CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+            } else {
+                Icon(Icons.Default.Movie, state.theaterHint, Modifier.size(20.dp),
+                    tint = if (ready) colors.onPrimaryContainer else Color.White.copy(alpha = 0.6f))
+            }
+        }
+    }
+    if (showReason) AppAlertDialog(
+        show = true, title = "视听剧场", text = state.theaterHint,
+        onDismissRequest = { showReason = false },
+        confirmText = "前往影视中心", onConfirm = { showReason = false; onOpenCenter() },
+        dismissText = "关闭", onDismiss = { showReason = false },
+    )
+}
+
+@Composable
 private fun CoverPage(
     state: ReadAloudPlayerUiState,
     contentPadding: PaddingValues,
     flowingTextModifier: Modifier,
+    onOpenTheater: () -> Unit,
+    onOpenCenter: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -472,14 +519,14 @@ private fun CoverPage(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.TopCenter,
         ) {
-            PlayerMorphCover(
-                appearance = PlayerMorphAppearance(
-                    state.bookName, state.author, state.coverPath, state.sourceOrigin, state.bgMode,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth(0.52f)
-                    .aspectRatio(5f / 7f),
-            )
+            TheaterCover(state, onOpenTheater, onOpenCenter) {
+                PlayerMorphCover(
+                    appearance = PlayerMorphAppearance(
+                        state.bookName, state.author, state.coverPath, state.sourceOrigin, state.bgMode,
+                    ),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
         AnimatedContent(
             targetState = state.currentText to state.nextText,

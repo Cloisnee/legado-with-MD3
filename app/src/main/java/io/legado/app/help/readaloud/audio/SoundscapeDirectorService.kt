@@ -18,6 +18,9 @@ import io.legado.app.domain.model.readaloud.cards.CardDocument
 import io.legado.app.help.readaloud.analysis.*
 import io.legado.app.help.readaloud.visual.VisualStyleStore
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.*
 import java.util.concurrent.ConcurrentHashMap
 
@@ -39,6 +42,9 @@ class SoundscapeDirectorService(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private data class DeferredAudio(val bookKey: String, val fence: AnalysisDispatchFence?, val job: Job)
+    data class PlanningChapter(val book: String, val source: String, val index: Int)
+    private val activePlans = MutableStateFlow<Map<String, PlanningChapter>>(emptyMap())
+    val planning = activePlans.asStateFlow()
     private val deferredJobs = ConcurrentHashMap<String, DeferredAudio>()
     private data class Chapter(val url: String, val book: String, val source: String, val index: Int,
         val hash: String, val id: String, val segments: List<RaSegmentEntity>, val generation: Long)
@@ -63,12 +69,14 @@ class SoundscapeDirectorService(
     private fun enqueue(c: Chapter, parent: AiSchedulerContext?, manual: Boolean): Boolean {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             if (!current(c, parent)) return@launch
+            var label = "第${c.index + 1}章"
             try {
-                run(c, parent, manual)
+                label = catalog.visualChapterLabel(c.book, c.index, c.url)
+                run(c, parent, manual, label)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                AppLog.putAudioVisual("【视听·规划·第${c.index + 1}章】失败：${e.message.orEmpty().take(200)}")
+                AppLog.putAudioVisual("【视听·规划·$label】失败：${e.message.orEmpty().take(200)}")
             }
         }
         val entry = DeferredAudio(c.book, parent?.fence, job)
@@ -77,10 +85,12 @@ class SoundscapeDirectorService(
             job.cancel()
             return false
         }
+        activePlans.update { it + (c.id to PlanningChapter(c.book, c.source, c.index)) }
         val cancel = { job.cancel() }
         if (entry.fence?.register(cancel) == false) job.cancel()
         job.invokeOnCompletion {
             entry.fence?.unregister(cancel)
+            activePlans.update { it - c.id }
             deferredJobs.remove(c.id, entry)
         }
         return job.start()
@@ -103,7 +113,7 @@ class SoundscapeDirectorService(
             db.raBuildDao.segments(c.id) == c.segments
     }
 
-    private suspend fun run(c: Chapter, parent: AiSchedulerContext?, manual: Boolean) {
+    private suspend fun run(c: Chapter, parent: AiSchedulerContext?, manual: Boolean, label: String) {
         if (!stillPublished(c)) return
         val prior = direction.plan(c.id, MODULE)
         if (!manual && prior?.status == "READY" && db.raVisualDao.shots(prior.id).isNotEmpty()) {
@@ -124,7 +134,7 @@ class SoundscapeDirectorService(
         val cfg = config.load()
         val catalogSnapshot = styles.load()
         val style = visual.effectiveStyleForChapter(c.book, c.index, catalogSnapshot)
-        val label = catalog.chapterShortLabel(c.url, c.index)
+        val characterNames = mutableSetOf<String>()
         val ids = builds.chapterCardIds(c.book, c.source, c.index) + c.segments.mapNotNull { it.characterId }
         val cards = ids.mapNotNull { id -> db.characterCardDao.cardByInternalId(id)?.takeIf { it.bookKey == c.book } }
         val mapping = cards.associate { it.cardId to it.internalId }
@@ -132,13 +142,16 @@ class SoundscapeDirectorService(
         val eligible = mutableSetOf<String>()
         val portraits = visual.assetsOfBook(c.book).filter { it.kind == "portrait_base" && it.status == "READY" && it.effectiveChapter <= c.index }
         val characters = cards.map { card ->
-            val version = db.characterCardDao.versionAt(c.book, card.internalId, c.index)
+            val version = visual.cardVersion(c.book, card.internalId, c.index)
+            val name = version?.displayName ?: card.displayName
+            characterNames += name
+            characterNames += name.substringBefore('（').substringBefore('(').trim()
             val doc = RaJsonCodec.decode<CardDocument>(version?.cardDocumentJson ?: card.cardDocumentJson)
             val role = version?.roleType ?: card.roleType
             if (role == "核心" || role == "特殊") eligible.add(card.cardId)
             buildJsonObject {
                 put("id", card.cardId)
-                put("name", version?.displayName ?: card.displayName)
+                put("name", name)
                 put("roleType", role)
                 put("gender", version?.gender ?: card.gender)
                 put("age", version?.ageBand ?: card.ageBand)
@@ -189,7 +202,7 @@ class SoundscapeDirectorService(
                 logTag = "$label·视听规划", logSuccess = false, context = context,
                 onFailure = { reason = it; false }) { raw ->
                 AudioVisualDirectorContract.validate(raw, c.segments.size, catalogSnapshot.cards.map { it.id }.toSet(),
-                    mapping, eligible, style.locked, style.preferredAspect)
+                    mapping, eligible, style.locked, style.preferredAspect, characterNames)
             }
         } ?: error(reason)
         gate.withPublication(c.book, c.generation) {

@@ -207,6 +207,13 @@ class ReadAloudPlayerCoordinator(
         return snapshot
     }
 
+    val running: Boolean get() = BaseReadAloudService.isRun
+    val audioLanesMuted = readAloudSettingsGateway.settings.map { !it.alEnabled }.distinctUntilChanged()
+
+    suspend fun toggleAudioLanes() {
+        readAloudSettingsGateway.update { it.copy(alEnabled = !it.alEnabled) }
+    }
+
     fun togglePause() {
         when {
             !BaseReadAloudService.isRun -> if (ReadAloud.bookSession.book != null) {

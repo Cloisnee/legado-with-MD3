@@ -40,6 +40,12 @@ data class ReadAloudPlaybackInfo(
     val roleType: SpeechRoleType = SpeechRoleType.Narrator,
     val chapterTitle: String = "",
     val chapterIndex: Int = -1,
+    val bookKey: String = "",
+    val bookUrl: String = "",
+    val sourceKey: String = "",
+    val lineOrdinal: Int = 0,
+    val characterId: String? = null,
+    val emotionTag: String = "",
 )
 
 /** Position-based playback queue independent from reader pagination. */

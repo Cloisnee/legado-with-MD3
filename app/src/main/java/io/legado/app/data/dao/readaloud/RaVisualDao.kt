@@ -22,6 +22,17 @@ interface RaVisualDao {
     @Query("SELECT * FROM ra_storyboard_shot WHERE bookKey=:book ORDER BY chapterIndex, shotNo")
     suspend fun shotsOfBook(book: String): List<RaStoryboardShotEntity>
 
+    @Query("""
+        SELECT s.* FROM ra_storyboard_shot s
+        JOIN ra_direction_plan p ON p.id = s.planId
+        JOIN ra_chapter_build b ON b.analysisId = p.analysisId
+        WHERE b.bookKey = :book AND b.sourceKey = :source AND b.chapterIndex = :chapter
+          AND p.module = :module AND p.status = 'READY'
+        ORDER BY s.shotNo
+    """)
+    fun observeShots(book: String, source: String, chapter: Int, module: String):
+        kotlinx.coroutines.flow.Flow<List<RaStoryboardShotEntity>>
+
     @Query("SELECT * FROM ra_storyboard_shot WHERE planId=:plan ORDER BY shotNo")
     suspend fun shots(plan: String): List<RaStoryboardShotEntity>
 
@@ -40,8 +51,8 @@ interface RaVisualDao {
     @Query("UPDATE ra_visual_asset SET status=:status,filePath=:path,width=:width,height=:height,modelId=:modelId,failReason=:reason,updatedAt=:updated WHERE id=:id AND source!='user'")
     suspend fun updateGeneratedAsset(id:String,status:String,path:String,width:Int,height:Int,modelId:String,reason:String,updated:Long):Int
 
-    @Query("UPDATE ra_visual_asset SET status='GENERATING',failReason='',updatedAt=:updated WHERE id=:id AND source!='user' AND status IN ('PENDING','FAILED')")
-    suspend fun claimGeneratedAsset(id:String,updated:Long):Int
+    @Query("UPDATE ra_visual_asset SET status='GENERATING',failReason='',promptText=:prompt,referenceAssetId=:reference,updatedAt=:updated WHERE id=:id AND source!='user' AND status IN ('PENDING','FAILED')")
+    suspend fun claimGeneratedAsset(id:String,prompt:String,reference:String?,updated:Long):Int
 
     @Query("UPDATE ra_visual_asset SET status='FAILED',filePath='',width=0,height=0,modelId='',failReason=:reason,updatedAt=:updated WHERE id=:id AND source!='user' AND status!='READY'")
     suspend fun failGeneratedAsset(id:String,reason:String,updated:Long):Int

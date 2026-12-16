@@ -30,6 +30,7 @@ data class ImageGenRequest(
     /** JPEG，已由 VisualAssetStorage 校正、压缩到 768px。 */
     val referenceImages: List<ByteArray> = emptyList(),
     val referenceRole: String = "character_anchor",
+    val referenceLabels: List<String> = emptyList(),
 )
 
 data class ImageGenResult(val bytes: ByteArray, val mimeType: String, val latencyMs: Long, val routeUsed: String)
@@ -78,7 +79,7 @@ class ImageSynthClients : ImageSynthClient {
         val size = when (aspect) { "16:9" -> "1312x736"; "9:16" -> "736x1312"; else -> "1024x1024" }
         val imageSize = when (aspect) { "16:9" -> "1280x720"; "9:16" -> "720x1280"; else -> "1024x1024" }
         fun prompt(reference: Boolean): String = if (!reference && input.referenceImages.isNotEmpty())
-            input.prompt + "。严格按上述外貌档案固定五官、发型与服饰，保持同一人物。" else input.prompt
+            input.prompt + "。严格按上述外貌档案固定五官与发色，服饰按本镜画面描述，保持同一人物。" else input.prompt
 
         fun builder(path: String) = Request.Builder().url("$base/$path").apply {
             if (platform == "gemini_image") header("x-goog-api-key", provider.apiKey)
@@ -186,9 +187,13 @@ class ImageSynthClients : ImageSynthClient {
             val id = URLEncoder.encode(model.removePrefix("models/"), "UTF-8").replace("+", "%20")
             val result = request(builder("models/$id:generateContent"), buildJsonObject {
                 putJsonArray("contents") { addJsonObject { putJsonArray("parts") {
-                    encoded.forEach { data -> addJsonObject { putJsonObject("inlineData") {
-                        put("mimeType", "image/jpeg"); put("data", data)
-                    } } }
+                    encoded.forEachIndexed { index, data ->
+                        val label = input.referenceLabels.getOrNull(index).orEmpty().ifBlank { "参考图${index + 1}：" }
+                        addJsonObject { put("text", label) }
+                        addJsonObject { putJsonObject("inlineData") {
+                            put("mimeType", "image/jpeg"); put("data", data)
+                        } }
+                    }
                     addJsonObject { put("text", prompt(refs.isNotEmpty())) }
                 } } }
                 putJsonObject("generationConfig") {

@@ -55,7 +55,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     val casting = CardVoiceCasting(ReadAloudVoicePoolRepository(app),room.cards,db,room.gate)
     val planA = RaPlanARepository(db,db.raPlanADao)
     val styles = io.legado.app.help.readaloud.visual.VisualStyleStore(app)
-    val visual = RaVisualRepository(db, styles, app)
+    val visual = RaVisualRepository(db, styles, app, catalog)
     val imageClients=imageClientOverride?:io.legado.app.help.readaloud.visual.ImageSynthClients()
     val imageScheduler=io.legado.app.help.readaloud.visual.ImageSynthScheduler(models,imageClients)
     val visualStorage=io.legado.app.data.repository.VisualAssetStorage(app)

@@ -19,7 +19,7 @@ data class ImageTaskEvent(val taskKey:String,val bookKey:String,val chapterIndex
 class ImageSynthScheduler(private val models:AiModelRepository,private val clients:ImageSynthClient) {
     private data class Task(val key:String,val book:String,val chapter:Int?,val priority:ImageTaskPriority,val slot:String,
         val request:ImageGenRequest,val done:suspend (ImageGenResult,ModelRef)->Unit,val failed:suspend (String)->Unit,
-        val starting:suspend ()->Unit,val order:Long)
+        val starting:suspend ()->Unit,val order:Long,val chapterLabel:String = "")
     private val lock=Mutex();private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val serial=AtomicLong();private val pending=mutableListOf<Task>();private val running=linkedMapOf<String,Job>()
     private val permits=HashMap<String,Int>();private val _events=MutableSharedFlow<ImageTaskEvent>(extraBufferCapacity=64)
@@ -28,7 +28,8 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
     private val terminalStates=LinkedHashMap<String,Boolean>()
     init { scope.launch { AiModelRepository.changes.collect { lock.withLock { pump() } } } }
     suspend fun submit(taskKey:String,bookKey:String,chapterIndex:Int?,priority:ImageTaskPriority,slot:String,request:ImageGenRequest,
-        onComplete:suspend (ImageGenResult,ModelRef)->Unit,onFailure:suspend (String)->Unit={},onStarted:suspend ()->Unit={}):Boolean {
+        onComplete:suspend (ImageGenResult,ModelRef)->Unit,onFailure:suspend (String)->Unit={},onStarted:suspend ()->Unit={},
+        chapterLabel:String = ""):Boolean {
         if(!scope.isActive||!taskKey.startsWith("$bookKey|")||bookKey.isBlank())return false
         return lock.withLock {
             if(!keys.add(taskKey)) {
@@ -37,7 +38,7 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
                 return@withLock true
             }
             terminalStates.remove(taskKey)
-            pending+=Task(taskKey,bookKey,chapterIndex,priority,slot,request,onComplete,onFailure,onStarted,serial.incrementAndGet())
+            pending+=Task(taskKey,bookKey,chapterIndex,priority,slot,request,onComplete,onFailure,onStarted,serial.incrementAndGet(),chapterLabel)
             _events.tryEmit(ImageTaskEvent(taskKey,bookKey,chapterIndex,"QUEUED"))
             pump();true
         }
@@ -138,8 +139,13 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
         listeners.forEach { listener->runCatching { listener(ready) } }
     }
     private fun logTask(task:Task,state:String,detail:String) {
-        val chapterTag=task.chapter?.let { "·第${it+1}章" }.orEmpty()
+        val label = task.chapterLabel.ifBlank { task.chapter?.let { "第${it+1}章" }.orEmpty() }
+        val chapterTag = if (label.isBlank()) "" else "·$label"
         runCatching { AppLog.putAudioVisual("【视听·${if(task.slot=="synthPortrait")"立绘" else "分镜"}$chapterTag】$state：$detail") }
+    }
+
+    suspend fun queuedShots(book: String, chapter: Int) = lock.withLock {
+        pending.any { it.book == book && it.chapter == chapter && it.slot == "synthStoryboard" }
     }
 
     suspend fun cancelBook(book:String)=cancel { it.book==book }

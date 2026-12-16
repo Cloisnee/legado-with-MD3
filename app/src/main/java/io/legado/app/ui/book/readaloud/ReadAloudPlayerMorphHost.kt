@@ -27,6 +27,7 @@ fun ReadAloudPlayerMorphHost(
     predictiveBackEnabled: Boolean = true,
     onDismiss: () -> Unit,
     onSwitchToClassic: (bookUrl: String) -> Unit,
+    onOpenTheater: () -> Unit,
     onOpenReadAloudLogs: () -> Unit = {},
     onOpenScriptReview: (bookName: String, bookUrl: String, chapterIndex: Int) -> Unit =
         { _, _, _ -> },
@@ -72,6 +73,7 @@ fun ReadAloudPlayerMorphHost(
             state = playerState,
             onIntent = playerViewModel::onIntent,
             onBack = onCollapse,
+            onOpenTheater = onOpenTheater,
             onOpenScriptReview = onOpenScriptReview,
         )
     }
