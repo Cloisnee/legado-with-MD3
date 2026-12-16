@@ -156,7 +156,7 @@ class VisualGenerationPipelineRoomTest {
             withTimeout(1_000) { while(f.visual.assetsOfBook(f.bookKey).any{it.internalCardId==card.internalId&&it.kind=="portrait_emotion"&&it.status!="READY"}) delay(20) }
             delay(150)
             assertEquals("existing emotion variants must be reused",requestCount,client.requests.size)
-            val portrait=f.visual.portraits(f.bookKey).single()
+            val portrait=f.visual.gallery(f.bookKey).portraits.single()
             assertEquals(f.visual.displayImagePath(user.filePath),File(portrait.path).absolutePath)
         }
     }
@@ -558,6 +558,7 @@ class VisualGenerationPipelineRoomTest {
                 assertEquals(2,after.key?.index)
                 assertEquals(0,after.assets.single().effectiveChapter)
                 assertTrue(after.portraits.single().path.isNotBlank())
+                assertEquals(after.assets.single().filePath, after.portraits.single().path)
                 assertTrue(File(after.portraits.single().path).isFile)
                 store.clear()
             }

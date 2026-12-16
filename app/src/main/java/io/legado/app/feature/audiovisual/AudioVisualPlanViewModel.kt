@@ -173,8 +173,7 @@ internal class AudioVisualPlanViewModel(
         val chapter = key.index ?: 0
         val style = visual.effectiveStyleForChapter(key.book, chapter, cfg)
         val source = when { style.locked -> "用户锁定"; style.row == null -> "默认"; else -> "规划自动" }
-        val portraits = visual.portraits(key.book)
-        val assets=visual.assetsOfBook(key.book).map { it.copy(filePath=visual.displayImagePath(it.filePath)) }
+        val (portraits, assets) = visual.gallery(key.book)
         val hasImageModels=models.queueRefs("synthPortrait").isNotEmpty()||models.queueRefs("synthStoryboard").isNotEmpty()
         val tasks=imageScheduler.taskCount(key.book).let{if(it>0) persistentListOf("$it 张图片正在排队或生成") else persistentListOf()}
         val names = portraits.associate { it.id to it.name }
@@ -190,7 +189,7 @@ internal class AudioVisualPlanViewModel(
                 "${shot.typeLabel} · ${shot.aspect} · ${shot.cameraLabel} · $transition\n" +
                     (if (present.isEmpty()) "" else "在场：${present.joinToString("、")}\n") + shot.imagePrompt)
         }
-        val updates = visual.assetsOfBook(key.book).filter { it.effectiveChapter == key.index && it.kind == "portrait_appearance" }
+        val updates = assets.filter { it.effectiveChapter == key.index && it.kind == "portrait_appearance" }
             .map { PlanRow("${names[it.internalCardId].orEmpty()} · 外观 v${it.appearanceVersion} · 待演进", it.changeSummary) }
         return AudioVisualUiState(key, "${style.card.name} · $source", style.row?.eraNote.orEmpty(), style.bookAspect,
             cfg.defaultAspectMode, cfg.passerbyPortraitMode, cfg.cards.toImmutableList(), sounds.toImmutableList(),

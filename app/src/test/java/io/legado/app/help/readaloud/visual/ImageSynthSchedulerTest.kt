@@ -66,16 +66,35 @@ class ImageSynthSchedulerTest {
             val m2=AiModelEntry("im2","p2","p2","two",enabled=true,testOk=true)
             assertTrue(f.models.save(AiModelsConfig(listOf(one,two),listOf(m1,m2),AiStageAssignments(synthStoryboard=listOf("im1","im2")))))
             val calls=java.util.Collections.synchronizedList(mutableListOf<String>())
-            val scheduler=ImageSynthScheduler(f.models,TestClients { provider,_->
-                calls+=provider.id
-                if(provider.id=="p1") throw ImageSynthException(AiModelTestCategory.RATE_LIMIT,429)
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val done = CompletableDeferred<Unit>()
+            val scheduler = ImageSynthScheduler(f.models, TestClients { provider, _ ->
+                calls += provider.id
+                if (provider.id == "p1") {
+                    entered.complete(Unit)
+                    release.await()
+                    throw ImageSynthException(AiModelTestCategory.RATE_LIMIT, 429)
+                }
             })
-            val done=CompletableDeferred<Unit>()
-            assertTrue(scheduler.submit("${f.bookKey}|1|dup",f.bookKey,1,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("normal"),{_,_->done.complete(Unit)}))
-            assertTrue(scheduler.submit("${f.bookKey}|1|dup",f.bookKey,1,ImageTaskPriority.P2_CHAPTER,"synthStoryboard",ImageGenRequest("duplicate"),{_,_->fail("duplicate callback") }))
-            withTimeout(3000){done.await()}
-            assertEquals(listOf("p1","p2"),calls)
-            scheduler.close()
+            try {
+                val key = "${f.bookKey}|1|dup"
+                assertTrue(scheduler.submit(key, f.bookKey, 1, ImageTaskPriority.P2_CHAPTER, "synthStoryboard",
+                    ImageGenRequest("normal"), { _, _ -> done.complete(Unit) }))
+                // 去重仅针对在途任务。明确保持首请求未完成，重复提交后再放行 429 回退。
+                withTimeout(3_000) { entered.await() }
+                assertTrue(scheduler.submit(key, f.bookKey, 1, ImageTaskPriority.P2_CHAPTER, "synthStoryboard",
+                    ImageGenRequest("duplicate"), { _, _ -> fail("duplicate callback") }))
+                assertEquals(1, scheduler.taskCount(f.bookKey))
+                release.complete(Unit)
+                withTimeout(3_000) {
+                    done.await()
+                    while (scheduler.taskCount(f.bookKey) != 0) delay(10)
+                }
+                assertEquals(listOf("p1", "p2"), calls)
+            } finally {
+                scheduler.close()
+            }
         }
     }
 

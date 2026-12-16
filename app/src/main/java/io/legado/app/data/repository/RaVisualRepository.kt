@@ -190,22 +190,27 @@ class RaVisualRepository(
 
     data class Portrait(val id: String, val name: String, val path: String)
 
-    suspend fun portraits(book: String): List<Portrait> {
-        val photos = RaPortraitRepository(app)
-        val assets=assetsOfBook(book)
-        return dbCards(book).map { card ->
-            val user=assets.firstOrNull { it.internalCardId==card.internalId&&it.kind=="portrait_base"&&it.source=="user"&&it.status=="READY" }
-            val base=assets.filter { it.internalCardId==card.internalId&&it.kind=="portrait_base"&&it.status=="READY" }.maxByOrNull { it.appearanceVersion }
-            Portrait(card.internalId, card.displayName,
-                user?.filePath?.let(::displayImagePath)
-                    ?:base?.filePath?.let(::displayImagePath)
-                    ?:card.portraitPath.takeIf { it.isNotBlank() && File(if(File(it).isAbsolute) it else File(TtsDirProvider.baseDir(app),it).path).isFile }
-                        ?.let(::displayImagePath)
-                    ?:photos.fileOf(book, card.internalId).takeIf { it.isFile }?.absolutePath.orEmpty())
-        }
-    }
+    data class Gallery(val portraits: List<Portrait>, val assets: List<RaVisualAssetEntity>)
 
-    private suspend fun dbCards(book: String) = database.characterCardDao.activeCards(book)
+    suspend fun gallery(book: String): Gallery {
+        // 同一帧的头像、图集和演进信号共用一次快照，避免生图完成时混入两次查询的结果。
+        val (rows, cards) = database.withTransaction {
+            assetsOfBook(book) to database.characterCardDao.activeCards(book)
+        }
+        val assets = rows.map { it.copy(filePath = displayImagePath(it.filePath)) }
+        val portraits = cards.map { card ->
+            val bases = assets.filter {
+                it.internalCardId == card.internalId && it.kind == "portrait_base" &&
+                    it.status == "READY" && it.filePath.isNotBlank()
+            }
+            val base = bases.firstOrNull { it.source == "user" } ?: bases.maxByOrNull { it.appearanceVersion }
+            val path = base?.filePath
+                ?: displayImagePath(card.portraitPath).takeIf { it.isNotBlank() && File(it).isFile }
+                ?: userPortrait(book, card.internalId)
+            Portrait(card.internalId, card.displayName, path)
+        }
+        return Gallery(portraits, assets)
+    }
 
     suspend fun availability(item: AudioPlanItem): String {
         AudioLibrary.ensureLoaded(app)
