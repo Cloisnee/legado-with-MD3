@@ -32,6 +32,7 @@ data class CardArchiveRow(
     val ageBand: String,
     val summary: String,
     val voiceTag: String,
+    val portraitPath: String,
 )
 
 /**
@@ -42,6 +43,7 @@ class CharacterCardRepository(
     private val database: AppDatabase,
     private val cardDao: CharacterCardDao,
     private val chapterCardDao: ChapterCardDao,
+    private val overrides: RaPlanARepository = RaPlanARepository(database, database.raPlanADao),
 ) {
 
     // ---------------- 基础读取 ----------------
@@ -64,6 +66,7 @@ class CharacterCardRepository(
                 ageBand = card.ageBand,
                 summary = document.summary.text,
                 voiceTag = voices[card.internalId]?.voiceTag.orEmpty(),
+                portraitPath = card.portraitPath,
             )
         }
     }
@@ -566,6 +569,112 @@ class CharacterCardRepository(
         }
     }
 
+    /** 以库中最新的别名为准；编辑、墓碑、用户锁和变更记录原子提交，保留未改项的证据。 */
+    suspend fun editAlias(bookKey: String, id: String, old: String?, replacement: String?) = database.withTransaction {
+        val card = cardDao.cardByInternalId(id)?.takeIf { it.bookKey == bookKey && it.status != "MERGED" }
+            ?: error("原人物卡不存在")
+        val document = decode(card.cardDocumentJson) ?: error("原人物档案损坏")
+        val oldKey = old?.let(CardAliasProjection::normalize)
+        val name = replacement?.trim()
+        val newKey = name?.let(CardAliasProjection::normalize)
+        val aliases = document.base.aliases
+        if (oldKey != null) require(aliases.any { CardAliasProjection.normalize(it.value) == oldKey }) { "该别名已不存在" }
+        if (newKey != null) {
+            require(newKey.isNotEmpty()) { "别名不能为空" }
+            require(newKey != CardAliasProjection.normalize(card.displayName)) { "别名不能与主名相同" }
+            require(oldKey == newKey || aliases.none { CardAliasProjection.normalize(it.value) == newKey }) { "别名已存在" }
+        } else require(old != null)
+        val edited = aliases.filterNot { CardAliasProjection.normalize(it.value) == oldKey } +
+            listOfNotNull(name?.let { CardFact(it, "用户手动修改") })
+        val updated = document.copy(base = document.base.copy(aliases = edited))
+        val now = System.currentTimeMillis()
+        cardDao.updateHead(id, card.displayName, card.roleType, card.gender, card.ageBand,
+            encodeAliases(updated), updated.doubts.isNotEmpty(), encode(updated),
+            card.lastChapter, card.currentChapter, card.appearanceCount, now)
+        cardDao.markUserEdited(id, now)
+        if (old != null && oldKey != newKey) overrides.applyUserOverride(bookKey, id, "alias:$oldKey", old, true, true)
+        if (name != null) overrides.applyUserOverride(bookKey, id, "alias:$newKey", name, false, true)
+        val (op, reason) = when {
+            old == null -> "ALIAS_ADD" to "手动添加别名：$name"
+            name == null -> "ALIAS_REMOVE" to "手动删除别名：$old"
+            else -> "ALIAS_RENAME" to "别名「$old」修改为「$name」"
+        }
+        recordChange(bookKey, id, card.lastChapter, op, reason, encodeAliases(document), encodeAliases(updated))
+    }
+
+    /**
+     * 将现有别名释放成独立人物卡。原卡别名移除、抑制覆盖、新卡编号/插入与双侧审计记录
+     * 在同一个 Room 事务里提交，避免中途失败留下“别名已删但新卡未建”的半状态。
+     */
+    suspend fun releaseAliasAsCard(bookKey: String, internalId: String, alias: String): RaCardEntity =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val source = cardDao.cardByInternalId(internalId)
+                    ?.takeIf { it.bookKey == bookKey && it.status != "MERGED" }
+                    ?: error("原人物卡不存在")
+                val sourceDocument = decode(source.cardDocumentJson) ?: error("原人物档案损坏")
+                val normalized = CardAliasProjection.normalize(alias)
+                val released = sourceDocument.base.aliases.firstOrNull {
+                    CardAliasProjection.normalize(it.value) == normalized
+                } ?: error("该别名已不存在")
+                val name = released.value.trim()
+                require(name.isNotBlank()) { "别名不能为空" }
+                require(CardAliasProjection.normalize(source.displayName) != normalized) { "别名与主名相同" }
+                require(cardDao.cardsByName(bookKey, name).none {
+                    CardAliasProjection.normalize(it.displayName) == normalized
+                }) { "已有同名人物卡" }
+
+                val now = System.currentTimeMillis()
+                val updatedDocument = sourceDocument.copy(
+                    base = sourceDocument.base.copy(
+                        aliases = sourceDocument.base.aliases.filterNot {
+                            CardAliasProjection.normalize(it.value) == normalized
+                        },
+                    ),
+                )
+                cardDao.updateHead(
+                    source.internalId, source.displayName, source.roleType, source.gender, source.ageBand,
+                    encodeAliases(updatedDocument), updatedDocument.doubts.isNotEmpty(), encode(updatedDocument),
+                    source.lastChapter, source.currentChapter, source.appearanceCount, now,
+                )
+                cardDao.markUserEdited(source.internalId, now)
+
+                overrides.setOverride(bookKey, internalId, "alias:$normalized", name, deleted = true, locked = true)
+                val created = createCard(bookKey, name, source.roleType, source.gender, source.ageBand,
+                    source.firstChapter, emptyList())
+                val newId = created.internalId
+
+                cardDao.insertChange(
+                    RaCardChangeEntity(
+                        id = UUID.randomUUID().toString(), bookKey = bookKey,
+                        internalCardId = internalId, chapterIndex = source.lastChapter,
+                        op = "ALIAS_RELEASE", beforeJson = RaJsonCodec.encode(mapOf("alias" to name)),
+                        afterJson = RaJsonCodec.encode(mapOf("removed" to name, "newCardId" to newId)),
+                        reason = "释放别名「$name」为独立人物卡 ${created.cardId}", source = "user", createdAt = now,
+                    ),
+                )
+                cardDao.insertChange(
+                    RaCardChangeEntity(
+                        id = UUID.randomUUID().toString(), bookKey = bookKey,
+                        internalCardId = newId, chapterIndex = created.firstChapter,
+                        op = "ALIAS_RELEASED", beforeJson = "{}",
+                        afterJson = RaJsonCodec.encode(mapOf("displayName" to name, "sourceCardId" to internalId)),
+                        reason = "由「${source.displayName}」释放别名创建", source = "user", createdAt = now,
+                    ),
+                )
+                database.raPlanADao.upsertEvent(
+                    io.legado.app.data.entities.readaloud.RaIdentityEventEntity(
+                        id = "ev_${UUID.randomUUID()}", bookKey = bookKey, op = "SPLIT",
+                        localId = internalId, sourceId = internalId, targetId = newId,
+                        beforeJson = RaJsonCodec.encode(mapOf("alias" to name, "owner" to internalId)),
+                        afterJson = RaJsonCodec.encode(mapOf("alias" to name, "newCard" to newId, "cardId" to created.cardId)),
+                        source = "USER", reason = "释放别名为独立人物角色", createdAt = now,
+                    ),
+                )
+                created
+            }
+        }
+
     /** 手动新增人物卡（剧本页/旧 UI 入口）。 */
     suspend fun createCard(
         bookKey: String,
@@ -664,18 +773,19 @@ class CharacterCardRepository(
     suspend fun replaceAliases(bookKey: String, internalId: String, names: Collection<String>) =
         withContext(Dispatchers.IO) {
             database.withTransaction {
-                val card = cardDao.cardByInternalId(internalId) ?: return@withTransaction
+                val card = cardDao.cardByInternalId(internalId)
+                    ?.takeIf { it.bookKey == bookKey && it.status != "MERGED" } ?: return@withTransaction
                 val document = decode(card.cardDocumentJson) ?: return@withTransaction
                 val aliases = CardAliasProjection.visible(document.base.name.value, names)
                     .map { CardFact(it, "用户手动修改") }
                 val updated = document.copy(base = document.base.copy(aliases = aliases))
+                val now = System.currentTimeMillis()
                 cardDao.updateHead(
                     internalId, card.displayName, card.roleType, card.gender, card.ageBand,
                     encodeAliases(updated), updated.doubts.isNotEmpty(), encode(updated),
-                    card.lastChapter, card.currentChapter, card.appearanceCount,
-                    System.currentTimeMillis(),
+                    card.lastChapter, card.currentChapter, card.appearanceCount, now,
                 )
-                cardDao.markUserEdited(internalId, System.currentTimeMillis())
+                cardDao.markUserEdited(internalId, now)
             }
         }
 

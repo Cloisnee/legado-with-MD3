@@ -3,7 +3,6 @@ package io.legado.app.ui.main
 import android.Manifest
 import android.content.Context
 import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
 import io.legado.app.feature.audiovisual.theater.AudioVisualTheaterActivity
 import android.os.Bundle
 import android.text.format.DateUtils
@@ -574,12 +573,6 @@ open class MainActivity : BaseComposeActivity(), AudioPlay.CallBack {
                 )
             }
         }
-        val theater = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode == RESULT_OK) {
-                val current = pageShellPlayerViewModel.uiState.value
-                openScriptReview(current.bookName, current.bookUrl, current.chapterIndex)
-            }
-        }
         val playbackGateway: PlaybackCapsuleGateway = org.koin.compose.koinInject()
         val playbackCapsuleState by playbackGateway.state.collectAsStateWithLifecycle()
         val playerOpenMutex = remember { Mutex() }
@@ -893,7 +886,10 @@ open class MainActivity : BaseComposeActivity(), AudioPlay.CallBack {
                             )
                         },
                         onOpenScriptReview = ::openScriptReview,
-                        onOpenTheater = { theater.launch(AudioVisualTheaterActivity.intent(this@MainActivity)) },
+                        onOpenTheater = {
+                            val current = pageShellPlayerViewModel.uiState.value
+                            startActivity(AudioVisualTheaterActivity.intent(this@MainActivity, current.bookUrl, current.chapterIndex))
+                        },
                     )
                     if (playerSource == PlaybackCapsuleSource.AudioBook &&
                         (audioPlayerVisible || morphPresent)

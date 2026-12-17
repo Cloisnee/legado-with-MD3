@@ -1,0 +1,92 @@
+package io.legado.app.feature.audiovisual
+
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import io.legado.app.help.config.AppConfigStore
+import org.junit.Before
+import splitties.init.injectAsAppCtx
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import io.legado.app.domain.model.settings.AppShellSettings
+import io.legado.app.domain.model.settings.AppUiConfiguration
+import io.legado.app.feature.audiovisual.gallery.AssetsIntent
+import io.legado.app.feature.audiovisual.gallery.BookAlbum
+import io.legado.app.feature.audiovisual.gallery.BookVisualAssetsTab
+import io.legado.app.feature.audiovisual.gallery.AssetsUiState
+import io.legado.app.ui.book.cache.manage.BookCacheManageScreen
+import io.legado.app.ui.book.cache.manage.BookCacheManageUiState
+import io.legado.app.ui.book.readaloud.cache.TtsCacheUiState
+import io.legado.app.ui.theme.AppTheme
+import kotlinx.collections.immutable.persistentListOf
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = android.app.Application::class, sdk = [35], qualifiers = "zh-rCN-w360dp-h800dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class BookVisualAssetsUiTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Before fun setup() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.injectAsAppCtx()
+        AppConfigStore.init(app)
+    }
+
+    @Test fun bookAssetsManagementKeepsOnlyCanonicalActionsAndSwitchesAllThreeTabs() {
+        val book = BookAlbum("book-key", "测试书", persistentListOf("portrait.webp"), persistentListOf("shot.webp"))
+        compose.setContent {
+            AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
+                BookCacheManageScreen(
+                    assets = AssetsUiState(books = persistentListOf(), albums = persistentListOf(book)),
+                    send = {}, onAlbum = { _, _ -> }, state = BookCacheManageUiState(isLoading = false),
+                    onBackClick = {}, onIntent = {}, audioState = TtsCacheUiState(loading = false),
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("朗读日志").assertExists()
+        compose.onNodeWithContentDescription("导入导出书籍资产").assertExists()
+        compose.onNodeWithContentDescription("搜索").assertDoesNotExist()
+        compose.onNodeWithText("筛选").assertDoesNotExist()
+        compose.onNodeWithText("未在架").assertDoesNotExist()
+        val text = compose.onNodeWithText("书籍文本").assertIsSelected()
+        text.assertIsDisplayed()
+        compose.onNodeWithText("书籍音频").performClick().assertIsSelected()
+        compose.onNodeWithText("暂无朗读音频缓存").assertIsDisplayed()
+        compose.onNodeWithText("书籍图集").performClick().assertIsSelected()
+        compose.onNodeWithTag("album-人物立绘").assertIsDisplayed()
+        compose.onNodeWithTag("album-章节分镜").assertIsDisplayed()
+        compose.onNodeWithText("书籍文本").performClick().assertIsSelected()
+        compose.onNodeWithText("书架书籍").assertExists()
+    }
+
+    @Test fun bookAlbumKeepsTwoIndependentPhotoContainersAndClearKeepsIntentScoped() {
+        val opened = mutableListOf<Pair<String, Boolean>>()
+        val intents = mutableListOf<AssetsIntent>()
+        val book = BookAlbum("book-key", "测试书", persistentListOf("portrait.webp"), persistentListOf("shot.webp"))
+        compose.setContent {
+            AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
+                BookVisualAssetsTab(persistentListOf(book), androidx.compose.foundation.layout.PaddingValues(),
+                    { key, shots -> opened += key to shots }, intents::add)
+            }
+        }
+        compose.onNodeWithText("测试书").assertIsDisplayed()
+        compose.onNodeWithTag("album-人物立绘").assertIsDisplayed().assertHasClickAction().performClick()
+        compose.runOnIdle { assertTrue(opened.contains("book-key" to false)) }
+        compose.onNodeWithTag("album-章节分镜").assertIsDisplayed().assertHasClickAction().performClick()
+        compose.runOnIdle { assertTrue(opened.contains("book-key" to true)) }
+        compose.onNodeWithContentDescription("清空本书所有立绘与分镜图").performClick()
+        compose.onNodeWithText("清空本书图片").assertIsDisplayed()
+        compose.onNodeWithText("分镜脚本保留", substring = true).assertIsDisplayed()
+        assertTrue(intents.isEmpty())
+        compose.onNodeWithText("清空").performClick()
+        compose.runOnIdle { assertTrue(intents.single() == AssetsIntent.Clear("book-key")) }
+    }
+}

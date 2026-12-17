@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,7 +50,16 @@ class ReadAloudPlayerViewModel(
     private data class Chapter(val book: String, val url: String, val source: String, val index: Int)
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private val cover = sessions.state.map { it.playback.run { Chapter(bookKey, bookUrl, sourceKey, chapterIndex) } }
+    private val cover = combine(sessions.state, coordinator.state) { session, source ->
+        val live = session.playback
+        if (coordinator.running && live.bookKey.isNotBlank() && live.bookUrl == source.bookUrl && live.chapterIndex == source.chapterIndex)
+            Chapter(live.bookKey, live.bookUrl, live.sourceKey, live.chapterIndex)
+        else Chapter("", source.bookUrl, "", source.chapterIndex)
+    }.distinctUntilChanged().mapLatest { chapter ->
+        if (chapter.book.isNotEmpty()) chapter else coordinator.previewLine(chapter.url, chapter.index).run {
+            Chapter(bookKey, bookUrl, sourceKey, chapterIndex)
+        }
+    }
         .distinctUntilChanged().flatMapLatest { key ->
             val empty = key to theaterCoverInfo(0, 0, false, false, false)
             if (key.book.isBlank() || key.index < 0) return@flatMapLatest flowOf(empty)
@@ -98,7 +108,7 @@ class ReadAloudPlayerViewModel(
         cover,
     ) { source, bgMode, sheet, (chapter, signal) ->
         val state = toUiState(source, bgMode ?: ReadAloudBgMode.Blur, sheet)
-        if (chapter.url == source.bookUrl && chapter.index == source.chapterIndex && state.readAloudRunning) {
+        if (chapter.url == source.bookUrl && chapter.index == source.chapterIndex) {
             state.copy(theaterStatus = signal.status, theaterHint = signal.hint)
         } else state
     }.stateIn(

@@ -6,12 +6,10 @@ import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.mutableStateOf
+import io.legado.app.feature.audiovisual.gallery.AlbumScreen
+import kotlinx.collections.immutable.persistentMapOf
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.core.app.ActivityOptionsCompat
@@ -60,13 +58,11 @@ class VisualGalleryUiTest {
     @Before fun setup() { fixture=CardFirstIntegrationFixture() }
     @After fun cleanup() { fixture.close() }
 
-    private fun show(state:AudioVisualUiState) {
+    private fun show(state: AudioVisualUiState, shots: Boolean = false) {
         compose.setContent {
             AppTheme(AppUiConfiguration(appShell=AppShellSettings(composeEngine="md3",themeMode="1"))) {
                 CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                        VisualGalleryTab(state,opened::add,intents::add)
-                    }
+                    AlbumScreen(state, shots, {}, opened::add, {}, intents::add)
                 }
             }
         }
@@ -102,32 +98,72 @@ class VisualGalleryUiTest {
         compose.onNodeWithText("基准锚点").performClick()
         visiblePositiveWidth("$name · 基准锚点")
         compose.onAllNodes(hasText(cardId,substring=true)).assertCountEquals(0)
-        visiblePositiveWidth("关闭").performClick()
+        compose.onNodeWithContentDescription("关闭").assertIsDisplayed().performClick()
         visiblePositiveWidth(name)
     }
 
     @Test fun compactStoryboardActionsStayVisibleAndTriggerTheirIntents() {
         val shot=RaStoryboardShotEntity("shot","plan","analysis","book",0,1,1,1,1,1,
             sceneName="庭院",imagePrompt="夜色庭院",styleCardId=VisualStyleStore.DEFAULT)
-        show(AudioVisualUiState(visualShots=persistentListOf(shot),hasImageModels=true))
-        compose.onNodeWithText("章节分镜").performClick()
-        visiblePositiveWidth("补齐本章缺图").assertHasClickAction().performClick()
-        visiblePositiveWidth("重绘本章分镜").assertHasClickAction().performClick()
-        assertEquals(listOf(PlanIntent.FillShots,PlanIntent.RedrawShots),intents)
-        visiblePositiveWidth("清理本书图片").performClick()
-        visiblePositiveWidth("清理本书图片缓存")
-        compose.onNodeWithText("清理",useUnmergedTree=true).performClick()
-        compose.runOnIdle { assertEquals(PlanIntent.ClearBookImages,intents.last()) }
-    }
-
-    @Test fun compactCinemaTabsHaveFourTwoCharacterTitles() {
+        val chapter = mutableStateOf(0)
         compose.setContent {
-            AppTheme(AppUiConfiguration(appShell=AppShellSettings(composeEngine="md3", themeMode="1"))) {
-                io.legado.app.ui.ttssrv.RoleScriptTabRow(0) {}
+            AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
+                val index = chapter.value
+                AlbumScreen(AudioVisualUiState(key = ChapterKey("book", "url", "source", index), bookName = "雾岛",
+                    chapters = persistentMapOf(0 to "第一章", 1 to "第二章"),
+                    visualShots = persistentListOf(shot.copy(chapterIndex = index, sceneName = if (index == 0) "庭院" else "山谷")),
+                    hasImageModels = true), true, {}, opened::add, { chapter.value = it }, intents::add)
             }
         }
-        val left = listOf("演员", "剧本", "规划", "图集").map { visiblePositiveWidth(it).fetchSemanticsNode().boundsInRoot.left }
+        visiblePositiveWidth("庭院")
+        visiblePositiveWidth("切换章节").performClick()
+        compose.onNodeWithText("第二章").performClick()
+        visiblePositiveWidth("山谷")
+        compose.onNodeWithText("庭院").assertDoesNotExist()
+        compose.onNodeWithText("人物立绘").assertDoesNotExist()
+        assertEquals(1, chapter.value)
+        val menu = compose.onNodeWithContentDescription(fixture.app.getString(io.legado.app.R.string.menu))
+        menu.assertIsDisplayed().performClick()
+        visiblePositiveWidth("补齐本章缺图").assertHasClickAction().performClick()
+        menu.performClick()
+        visiblePositiveWidth("重绘本章分镜").assertHasClickAction().performClick()
+        assertEquals(listOf(PlanIntent.FillShots, PlanIntent.RedrawShots), intents)
+        compose.onNodeWithText("清理本书图片").assertDoesNotExist()
+    }
+
+    @Test fun pagerStopsAtCurrentCharacterAndEvolutionTargetsThatCharacter() {
+        val base = RaVisualAssetEntity("a", "book", "portrait_base", cardId,
+            styleCardId = VisualStyleStore.DEFAULT, status = "READY", filePath = "/a.webp")
+        show(AudioVisualUiState(portraits = persistentListOf(RaVisualRepository.Portrait(cardId, name, base.filePath),
+            RaVisualRepository.Portrait("b", "秦音", "/b.webp")), assets = persistentListOf(base,
+            base.copy(id = "v", kind = "portrait_appearance", appearanceVersion = 1),
+            base.copy(id = "b", internalCardId = "b", filePath = "/b.webp")), hasImageModels = true))
+        compose.onAllNodesWithText("基准锚点")[0].performClick()
+        visiblePositiveWidth("1 / 2")
+        repeat(2) { compose.onNodeWithTag("pager").performTouchInput { swipeLeft() }; compose.waitForIdle() }
+        visiblePositiveWidth("2 / 2")
+        visiblePositiveWidth("$name · 外观 v1")
+        compose.onNodeWithContentDescription("演进外观").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("佩戴银色发簪")
+        compose.onNodeWithText("提交生成").performClick()
+        compose.runOnIdle { assertEquals(PlanIntent.Evolve(cardId, "佩戴银色发簪"), intents.single()) }
+    }
+
+    @Test fun compactCinemaHasOnlyThreeTabsInCanonicalOrder() {
+        val selected = mutableStateOf(0)
+        compose.setContent {
+            AppTheme(AppUiConfiguration(appShell=AppShellSettings(composeEngine="md3", themeMode="1"))) {
+                io.legado.app.ui.ttssrv.RoleScriptTabRow(selected.value) { selected.value = it }
+            }
+        }
+        val left = listOf("演员", "剧本", "视听规划").mapIndexed { index, title ->
+            val node = visiblePositiveWidth(title)
+            node.performClick()
+            compose.runOnIdle { assertEquals(index, selected.value) }
+            node.fetchSemanticsNode().boundsInRoot.left
+        }
         assertTrue(left.zipWithNext().all { (a, b) -> a < b })
-        compose.onNodeWithText("视听规划").assertDoesNotExist()
+        compose.onNodeWithText("图集").assertDoesNotExist()
+        compose.onNodeWithText("规划").assertDoesNotExist()
     }
 }

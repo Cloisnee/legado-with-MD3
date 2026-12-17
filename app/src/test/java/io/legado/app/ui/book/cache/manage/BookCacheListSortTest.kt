@@ -64,8 +64,6 @@ class BookCacheListSortTest {
             downloadingCount = downloadingCount,
             pausedCount = pausedCount,
             errorCount = 0,
-            isNotShelf = false,
-            group = 0L,
         )
     }
 }

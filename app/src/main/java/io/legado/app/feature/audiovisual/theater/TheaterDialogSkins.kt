@@ -104,24 +104,35 @@ private fun Portrait(state: TheaterUiState, skin: Skin, landscape: Boolean) {
 
 @Composable
 internal fun TheaterDialog(state: TheaterUiState, isLandscape: Boolean) {
-    val accent = runCatching { Color(state.accentColor.toColorInt()) }.getOrDefault(Color(0xFF356496))
-    val skin = dialogSkin(state.dialogSkinId, accent)
-    val dialogue = !state.isNarrator && state.shotType != "cg"
-    val face = dialogue && state.portraitPath.isNotBlank()
-    val enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.92f)
-    val exit = fadeOut(tween(200))
-    if (isLandscape) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.Bottom) {
-            DialoguePanel(state, skin, dialogue, Modifier.weight(1f), true)
-            AnimatedVisibility(face, enter = enter, exit = exit) {
-                Box(Modifier.padding(start = 10.dp)) { Portrait(state, skin, true) }
+    val ms = state.motion.ms
+    AnimatedContent(state, contentKey = { !it.isNarrator && it.shotType != "cg" },
+        contentAlignment = Alignment.BottomCenter, label = "对白与字幕", transitionSpec = {
+            val transitions = when (state.motion.style) {
+                "none" -> EnterTransition.None togetherWith ExitTransition.None
+                "fade" -> fadeIn(tween(ms)) togetherWith fadeOut(tween(ms))
+                "slide" -> (slideInVertically(tween(ms)) { it / 3 } + fadeIn(tween(ms))) togetherWith
+                    (slideOutVertically(tween(ms)) { it / 3 } + fadeOut(tween(ms)))
+                else -> (scaleIn(tween(ms), initialScale = 0.92f) + fadeIn(tween(ms))) togetherWith
+                    (scaleOut(tween(ms), targetScale = 0.92f) + fadeOut(tween(ms)))
             }
-        }
-    } else {
-        Column(Modifier.fillMaxWidth().padding(14.dp), horizontalAlignment = Alignment.Start) {
-            AnimatedVisibility(face, enter = enter, exit = exit) { Portrait(state, skin, false) }
-            DialoguePanel(state, skin, dialogue, Modifier.fillMaxWidth(), false)
+            transitions.using(null)
+        }) { frame ->
+        val accent = runCatching { Color(frame.accentColor.toColorInt()) }.getOrDefault(Color(0xFF356496))
+        val skin = dialogSkin(frame.dialogSkinId, accent)
+        val dialogue = !frame.isNarrator && frame.shotType != "cg"
+        val face = dialogue && frame.portraitPath.isNotBlank()
+        val group = Modifier.fillMaxWidth().padding(horizontal = if (isLandscape) 16.dp else 14.dp, vertical = 14.dp)
+            .testTag(if (dialogue) "dialogue-group" else "subtitle-group")
+        if (isLandscape) {
+            Row(group, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
+                DialoguePanel(frame, skin, dialogue, Modifier.weight(1f), true)
+                if (face) Portrait(frame, skin, true)
+            }
+        } else {
+            Column(group, horizontalAlignment = Alignment.Start) {
+                if (face) Portrait(frame, skin, false)
+                DialoguePanel(frame, skin, dialogue, Modifier.fillMaxWidth(), false)
+            }
         }
     }
 }

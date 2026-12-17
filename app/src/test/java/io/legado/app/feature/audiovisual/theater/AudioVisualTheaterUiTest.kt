@@ -1,6 +1,9 @@
 package io.legado.app.feature.audiovisual.theater
 
 import android.app.Application
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.runBlocking
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,38 +48,44 @@ class AudioVisualTheaterUiTest {
         AppConfigStore.init(app)
     }
 
-    @Test fun coverBlocksEmptyAndBusyWithActionableDialogAndOpensOnlyWhenReady() {
+    @Test fun coverShowsAccurateCornerStateAndSilentlyEntersPausedTheaterBeforeAndAfterReady() {
         val info = mutableStateOf(theaterCoverInfo(0, 0, false, false, false))
         var theater = 0
-        var center = 0
         compose.setContent {
             AppTheme(theme) {
                 TheaterCover(ReadAloudPlayerUiState(theaterStatus = info.value.status, theaterHint = info.value.hint),
-                    { theater++ }, { center++ }) { Box(Modifier.fillMaxSize()) }
+                    { theater++ }) { Box(Modifier.fillMaxSize()) }
             }
         }
         val cover = compose.onNodeWithTag("theater-cover")
         cover.performClick()
-        compose.onNodeWithText(info.value.hint).assertIsDisplayed()
-        compose.onNodeWithText("前往影视中心").assertIsDisplayed()
-        compose.onNodeWithText("关闭").performClick()
+        compose.runOnIdle { assertEquals(1, theater) }
+        compose.onNodeWithText("前往影视中心").assertDoesNotExist()
+        compose.onNodeWithText(info.value.hint).assertDoesNotExist()
+        compose.onNodeWithContentDescription(info.value.hint).assertExists()
+        assertTrue(TheaterUiState().isPaused)
         compose.runOnIdle {
-            assertEquals(0, theater)
-            assertEquals(0, center)
-            info.value = theaterCoverInfo(0, 6, false, true, true)
-        }
-        cover.performClick()
-        compose.onNodeWithText(info.value.hint).assertIsDisplayed()
-        compose.onNodeWithText("前往影视中心").performClick()
-        compose.runOnIdle {
-            assertEquals(0, theater)
-            assertEquals(1, center)
             info.value = theaterCoverInfo(1, 6, false, false, true)
             assertEquals(TheaterCoverStatus.READY, info.value.status)
         }
         cover.performClick()
+        compose.runOnIdle { assertEquals(2, theater) }
         compose.onNodeWithText("前往影视中心").assertDoesNotExist()
-        compose.runOnIdle { assertEquals(1, theater) }
+    }
+
+    @Test fun emptyInitialTheaterHasNoStoppedPlaybackOverlay() {
+        compose.setContent {
+            AppTheme(theme) {
+                AudioVisualTheaterScreen(
+                    state = TheaterUiState(loading = false, isPaused = true, stopped = false, imagePath = ""),
+                    isActive = true,
+                    onIntent = {},
+                    onBack = {},
+                )
+            }
+        }
+        compose.onNodeWithText("本章暂无可用画面").assertIsDisplayed()
+        compose.onNodeWithText("朗读已停止").assertDoesNotExist()
     }
 
     @Test fun portrait360x800FaceAboveLeftAndSixSkins() = checkDialog(false)
@@ -102,8 +111,8 @@ class AudioVisualTheaterUiTest {
         for (skin in skins) {
             compose.runOnIdle { snapshot.value = line.copy(dialogSkinId = skin) }
             compose.onNodeWithText(line.dialogueText).assertIsDisplayed()
-            val portrait = compose.onNodeWithTag("portrait").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            val dialog = compose.onNodeWithTag("dialogue").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val portrait = compose.onNodeWithTag("portrait", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val dialog = compose.onNodeWithTag("dialogue", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             assertTrue(portrait.width > 0 && abs(portrait.width - portrait.height) <= 1f)
             if (landscape) {
                 assertTrue("$skin $portrait $dialog", portrait.left >= dialog.right - 1f)
@@ -116,10 +125,84 @@ class AudioVisualTheaterUiTest {
         for (s in listOf(line.copy(isNarrator = true), line.copy(shotType = "cg"), line.copy(isNarrator = true, shotType = "cg"))) {
             compose.runOnIdle { snapshot.value = s }
             compose.mainClock.advanceTimeBy(500)
-            compose.onNodeWithTag("portrait").assertDoesNotExist()
+            compose.onNodeWithTag("portrait", useUnmergedTree = true).assertDoesNotExist()
             compose.onNodeWithText(line.dialogueText).assertIsDisplayed()
             if (s.isNarrator) compose.onNodeWithText(line.speakerName).assertDoesNotExist()
             else compose.onNodeWithText(line.speakerName).assertIsDisplayed()
         }
     }
+    @Test @Config(qualifiers = "w800dp-h360dp-land")
+    fun landscapeCutoutPaddingIsStrictlySymmetric() {
+        compose.setContent { AppTheme(theme) {
+            AudioVisualTheaterScreen(TheaterUiState(loading = false, isNarrator = false,
+                imagePath = "/frame.webp", portraitPath = "/face.webp", speakerName = "林砚", dialogueText = "山雨欲来。"),
+                true, {}, {}, WindowInsets(left = 40.dp))
+        } }
+        val root = compose.onNodeWithTag("theater-root").fetchSemanticsNode().boundsInRoot
+        val panel = compose.onNodeWithTag("dialogue", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val face = compose.onNodeWithTag("portrait", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(abs((panel.left - root.left) - (root.right - face.right)) <= 1f)
+        assertTrue(panel.left - root.left >= root.width * 40 / 800)
+        val stage = compose.onNodeWithTag("theater-stage", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(root, stage)
+    }
+
+    @Test fun dialogAndPortraitShareSyncedTransitionAndRespectAnimPrefs() {
+        val line = TheaterUiState(loading = false, isNarrator = false, portraitPath = "/face.webp",
+            speakerName = "林砚", dialogueText = "别怕。", motion = TheaterMotion("none", 120))
+        val state = mutableStateOf(line)
+        compose.setContent { AppTheme(theme) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            TheaterDialog(state.value, false)
+        } } }
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle { state.value = line.copy(isNarrator = true) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithTag("portrait", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("dialogue-group").assertDoesNotExist()
+        compose.onNodeWithTag("subtitle-group").assertIsDisplayed()
+        for (style in listOf("fade", "scale", "slide")) {
+            for (ms in listOf(120, 220, 360)) {
+                compose.runOnIdle { state.value = line.copy(motion = TheaterMotion(style, ms)) }
+                compose.mainClock.advanceTimeBy(ms + 64L)
+                compose.onNodeWithTag("portrait", useUnmergedTree = true).assertIsDisplayed()
+                compose.runOnIdle { state.value = state.value.copy(isNarrator = true) }
+                compose.mainClock.advanceTimeByFrame()
+                compose.mainClock.advanceTimeBy(ms / 2L)
+                compose.onNodeWithTag("portrait", useUnmergedTree = true).assertExists()
+                compose.onNodeWithTag("dialogue-group").assertExists()
+                compose.onNodeWithTag("subtitle-group").assertExists()
+                compose.mainClock.advanceTimeBy(ms + 64L)
+                compose.onNodeWithTag("portrait", useUnmergedTree = true).assertDoesNotExist()
+                compose.onNodeWithTag("dialogue-group").assertDoesNotExist()
+                compose.onNodeWithTag("subtitle-group").assertIsDisplayed()
+            }
+        }
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        runBlocking {
+            VisualStyleStore(app).update { it.copy(theaterDialogAnimStyle = "slide", theaterDialogAnimMs = 360) }
+            val saved = VisualStyleStore(app).load()
+            assertEquals("slide", saved.theaterDialogAnimStyle)
+            assertEquals(360, saved.theaterDialogAnimMs)
+        }
+    }
+
+    @Test fun theaterTopBarHasNoCinemaButton() {
+        val events = mutableListOf<TheaterIntent>()
+        compose.setContent { AppTheme(theme) {
+            AudioVisualTheaterScreen(TheaterUiState(loading = false, imagePath = "/frame.webp", controlsVisible = true,
+                styleName = "水墨古风"), true, events::add, {})
+        } }
+        compose.onNodeWithTag("theater-top", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("影视中心").assertDoesNotExist()
+        compose.onNodeWithContentDescription("切换横竖屏").assertIsDisplayed().performClick()
+        assertTrue(events.last() is TheaterIntent.Rotate)
+        compose.onNodeWithContentDescription("剧场显示与动效设置").assertIsDisplayed().performClick()
+        assertEquals(TheaterIntent.Settings(true), events.last())
+        compose.onNodeWithContentDescription("切换画风 · 水墨古风").assertIsDisplayed()
+        val lock = compose.onNodeWithTag("direction-lock").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val root = compose.onNodeWithTag("theater-root").fetchSemanticsNode().boundsInRoot
+        assertTrue(abs(lock.width / root.width - 44f / 360) < .005f)
+        assertTrue(abs(lock.center.y - root.center.y) <= 1f)
+    }
+
 }

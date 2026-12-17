@@ -61,7 +61,6 @@ class BookManageViewModel : ViewModel() {
     private val characters by lazy { GlobalContext.get().get<RaCharacterGateway>() }
     private val maintenance by lazy { GlobalContext.get().get<RaBookMaintenanceRepository>() }
     private val voicePool by lazy { GlobalContext.get().get<ReadAloudVoicePoolRepository>() }
-    private val app by lazy { GlobalContext.get().get<Context>() as Application }
 
     val pickerRepo: ReadAloudVoicePoolRepository
         get() = voicePool
@@ -94,22 +93,22 @@ class BookManageViewModel : ViewModel() {
             } else {
                 catalog.currentBookKey()
             }
-            if (key.isNullOrBlank()) key = list.firstOrNull()?.bookKey
+            if (!embedded && key.isNullOrBlank()) key = list.firstOrNull()?.bookKey
             val bookKey = key.orEmpty()
             if (bookKey.isNotBlank() && catalog.currentBookKey() != bookKey && externalBookUrl == null) {
                 catalog.setCurrentBookKey(bookKey)
             }
             val summary = list.firstOrNull { it.bookKey == bookKey }
             val bookUrl = externalBookUrl ?: summary?.bookUrl.orEmpty()
-            val sourceKey = summary?.sourceKey ?: catalog.sourceKeyByBookUrl(bookUrl).orEmpty()
+            val sourceKey = if (embedded) catalog.sourceKeyByBookUrl(bookUrl).orEmpty() else summary?.sourceKey.orEmpty()
             val records = if (bookKey.isBlank()) emptyList() else characters.characters(bookKey)
             val lineCounts = if (bookKey.isBlank()) emptyMap() else raBuild.lineCounts(bookKey, sourceKey)
-            val chapters = lineCounts.keys.sorted()
+            val chapters = if (embedded) listOfNotNull(initialChapter).filter { it in lineCounts } else lineCounts.keys.sorted()
             val resolvedChapters = if (bookUrl.isBlank()) emptyMap() else catalog.resolvedChapters(bookUrl)
             val previous = _uiState.value.selectedChapter
             val selected = when {
+                embedded -> initialChapter
                 bookKey == _uiState.value.currentBookKey && previous != null && previous in chapters -> previous
-                embedded && initialChapter != null -> initialChapter
                 else -> chapters.lastOrNull()
             }
             _uiState.update {
@@ -139,6 +138,7 @@ class BookManageViewModel : ViewModel() {
     }
 
     fun selectChapter(chapter: Int) {
+        if (embedded) return
         _uiState.update { it.copy(selectedChapter = chapter) }
         viewModelScope.launch { reloadLines() }
     }
@@ -341,41 +341,5 @@ class BookManageViewModel : ViewModel() {
         _uiState.update { it.copy(records = characters.characters(it.currentBookKey)) }
         _effects.tryEmit("已新增人物：$finalName")
         return created.id to finalName
-    }
-
-    fun exportBooks(bookKeys: List<String>, uri: Uri) {
-        viewModelScope.launch {
-            val count = doExportBooks(bookKeys, uri)
-            _effects.tryEmit(
-                when {
-                    count < 0 -> "导出失败"
-                    count == 0 -> "没有可导出的数据"
-                    else -> "已导出 $count 本书资产"
-                },
-            )
-        }
-    }
-
-    private suspend fun doExportBooks(bookKeys: List<String>, uri: Uri): Int = withContext(Dispatchers.IO) {
-        runCatching {
-            app.contentResolver.openOutputStream(uri)?.use { out ->
-                maintenance.exportBooksJson(bookKeys, out)
-            } ?: -1
-        }.getOrDefault(-1)
-    }
-
-    fun importBooks(uri: Uri) {
-        viewModelScope.launch {
-            val (ok, msg) = doImportBooks(uri)
-            _effects.tryEmit(msg)
-            if (ok) load()
-        }
-    }
-
-    private suspend fun doImportBooks(uri: Uri): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        runCatching {
-            app.contentResolver.openInputStream(uri)?.use { maintenance.importBooksJson(it) }
-                ?: (false to "读取文件失败")
-        }.getOrElse { false to "导入失败：${it.localizedMessage ?: it.javaClass.simpleName}" }
     }
 }

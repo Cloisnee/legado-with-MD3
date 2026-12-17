@@ -5,7 +5,6 @@ import androidx.lifecycle.viewModelScope
 import io.legado.app.base.BaseViewModel
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.model.BookChapterCacheInfo
 import io.legado.app.data.repository.BookCacheManageRepository
 import io.legado.app.domain.usecase.CacheBookChaptersUseCase
@@ -13,7 +12,6 @@ import io.legado.app.domain.usecase.ClearBookCacheUseCase
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isLocal
-import io.legado.app.help.book.isNotShelf
 import io.legado.app.model.CacheBook
 import io.legado.app.model.CacheBookModel
 import io.legado.app.model.cache.CacheBookDownloadState
@@ -38,8 +36,6 @@ import kotlin.math.min
 data class BookCacheManageUiState(
     val isLoading: Boolean = true,
     val shelfBooks: List<BookCacheBookItem> = emptyList(),
-    val notShelfBooks: List<BookCacheBookItem> = emptyList(),
-    val groups: List<BookGroup> = emptyList(),
     val expandedBookUrls: Set<String> = emptySet(),
     val chaptersByBookUrl: Map<String, List<BookCacheChapterItem>> = emptyMap(),
     val downloadSummary: String = "",
@@ -58,8 +54,6 @@ data class BookCacheBookItem(
     val downloadingCount: Int,
     val pausedCount: Int,
     val errorCount: Int,
-    val isNotShelf: Boolean,
-    val group: Long,
 ) {
     val progress: Float get() = if (totalCount == 0) 0f else cachedCount.toFloat() / totalCount
     val hasActiveDownload: Boolean get() = waitingCount > 0 || downloadingCount > 0
@@ -165,15 +159,6 @@ class BookCacheManageViewModel(
             }
         }
         viewModelScope.launch {
-            repository.flowSelectableGroups().collect { groups ->
-                _uiState.update { state ->
-                    state.copy(
-                        groups = groups.filter { it.groupId > 0L }
-                    )
-                }
-            }
-        }
-        viewModelScope.launch {
             CacheBook.cacheSuccessFlow.collect { chapter ->
                 // 增量标记已缓存，避免每成功一章就重新扫描全部章节缓存
                 markChapterCachedInUi(chapter.bookUrl, chapter.index)
@@ -261,8 +246,7 @@ class BookCacheManageViewModel(
             _uiState.update { state ->
                 state.copy(
                     isLoading = false,
-                    shelfBooks = result.items.filterNot { item -> item.isNotShelf },
-                    notShelfBooks = result.items.filter { item -> item.isNotShelf },
+                    shelfBooks = result.items,
                     expandedBookUrls = result.expandedBookUrls,
                     chaptersByBookUrl = result.chaptersByBookUrl,
                     downloadSummary = buildDownloadSummary(result.items),
@@ -293,7 +277,7 @@ class BookCacheManageViewModel(
         if (shouldRefreshSummary) {
             _uiState.update {
                 it.copy(
-                    downloadSummary = buildDownloadSummary(it.shelfBooks + it.notShelfBooks),
+                    downloadSummary = buildDownloadSummary(it.shelfBooks),
                     hasPausedDownloads = CacheBook.hasPausedDownloads,
                     version = it.version + 1,
                 )
@@ -324,7 +308,7 @@ class BookCacheManageViewModel(
     }
 
     private fun refreshAllRuntimeDownloadStatuses() {
-        val bookUrls = (uiState.value.shelfBooks + uiState.value.notShelfBooks).map { it.bookUrl }
+        val bookUrls = (uiState.value.shelfBooks).map { it.bookUrl }
         updateRuntimeDownloadStatuses(bookUrls, resort = true)
     }
 
@@ -347,7 +331,7 @@ class BookCacheManageViewModel(
                 }
             }
             val sortedBooks = sortItems(
-                (state.shelfBooks + state.notShelfBooks).map { item ->
+                (state.shelfBooks).map { item ->
                     if (item.bookUrl != bookUrl) {
                         item
                     } else {
@@ -362,8 +346,7 @@ class BookCacheManageViewModel(
                 }
             )
             state.copy(
-                shelfBooks = sortedBooks.filterNot { it.isNotShelf },
-                notShelfBooks = sortedBooks.filter { it.isNotShelf },
+                shelfBooks = sortedBooks,
                 chaptersByBookUrl = if (chapters != null) {
                     state.chaptersByBookUrl + (bookUrl to chapters)
                 } else {
@@ -406,7 +389,7 @@ class BookCacheManageViewModel(
             LoadedBookState(item, chapters)
         }
         _uiState.update { state ->
-            val combinedBooks = (state.shelfBooks + state.notShelfBooks)
+            val combinedBooks = (state.shelfBooks)
                 .filterNot { it.bookUrl == bookUrl }
                 .let { items ->
                     result.item?.let { items + it } ?: items
@@ -423,8 +406,7 @@ class BookCacheManageViewModel(
                 else -> state.chaptersByBookUrl
             }
             state.copy(
-                shelfBooks = sortedBooks.filterNot { item -> item.isNotShelf },
-                notShelfBooks = sortedBooks.filter { item -> item.isNotShelf },
+                shelfBooks = sortedBooks,
                 expandedBookUrls = expandedBookUrls,
                 chaptersByBookUrl = chaptersByBookUrl,
                 downloadSummary = buildDownloadSummary(sortedBooks),
@@ -454,7 +436,7 @@ class BookCacheManageViewModel(
         val totalCount = repository.getChapterCount(book.bookUrl)
         val cachedFileCount = cacheFiles.count { it.endsWith(".nb") }
         val cachedCount = min(BookHelp.countCachedChapters(book), totalCount)
-        if (totalCount == 0 && cacheFiles.isEmpty() && waitingCount == 0 && downloadingCount == 0 && pausedCount == 0 && !book.isNotShelf) {
+        if (totalCount == 0 && cacheFiles.isEmpty() && waitingCount == 0 && downloadingCount == 0 && pausedCount == 0 ) {
             return null
         }
         return BookCacheBookItem(
@@ -468,8 +450,6 @@ class BookCacheManageViewModel(
             downloadingCount = downloadingCount,
             pausedCount = pausedCount,
             errorCount = errorIndices.size,
-            isNotShelf = book.isNotShelf,
-            group = book.group,
         )
     }
 
@@ -612,7 +592,7 @@ class BookCacheManageViewModel(
     }
 
     private fun startAllDownloads() {
-        val items = uiState.value.shelfBooks + uiState.value.notShelfBooks
+        val items = uiState.value.shelfBooks
         execute {
             // FAB 一键开始：先全局解冻所有已在任务里的书/章；无任务时再为全部缺章书入队
             if (CacheBook.resume(context)) {
@@ -754,11 +734,10 @@ class BookCacheManageViewModel(
                 })
             }
 
-            val updatedBooks = (state.shelfBooks + state.notShelfBooks).map(::updateBookItem)
+            val updatedBooks = (state.shelfBooks).map(::updateBookItem)
             val finalBooks = if (resort) sortItems(updatedBooks) else updatedBooks
             state.copy(
-                shelfBooks = finalBooks.filterNot { item -> item.isNotShelf },
-                notShelfBooks = finalBooks.filter { item -> item.isNotShelf },
+                shelfBooks = finalBooks,
                 chaptersByBookUrl = chaptersByBookUrl,
                 downloadSummary = buildDownloadSummary(finalBooks),
                 hasPausedDownloads = CacheBook.hasPausedDownloads,

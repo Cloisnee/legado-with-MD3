@@ -2,11 +2,18 @@ package io.legado.app.feature.characterdetail
 
 import android.app.Application
 import android.content.Context
+import io.legado.app.data.entities.readaloud.RaChapterBuildEntity
+import io.legado.app.data.entities.readaloud.RaChapterCardsEntity
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import io.legado.app.data.entities.readaloud.RaCardVoiceEntity
 import io.legado.app.data.repository.*
+import io.legado.app.data.repository.RaJsonCodec
+import com.github.jing332.tts.store.TtsConfigStore
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import io.legado.app.domain.gateway.RaCharacterGateway
 import io.legado.app.domain.model.settings.AppShellSettings
 import io.legado.app.domain.model.settings.AppUiConfiguration
@@ -39,40 +46,60 @@ class CardCharacterUiTest {
         f.room.cards.createCard(f.bookKey,"未配人物","核心","女","青年",0,emptyList())
         f.room.cards.bindVoice(RaCardVoiceEntity(id,f.bookKey,voiceTag="男青年01"))
         f.catalog.setCurrentBookKey(f.bookKey)
-        loadKoinModules(module {
-            single<Context> { f.app };single { f.app };single { f.catalog };single<RaCharacterGateway> { RaCharacterRepository(f.room.cards) }
-            single { ReadAloudVoicePoolRepository(f.app) };single { CharacterManageViewModel() }
-            single { BookCharacterArchiveViewModel(f.room.cards) }
-            single { CharacterDetailViewModel(RaCharacterRepository(f.room.cards),f.room.builds,f.catalog,f.identities,f.planA,
-                f.room.chapters,f.room.cards,f.textProvider,ReadAloudVoicePoolRepository(f.app),RaPortraitRepository(f.app),
-                RaVoiceAuditionRepository(f.app,ReadAloudVoicePoolRepository(f.app)),WordLibraryRepository(f.app)) }
-        })
+        installArchiveViews(f)
+        installActiveVoicePool("男青年01", "男青年02")
     }
     @After fun cleanup() { stopKoin();f.close() }
+    private fun installActiveVoicePool(vararg tags: String) {
+        File(f.base, "_store").mkdirs()
+        File(f.base, "_store/readaloud_ext.json").writeText(
+            JSONObject().put("activeVoiceBanks", JSONArray().put("核心")).toString(),
+        )
+        TtsConfigStore.voicesFile(f.app).writeText(JSONArray().put(
+            JSONObject().put("group", JSONObject().put("id", "core").put("name", "核心").put("roleType", "核心"))
+                .put("list", JSONArray(tags.map { tag -> JSONObject().put("id", tag).put("isEnabled", true)
+                    .put("config", JSONObject().put("speechRule", JSONObject().put("tag", tag))) })),
+        ).toString())
+    }
+
     private fun archiveAndDetail(engine:String) {
         var detail by mutableStateOf<String?>(null)
         compose.setContent { AppTheme(AppUiConfiguration(appShell=AppShellSettings(composeEngine=engine,themeMode="1"))) {
             if(detail==null) BookCharacterArchiveRouteScreen(f.bookKey,{}, { detail=it })
             else CharacterDetailRouteScreen(f.bookKey,requireNotNull(detail),{}, { _,_,_-> }, { detail=it })
         } }
-        compose.waitUntil(20_000) { compose.onAllNodesWithText("已配人物 · 正式编号_1").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("未配人物 · 正式编号_2").assertExists()
-        compose.onNodeWithText("已配人物 · 正式编号_1").performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("已配人物").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("未配人物").assertIsDisplayed()
+        compose.onNode(hasText("已配人物") and hasText("正式编号_1")).assertHasClickAction()
+        compose.onNode(hasText("未配人物") and hasText("正式编号_2")).assertHasClickAction()
+        compose.onNodeWithText("已配人物").performClick()
         compose.waitUntil(20_000) { compose.onAllNodesWithText("默认声线").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("男青年01").assertExists()
-        compose.onNodeWithContentDescription("编辑人物信息").performClick()
+        compose.onNodeWithContentDescription("编辑人物信息").assertDoesNotExist()
+        compose.onNodeWithTag("base-name").performClick()
         compose.onNodeWithText("编辑主名").assertExists()
         compose.onNode(hasSetTextAction()).performTextReplacement("改后主名")
         compose.onNodeWithText("保存").performClick()
-        compose.waitUntil(20_000) { compose.onAllNodesWithText("改后主名").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("base-name") and hasText("改后主名")).fetchSemanticsNodes().size == 1 }
         compose.runOnIdle { runBlocking {
             Assert.assertEquals("改后主名",f.room.cards.card(id)?.displayName)
             Assert.assertEquals("男青年01",f.room.cards.voice(id)?.voiceTag)
         } }
         compose.onNodeWithText("解除锁定").assertDoesNotExist()
-        compose.onNodeWithText("锁定").performClick()
-        compose.waitUntil(20_000) { compose.onAllNodesWithText("解除锁定").fetchSemanticsNodes().isNotEmpty() }
-        compose.runOnIdle { runBlocking { Assert.assertTrue(f.room.cards.voice(id)?.locked==true) } }
+        compose.onNodeWithText("锁定").assertDoesNotExist()
+        compose.onNodeWithTag("archive-detail").performScrollToNode(hasTestTag("section-默认声线"))
+        compose.onNodeWithContentDescription("试听人物声线").assertHasClickAction()
+        compose.onNodeWithText("点击更换声线").performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("男青年02").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("男青年02").performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("男青年02").fetchSemanticsNodes().size == 1 }
+        compose.runOnIdle { runBlocking {
+            val voice = requireNotNull(f.room.cards.voice(id))
+            Assert.assertEquals("男青年02", voice.voiceTag)
+            Assert.assertTrue(voice.locked)
+            Assert.assertTrue(f.planA.overrides(f.bookKey, id).any { it.fieldKey == "voice" && it.locked && !it.deleted })
+        } }
+        compose.onNodeWithText("解除锁定").assertDoesNotExist()
     }
     private fun roleVisibility(engine:String) {
         var archive=""
@@ -96,24 +123,43 @@ class CardCharacterUiTest {
         compose.setContent { AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = engine, themeMode = "1"))) {
             CharacterDetailRouteScreen(f.bookKey, id, {}, { _, _, _ -> }, {})
         } }
-        compose.waitUntil(20_000) { compose.onAllNodesWithText("🔒", useUnmergedTree = true).fetchSemanticsNodes().size == 4 }
-        compose.onAllNodesWithText("🔒", useUnmergedTree = true).assertCountEquals(4)
-        compose.onNodeWithText("性别：男").performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("已锁", useUnmergedTree = true).fetchSemanticsNodes().size == 4 }
+        compose.onAllNodesWithText("已锁", useUnmergedTree = true).assertCountEquals(4)
+        compose.onNode(hasTestTag("base-gender") and hasText("男")).performClick()
         compose.onNodeWithText("编辑性别").assertExists()
-        compose.onNodeWithText("男", useUnmergedTree = true).assertExists()
-        compose.onNodeWithText("女", useUnmergedTree = true).assertExists()
-        compose.onNodeWithText("女", useUnmergedTree = true).performClick()
+        compose.onNode(hasTestTag("choice-男") and hasText("男")).assertExists()
+        compose.onNode(hasTestTag("choice-女") and hasText("女")).assertExists()
+        compose.onNode(hasTestTag("choice-女") and hasText("女")).performClick()
         compose.onNodeWithText("未知", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithText("保存").performClick()
-        compose.waitUntil(20_000) { compose.onAllNodesWithText("性别：女").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("年龄：青年").assertExists()
-        compose.onNodeWithText("年龄：青年").performClick()
+        compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("base-gender") and hasText("女")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasTestTag("base-age") and hasText("青年")).assertExists()
+        compose.onNode(hasTestTag("base-age") and hasText("青年")).performClick()
         compose.onNodeWithText("编辑年龄").assertExists()
         listOf("幼年", "少年", "青年", "中年", "老年").forEach {
-            compose.onNodeWithText(it, useUnmergedTree = true).assertExists()
+            compose.onNode(hasTestTag("choice-$it") and hasText(it)).assertExists()
         }
         compose.onNodeWithText("未知", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithText("保存").performClick()
+    }
+    @Test fun embeddedActorsIncludeUnvoicedChapterCardsButExcludeOtherChaptersAndArchive() {
+        val other = runBlocking { f.room.cards.cards(f.bookKey).single { it.internalId != id }.internalId }
+        runBlocking {
+            f.db.raBuildDao.upsertBuild(RaChapterBuildEntity(f.bookKey, f.sourceKey, 3, "hash", "CARDS_READY"))
+            f.db.chapterCardDao.upsert(RaChapterCardsEntity("c3", f.bookKey, f.sourceKey, 3, "hash", "b3",
+                cardIdsJson = RaJsonCodec.encode(listOf(other)), status = "CARDS_READY"))
+            val all = RaCharacterRepository(f.room.cards).characters(f.bookKey)
+            Assert.assertEquals(setOf(id, other), io.legado.app.ui.ttssrv.chapterActors(all, setOf(other), listOf(id, id)).map { it.id }.toSet())
+        }
+        compose.setContent { AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
+            CharacterManageScreen(f.app, {}, embedded = true, chapter = f.book.bookUrl to 3)
+        } }
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("未配人物").fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithText("未配人物").assertIsDisplayed()
+        compose.onNodeWithText("已配人物").assertDoesNotExist()
+        compose.onNodeWithContentDescription("全部人物档案").assertDoesNotExist()
+        compose.onNodeWithContentDescription("搜索").assertIsDisplayed()
+        listOf("演员", "剧本", "视听规划").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
     }
     @Test fun lockedBaseFieldsAndLegalEnumsMd3() = lockedBaseFieldsAndLegalEnums("md3")
     @Test fun lockedBaseFieldsAndLegalEnumsMiuix() = lockedBaseFieldsAndLegalEnums("miuix")
@@ -121,4 +167,15 @@ class CardCharacterUiTest {
     @Test fun archiveDetailMiuix()=archiveAndDetail("miuix")
     @Test fun visibleSelectionAndArchiveEntryMd3()=roleVisibility("md3")
     @Test fun visibleSelectionAndArchiveEntryMiuix()=roleVisibility("miuix")
+}
+
+internal fun installArchiveViews(f: CardFirstIntegrationFixture) {
+    loadKoinModules(module {
+        single<Context> { f.app };single { f.app };single { f.catalog };single<RaCharacterGateway> { RaCharacterRepository(f.room.cards) }
+        single { ReadAloudVoicePoolRepository(f.app) };single { CharacterManageViewModel(f.room.builds) }
+        single { BookCharacterArchiveViewModel(f.room.cards, f.visual) }
+        single { CharacterDetailViewModel(RaCharacterRepository(f.room.cards),f.catalog,f.identities,f.planA,
+            f.room.chapters,f.room.cards,f.textProvider,ReadAloudVoicePoolRepository(f.app),RaPortraitRepository(f.app),f.visual,
+            RaVoiceAuditionRepository(f.app,ReadAloudVoicePoolRepository(f.app)),WordLibraryRepository(f.app)) }
+    })
 }

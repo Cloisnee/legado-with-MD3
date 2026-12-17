@@ -53,7 +53,6 @@ class TtsCacheViewModel : ViewModel() {
     private var workerGeneration = 0
 
     init {
-        loadAudioCache()
         // 实时日志：AppLog 每次写入都会推送新快照（升序），日志页边播边刷
         viewModelScope.launch {
             AppLog.logsFlow.collect { entries ->
@@ -186,6 +185,7 @@ class TtsCacheViewModel : ViewModel() {
                 _uiState.update { it.copy(activeDialog = TtsCacheDialog.ClearLogs) }
 
             TtsCacheIntent.ClearLogs -> {
+                _uiState.update { it.copy(activeDialog = null) }
                 AppLog.clear()
                 _effects.tryEmit(TtsCacheEffect.ShowToast("朗读日志已清空"))
             }

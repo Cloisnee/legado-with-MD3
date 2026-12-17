@@ -42,10 +42,19 @@ private suspend fun RaVisualRepository.atChapter(card: RaCardEntity, chapter: In
         roleType = version.roleType, cardDocumentJson = version.cardDocumentJson)
 }
 
+internal fun singleSubjectPhrase(gender: String, ageBand: String): String {
+    val age = ageBand.trim()
+    val index = listOf("幼年", "少年", "青年", "中年", "老年").indexOf(age)
+    return when (gender.trim()) {
+        "女" -> listOf("年幼女孩", "十几岁少女", "年轻女子", "中年女性", "年长老妇").getOrNull(index) ?: "女性人物"
+        "男" -> listOf("年幼男孩", "十几岁少年", "年轻男子", "中年男子", "年长老者").getOrNull(index) ?: "男性人物"
+        else -> if (index >= 0) "${age}人物" else "单人角色"
+    }
+}
+
 private fun RaCardEntity.features(doc: CardDocument?, separator: String = "、"): String {
     val traits = doc?.details?.appearance.orEmpty().joinToString("、") { it.value }
-    val profile = listOf(doc?.base?.gender?.value ?: gender, doc?.base?.age?.value ?: ageBand)
-        .filter { it.isNotBlank() }.joinToString("、")
+    val profile = singleSubjectPhrase(doc?.base?.gender?.value ?: gender, doc?.base?.age?.value ?: ageBand)
     return listOf(profile, traits).filter { it.isNotBlank() }.joinToString(separator)
 }
 
@@ -167,11 +176,18 @@ class PortraitVisualService(
         afterReady:suspend ()->Unit={}):RaVisualAssetEntity? {
         val id=stable(book,card.internalId,"base")
         visual.asset(id)?.takeIf{it.status=="READY"}?.let{return it}
-        val basePrompt="星露谷人物框适用的 1K 方形正面微侧半身肖像，清晰居中五官，柔焦纯色背景，无边框无文字。"
-        val desc=listOf(card.features(doc),
-            doc?.details?.identity.orEmpty().joinToString("、"){it.value},doc?.details?.personality.orEmpty().joinToString("、"){it.value},
-            oneShotEmotion?.let { emotion -> "本次肖像带有${emotion}表情" },style.row?.eraNote,style.row?.customArtSuffix,basePrompt).filterNotNull().filter{it.isNotBlank()}.joinToString("，")
-        val request=ImageGenRequest("${style.card.artPrompt}，$desc",style.card.negativePrompt,"1:1")
+        val desc = listOfNotNull("单人头肩肖像，画面仅此一人", card.features(doc),
+            doc?.details?.identity.orEmpty().joinToString("、") { it.value },
+            doc?.details?.personality.orEmpty().joinToString("、") { it.value },
+            oneShotEmotion?.let { "表情：$it" }).filter { it.isNotBlank() }.joinToString("，")
+        val prompt = buildString {
+            append(desc)
+            style.row?.eraNote?.takeIf(String::isNotBlank)?.let { append("。时代服饰语境：$it") }
+            append("。画风要求：${style.card.artPrompt}")
+            append("。构图规范：1K 方形肩部与锁骨以上的头肩特写肖像，正面微侧四分之三角度，")
+            append("清晰饱满五官居中，前侧柔和漫射光照亮面部骨相与发丝，干净柔焦纯色背景，无边框无文字无多人。")
+        }
+        val request = ImageGenRequest(prompt, style.card.negativePrompt, "1:1")
         val existing=visual.asset(id)
         if(existing!=null) {
             if(existing.source!="user"&&existing.status in setOf("PENDING","GENERATING","FAILED")) {
@@ -387,7 +403,11 @@ class StoryboardVisualService(
                 } else if (portraitReady && row?.status in setOf("PENDING", "GENERATING") &&
                     !(heads[id]?.roleType == "路人" && config.passerbyPortraitMode == "off")) {
                     waiting += requireNotNull(row)
-                } else missing += "$name（${card.features(doc)}）"
+                } else {
+                    // 角色名绑定单一主体，保留成年角色无锚点时的原始档案注记。
+                    val features = card.features(doc)
+                    missing += "$name：$features"
+                }
             }
             if(waiting.isNotEmpty()) {
                 // Wait for one real dependency at a time; both success and failure re-evaluate the remaining anchors.
@@ -418,7 +438,9 @@ class StoryboardVisualService(
         val config=styles.load();val style=config.cards.firstOrNull{it.id==shot.styleCardId}?:VisualStyleStore.defaults.first()
         val effective=visual.effectiveStyleForChapter(book,chapter)
         val era=effective.row?.let{"${it.eraNote} ${it.customArtSuffix}"}.orEmpty()
-        val prompt=listOf(style.artPrompt,era,extra,shot.imagePrompt,if(shot.shotType=="scene")"纯空景，无人物、无人物特写、无文字界面" else "无人为文字和水印").filter{it.isNotBlank()}.joinToString("，")
+        val prompt = listOf(extra, shot.imagePrompt, era.trim().takeIf { it.isNotBlank() }?.let { "时代与环境材质：$it" },
+            "画风要求：${style.artPrompt}", if (shot.shotType == "scene") "纯空景，无人物、无人物局部肢体、无文字界面" else "无人为文字和水印")
+            .filterNotNull().filter { it.isNotBlank() }.joinToString("。")
         val key="$book|$chapter|shot|${shot.id}"
         val currentRow=visual.shot(shot.id)?:return
         if(currentRow.status=="GENERATING")return

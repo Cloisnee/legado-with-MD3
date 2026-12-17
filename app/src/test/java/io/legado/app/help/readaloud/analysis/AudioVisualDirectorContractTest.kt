@@ -146,4 +146,11 @@ class AudioVisualDirectorContractTest {
             assertNotNull(valid, checkScene(valid).data)
         }
     }
+
+    @Test fun sceneRejectsBodyPartsAndDarkSilhouettePhrases() {
+        for (word in "黑影|一袭黑衣|手部|手指|袖口|手套|翻动|扯下".split('|')) {
+            assertNull(word, parse(example.replace("广角中景", "纯场景无人物，$word")).data)
+            assertNotNull(word, parse(example.replace("广角中景", "纯场景无人物，不出现$word")).data)
+        }
+    }
 }

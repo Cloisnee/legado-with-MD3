@@ -23,7 +23,7 @@ internal fun theaterCoverInfo(ready: Int, total: Int, planning: Boolean, generat
         generating -> TheaterCoverInfo(TheaterCoverStatus.GENERATING, "本章分镜生成中（已完成 $ready/$total 镜），请稍候")
         total == 0 -> TheaterCoverInfo(TheaterCoverStatus.UNAVAILABLE, "本章尚未完成视听规划")
         !configured -> TheaterCoverInfo(TheaterCoverStatus.UNAVAILABLE, "未配置图像合成模型，暂无分镜画面")
-        else -> TheaterCoverInfo(TheaterCoverStatus.UNAVAILABLE, "本章暂无可用分镜画面，可前往影视中心补图")
+        else -> TheaterCoverInfo(TheaterCoverStatus.UNAVAILABLE, "本章暂无可用分镜画面，可前往书籍资产管理补图")
     }
 
 @Stable

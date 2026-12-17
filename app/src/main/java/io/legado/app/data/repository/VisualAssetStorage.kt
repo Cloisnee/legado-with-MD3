@@ -18,7 +18,7 @@ class VisualAssetStorage(private val app: Application) {
     data class StoredImage(val relativePath:String,val width:Int,val height:Int,val byteCount:Int)
     private fun bookDir(book:String):File { require(Regex("[A-Za-z0-9_-]{1,160}").matches(book));return File(TtsDirProvider.baseDir(app),"data/visual/$book") }
     suspend fun saveImage(bookKey:String,subDir:String,fileStem:String,rawBytes:ByteArray,maxEdge:Int):StoredImage=withContext(Dispatchers.IO) {
-        require(subDir=="portraits"||subDir=="shots");require(Regex("[A-Za-z0-9_-]{1,180}").matches(fileStem));require(maxEdge in 1..1600)
+        require(subDir=="portraits"||subDir=="shots"||bookKey=="_styles"&&subDir.isEmpty());require(Regex("[A-Za-z0-9_-]{1,180}").matches(fileStem));require(maxEdge in 1..1600)
         require(rawBytes.isNotEmpty()&&rawBytes.size<=32*1024*1024) { "图片数据无效或过大" }
         val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true };BitmapFactory.decodeByteArray(rawBytes,0,rawBytes.size,bounds)
         require(bounds.outWidth>0&&bounds.outHeight>0&&bounds.outWidth.toLong()*bounds.outHeight<=40_000_000L) { "不是合法图片或像素超过 40MP" }
@@ -44,7 +44,7 @@ class VisualAssetStorage(private val app: Application) {
             java.nio.file.Files.move(tmp.toPath(),target.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         }
         if(fixed!==decoded)fixed.recycle();decoded.recycle()
-        StoredImage("data/visual/$bookKey/$subDir/${target.name}",width,height,bytes.size)
+        StoredImage(target.relativeTo(TtsDirProvider.baseDir(app)).path,width,height,bytes.size)
     }
     suspend fun readAsReferenceJpeg(relPath:String,maxEdge:Int=768):ByteArray?=withContext(Dispatchers.IO) {
         val root=TtsDirProvider.baseDir(app).canonicalFile;val requested=File(relPath);val file=(if(requested.isAbsolute)requested else File(root,relPath)).canonicalFile

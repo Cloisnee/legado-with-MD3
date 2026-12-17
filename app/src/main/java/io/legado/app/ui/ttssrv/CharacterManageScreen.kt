@@ -98,6 +98,7 @@ fun CharacterManageScreen(
     app: Application,
     onBack: () -> Unit,
     embedded: Boolean = false,
+    chapter: Pair<String, Int>? = null,
     refreshKey: Int = 0,
     hostTab: Int = 0,
     onHostTabSelected: (Int) -> Unit = {},
@@ -126,8 +127,8 @@ fun CharacterManageScreen(
     LaunchedEffect(Unit) {
         vm.effects.collect { context.toastOnUi(it) }
     }
-    LaunchedEffect(refreshKey) {
-        vm.load()
+    LaunchedEffect(refreshKey, chapter) {
+        vm.load(chapter)
     }
 
     fun recordById(id: String) = state.records.firstOrNull { it.id == id }
@@ -154,7 +155,7 @@ fun CharacterManageScreen(
 
     val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
     val listState = rememberLazyListState()
-    val visibleRecords = state.records.filter { it.voice.isNotBlank() }
+    val visibleRecords = if (embedded) state.records else state.records.filter { it.voice.isNotBlank() }
     val filtered = visibleRecords.filter { r ->
         (state.roleFilter == "全部" || r.roletype == state.roleFilter) && run {
             if (query.isBlank()) {
@@ -207,44 +208,7 @@ fun CharacterManageScreen(
                         imageVector = Icons.Default.Search,
                         contentDescription = "搜索",
                     )
-                    TopBarActionButton(
-                        onClick = { state.currentBookKey.takeIf { it.isNotBlank() }?.let(onOpenCharacterArchive) },
-                        imageVector = Icons.Default.Badge,
-                        contentDescription = "全部人物档案",
-                    )
-                    if (embedded) {
-                        Box {
-                            TopBarActionButton(
-                                onClick = { showTypeMenu = true },
-                                imageVector = Icons.Default.FindReplace,
-                                contentDescription = "筛选：全部/特殊/路人/核心",
-                            )
-                            RoundDropdownMenu(
-                                expanded = showTypeMenu,
-                                onDismissRequest = { showTypeMenu = false },
-                            ) { dismiss ->
-                                ROLES.forEach { t ->
-                                    RoundDropdownMenuItem(
-                                        text = t,
-                                        onClick = {
-                                            dismiss()
-                                            vm.setRoleFilter(t)
-                                            sel = emptySet()
-                                        },
-                                        trailingIcon = if (t == state.roleFilter) {
-                                            {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        } else null,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    if (!embedded) ArchiveAction { state.currentBookKey.takeIf { it.isNotBlank() }?.let(onOpenCharacterArchive) }
                 },
                 bottomContent = {
                     AnimatedVisibility(
@@ -410,8 +374,8 @@ fun CharacterManageScreen(
                 } else if (filtered.isEmpty()) {
                     item(key = "empty-voiceless") {
                         TinyClickableSettingItem(
-                            title = "暂无已配音角色",
-                            description = "可点右上角查看全部人物档案",
+                            title = if (embedded) "本章没有匹配角色" else "暂无已配音角色",
+                            description = if (embedded) "请检查搜索条件" else "可点右上角查看全部人物档案",
                             onClick = {},
                         )
                     }
@@ -683,4 +647,9 @@ private fun VoiceChip(voice: String, onClick: () -> Unit) {
             color = fg,
         )
     }
+}
+
+@Composable
+internal fun ArchiveAction(open: () -> Unit) {
+    TopBarActionButton(onClick = open, imageVector = Icons.Default.Badge, contentDescription = "全部人物档案")
 }

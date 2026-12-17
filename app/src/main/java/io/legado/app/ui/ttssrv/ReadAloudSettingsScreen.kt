@@ -1,6 +1,10 @@
 package io.legado.app.ui.ttssrv
 
 import android.app.Application
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.legado.app.feature.audiovisual.theater.TheaterMotion
+import io.legado.app.feature.audiovisual.theater.TheaterMotionSheet
+import io.legado.app.help.readaloud.visual.VisualStyleStore
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,6 +82,14 @@ fun ReadAloudSettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val styles = org.koin.compose.koinInject<VisualStyleStore>()
+    val visual by styles.config.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(styles) { styles.load() }
+    var showMotion by remember { mutableStateOf(false) }
+    val motion = TheaterMotion(visual.theaterDialogAnimStyle, visual.theaterDialogAnimMs)
+    if (showMotion) TheaterMotionSheet(motion, { next -> scope.launch {
+        styles.update { it.copy(theaterDialogAnimStyle = next.style, theaterDialogAnimMs = next.ms) }
+    } }) { showMotion = false }
     val repo = remember { GlobalContext.get().get<ReadAloudSettingsRepository>() }
     val extRepo = remember {
         TtsServerCenterRepository(context.applicationContext as Application)
@@ -337,6 +349,18 @@ fun ReadAloudSettingsScreen(
                             onClick = { showAlChapCap = true },
                         )
                     }
+                }
+            }
+            item {
+                SplicedColumnGroup(title = "视听与画面") {
+                    TinyDropdownSettingItem(title = "全局默认画幅", selectedValue = visual.defaultAspectMode,
+                        displayEntries = arrayOf("自适应", "9:16 竖屏", "16:9 横屏"), entryValues = VisualStyleStore.aspects.toTypedArray(),
+                        onValueChange = { value -> scope.launch { styles.update { it.copy(defaultAspectMode = value) } } })
+                    TinyDropdownSettingItem(title = "路人立绘生成策略", selectedValue = visual.passerbyPortraitMode,
+                        displayEntries = arrayOf("按台词表情", "单张", "关闭"), entryValues = VisualStyleStore.portraitModes.toTypedArray(),
+                        onValueChange = { value -> scope.launch { styles.update { it.copy(passerbyPortraitMode = value) } } })
+                    TinyClickableSettingItem(title = "剧场对话框动画", onClick = { showMotion = true },
+                        description = "${VisualStyleStore.animations[motion.style]} · ${VisualStyleStore.speeds[motion.ms]} ${motion.ms}ms")
                 }
             }
             item {

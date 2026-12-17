@@ -248,6 +248,7 @@ import io.legado.app.ui.book.readRecord.ReadRecordViewModel
 import io.legado.app.ui.book.readaloud.cache.TtsCacheViewModel
 import io.legado.app.ui.ttssrv.BookManageViewModel
 import io.legado.app.feature.audiovisual.AudioVisualPlanViewModel
+import io.legado.app.feature.audiovisual.gallery.BookVisualAssetsViewModel
 import io.legado.app.feature.audiovisual.theater.AudioVisualTheaterViewModel
 import io.legado.app.data.repository.VisualAssetStorage
 import io.legado.app.help.readaloud.visual.ImageSynthClients
@@ -644,6 +645,7 @@ val appModule = module {
     viewModelOf(::BookCharacterArchiveViewModel)
     viewModelOf(::BookManageViewModel)
     viewModelOf(::AudioVisualPlanViewModel)
+    viewModelOf(::BookVisualAssetsViewModel)
     viewModelOf(::AudioVisualTheaterViewModel)
     singleOf(::ReadAloudPlayerCoordinator)
     /**

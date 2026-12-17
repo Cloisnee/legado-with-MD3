@@ -9,6 +9,7 @@ import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.data.repository.ReadAloudVoicePoolRepository
 import io.legado.app.data.repository.TtsServerCenterRepository
 import io.legado.app.domain.gateway.RaCharacterGateway
+import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.domain.model.readaloud.v4.RaBookSummary
 import io.legado.app.domain.model.readaloud.v4.RaCharacterView
 import io.legado.app.utils.ChapterLabels
@@ -32,7 +33,7 @@ data class CharacterManageUiState(
         get() = books.firstOrNull { it.bookKey == currentBookKey }?.name ?: "默认"
 }
 
-class CharacterManageViewModel : ViewModel() {
+class CharacterManageViewModel(private val builds: RaBuildGateway) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CharacterManageUiState())
     val uiState = _uiState.asStateFlow()
@@ -50,19 +51,25 @@ class CharacterManageViewModel : ViewModel() {
     val pickerRepo: ReadAloudVoicePoolRepository
         get() = voicePool
 
-    fun load() {
-        viewModelScope.launch {
+    private var loadingJob: kotlinx.coroutines.Job? = null
+    private var lockedChapter: Pair<String, Int>? = null
+    fun load(chapter: Pair<String, Int>? = lockedChapter) {
+        lockedChapter = chapter
+        loadingJob?.cancel()
+        loadingJob = viewModelScope.launch {
             _uiState.update { it.copy(loading = true) }
             val list = catalog.booksWithData()
-            var key = catalog.currentBookKey()
-            if (key.isBlank() || list.none { it.bookKey == key }) {
-                key = list.firstOrNull()?.bookKey.orEmpty()
+            val key = if (chapter != null) catalog.bookKeyByBookUrl(chapter.first).orEmpty()
+                else catalog.currentBookKey().takeIf { id -> list.any { it.bookKey == id } } ?: list.firstOrNull()?.bookKey.orEmpty()
+            if (chapter == null && key.isNotBlank() && catalog.currentBookKey() != key) catalog.setCurrentBookKey(key)
+            val bookUrl = chapter?.first ?: list.firstOrNull { it.bookKey == key }?.bookUrl.orEmpty()
+            val all = if (key.isBlank()) emptyList() else characters.characters(key)
+            val records = if (chapter == null || key.isBlank()) all else {
+                val source = catalog.sourceKeyByBookUrl(bookUrl).orEmpty()
+                val chapterCards = builds.chapterCardIds(key, source, chapter.second)
+                val chapterSpeakers = builds.segmentsOfChapter(key, source, chapter.second).mapNotNull { it.characterId }
+                chapterActors(all, chapterCards, chapterSpeakers)
             }
-            if (key.isNotBlank() && catalog.currentBookKey() != key) {
-                catalog.setCurrentBookKey(key)
-            }
-            val records = if (key.isBlank()) emptyList() else characters.characters(key)
-            val bookUrl = list.firstOrNull { it.bookKey == key }?.bookUrl.orEmpty()
             val resolved = if (bookUrl.isBlank()) emptyMap() else catalog.resolvedChapters(bookUrl)
             _uiState.update {
                 it.copy(
@@ -70,7 +77,7 @@ class CharacterManageViewModel : ViewModel() {
                     currentBookKey = key,
                     records = records,
                     resolvedChapters = resolved,
-                    roleFilter = catalog.characterFilter(),
+                    roleFilter = if (chapter == null) catalog.characterFilter() else "全部",
                     loading = false,
                 )
             }
@@ -186,4 +193,9 @@ class CharacterManageViewModel : ViewModel() {
         runCatching { player.release() }
         super.onCleared()
     }
+}
+
+internal fun chapterActors(all: List<RaCharacterView>, cards: Set<String>, spoken: List<String>): List<RaCharacterView> {
+    val ids = cards + spoken
+    return all.filter { it.id in ids }
 }

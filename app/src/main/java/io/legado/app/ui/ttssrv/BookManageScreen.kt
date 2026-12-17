@@ -115,11 +115,11 @@ fun BookManageScreen(
     externalBookUrl: String? = null,
     refreshKey: Int = 0,
     hostTab: Int = 1,
-    onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
     onHostTabSelected: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
     val vm: BookManageViewModel = koinViewModel()
+    val plan = koinViewModel<io.legado.app.feature.audiovisual.AudioVisualPlanViewModel>()
     val state by vm.uiState.collectAsStateWithLifecycle()
 
     var searchMode by remember { mutableStateOf(false) }
@@ -144,11 +144,6 @@ fun BookManageScreen(
     var deleteChapterTarget by remember { mutableStateOf<Int?>(null) }
     var showDeleteBookSheet by remember { mutableStateOf(false) }
     var pendingDeleteBook by remember { mutableStateOf<String?>(null) }
-    var showAssetMenu by remember { mutableStateOf(false) }
-    var showExportAssetSheet by remember { mutableStateOf(false) }
-    var exportSel by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var pendingExportBooks by remember { mutableStateOf<List<String>>(emptyList()) }
-    var confirmImportAssets by remember { mutableStateOf(false) }
 
     /** B19：章号显示统一 = 章节显示名（标题截到章；前言类原样；无标题回退 第N章；内部仍用 index 匹配） */
     fun chLabel(ch: Int): String = vm.chLabel(ch)
@@ -186,10 +181,6 @@ fun BookManageScreen(
         vm.effects.collect { context.toastOnUi(it) }
     }
     LaunchedEffect(refreshKey) { vm.load() }
-    LaunchedEffect(state.books) {
-        val existingKeys = state.books.mapTo(HashSet()) { it.bookKey }
-        exportSel = exportSel.intersect(existingKeys)
-    }
     LaunchedEffect(state.currentBookKey, state.selectedChapter) {
         pending.clear()
         pendingIds.clear()
@@ -211,21 +202,6 @@ fun BookManageScreen(
         listState.scrollToItem(0)
     }
 
-    // 书籍分析数据导出 / 导入（JSON · SAF）
-    val exportJsonLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            vm.exportBooks(pendingExportBooks, uri)
-        }
-    }
-    val importJsonLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            vm.importBooks(uri)
-        }
-    }
 
     AppScaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -281,41 +257,14 @@ fun BookManageScreen(
                             }
                         }
                     }
-                    // B10.4.2·U10：书籍资产导出 / 导入（仅二合一面）
-                    if (!embedded) {
-                        Box {
-                            TopBarActionButton(
-                                onClick = { showAssetMenu = true },
-                                imageVector = AppIcons.MoreVert,
-                                contentDescription = "导出 / 导入",
-                            )
-                            RoundDropdownMenu(
-                                expanded = showAssetMenu,
-                                onDismissRequest = { showAssetMenu = false },
-                            ) {
-                                RoundDropdownMenuItem(
-                                    text = "导出书籍资产",
-                                    onClick = {
-                                        showAssetMenu = false
-                                        exportSel = emptySet()
-                                        showExportAssetSheet = true
-                                    },
-                                )
-                                RoundDropdownMenuItem(
-                                    text = "导入书籍资产",
-                                    onClick = {
-                                        showAssetMenu = false
-                                        confirmImportAssets = true
-                                    },
-                                )
-                            }
-                        }
+                    if (hostTab == 2) PlanRerunAction {
+                        plan.onIntent(io.legado.app.feature.audiovisual.PlanIntent.Rerun)
                     }
                 },
                 bottomContent = {
                     AnimatedVisibility(
                         modifier = Modifier.adaptiveHorizontalPadding(),
-                        visible = searchMode,
+                        visible = searchMode && hostTab == 1,
                         enter = fadeIn(tween(180)) + expandVertically(tween(180)),
                         exit = fadeOut(tween(180)) + shrinkVertically(tween(180)),
                     ) {
@@ -474,18 +423,11 @@ fun BookManageScreen(
                             }
                         }
                     }
-
                 }
-                if (embedded && state.chapters.isNotEmpty()) {
-                    item(key = "chapter") {
-                        TinyClickableSettingItem(title = state.selectedChapter?.let { chFullTitle(it) } ?: "选择章节",
-                            onClick = { showChapterSheet = true })
-                    }
-                }
-                if (hostTab >= 2) {
+                if (hostTab == 2) {
                     item(key = "visual_$hostTab") {
                         AudioVisualRoute(state.currentBookKey, state.currentBookUrl, state.currentSourceKey,
-                            state.selectedChapter, hostTab == 3, onOpenCharacterDetail)
+                            state.selectedChapter, plan)
                     }
                 } else if (state.chapters.isEmpty()) {
                     item(key = "empty") {
@@ -801,71 +743,6 @@ fun BookManageScreen(
         onDismiss = { pendingDeleteBook = null },
     )
 
-    // ---------------- 导出书籍分析（JSON，不含音频） ----------------
-    AppModalBottomSheet(
-        animateContentSize = false,
-        show = showExportAssetSheet,
-        onDismissRequest = { showExportAssetSheet = false },
-        title = "导出书籍资产",
-    ) {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            val exportable = state.books
-            if (exportable.isEmpty()) {
-                TinyClickableSettingItem(title = "（暂无可导出的书籍）", onClick = {})
-            } else {
-                TinyClickableSettingItem(
-                    title = "导出全部书籍（${exportable.size} 本）",
-                    description = "含人物身份 / 台词分析 / 发声方案（JSON，不含音频）",
-                    onClick = {
-                        showExportAssetSheet = false
-                        pendingExportBooks = exportable.map { it.bookKey }
-                        exportJsonLauncher.launch("legado-book-analysis.json")
-                    },
-                )
-            }
-            exportable.forEach { b ->
-                TinyClickableSettingItem(
-                    title = b.name,
-                    trailingContent = {
-                        AppCheckbox(
-                            checked = b.bookKey in exportSel,
-                            onCheckedChange = null,
-                            includeStateSemantics = false,
-                        )
-                    },
-                    onClick = {
-                        exportSel = if (b.bookKey in exportSel) exportSel - b.bookKey else exportSel + b.bookKey
-                    },
-                )
-            }
-            if (exportSel.isNotEmpty()) {
-                TinyClickableSettingItem(
-                    title = "导出所选（${exportSel.size} 本）",
-                    onClick = {
-                        showExportAssetSheet = false
-                        pendingExportBooks = exportSel.toList()
-                        exportJsonLauncher.launch("legado-book-analysis.json")
-                    },
-                )
-            }
-        }
-    }
-
-    // ---------------- 导入确认 ----------------
-    AppAlertDialog(
-        show = confirmImportAssets,
-        onDismissRequest = { confirmImportAssets = false },
-        title = "导入书籍资产",
-        text = "将把 JSON 内的书籍分析数据写入本地（bookKey 冲突时覆盖），确认？",
-        confirmText = "选择文件",
-        onConfirm = {
-            confirmImportAssets = false
-            importJsonLauncher.launch(arrayOf("application/json", "*/*"))
-        },
-        dismissText = "取消",
-        onDismiss = { confirmImportAssets = false },
-    )
-
     // ---------------- 换角色面板 ----------------
     AppModalBottomSheet(
         animateContentSize = false,
@@ -1116,4 +993,8 @@ private fun SmallChoiceTag(text: String, selected: Boolean, onClick: () -> Unit)
             color = fg,
         )
     }
+}
+@Composable
+internal fun PlanRerunAction(onClick: () -> Unit) {
+    TopBarActionButton(onClick = onClick, imageVector = Icons.Default.FindReplace, contentDescription = "重析")
 }

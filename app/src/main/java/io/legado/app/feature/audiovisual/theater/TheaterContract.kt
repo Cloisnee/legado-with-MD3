@@ -5,18 +5,24 @@ import io.legado.app.domain.model.readaloud.visual.EmotionBucket
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 
-enum class OrientationLock { FOLLOW_SHOT, LOCK_PORTRAIT, LOCK_LANDSCAPE }
-
-fun resolveTheaterOrientation(lock: OrientationLock, aspectPreference: String, currentShotAspect: String): Boolean =
-    when (lock) {
-        OrientationLock.LOCK_LANDSCAPE -> true
-        OrientationLock.LOCK_PORTRAIT -> false
-        OrientationLock.FOLLOW_SHOT -> when (aspectPreference) {
-            "16:9" -> true
-            "9:16" -> false
-            else -> currentShotAspect == "16:9"
-        }
+internal fun resolveTheaterOrientation(manualLandscape: Boolean?, aspectPreference: String, currentShotAspect: String) =
+    manualLandscape ?: when (aspectPreference) {
+        "16:9" -> true
+        "9:16" -> false
+        else -> currentShotAspect == "16:9"
     }
+
+internal fun shouldKeepTheaterScreenOn(active: Boolean, isPaused: Boolean, stopped: Boolean): Boolean =
+    active && !isPaused && !stopped
+
+internal fun TheaterUiState.rotate(currentLandscape: Boolean) =
+    if (orientationLocked) this else copy(manualLandscape = !currentLandscape)
+
+internal fun TheaterUiState.toggleLock(currentLandscape: Boolean) =
+    copy(orientationLocked = !orientationLocked, manualLandscape = if (orientationLocked) null else currentLandscape)
+
+@Stable
+internal data class TheaterMotion(val style: String = "scale", val ms: Int = 220)
 
 @Stable
 internal data class TheaterStyle(val id: String, val name: String)
@@ -54,7 +60,10 @@ internal data class TheaterUiState(
     val styles: ImmutableList<TheaterStyle> = persistentListOf(),
     val lockedStyle: Boolean = false,
     val aspectPreference: String = "auto",
-    val orientationLock: OrientationLock = OrientationLock.FOLLOW_SHOT,
+    val orientationLocked: Boolean = false,
+    val manualLandscape: Boolean? = null,
+    val motion: TheaterMotion = TheaterMotion(),
+    val settingsOpen: Boolean = false,
     val controlsVisible: Boolean = false,
     val subtitlesVisible: Boolean = true,
     val audioLanesMuted: Boolean = false,
@@ -67,7 +76,10 @@ internal sealed interface TheaterIntent {
     data object TogglePause : TheaterIntent
     data object NextLine : TheaterIntent
     data object NextChapter : TheaterIntent
-    data object RotateLock : TheaterIntent
+    data class ToggleOrientationLock(val landscape: Boolean) : TheaterIntent
+    data class Rotate(val landscape: Boolean) : TheaterIntent
+    data class Settings(val show: Boolean) : TheaterIntent
+    data class SetMotion(val motion: TheaterMotion) : TheaterIntent
     data object ToggleSubtitles : TheaterIntent
     data object ToggleAudioLanes : TheaterIntent
     data class SelectStyle(val id: String?) : TheaterIntent

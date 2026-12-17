@@ -1,0 +1,368 @@
+package io.legado.app.feature.audiovisual
+
+import android.app.Application
+import android.graphics.Bitmap
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.*
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import io.legado.app.data.entities.readaloud.RaChapterAnalysisEntity
+import io.legado.app.data.entities.readaloud.RaChapterCardsEntity
+import io.legado.app.data.entities.readaloud.RaChapterSliceEntity
+import io.legado.app.data.entities.readaloud.RaStoryboardShotEntity
+import io.legado.app.data.entities.readaloud.RaVisualAssetEntity
+import io.legado.app.data.repository.RaJsonCodec
+import io.legado.app.data.repository.RaVisualRepository
+import io.legado.app.domain.model.readaloud.cards.*
+import io.legado.app.domain.model.settings.*
+import io.legado.app.feature.audiovisual.gallery.*
+import io.legado.app.feature.audiovisual.theater.*
+import io.legado.app.feature.characterdetail.*
+import io.legado.app.help.config.AppConfigStore
+import io.legado.app.help.readaloud.visual.VisualStyleStore
+import io.legado.app.support.CardFirstIntegrationFixture
+import io.legado.app.ui.book.cache.manage.*
+import io.legado.app.ui.theme.AppTheme
+import io.legado.app.ui.ttssrv.PlanRerunAction
+import io.legado.app.ui.ttssrv.RoleScriptTabRow
+import kotlinx.collections.immutable.*
+import kotlinx.coroutines.runBlocking
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.*
+import splitties.init.injectAsAppCtx
+import java.io.File
+import kotlin.math.abs
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35], qualifiers = "zh-rCN-w360dp-h800dp-port-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class UiSnapshotCaptureTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val app get() = ApplicationProvider.getApplicationContext<Application>()
+    private val settings = AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))
+    private val scene = mutableStateOf(0)
+    private lateinit var output: File
+    private var fixture: CardFirstIntegrationFixture? = null
+    private var fixtureCard: String? = null
+
+    @Before fun setup() {
+        app.injectAsAppCtx()
+        AppConfigStore.init(app)
+        output = snapshotOutput()
+        compose.activity.enableEdgeToEdge()
+        assertTrue(output.mkdirs() || output.isDirectory)
+    }
+
+    @After fun cleanup() { fixture?.close() }
+
+    private fun snapshotOutput(): File {
+        System.getProperty("ui.snapshot.dir")?.let { return File(it).absoluteFile }
+        val working = File(System.getProperty("user.dir")).canonicalFile
+        val appDirectory = when {
+            working.name == "app" && File(working, "build.gradle.kts").isFile -> working
+            File(working, "app/build.gradle.kts").isFile -> File(working, "app")
+            else -> generateSequence(working.parentFile) { it.parentFile }
+                .mapNotNull { root -> File(root, "app").takeIf { File(it, "build.gradle.kts").isFile } }
+                .firstOrNull() ?: error("Cannot locate app module from ${working.path}")
+        }
+        return File(appDirectory, "build/test-results/testAppDebugUnitTest/ui-snapshots")
+    }
+
+    private fun host() {
+        compose.setContent {
+            AppTheme(settings) {
+                when (scene.value) {
+                    1 -> AudioVisualTheaterScreen(
+                        TheaterUiState(loading = false, imagePath = PREVIEW_ASSET, isNarrator = false,
+                            speakerName = "林砚", dialogueText = "雨势渐急。", portraitPath = PREVIEW_ASSET,
+                            controlsVisible = true, chapterTitle = "第一章", motion = TheaterMotion("none", 220)),
+                        true, {}, {},
+                    )
+                    3 -> TheaterMotionSheet(TheaterMotion("scale", 220), {}, {})
+                    4 -> {
+                        val book = BookAlbum("book", "雾岛", persistentListOf(PREVIEW_ASSET, PREVIEW_ASSET), persistentListOf(PREVIEW_ASSET))
+                        BookCacheManageScreen(AssetsUiState(albums = persistentListOf(book)), { _ -> }, { _, _ -> },
+                            BookCacheManageUiState(isLoading = false), {}, { _ -> }, onOpenReadAloudLogs = {})
+                    }
+                    5 -> {
+                        val shot = storyboardShot().copy(status = "READY", imagePath = PREVIEW_ASSET)
+                        AlbumScreen(AudioVisualUiState(key = ChapterKey("book", "url", "source", 0), bookName = "雾岛",
+                            chapters = persistentMapOf(0 to "第一章"), visualShots = persistentListOf(shot, shot.copy(id = "shot-2", shotNo = 2,
+                                sceneName = "山谷", imagePath = "file:///android_asset/style_previews/guofeng_ink.webp")), hasImageModels = true),
+                            true, {}, {}, {}, {})
+                    }
+                    6 -> {
+                        val cardId = "person"
+                        val base = visualAsset("base", cardId, "portrait_base", PREVIEW_ASSET)
+                        AlbumScreen(AudioVisualUiState(bookName = "雾岛",
+                            portraits = persistentListOf(RaVisualRepository.Portrait(cardId, "林砚", PREVIEW_ASSET)),
+                            assets = persistentListOf(base, base.copy(id = "appearance", kind = "portrait_appearance", appearanceVersion = 1)),
+                            hasImageModels = true), false, {}, {}, {}, {})
+                    }
+                    7 -> {
+                        val planState = planState()
+                        Column(Modifier.fillMaxSize()) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f)) { RoleScriptTabRow(2, {}) }
+                                PlanRerunAction {}
+                            }
+                            PlanStyleCards(planState, {}) {}
+                        }
+                    }
+                    8 -> VisualStyleSheet(planState().copy(style = VisualStyleStore.defaults.first().id, locked = true), StylePreview(), {}, {})
+                    9 -> BookCharacterArchiveRouteScreen(requireNotNull(fixture).bookKey, {}, {})
+                    10, 11 -> CharacterDetailRouteScreen(requireNotNull(fixture).bookKey,
+                        requireNotNull(fixtureCard), {}, { _, _, _ -> }, {})
+                    else -> Box(Modifier.fillMaxSize())
+                }
+            }
+        }
+    }
+
+    private fun goTo(next: Int) {
+        compose.runOnIdle { scene.value = next }
+        compose.waitForIdle()
+    }
+
+    private fun capture(name: String, windowTag: String? = null) {
+        compose.waitForIdle()
+        val root = if (windowTag == null) compose.onRoot()
+            else compose.onNode(isRoot() and hasAnyDescendant(hasTestTag(windowTag)), useUnmergedTree = true)
+        val image = root.captureToImage().asAndroidBitmap()
+        val landscape = name.startsWith("02_")
+        assertEquals("$name width", if (landscape) 800 else 360, image.width)
+        assertEquals("$name height", if (landscape) 360 else 800, image.height)
+        assertTrue("$name has no visible area: ${image.width}x${image.height}", image.width > 300 && image.height > 300)
+        val file = File(output, "$name.png")
+        file.outputStream().use { assertTrue("PNG encode failed: $name", image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        assertTrue("Empty PNG: $file", file.length() > 2_000)
+        image.recycle()
+    }
+
+    @Test fun captureElevenPortraitScenesWithGeometryAndCanonicalActions() {
+        prepareArchive()
+        host()
+
+        // 01 — portrait theater dialogue, direction control, and canonical top actions.
+        goTo(1)
+        val root01 = compose.onNodeWithTag("theater-root").fetchSemanticsNode().boundsInRoot
+        val face01 = compose.onNodeWithTag("portrait", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val lock01 = compose.onNodeWithTag("direction-lock").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val top01 = compose.onNodeWithTag("theater-top", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val dialog01 = compose.onNodeWithTag("dialogue", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(face01.width > 0 && face01.bottom <= dialog01.top + 1f)
+        assertTrue(abs(lock01.center.y - root01.center.y) <= 1f && lock01.left > root01.center.x && top01.width > 0)
+        assertTrue(abs(face01.left - dialog01.left) <= 1f)
+        compose.onNodeWithContentDescription("切换横竖屏").assertIsDisplayed()
+        compose.onNodeWithContentDescription("剧场显示与动效设置").assertIsDisplayed()
+        compose.onNodeWithContentDescription("影视中心").assertDoesNotExist()
+        capture("01_theater_portrait_dialogue")
+
+        // 03 — animation settings Sheet.
+        goTo(3)
+        compose.onNodeWithTag("motion-sheet").assertIsDisplayed()
+        listOf("轻弹缩放", "淡入淡出", "底部滑入", "瞬切无动画", "极快 120ms", "标准 220ms", "舒缓 360ms").forEach {
+            compose.onNodeWithText(it).assertExists()
+        }
+        capture("03_theater_settings_sheet", windowTag = "motion-sheet")
+
+        // 04 — book-assets management: only two actions, three tabs, and both album containers.
+        goTo(4)
+        listOf("书籍资产管理", "书籍文本", "书籍音频", "书籍图集").forEach { compose.onNodeWithText(it).assertExists() }
+        compose.onNodeWithContentDescription("朗读日志").assertExists()
+        compose.onNodeWithContentDescription("导入导出书籍资产").assertExists()
+        compose.onNodeWithContentDescription("搜索").assertDoesNotExist()
+        compose.onNodeWithText("筛选").assertDoesNotExist()
+        compose.onNodeWithText("未在架").assertDoesNotExist()
+        compose.onNodeWithText("书籍图集").performClick()
+        compose.onNodeWithTag("album-人物立绘").assertIsDisplayed()
+        compose.onNodeWithTag("album-章节分镜").assertIsDisplayed()
+        val portraitTile = compose.onNodeWithTag("album-人物立绘").fetchSemanticsNode().boundsInRoot
+        val shotTile = compose.onNodeWithTag("album-章节分镜").fetchSemanticsNode().boundsInRoot
+        assertTrue(portraitTile.width > 0 && shotTile.width > 0 && portraitTile.right <= shotTile.left + 1f)
+        capture("04_book_assets_gallery_tab")
+
+        // 05 — storyboard chapter action and expanded FAB menu.
+        goTo(5)
+        compose.onNodeWithText("切换章节").assertIsDisplayed()
+        val shot1 = compose.onNodeWithTag("shot-1", true).fetchSemanticsNode().boundsInRoot
+        val shot2 = compose.onNodeWithTag("shot-2", true).fetchSemanticsNode().boundsInRoot
+        assertTrue(abs(shot1.top - shot2.top) <= 1f && abs(shot1.width - shot2.width) <= 1f && shot1.right < shot2.left)
+        compose.onNodeWithContentDescription(app.getString(io.legado.app.R.string.menu)).performClick()
+        compose.onNodeWithText("补齐本章缺图").assertIsDisplayed()
+        compose.onNodeWithText("重绘本章分镜").assertIsDisplayed()
+        val fab = compose.onNodeWithTag("shot-fab").fetchSemanticsNode().boundsInRoot
+        assertTrue(fab.width > 0 && fab.right > 250f && fab.bottom > 500f)
+        capture("05_gallery_shots_subpage_fab")
+
+        // 06 — fullscreen pager remains scoped to one character; floating capsule geometry.
+        goTo(6)
+        compose.onNodeWithText("基准锚点").performClick()
+        compose.onNodeWithTag("lightbox").assertIsDisplayed()
+        compose.onNodeWithText("1 / 2").assertIsDisplayed()
+        val capsule = compose.onNodeWithTag("capsule").fetchSemanticsNode().boundsInRoot
+        val lightbox = compose.onNodeWithTag("lightbox").fetchSemanticsNode().boundsInRoot
+        assertTrue(abs(capsule.center.x - lightbox.center.x) <= 1f && capsule.bottom <= lightbox.bottom && capsule.top > lightbox.center.y)
+        capture("06_gallery_lightbox_capsule", windowTag = "lightbox")
+
+        // 07 — three cinema tabs, rerun action, and equal dual cards.
+        goTo(7)
+        val style07 = compose.onNodeWithTag("plan-style").fetchSemanticsNode().boundsInRoot
+        val aspect07 = compose.onNodeWithTag("plan-aspect").fetchSemanticsNode().boundsInRoot
+        assertTrue(abs(style07.width - aspect07.width) <= 1f && abs(style07.top - aspect07.top) <= 1f)
+        compose.onNodeWithContentDescription("重析").assertHasClickAction()
+        listOf("演员", "剧本", "视听规划").forEach { compose.onNodeWithText(it).assertExists() }
+        capture("07_cinema_plan_dual_cards")
+
+        // 08 — two-column style picker and selected card.
+        goTo(8)
+        compose.onNodeWithTag("picker-sheet").assertIsDisplayed()
+        val styles = VisualStyleStore.defaults
+        val first = compose.onNodeWithTag("style-${styles[0].id}").fetchSemanticsNode().boundsInRoot
+        val second = compose.onNodeWithTag("style-${styles[1].id}").fetchSemanticsNode().boundsInRoot
+        assertTrue(abs(first.top - second.top) <= 1f && first.right < second.left)
+        compose.onNodeWithTag("style-${styles[0].id}").assertIsSelected()
+        compose.onNodeWithTag("new-style").assertIsDisplayed()
+        capture("08_style_picker_grid_sheet", windowTag = "picker-sheet")
+
+        // 09 — archive list card has one-third photo and two-thirds identity summary.
+        goTo(9)
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("archive-info", true).fetchSemanticsNodes().size == 2 }
+        val photo09 = compose.onAllNodesWithTag("archive-photo", true).assertCountEquals(2).onFirst().fetchSemanticsNode().boundsInRoot
+        val info09 = compose.onAllNodesWithTag("archive-info", true).assertCountEquals(2).onFirst().fetchSemanticsNode().boundsInRoot
+        assertTrue(abs(photo09.width * 2 - info09.width) <= 2f)
+        capture("09_archive_list_card")
+
+        // 10 — detail top: 1:2 geometry, inset dividers, summary before voice, no edit or lock button.
+        goTo(10)
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("detail-info").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("编辑人物信息").assertDoesNotExist()
+        compose.onNodeWithText("解除锁定").assertDoesNotExist()
+        compose.onNodeWithText("锁定声线").assertDoesNotExist()
+        val detail10 = compose.onNodeWithTag("detail-info").fetchSemanticsNode().boundsInRoot
+        val face10 = compose.onNodeWithTag("detail-photo").fetchSemanticsNode().boundsInRoot
+        assertTrue(abs(face10.width * 2 - detail10.width) <= 2f)
+        val summary10 = compose.onNodeWithTag("section-人物综述").fetchSemanticsNode().boundsInRoot
+        val voice10 = compose.onNodeWithTag("section-默认声线").fetchSemanticsNode().boundsInRoot
+        assertTrue(summary10.top < voice10.top)
+        assertTrue(compose.onAllNodesWithTag("base-divider").fetchSemanticsNodes().size >= 3)
+        capture("10_character_detail_top")
+
+        // 11 — separate event/doubt/relation cards, grouped chapter rows, and evidence sheet behaviour.
+        goTo(11)
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("detail-info").fetchSemanticsNodes().isNotEmpty() }
+        val detailList = compose.onNodeWithTag("archive-detail")
+        detailList.performScrollToNode(hasTestTag("section-事件轨迹"))
+        detailList.performScrollToNode(hasTestTag("section-关联人物"))
+        compose.onNodeWithTag("section-事件轨迹").assertIsDisplayed()
+        compose.onNodeWithTag("section-附属疑点").assertIsDisplayed()
+        compose.onNodeWithTag("section-关联人物").assertIsDisplayed()
+        compose.onNodeWithText("秦音 · 正式编号_2").assertHasClickAction()
+        compose.onNodeWithText("合并到另一人物").assertDoesNotExist()
+        compose.onNodeWithText("手动拆分所选台词").assertDoesNotExist()
+        capture("11_character_detail_bottom_and_evidence")
+        detailList.performScrollToNode(hasTestTag("section-出场章节"))
+        compose.onNodeWithTag("chapter-header-0").assertExists()
+        compose.onNodeWithTag("chapter-header-1").assertExists()
+        compose.onNodeWithTag("chapter-header-2").assertExists()
+        detailList.performScrollToNode(hasTestTag("chapter-header-1"))
+        compose.onNodeWithTag("chapter-header-1").performClick()
+        detailList.performScrollToNode(hasText("51"))
+        compose.onNodeWithText("51").assertIsDisplayed()
+        detailList.performScrollToNode(hasTestTag("chapter-header-1"))
+        compose.onNodeWithTag("chapter-header-1").performClick()
+        compose.onNodeWithText("100").assertDoesNotExist()
+        detailList.performScrollToNode(hasTestTag("chapter-header-2"))
+        capture("12_character_chapter_groups")
+        detailList.performScrollToNode(hasText("雨夜里，林砚说出了真相。"))
+        compose.onNode(hasContentDescription("查看原文证据") and hasAnyAncestor(hasTestTag("section-人物综述"))).performClick()
+        compose.onNodeWithTag("evidence-0").assertIsDisplayed()
+        compose.onNodeWithText("[2]").performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("active-slice").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("active-slice").assertIsDisplayed()
+        compose.onAllNodesWithTag("context-slice").assertCountEquals(2)
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w800dp-h360dp-land-mdpi")
+    fun captureLandscapeCutoutWithStrictlySymmetricDialogueAndPortraitInsets() {
+        val theater = TheaterUiState(loading = false, imagePath = PREVIEW_ASSET, isNarrator = false,
+            speakerName = "林砚", dialogueText = "门外传来脚步声。", portraitPath = PREVIEW_ASSET)
+        compose.setContent {
+            AppTheme(settings) {
+                AudioVisualTheaterScreen(theater, true, {}, {}, WindowInsets(left = 40.dp))
+            }
+        }
+        val root = compose.onNodeWithTag("theater-root").fetchSemanticsNode().boundsInRoot
+        val group = compose.onNodeWithTag("dialogue-group", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(root.width > root.height)
+        assertTrue(group.left - root.left >= 39f)
+        assertTrue(abs(group.left - (root.width - group.right + root.left)) <= 1f)
+        val portrait = compose.onNodeWithTag("portrait", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val dialogue = compose.onNodeWithTag("dialogue", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(portrait.left >= dialogue.right - 1f)
+        assertTrue(abs(portrait.bottom - dialogue.bottom) <= 1f)
+        capture("02_theater_landscape_symmetric")
+    }
+
+    private fun prepareArchive() {
+        org.koin.core.context.stopKoin()
+        val f = CardFirstIntegrationFixture()
+        fixture = f
+        val card = runBlocking { f.room.cards.createCard(f.bookKey, "林砚", "核心", "男", "青年", 0, listOf("阿砚")) }
+        val related = runBlocking { f.room.cards.createCard(f.bookKey, "秦音", "核心", "女", "青年", 0, emptyList()) }
+        fixtureCard = card.internalId
+        val ref = CardRef(f.bookKey, f.sourceKey, 0, "hash-0", 2)
+        val document = requireNotNull(f.room.cards.decode(card.cardDocumentJson)).copy(
+            summary = CardText("雨夜里，林砚说出了真相。", listOf(ref)),
+            details = CardDetails(identity = listOf(CardFact("临时调查员", "工作证", listOf(ref)))),
+            relations = listOf(CardRelation(related.internalId, "秦音", "搭档", "共同调查", listOf(ref))),
+            events = listOf(CardEvent(0, "在雨夜救下秦音。", listOf(ref))),
+            doubts = listOf(CardFact("左手旧伤来源未明", "只见包扎", listOf(ref))),
+        )
+        runBlocking {
+            f.db.characterCardDao.updateHead(card.internalId, card.displayName, card.roleType, card.gender, card.ageBand,
+                card.aliasesJson, true, f.room.cards.encode(document), card.lastChapter, card.currentChapter,
+                card.appearanceCount, System.currentTimeMillis())
+            f.room.cards.updatePortrait(card.internalId, PREVIEW_ASSET)
+            f.room.cards.bindVoice(io.legado.app.data.entities.readaloud.RaCardVoiceEntity(
+                card.internalId, f.bookKey, voiceTag = "男青年01",
+            ))
+            f.room.cards.addLink(f.bookKey, card.internalId, related.internalId, "共同调查")
+            val analysis = RaChapterAnalysisEntity("snapshot-analysis", f.bookKey, f.sourceKey, 0, "hash-0", "cards_v1.0", "READY")
+            f.db.raBuildDao.upsertAnalysis(analysis)
+            f.db.chapterCardDao.upsertSlices((1..3).map { number -> RaChapterSliceEntity(
+                analysisId = analysis.id, bookKey = f.bookKey, chapterIndex = 0, sliceNo = number,
+                paragraphIndex = 0, fragIndex = number, start = (number - 1) * 10, end = number * 10,
+                text = listOf("雨声渐密。", "林砚把伞递给秦音。", "她终于笑了。")[number - 1], contentHash = "hash-0") })
+            (0 until 120).forEach { chapter ->
+                f.db.chapterCardDao.upsert(RaChapterCardsEntity("snapshot-chapter-$chapter", f.bookKey, f.sourceKey,
+                    chapter, "hash-$chapter", "build-$chapter", cardIdsJson = RaJsonCodec.encode(listOf(card.internalId)), status = "CARDS_READY"))
+            }
+        }
+        installArchiveViews(f)
+    }
+
+    private fun planState() = AudioVisualUiState(style = VisualStyleStore.DEFAULT,
+        cards = VisualStyleStore.defaults.toImmutableList())
+
+    private fun storyboardShot() = RaStoryboardShotEntity("shot", "plan", "analysis", "book", 0, 1, 1, 1, 1, 1,
+        sceneName = "山门", imagePrompt = "雨夜山门", styleCardId = VisualStyleStore.DEFAULT)
+
+    private fun visualAsset(id: String, cardId: String, kind: String, path: String) = RaVisualAssetEntity(
+        id, "book", kind, cardId, styleCardId = VisualStyleStore.DEFAULT, status = "READY", filePath = path,
+    )
+
+    companion object {
+        private const val PREVIEW_ASSET = "file:///android_asset/style_previews/urban_modern.webp"
+    }
+}

@@ -767,7 +767,17 @@ fun MainActivity.mainEntryProvider(
         BookCacheManageRouteScreen(
             onBackClick = { onNavigateBack() },
             onOpenReadAloudLogs = { onNavigateToRoute(MainRouteTtsCache) },
+            onAlbum = { key, shots -> onNavigateToRoute(if (shots) MainRouteShotAlbum(key) else MainRoutePortraitAlbum(key)) },
         )
+    }
+
+    entry<MainRoutePortraitAlbum> { route ->
+        io.legado.app.feature.audiovisual.gallery.AlbumRoute(route.bookKey, false, { onNavigateBack() }) {
+            onNavigateToRoute(MainRouteCharacterDetail(route.bookKey, it))
+        }
+    }
+    entry<MainRouteShotAlbum> { route ->
+        io.legado.app.feature.audiovisual.gallery.AlbumRoute(route.bookKey, true, { onNavigateBack() }) {}
     }
 
     entry<MainRouteReadBook>(
@@ -1438,7 +1448,6 @@ fun MainActivity.mainEntryProvider(
             chapterIndex = route.chapterIndex,
             onBackClick = { onNavigateBack() },
             onOpenCharacterDetail = { bookKey, id -> onNavigateToRoute(MainRouteCharacterDetail(bookKey, id)) },
-            onOpenCharacterArchive = { bookKey -> onNavigateToRoute(MainRouteBookCharacterArchive(bookKey)) },
         )
     }
 

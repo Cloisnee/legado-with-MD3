@@ -1,0 +1,212 @@
+package io.legado.app.feature.audiovisual.gallery
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import io.legado.app.data.entities.readaloud.RaVisualAssetEntity
+import io.legado.app.data.repository.typeLabel
+import io.legado.app.feature.audiovisual.*
+import io.legado.app.ui.widget.components.*
+import io.legado.app.ui.widget.components.card.GlassCard
+import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
+import io.legado.app.ui.widget.components.topbar.GlassMediumFlexibleTopAppBar
+import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
+import io.legado.app.utils.toastOnUi
+import org.koin.androidx.compose.koinViewModel
+
+@Composable
+internal fun AlbumRoute(book: String, shots: Boolean, back: () -> Unit, open: (String) -> Unit) {
+    val vm = koinViewModel<AudioVisualPlanViewModel>()
+    val state by vm.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var chapter by rememberSaveable(book) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(book, chapter) { vm.onIntent(PlanIntent.Album(book, chapter)) }
+    LaunchedEffect(vm) { vm.effects.collect { context.toastOnUi(it) } }
+    AlbumScreen(state, shots, back, open, { chapter = it }, vm::onIntent)
+}
+
+@Composable
+internal fun AlbumScreen(state: AudioVisualUiState, shots: Boolean, back: () -> Unit, open: (String) -> Unit,
+    switch: (Int) -> Unit, send: (PlanIntent) -> Unit) {
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
+    BackHandler(expanded) { expanded = false }
+    val index = state.key?.index
+    val label = index?.let { state.chapters[it] }
+    AppScaffold(topBar = {
+        GlassMediumFlexibleTopAppBar(title = if (shots) "章节分镜" else "人物立绘",
+            subtitle = if (shots && label != null) "${state.bookName} · $label" else state.bookName,
+            navigationIcon = { TopBarNavigationButton(onClick = back) },
+            actions = { if (shots) FilledTonalButton(onClick = { choosing = true }) { Text("切换章节") } })
+    }) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            key(index) { AlbumContent(state, shots, open, send) }
+            if (shots && state.visualShots.isNotEmpty()) AppFloatingActionButtonMenu(expanded, { expanded = it }, listOf(
+                FabMenuItem(Icons.Default.AutoAwesome, "补齐本章缺图") { send(PlanIntent.FillShots) },
+                FabMenuItem(Icons.Default.Refresh, "重绘本章分镜") { send(PlanIntent.RedrawShots) },
+            ), Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("shot-fab"))
+        }
+    }
+    if (choosing) AppModalBottomSheet(show = true, title = "切换章节", onDismissRequest = { choosing = false }) {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
+            items(state.chapters.keys.sorted()) { number ->
+                Text(state.chapters.getValue(number), Modifier.fillMaxWidth().clickable {
+                    choosing = false
+                    expanded = false
+                    switch(number)
+                }.padding(14.dp), color = if (index == number) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    }
+}
+
+private fun RaVisualAssetEntity.label() = when (kind) {
+    "portrait_base" -> "基准锚点"
+    "portrait_appearance" -> "外观 v$appearanceVersion"
+    else -> emotionBucket
+}
+
+private fun statusText(status: String, reason: String) = when (status) {
+    "READY" -> "已就绪"
+    "GENERATING" -> "生成中"
+    "FAILED" -> "失败：${reason.take(60)}"
+    else -> "待生成"
+}
+
+@Composable
+private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (String) -> Unit, send: (PlanIntent) -> Unit) {
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var evolve by rememberSaveable { mutableStateOf<String?>(null) }
+    var redraw by rememberSaveable { mutableStateOf<String?>(null) }
+    var prompt by rememberSaveable { mutableStateOf("") }
+    var pickCard by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickImage by rememberSaveable { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            pickCard?.let { send(PlanIntent.ReplacePortrait(it, uri)) }
+            pickImage?.let { send(if (shots) PlanIntent.ReplaceShot(it, uri) else PlanIntent.ReplaceAsset(it, uri)) }
+        }
+        pickCard = null
+        pickImage = null
+    }
+    fun pick() = picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    val versions = remember(state.assets) { state.assets.filter { it.kind.startsWith("portrait_") }
+        .sortedWith(compareBy<RaVisualAssetEntity> { when (it.kind) { "portrait_base" -> 0; "portrait_appearance" -> 1; else -> 2 } }
+            .thenBy { it.appearanceVersion }.thenBy { it.emotionBucket }).groupBy { it.internalCardId } }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 110.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (state.error != null) item { Text(state.error) }
+        if (!state.hasImageModels) item { Text("未配置图像合成模型，仍可手动从相册换图", style = MaterialTheme.typography.bodySmall) }
+        items(state.imageTasks) { Text(it) }
+        if (!shots) {
+            if (state.portraits.isEmpty()) item { Text("暂无人物档案") }
+            items(state.portraits, key = { it.id }) { person ->
+                val rows = versions[person.id].orEmpty()
+                val base = rows.firstOrNull { it.kind == "portrait_base" && it.status == "READY" }
+                GlassCard(Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable(enabled = rows.isNotEmpty()) { selected = (base ?: rows.first()).id }, contentAlignment = Alignment.Center) {
+                                if (person.path.isBlank()) Text(person.name.take(1)) else AsyncImage(person.path, person.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            }
+                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                Text(person.name, style = MaterialTheme.typography.titleSmall)
+                                Text(if (rows.isEmpty()) "尚无立绘" else "本角色相册 · 共 ${rows.size} 张", style = MaterialTheme.typography.bodySmall)
+                            }
+                            TextButton(onClick = { open(person.id) }) { Text("详情") }
+                        }
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
+                            if (base == null) OutlinedButton(onClick = { send(PlanIntent.GeneratePortrait(person.id)) }) { Text("生成立绘") }
+                            else OutlinedButton(onClick = { evolve = person.id; prompt = "" }) { Text("演进外观") }
+                            OutlinedButton(onClick = { pickCard = person.id; pick() }) { Text("相册替换") }
+                        }
+                        if (rows.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rows.forEach { row ->
+                                Column(Modifier.width(86.dp).clickable { selected = row.id }, horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Box(Modifier.size(86.dp).clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                                        if (row.filePath.isNotBlank()) AsyncImage(row.filePath, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                        else Text(statusText(row.status, row.failReason), style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    Text(row.label(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if (state.visualShots.isEmpty()) item { Text("本章还没有分镜，请先完成视听规划") }
+            items(state.visualShots.chunked(2)) { pair ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    pair.forEach { shot ->
+                        GlassCard(Modifier.weight(1f).testTag("shot-${shot.shotNo}").clickable { selected = shot.id }, cornerRadius = 13.dp) {
+                            Column {
+                                Box(Modifier.fillMaxWidth().height(120.dp).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                                    if (shot.imagePath.isNotBlank()) AsyncImage(shot.imagePath, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                    else Text(statusText(shot.status, shot.failReason), Modifier.align(Alignment.Center), style = MaterialTheme.typography.bodySmall)
+                                    val badge = Modifier.padding(6.dp).background(Color(0xA0000000), RoundedCornerShape(6.dp)).padding(4.dp)
+                                    Text("镜${shot.shotNo} · ${shot.typeLabel}", badge, color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                    Text(shot.aspect, Modifier.align(Alignment.TopEnd).then(badge), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                }
+                                Column(Modifier.padding(9.dp)) {
+                                    Text(shot.sceneName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                                    Text("${shot.startLine}–${shot.endLine}行", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+    selected?.let { id ->
+        val person = state.assets.firstOrNull { it.id == id }?.internalCardId
+        val name = state.portraits.firstOrNull { it.id == person }?.name ?: "人物立绘"
+        val pages = if (shots) state.visualShots.filter { it.chapterIndex == state.key?.index }.map {
+            AlbumPage(it.id, it.imagePath, "镜${it.shotNo} · ${it.sceneName} (${it.typeLabel})", it.imagePrompt, it.modelId == "user")
+        } else versions[person].orEmpty().map {
+            AlbumPage(it.id, it.filePath, "$name · ${it.label()}", it.promptText, it.source == "user")
+        }
+        if (pages.any { it.id == id }) VisualLightboxDialog(pages, id, person != null && !shots, { selected = null },
+            { evolve = person; prompt = "" }, { redraw = it.id; prompt = it.prompt }, { pickImage = it.id; pick() }, {
+                send(if (shots) PlanIntent.DeleteShot(it.id) else PlanIntent.DeleteAsset(it.id))
+                selected = null
+            })
+    }
+    if (evolve != null || redraw != null) AppModalBottomSheet(show = true,
+        onDismissRequest = { evolve = null; redraw = null }, title = when { evolve != null -> "演进人物外观"; shots -> "重绘分镜"; else -> "重画人物立绘" }) {
+        Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
+            OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth().heightIn(min = 110.dp), label = { Text("外观变化或提示词") })
+            Button(enabled = prompt.isNotBlank(), onClick = {
+                evolve?.let { send(PlanIntent.Evolve(it, prompt)) }
+                redraw?.let { send(if (shots) PlanIntent.RegenerateShot(it, prompt) else PlanIntent.RegenerateAsset(it, prompt)) }
+                evolve = null; redraw = null; selected = null
+            }) { Text("提交生成") }
+        }
+    }
+}

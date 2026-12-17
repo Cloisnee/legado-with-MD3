@@ -23,6 +23,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import io.legado.app.ui.widget.components.topbar.GlassMediumFlexibleTopAppBar
+import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
+import io.legado.app.ui.widget.components.tabRow.AppTabRow
+import io.legado.app.feature.audiovisual.gallery.*
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,7 +47,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
-import io.legado.app.data.entities.BookGroup
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.book.readaloud.cache.TtsCacheDialog
 import io.legado.app.ui.book.readaloud.cache.TtsCacheEffect
@@ -58,7 +62,6 @@ import io.legado.app.ui.widget.components.card.TextCard
 import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.icon.AppIcons
 import io.legado.app.ui.widget.components.lazylist.FastScrollLazyColumn
-import io.legado.app.ui.widget.components.list.ListUiState
 import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
 import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
 import io.legado.app.ui.widget.components.progressIndicator.AppCircularProgressIndicator
@@ -70,18 +73,11 @@ import io.legado.app.ui.widget.components.topbar.TopBarActionButton
 import io.legado.app.utils.toastOnUi
 import org.koin.androidx.compose.koinViewModel
 
-private data class BookCacheManageListState(
-    override val items: List<BookCacheBookItem> = emptyList(),
-    override val selectedIds: Set<Any> = emptySet(),
-    override val searchKey: String = "",
-    override val isSearch: Boolean = false,
-    override val isLoading: Boolean = false,
-) : ListUiState<BookCacheBookItem>
-
 @Composable
 fun BookCacheManageRouteScreen(
     onBackClick: () -> Unit,
     onOpenReadAloudLogs: () -> Unit = {},
+    onAlbum: (String, Boolean) -> Unit,
     viewModel: BookCacheManageViewModel = koinViewModel(),
     audioViewModel: TtsCacheViewModel = koinViewModel(),
 ) {
@@ -98,9 +94,6 @@ fun BookCacheManageRouteScreen(
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val audioState by audioViewModel.uiState.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) {
-        audioViewModel.onIntent(TtsCacheIntent.LoadAudioCache)
-    }
     LaunchedEffect(audioViewModel) {
         audioViewModel.effects.collect { effect ->
             when (effect) {
@@ -108,7 +101,14 @@ fun BookCacheManageRouteScreen(
             }
         }
     }
+    val assets = koinViewModel<BookVisualAssetsViewModel>()
+    val gallery by assets.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(assets) {
+        assets.onIntent(AssetsIntent.Refresh)
+        assets.effects.collect { context.toastOnUi(it) }
+    }
     BookCacheManageScreen(
+        assets = gallery, send = assets::onIntent, onAlbum = onAlbum,
         state = state,
         onBackClick = onBackClick,
         onIntent = viewModel::onIntent,
@@ -120,7 +120,8 @@ fun BookCacheManageRouteScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BookCacheManageScreen(
+internal fun BookCacheManageScreen(
+    assets: AssetsUiState, send: (AssetsIntent) -> Unit, onAlbum: (String, Boolean) -> Unit,
     state: BookCacheManageUiState,
     onBackClick: () -> Unit,
     onIntent: (BookCacheManageIntent) -> Unit,
@@ -131,98 +132,42 @@ private fun BookCacheManageScreen(
     val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
     var pendingDeleteBook by remember { mutableStateOf<BookCacheBookItem?>(null) }
     var pendingDeleteChapter by remember { mutableStateOf<Pair<BookCacheBookItem, BookCacheChapterItem>?>(null) }
-    var isSearchMode by remember { mutableStateOf(false) }
-    var searchKey by remember { mutableStateOf("") }
-    var selectedGroupId by remember { mutableStateOf(BookGroup.IdAll) }
-    var showGroupMenu by remember { mutableStateOf(false) }
-    val allBooks = state.shelfBooks + state.notShelfBooks
-    val filteredBooks = remember(allBooks, searchKey, isSearchMode, selectedGroupId) {
-        allBooks.filter { book ->
-            val matchesGroup = when (selectedGroupId) {
-                BookGroup.IdAll -> true
-                BookGroup.IdNetNone -> !book.isNotShelf && book.group == 0L
-                else -> !book.isNotShelf && (book.group and selectedGroupId) > 0L
-            }
-            val matchesSearch = !isSearchMode || searchKey.isBlank() ||
-                    book.name.contains(searchKey.trim(), ignoreCase = true) ||
-                    book.author.contains(searchKey.trim(), ignoreCase = true)
-            matchesGroup && matchesSearch
+    var tab by rememberSaveable { mutableStateOf(0) }
+    var audioCacheLoaded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(tab) {
+        if (tab == 1 && !audioCacheLoaded) {
+            onAudioIntent(TtsCacheIntent.LoadAudioCache)
+            audioCacheLoaded = true
         }
-    }
-    val filteredShelfBooks = remember(filteredBooks) { filteredBooks.filterNot { it.isNotShelf } }
-    val filteredNotShelfBooks = remember(filteredBooks) { filteredBooks.filter { it.isNotShelf } }
-    val listUiState = remember(filteredBooks, searchKey, isSearchMode) {
-        BookCacheManageListState(
-            items = filteredBooks,
-            searchKey = searchKey,
-            isSearch = isSearchMode,
-        )
     }
     val bookshelfSectionTitle = stringResource(R.string.cache_section_bookshelf)
     val bookshelfSectionEmptyText = stringResource(R.string.cache_empty_bookshelf)
-    val notBookshelfSectionTitle = stringResource(R.string.cache_section_not_in_bookshelf)
-    val notBookshelfSectionEmptyText = stringResource(R.string.cache_empty_not_in_bookshelf)
-    val allGroupText = stringResource(R.string.all)
-    val noGroupText = stringResource(R.string.net_no_group)
-    val groupOptions = remember(state.groups, allGroupText, noGroupText) {
-        listOf(
-            BookGroup.IdAll to allGroupText,
-            BookGroup.IdNetNone to noGroupText,
-        ) + state.groups.map { it.groupId to it.groupName }
-    }
-
     AppScaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            DynamicTopAppBar(
+            GlassMediumFlexibleTopAppBar(
                 title = stringResource(R.string.cache_management),
                 subtitle = listOfNotNull(
                     state.downloadSummary.takeIf { it.isNotBlank() },
                     audioState.audioQueueSummary.takeIf { it.isNotBlank() },
                 ).joinToString(" · ").takeIf { it.isNotBlank() },
-                state = listUiState,
-                onBackClick = onBackClick,
-                onSearchToggle = { active ->
-                    isSearchMode = active
-                    if (!active) searchKey = ""
-                },
-                onSearchQueryChange = { searchKey = it },
-                searchPlaceholder = "筛选书名/作者",
-                onClearSelection = {},
-                topBarActions = {
-                    Box {
-                        TopBarActionButton(
-                            onClick = { showGroupMenu = true },
-                            imageVector = AppIcons.Filter,
-                            contentDescription = stringResource(R.string.a11y_group_filter)
-                        )
-                        RoundDropdownMenu(
-                            expanded = showGroupMenu,
-                            onDismissRequest = { showGroupMenu = false }
-                        ) { dismiss ->
-                            groupOptions.forEach { (groupId, groupName) ->
-                                RoundDropdownMenuItem(
-                                    text = groupName,
-                                    isSelected = groupId == selectedGroupId,
-                                    onClick = {
-                                        selectedGroupId = groupId
-                                        dismiss()
-                                    }
-                                )
-                            }
-                        }
-                    }
+                navigationIcon = { TopBarNavigationButton(onClick = onBackClick) },
+                bottomContent = { AppTabRow(listOf("书籍文本", "书籍音频", "书籍图集"), tab, { tab = it }, isScrollable = false) },
+                actions = {
                     TopBarActionButton(
                         onClick = onOpenReadAloudLogs,
                         imageVector = Icons.Default.BugReport,
                         contentDescription = stringResource(R.string.tts_cache_manage)
                     )
+                    BookAssetTransfer(assets.books, send)
                 },
                 scrollBehavior = scrollBehavior
             )
         },
     ) { paddingValues ->
-        if (state.isLoading) {
+        if (tab == 2) {
+            BookVisualAssetsTab(assets.albums, paddingValues, onAlbum, send)
+        } else if (state.isLoading && tab == 0) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -241,7 +186,7 @@ private fun BookCacheManageScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                audioCacheSection(
+                if (tab == 1) audioCacheSection(
                     books = audioState.books,
                     expandedBooks = audioState.expandedBooks,
                     onToggleExpanded = { onAudioIntent(TtsCacheIntent.ToggleBookExpanded(it)) },
@@ -254,10 +199,10 @@ private fun BookCacheManageScreen(
                         onAudioIntent(TtsCacheIntent.ShowDeleteChapterDialog(book, ch))
                     },
                 )
-                cacheSection(
+                else cacheSection(
                     title = bookshelfSectionTitle,
                     emptyText = bookshelfSectionEmptyText,
-                    books = filteredShelfBooks,
+                    books = state.shelfBooks,
                     expandedBookUrls = state.expandedBookUrls,
                     chaptersByBookUrl = state.chaptersByBookUrl,
                     onToggleExpanded = { bookUrl ->
@@ -267,23 +212,6 @@ private fun BookCacheManageScreen(
                     onDeleteBook = { pendingDeleteBook = it },
                     onDeleteChapter = { book, chapter -> pendingDeleteChapter = book to chapter }
                 )
-                if (selectedGroupId == BookGroup.IdAll) {
-                    cacheSection(
-                        title = notBookshelfSectionTitle,
-                        emptyText = notBookshelfSectionEmptyText,
-                        books = filteredNotShelfBooks,
-                        expandedBookUrls = state.expandedBookUrls,
-                        chaptersByBookUrl = state.chaptersByBookUrl,
-                        onToggleExpanded = { bookUrl ->
-                            onIntent(BookCacheManageIntent.ToggleBookExpanded(bookUrl))
-                        },
-                        onIntent = onIntent,
-                        onDeleteBook = { pendingDeleteBook = it },
-                        onDeleteChapter = { book, chapter ->
-                            pendingDeleteChapter = book to chapter
-                        }
-                    )
-                }
             }
         }
     }

@@ -7,7 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 
-/** 影视中心 · 演员、剧本、视听规划、图集。 */
+/** 影视中心 · 演员、剧本、视听规划。 */
 @Composable
 fun RoleScriptManageRouteScreen(
     onBackClick: () -> Unit,
@@ -41,7 +41,6 @@ fun RoleScriptManageScreen(
             onOpenCharacterArchive = onOpenCharacterArchive,
         )
         else -> BookManageScreen(
-            onOpenCharacterDetail = onOpenCharacterDetail,
             app = app,
             onBack = onBack,
             hostTab = tab,

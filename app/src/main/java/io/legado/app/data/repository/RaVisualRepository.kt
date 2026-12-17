@@ -1,6 +1,8 @@
 package io.legado.app.data.repository
 
 import android.app.Application
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import androidx.room.withTransaction
 import com.github.jing332.compat.fs.TtsDirProvider
 import io.legado.app.data.AppDatabase
@@ -262,6 +264,45 @@ class RaVisualRepository(
     suspend fun imagesOfBook(bookKey:String):List<RaStoryboardShotEntity> = dao.shotsOfBook(bookKey)
     suspend fun visualChaptersOfBook(bookKey:String):List<Int> =
         (dao.shotsOfBook(bookKey).map{it.chapterIndex}+dao.assetsOfBook(bookKey).map{it.effectiveChapter}).distinct()
+    data class Album(val portraits: List<String>, val shots: List<String>, val chapters: List<Int>)
+
+    suspend fun album(book: String): Album? {
+        val gallery = gallery(book)
+        val frames = dao.shotsOfBook(book)
+        val faces = (gallery.assets.map { it.filePath } + gallery.portraits.map { it.path }).filter(String::isNotBlank).distinct()
+        if (gallery.assets.isEmpty() && frames.isEmpty() && faces.isEmpty()) return null
+        return Album(faces, frames.mapNotNull { displayImagePath(it.imagePath).takeIf(String::isNotBlank) },
+            frames.map { it.chapterIndex }.distinct())
+    }
+
+    suspend fun albumKey(book: String) = catalog.booksWithData().firstOrNull { it.bookKey == book }
+
+    suspend fun albumChapters(book: String): Map<Int, String> {
+        val labels = catalog.chapterShortLabelsByBookKey(book)
+        return dao.shotsOfBook(book).map { it.chapterIndex }.distinct().associateWith {
+            labels[it] ?: io.legado.app.utils.ChapterLabels.of(null, it)
+        }
+    }
+
+    suspend fun clearAlbum(book: String) = withContext(Dispatchers.IO) {
+        require(book != "_styles" && book.matches(Regex("[A-Za-z0-9_-]{1,160}")))
+        database.withTransaction {
+            val now = System.currentTimeMillis()
+            database.characterCardDao.allCards(book).forEach { card ->
+                if (card.portraitPath.isNotBlank()) database.characterCardDao.replacePortraitIfSame(
+                    card.internalId, card.portraitPath, "", now)
+            }
+            dao.assetsOfBook(book).forEach { asset ->
+                if (asset.source == "user") dao.deleteAsset(asset.id)
+                else dao.updateGeneratedAsset(asset.id, "PENDING", "", 0, 0, "", "", now)
+            }
+            dao.shotsOfBook(book).forEach { dao.clearShotImage(it.id, now) }
+        }
+        val old = RaPortraitRepository(app).dir(book)
+        val removed = VisualAssetStorage(app).deleteBook(book)
+        check((!old.exists() || old.deleteRecursively()) && removed) { "部分图片文件清理失败，请重试" }
+    }
+
     suspend fun clearAiImageFiles(bookKey:String):List<String> = database.withTransaction {
         val paths=dao.assetsOfBook(bookKey).filter{it.source!="user"&&it.filePath.isNotBlank()}.map{it.filePath}+
             dao.shotsOfBook(bookKey).filter{it.modelId!="user"&&it.imagePath.isNotBlank()}.map{it.imagePath}

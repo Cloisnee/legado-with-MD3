@@ -34,15 +34,35 @@ class AudioVisualTheaterTest {
         assertEquals(TheaterCoverStatus.READY, theaterCoverInfo(1, 6, true, true, false).status)
     }
 
-    @Test fun orientationMatrixIncludesUnknownImageBeforeFirstFrame() {
+    @Test fun manualOrientationOverridesAspectUntilManualModeIsCleared() {
         for (aspect in listOf("16:9", "9:16", "")) {
             for (preference in listOf("16:9", "9:16", "auto")) {
-                assertTrue(resolveTheaterOrientation(OrientationLock.LOCK_LANDSCAPE, preference, aspect))
-                assertFalse(resolveTheaterOrientation(OrientationLock.LOCK_PORTRAIT, preference, aspect))
+                assertTrue(resolveTheaterOrientation(true, preference, aspect))
+                assertFalse(resolveTheaterOrientation(false, preference, aspect))
                 val expected = preference == "16:9" || preference == "auto" && aspect == "16:9"
-                assertEquals(expected, resolveTheaterOrientation(OrientationLock.FOLLOW_SHOT, preference, aspect))
+                assertEquals(expected, resolveTheaterOrientation(null, preference, aspect))
             }
         }
+    }
+
+    @Test fun screenStaysOnOnlyWhileTheaterPlaybackIsActive() {
+        assertFalse(shouldKeepTheaterScreenOn(active = false, isPaused = false, stopped = false))
+        assertFalse(shouldKeepTheaterScreenOn(active = true, isPaused = true, stopped = false))
+        assertFalse(shouldKeepTheaterScreenOn(active = true, isPaused = false, stopped = true))
+        assertTrue(shouldKeepTheaterScreenOn(active = true, isPaused = false, stopped = false))
+    }
+
+    @Test fun orientationLockDecouplesFromManualToggleAndBlocksSwitchWhenLocked() {
+        val unlocked = TheaterUiState(orientationLocked = false, manualLandscape = null)
+        val rotated = unlocked.rotate(currentLandscape = false)
+        assertEquals(true, rotated.manualLandscape)
+        val locked = rotated.toggleLock(currentLandscape = true)
+        assertTrue(locked.orientationLocked)
+        assertEquals(true, locked.manualLandscape)
+        assertEquals(locked, locked.rotate(currentLandscape = true))
+        val unlockedAgain = locked.toggleLock(currentLandscape = true)
+        assertFalse(unlockedAgain.orientationLocked)
+        assertNull(unlockedAgain.manualLandscape)
     }
 
     @Test fun cameraTimingIsBoundedAndStaticDoesNotTick() {

@@ -423,9 +423,7 @@ fun ReadAloudPlayerScreenContent(
                         contentPadding = pageContentPadding,
                     )
 
-                    1 -> CoverPage(state, pageContentPadding, flowingTextModifier, onOpenTheater) {
-                        onOpenScriptReview(state.bookName, state.bookUrl, state.chapterIndex)
-                    }
+                    1 -> CoverPage(state, pageContentPadding, flowingTextModifier, onOpenTheater)
                     else -> ChapterTextPage(
                         state = state,
                         contentPadding = pageContentPadding,
@@ -470,16 +468,12 @@ fun ReadAloudPlayerScreenContent(
 internal fun TheaterCover(
     state: ReadAloudPlayerUiState,
     onOpenTheater: () -> Unit,
-    onOpenCenter: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val ready = state.theaterStatus == TheaterCoverStatus.READY
-    var showReason by remember(state.bookUrl, state.chapterIndex, ready) { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth(0.52f).aspectRatio(5f / 7f).testTag("theater-cover")
-        .clickable(onClickLabel = state.theaterHint) {
-            if (ready) onOpenTheater() else showReason = true
-        }) {
+        .clickable(onClickLabel = "进入本章视听剧场", onClick = onOpenTheater)) {
         content()
         Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(34.dp)
             .background(if (ready) colors.primaryContainer else Color.Black.copy(alpha = 0.46f), CircleShape),
@@ -492,12 +486,6 @@ internal fun TheaterCover(
             }
         }
     }
-    if (showReason) AppAlertDialog(
-        show = true, title = "视听剧场", text = state.theaterHint,
-        onDismissRequest = { showReason = false },
-        confirmText = "前往影视中心", onConfirm = { showReason = false; onOpenCenter() },
-        dismissText = "关闭", onDismiss = { showReason = false },
-    )
 }
 
 @Composable
@@ -506,7 +494,6 @@ private fun CoverPage(
     contentPadding: PaddingValues,
     flowingTextModifier: Modifier,
     onOpenTheater: () -> Unit,
-    onOpenCenter: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -519,7 +506,7 @@ private fun CoverPage(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.TopCenter,
         ) {
-            TheaterCover(state, onOpenTheater, onOpenCenter) {
+            TheaterCover(state, onOpenTheater) {
                 PlayerMorphCover(
                     appearance = PlayerMorphAppearance(
                         state.bookName, state.author, state.coverPath, state.sourceOrigin, state.bgMode,

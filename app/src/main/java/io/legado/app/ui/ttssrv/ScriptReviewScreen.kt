@@ -19,7 +19,7 @@ import io.legado.app.ui.widget.components.text.AppText
 import org.koin.core.context.GlobalContext
 
 
-/** 影视中心 · 演员、剧本、视听规划、图集。 */
+/** 影视中心 · 演员、剧本、视听规划。 */
 @Composable
 fun ScriptReviewRouteScreen(
     bookName: String,
@@ -27,7 +27,6 @@ fun ScriptReviewRouteScreen(
     chapterIndex: Int,
     onBackClick: () -> Unit,
     onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
-    onOpenCharacterArchive: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     ScriptReviewScreen(
@@ -37,7 +36,6 @@ fun ScriptReviewRouteScreen(
         chapterIndex = chapterIndex,
         onBack = onBackClick,
         onOpenCharacterDetail = onOpenCharacterDetail,
-        onOpenCharacterArchive = onOpenCharacterArchive,
     )
 }
 
@@ -49,20 +47,9 @@ fun ScriptReviewScreen(
     chapterIndex: Int,
     onBack: () -> Unit,
     onOpenCharacterDetail: (String, String) -> Unit = { _, _ -> },
-    onOpenCharacterArchive: (String) -> Unit = {},
 ) {
-    val catalog = remember { GlobalContext.get().get<ReadAloudCatalogRepository>() }
-    var ready by remember(bookName) { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
     var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
-
-    // 进入即把当前朗读书切换为「当前书」（bookKey 由 bookUrl 解析）
-    LaunchedEffect(bookUrl) {
-        runCatching {
-            catalog.bookKeyByBookUrl(bookUrl)?.let(catalog::setCurrentBookKey)
-        }
-        ready = true
-    }
 
     // 分析调度完成 → 刷新当前栏
     LaunchedEffect(Unit) {
@@ -76,26 +63,18 @@ fun ScriptReviewScreen(
         }
     }
 
-    if (!ready) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            AppText(text = "正在准备当前书…")
-        }
-        return
-    }
-
     when (tab) {
         0 -> CharacterManageScreen(
             app = app,
             onBack = onBack,
             embedded = true,
+            chapter = bookUrl to chapterIndex,
             refreshKey = refreshKey,
             hostTab = tab,
             onHostTabSelected = { tab = it },
             onOpenCharacterDetail = onOpenCharacterDetail,
-            onOpenCharacterArchive = onOpenCharacterArchive,
         )
         else -> BookManageScreen(
-            onOpenCharacterDetail = onOpenCharacterDetail,
             app = app,
             onBack = onBack,
             embedded = true,

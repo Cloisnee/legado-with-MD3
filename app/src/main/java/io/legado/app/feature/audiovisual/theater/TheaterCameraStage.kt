@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -36,7 +37,7 @@ internal fun TheaterCameraStage(state: TheaterUiState, isActive: Boolean) {
     val shotKey = ShotKey(state.imagePath, state.camera, state.transition, state.lines)
     val moving = isActive && !state.isPaused && !state.stopped
     AnimatedContent(
-        targetState = shotKey, modifier = Modifier.fillMaxSize(), label = "剧场切镜",
+        targetState = shotKey, modifier = Modifier.fillMaxSize().testTag("theater-stage"), label = "剧场切镜",
         transitionSpec = {
             val ms = when (targetState.transition) {
                 "cut", "flash_white" -> 60

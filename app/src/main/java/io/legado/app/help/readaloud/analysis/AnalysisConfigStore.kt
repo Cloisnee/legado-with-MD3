@@ -15,7 +15,7 @@ import java.io.File
  * 分析配置（提示词/上下文/窗口参数）· `_store/analysis_config.json`。
  *
  * - stage1Prompt/stage2Prompt/stage3Prompt：留空 = 三阶段内置提示词正典；
- * - v18 只替换视听规划提示词。v15 之前的三阶段旧协议也必须清空。
+ * - v19 只替换视听规划提示词。v15 之前的三阶段旧协议也必须清空。
  * - prevLimit/nextLimit：S1/S3 前情/后续参考码点上限（0..3000，默认 600/600，0=关闭）；
  * - timeoutSec/waitAnalysisSec/fallbackDefaultVoice/audioDirectorPrompt：原语义保留；
  * - coreHistoryChapters/coreHistoryMaxCards/passerbyHistoryChapters/passerbyHistoryMaxCards：
@@ -25,7 +25,7 @@ import java.io.File
  */
 class AnalysisConfigStore(private val app: Application) {
     companion object {
-        const val PROMPT_SCHEMA_VERSION = 18
+        const val PROMPT_SCHEMA_VERSION = 19
 
         private val _changes = MutableStateFlow(0L)
         internal val changes = _changes.asStateFlow()

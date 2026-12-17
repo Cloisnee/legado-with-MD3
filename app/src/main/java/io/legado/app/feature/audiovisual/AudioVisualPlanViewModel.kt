@@ -24,6 +24,7 @@ import io.legado.app.help.readaloud.visual.VisualStyleStore
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -37,10 +38,10 @@ internal data class PlanRow(val title: String, val detail: String)
 internal data class AudioVisualUiState(
     val key: ChapterKey? = null,
     val style: String = "",
-    val era: String = "",
+    val bookName: String = "",
     val aspect: String = "",
-    val defaultAspect: String = "auto",
-    val passerby: String = "dialogue",
+    val locked: Boolean = false,
+    val chapters: kotlinx.collections.immutable.ImmutableMap<Int, String> = kotlinx.collections.immutable.persistentMapOf(),
     val cards: ImmutableList<VisualStyleCard> = persistentListOf(),
     val sounds: ImmutableList<PlanRow> = persistentListOf(),
     val shots: ImmutableList<PlanRow> = persistentListOf(),
@@ -51,21 +52,21 @@ internal data class AudioVisualUiState(
     val hasImageModels:Boolean = false,
     val imageTasks:ImmutableList<String> = persistentListOf(),
     val error: String? = null,
+    val previewVersion: Long = 0,
 )
 
 internal sealed interface PlanIntent {
+    data class Album(val book: String, val index: Int?) : PlanIntent
     data class Open(val key: ChapterKey) : PlanIntent
     data class Lock(val id: String?) : PlanIntent
     data class Aspect(val value: String) : PlanIntent
-    data class GlobalAspect(val value: String) : PlanIntent
-    data class Passerby(val value: String) : PlanIntent
+    data class Preview(val card: VisualStyleCard, val uri: Uri? = null) : PlanIntent
+    data object DiscardPreview : PlanIntent
     data class Save(val card: VisualStyleCard) : PlanIntent
     data class Restore(val id: String) : PlanIntent
     data class Delete(val id: String) : PlanIntent
-    data object GenerateMissing : PlanIntent
     data object FillShots : PlanIntent
     data object RedrawShots : PlanIntent
-    data object ClearBookImages : PlanIntent
     data class GeneratePortrait(val cardId:String):PlanIntent
     data class Evolve(val cardId:String,val summary:String):PlanIntent
     data class RegenerateAsset(val id:String,val prompt:String?):PlanIntent
@@ -77,6 +78,8 @@ internal sealed interface PlanIntent {
     data class DeleteShot(val id:String):PlanIntent
     data object Rerun : PlanIntent
 }
+
+internal data class StylePreview(val id: String = "", val image: ByteArray? = null, val busy: Boolean = false)
 
 internal class AudioVisualPlanViewModel(
     private val visual: RaVisualRepository,
@@ -91,8 +94,15 @@ internal class AudioVisualPlanViewModel(
     val uiState = state.asStateFlow()
     private val messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val effects = messages.asSharedFlow()
+    private val draft = MutableStateFlow(StylePreview())
+    val preview = draft.asStateFlow()
+    private var previewJob: Job? = null
+    private var revision = 0L
     private var selection: ChapterKey? = null
     private var reading: Job? = null
+    private var albumName = ""
+    private var album = false
+    private var opening: Job? = null
 
     init {
         viewModelScope.launch {
@@ -108,6 +118,20 @@ internal class AudioVisualPlanViewModel(
     }
 
     fun onIntent(intent: PlanIntent) {
+        if (intent is PlanIntent.Album) {
+            album = true
+            opening?.cancel()
+            opening = viewModelScope.launch {
+                val key = visual.albumKey(intent.book)
+                albumName = key?.name.orEmpty()
+                val selected = intent.index ?: visual.albumChapters(intent.book).keys.firstOrNull()
+                val chapter = ChapterKey(intent.book, key?.bookUrl.orEmpty(), key?.sourceKey.orEmpty(), selected)
+                selection = chapter
+                state.value = AudioVisualUiState(key = chapter)
+                reload(chapter)
+            }
+            return
+        }
         if (intent is PlanIntent.Open) {
             selection = intent.key
             reload(intent.key)
@@ -120,16 +144,21 @@ internal class AudioVisualPlanViewModel(
                     is PlanIntent.Lock -> if (intent.id == null) visual.clearUserBookStyleLock(key.book)
                         else visual.setUserBookStyleLock(key.book, intent.id)
                     is PlanIntent.Aspect -> visual.setBookAspect(key.book, intent.value)
-                    is PlanIntent.GlobalAspect -> styles.update { it.copy(defaultAspectMode = intent.value) }
-                    is PlanIntent.Passerby -> styles.update { it.copy(passerbyPortraitMode = intent.value) }
-                    is PlanIntent.Save -> styles.save(intent.card)
+                    is PlanIntent.Preview -> preview(intent)
+                    PlanIntent.DiscardPreview -> {
+                        previewJob?.cancel()
+                        draft.value = StylePreview()
+                    }
+                    is PlanIntent.Save -> {
+                        styles.savePreview(intent.card, draft.value.image)
+                        revision++
+                        draft.value = StylePreview()
+                    }
                     is PlanIntent.Restore -> styles.restore(intent.id)
                     is PlanIntent.Delete -> styles.delete(intent.id)
                     PlanIntent.Rerun -> key.index?.let { messages.emit(director.rerun(key.url, key.book, key.source, it)) }
-                    PlanIntent.GenerateMissing -> generateChapter(key, false)
-                    PlanIntent.FillShots -> generateChapter(key, false, onlyShots=true)
-                    PlanIntent.RedrawShots -> generateChapter(key, true, onlyShots=true)
-                    PlanIntent.ClearBookImages -> clearBook(key)
+                    PlanIntent.FillShots -> generateChapter(key, false)
+                    PlanIntent.RedrawShots -> generateChapter(key, true)
                     is PlanIntent.GeneratePortrait -> portraitsService.scheduleChapter(key.book,key.index?:0,listOf(intent.cardId),priority=ImageTaskPriority.P0_MANUAL)
                     is PlanIntent.Evolve -> portraitsService.evolveAppearance(key.book,intent.cardId,intent.summary,key.index?:0)
                     is PlanIntent.RegenerateAsset -> portraitsService.regenerateAsset(intent.id,intent.prompt)
@@ -139,7 +168,7 @@ internal class AudioVisualPlanViewModel(
                     is PlanIntent.RegenerateShot -> storyboardService.regenerateShot(intent.id,intent.prompt)
                     is PlanIntent.ReplaceShot -> storyboardService.replaceShotFromUri(intent.id,intent.uri)
                     is PlanIntent.DeleteShot -> storyboardService.deleteShotFile(intent.id)
-                    is PlanIntent.Open -> return@launch
+                    is PlanIntent.Open, is PlanIntent.Album -> return@launch
                 }
                 if (key == selection) reload(key)
             } catch (e: CancellationException) { throw e }
@@ -147,17 +176,47 @@ internal class AudioVisualPlanViewModel(
         }
     }
 
-    private suspend fun generateChapter(key:ChapterKey,redraw:Boolean,onlyShots:Boolean=false) {
+    private fun preview(intent: PlanIntent.Preview) {
+        val card = intent.card
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch {
+            val prior = draft.value.takeIf { it.id == card.id } ?: StylePreview(card.id)
+            draft.value = prior.copy(busy = true)
+            try {
+                val image = intent.uri?.let { styles.readPreview(it) } ?: generateSample(card)
+                draft.value = StylePreview(card.id, image)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                draft.value = prior.copy(busy = false)
+                messages.emit(e.message ?: "样图生成失败")
+            }
+        }
+    }
+
+    private suspend fun generateSample(card: VisualStyleCard): ByteArray {
+        val slot = listOf("synthStoryboard", "synthPortrait").firstOrNull { models.queueRefs(it).isNotEmpty() }
+            ?: error("未配置图像合成模型，请先在模型管理中分配生图模型")
+        require(card.artPrompt.isNotBlank()) { "请先填写画风提示词" }
+        val key = "_styles|${java.util.UUID.randomUUID()}"
+        val result = CompletableDeferred<ByteArray>()
+        val request = io.legado.app.help.readaloud.visual.ImageGenRequest(
+            "16:9 横幅风景，远山、云层与水岸建筑，近景树枝，水面反射天空，纯空景，无人物无文字。画风要求：${card.artPrompt}",
+            card.negativePrompt, "16:9")
+        check(imageScheduler.submit(key, "_styles", null, ImageTaskPriority.P0_MANUAL, slot, request,
+            onComplete = { output, _ -> result.complete(output.bytes) },
+            onFailure = { result.completeExceptionally(IllegalStateException(it)) }))
+        imageScheduler.afterFinished(key) { if (!it) result.completeExceptionally(IllegalStateException("样图生成已取消或模型不可用")) }
+        return try { result.await() } finally {
+            if (!result.isCompleted) withContext(NonCancellable) { imageScheduler.cancelTask(key) }
+        }
+    }
+
+    private suspend fun generateChapter(key:ChapterKey,redraw:Boolean) {
         val chapter=key.index?:return
         val context=visual.chapterVisualContext(key.book,key.source,chapter)
         val priority=ImageTaskPriority.P0_MANUAL
-        if(onlyShots) storyboardService.scheduleChapterShots(key.book,key.source,chapter,context.characters,context.emotions,priority,redraw)
-        else storyboardService.scheduleChapterVisuals(key.book,key.source,chapter,context.characters,context.emotions,priority)
+        storyboardService.scheduleChapterShots(key.book,key.source,chapter,context.characters,context.emotions,priority,redraw)
     }
-    private suspend fun clearBook(key:ChapterKey) {
-        storyboardService.clearBookImages(key.book)
-    }
-
     private fun reload(key: ChapterKey) {
         reading?.cancel()
         reading = viewModelScope.launch {
@@ -172,12 +231,13 @@ internal class AudioVisualPlanViewModel(
         val cfg = styles.load()
         val chapter = key.index ?: 0
         val style = visual.effectiveStyleForChapter(key.book, chapter, cfg)
-        val source = when { style.locked -> "用户锁定"; style.row == null -> "默认"; else -> "规划自动" }
+        val chapters = if (album) visual.albumChapters(key.book) else emptyMap()
         val (portraits, assets) = visual.gallery(key.book)
         val hasImageModels=models.queueRefs("synthPortrait").isNotEmpty()||models.queueRefs("synthStoryboard").isNotEmpty()
         val tasks=imageScheduler.taskCount(key.book).let{if(it>0) persistentListOf("$it 张图片正在排队或生成") else persistentListOf()}
         val names = portraits.associate { it.id to it.name }
         val cues = visual.chapterCues(key.book, key.source, chapter)
+        val frames = if (album) visual.shotsOfChapter(key.book, chapter) else cues.shots
         val sounds = cues.audio.map { item ->
             val lane = when (item.type) { AudioTagCodec.TYPE_AMB -> "环境声"; AudioTagCodec.TYPE_BGM -> "BGM"; else -> "音效" }
             PlanRow("$lane · 第 ${item.para} 行 · ${item.displayName} · ${visual.availability(item)}", item.desc)
@@ -191,9 +251,9 @@ internal class AudioVisualPlanViewModel(
         }
         val updates = assets.filter { it.effectiveChapter == key.index && it.kind == "portrait_appearance" }
             .map { PlanRow("${names[it.internalCardId].orEmpty()} · 外观 v${it.appearanceVersion} · 待演进", it.changeSummary) }
-        return AudioVisualUiState(key, "${style.card.name} · $source", style.row?.eraNote.orEmpty(), style.bookAspect,
-            cfg.defaultAspectMode, cfg.passerbyPortraitMode, cfg.cards.toImmutableList(), sounds.toImmutableList(),
+        return AudioVisualUiState(key, style.card.id, if (album) albumName else "", style.bookAspect,
+            style.locked, chapters.toImmutableMap(), cfg.cards.toImmutableList(), sounds.toImmutableList(),
             shots.toImmutableList(), updates.toImmutableList(), portraits.toImmutableList(), assets.toImmutableList(),
-            cues.shots.map { it.copy(imagePath=visual.displayImagePath(it.imagePath)) }.toImmutableList(),hasImageModels,tasks)
+            frames.map { it.copy(imagePath=visual.displayImagePath(it.imagePath)) }.toImmutableList(),hasImageModels,tasks, previewVersion = revision)
     }
 }

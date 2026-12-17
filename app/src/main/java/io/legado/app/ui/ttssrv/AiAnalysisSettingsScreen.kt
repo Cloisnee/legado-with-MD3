@@ -69,9 +69,9 @@ fun AiAnalysisSettingsRouteScreen(onBackClick: () -> Unit) {
 }
 
 private enum class PromptTarget(val title: String, val key: String) {
-    Stage1("阶段1 人物建卡与修订 提示词", "stage1"),
-    Stage2("阶段2 历史人物卡比对 提示词", "stage2"),
-    Stage3("阶段3 闭集话语归属 提示词", "stage3"),
+    Stage1("人物建卡与修订 提示词", "stage1"),
+    Stage2("历史人物卡比对 提示词", "stage2"),
+    Stage3("闭集话语归属 提示词", "stage3"),
     AudioDirector("视听规划 提示词", "audioDirector"),
 }
 

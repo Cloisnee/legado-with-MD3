@@ -16,9 +16,9 @@ object AudioVisualDirectorContract {
     private val cameras = setOf("static", "push_in", "pull_out", "pan_left", "pan_right", "shake_light", "shake_heavy", "flash")
     private val transitions = setOf("fade", "cut", "flash_white")
     private val aspects = setOf("9:16", "16:9")
-    private val negativeFigure = Regex("(?:无|没有|不含|不描绘|不出现|避免|非)(?:任何|具体)?(?:人物特写|人物近景|人物|人脸|身影|背影|剪影|人影|行人|人群)")
+    private val negativeFigure = Regex("(?:无|没有|不含|不描绘|不出现|避免|非)(?:任何|具体)?(?:人物特写|人物近景|人物|人脸|黑影|一袭黑衣|手部|手指|袖口|手套|翻动|扯下|身影|背影|剪影|人影|行人|人群)")
     private val portrait = Regex(
-        "(?<!无)(?<!非)(?<!避免)(?<!不含)(人物特写|正脸特写|人物近景|脸部特写|正面特写|人脸特写|身影|背影|剪影|人影|尸体|" +
+        "(?<!无)(?<!非)(?<!避免)(?<!不含)(人物特写|正脸特写|人物近景|脸部特写|正面特写|人脸特写|黑影|一袭黑衣|手部|手指|袖口|手套|翻动|扯下|身影|背影|剪影|人影|尸体|" +
             "女子|男子|男人|女人|少年|少女|老者|神父|拾荒者|劫匪|干员|行人|人群|坐在驾驶|坐在副驾|站在阴影|在风中祈祷|" +
             "手持.*正|托腮|侧目观看|司机|队长|路人|主角|站立|坐着|开车|奔跑|祈祷|手持|侧目)",
     )

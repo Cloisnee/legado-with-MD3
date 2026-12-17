@@ -1449,7 +1449,7 @@
     <string name="bookshelf_edit_subtitle">%1$s · %2$s</string>
     <string name="bookshelf_empty_global_search">沒有書籍，嘗試全局搜索</string>
     <string name="global_search">全局搜索</string>
-    <string name="cache_management">緩存管理</string>
+    <string name="cache_management">書籍資產管理</string>
     <string name="appearance_setting">外观设置</string>
     <string name="personalization_setting">深度个性化设置</string>
     <string name="personalization_setting_s">字体等深度个性化设置</string>
@@ -2499,8 +2499,6 @@
     <string name="stop_download">停止下載</string>
     <string name="cache_section_bookshelf">書架書籍</string>
     <string name="cache_empty_bookshelf">沒有書架內書籍緩存或下載任務</string>
-    <string name="cache_section_not_in_bookshelf">未在書架</string>
-    <string name="cache_empty_not_in_bookshelf">沒有未在書架的書籍下載狀態</string>
     <string name="cache_download_status_summary">下載中 %1$d · 等待 %2$d · 暫停 %3$d · 失敗 %4$d</string>
     <string name="cache_progress_description">已緩存 %1$d/%2$d 章，進度 %3$d%%</string>
     <string name="a11y_cache_book_item">%1$s，%2$s，%3$s，%4$s</string>

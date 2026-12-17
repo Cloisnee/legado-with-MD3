@@ -41,6 +41,7 @@ class ReadAloudPlayerCoordinator(
     private val sessionStore: ReadAloudSessionStore,
     private val readAloudSettingsGateway: ReadAloudSettingsGateway,
     private val bookRepository: BookRepository,
+    private val catalog: io.legado.app.data.repository.ReadAloudCatalogRepository,
 ) {
     private val refreshRequests = MutableSharedFlow<Unit>(replay = 1)
     private val bookChanges = callbackFlow {
@@ -205,6 +206,13 @@ class ReadAloudPlayerCoordinator(
         chapterSnapshotKey = key
         chapterSnapshotCache = snapshot
         return snapshot
+    }
+
+    internal suspend fun previewLine(url: String, index: Int): io.legado.app.domain.model.readaloud.ReadAloudPlaybackInfo {
+        val current = snapshot()
+        val first = current.takeIf { it.bookUrl == url && it.chapterIndex == index }?.textLines
+            ?.firstOrNull { it.text.isNotBlank() }?.text.orEmpty()
+        return resolvePreview(catalog, url, index, first)
     }
 
     val running: Boolean get() = BaseReadAloudService.isRun
@@ -383,4 +391,15 @@ internal fun formatReadAloudSpeedLabel(speed: Int): String {
     } else {
         String.format("%.1f", display)
     }
+}
+
+internal suspend fun resolvePreview(
+    catalog: io.legado.app.data.repository.ReadAloudCatalogRepository, url: String, index: Int, first: String,
+): io.legado.app.domain.model.readaloud.ReadAloudPlaybackInfo {
+    val book = if (url.isNotBlank() && index >= 0) catalog.bookKeyByBookUrl(url) else null
+    val source = book?.let { catalog.sourceKeyByBookUrl(url) }
+    return io.legado.app.domain.model.readaloud.ReadAloudPlaybackInfo(
+        bookUrl = url, chapterIndex = index, bookKey = book.orEmpty(), sourceKey = source.orEmpty(),
+        lineOrdinal = 1, text = first,
+    )
 }

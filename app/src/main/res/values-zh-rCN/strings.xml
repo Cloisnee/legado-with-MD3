@@ -1979,7 +1979,7 @@
     <string name="bookshelf_edit_subtitle">%1$s · %2$s</string>
     <string name="bookshelf_empty_global_search">没有书籍，尝试全局搜索</string>
     <string name="global_search">全局搜索</string>
-    <string name="cache_management">缓存管理</string>
+    <string name="cache_management">书籍资产管理</string>
     <string name="search_result_count">结果 %1$d</string>
     <string name="search_source_progress"> · 进度 %1$d/%2$d</string>
     <string name="search_empty_scope_disable_precision">%1$s分组搜索结果为空，是否关闭精准搜索？</string>
@@ -2600,8 +2600,6 @@
     <string name="stop_download">停止下载</string>
     <string name="cache_section_bookshelf">书架书籍</string>
     <string name="cache_empty_bookshelf">没有书架内书籍缓存或下载任务</string>
-    <string name="cache_section_not_in_bookshelf">未在书架</string>
-    <string name="cache_empty_not_in_bookshelf">没有未在书架的书籍下载状态</string>
     <string name="cache_download_status_summary">下载中 %1$d · 等待 %2$d · 暂停 %3$d · 失败 %4$d</string>
     <string name="cache_progress_description">已缓存 %1$d/%2$d 章，进度 %3$d%%</string>
     <string name="a11y_cache_book_item">%1$s，%2$s，%3$s，%4$s</string>

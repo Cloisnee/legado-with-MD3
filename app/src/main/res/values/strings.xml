@@ -2037,7 +2037,7 @@
     <string name="bookshelf_selected_count">%1$d selected</string>
     <string name="bookshelf_empty_global_search">No books here. Try global search.</string>
     <string name="global_search">Global search</string>
-    <string name="cache_management">Cache management</string>
+    <string name="cache_management">Book assets</string>
     <string name="search_result_count">Results %1$d</string>
     <string name="search_source_progress"> · Progress %1$d/%2$d</string>
     <string name="search_empty_scope_disable_precision">%1$s group search returned no results. Disable precise search?</string>
@@ -2604,8 +2604,6 @@
     <string name="stop_download">Stop download</string>
     <string name="cache_section_bookshelf">Bookshelf books</string>
     <string name="cache_empty_bookshelf">No cache or download tasks for bookshelf books</string>
-    <string name="cache_section_not_in_bookshelf">Not in bookshelf</string>
-    <string name="cache_empty_not_in_bookshelf">No download state for books outside the bookshelf</string>
     <string name="cache_download_status_summary">Downloading %1$d · Waiting %2$d · Paused %3$d · Failed %4$d</string>
     <string name="cache_progress_description">%1$d of %2$d chapters cached, %3$d percent</string>
     <string name="a11y_cache_book_item">%1$s, %2$s, %3$s, %4$s</string>

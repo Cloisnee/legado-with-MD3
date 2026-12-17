@@ -28,7 +28,7 @@ internal fun List<RaStoryboardShotEntity>.frameAt(line: Int): RaStoryboardShotEn
 
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class AudioVisualTheaterViewModel(
-    sessions: ReadAloudSessionStore,
+    private val sessions: ReadAloudSessionStore,
     private val visual: RaVisualRepository,
     private val styles: VisualStyleStore,
     private val portraits: PortraitVisualService,
@@ -44,17 +44,36 @@ internal class AudioVisualTheaterViewModel(
     private data class Chapter(val book: String, val source: String, val index: Int)
     private fun ReadAloudPlaybackInfo.chapter() = Chapter(bookKey, sourceKey, chapterIndex)
 
+    private val preview = MutableStateFlow(ReadAloudPlaybackInfo())
+    private var linked = player.running
+    private var opened = false
+
+    suspend fun open(url: String, index: Int) {
+        if (opened || linked) return
+        val line = player.previewLine(url, index)
+        if (!linked) {
+            preview.value = line
+            onIntent(TheaterIntent.ToggleControls)
+        }
+        opened = true
+    }
+
     init {
         viewModelScope.launch {
             sessions.state.map { it.status to player.running }.distinctUntilChanged().collect { (status, running) ->
-                state.update { it.copy(isPaused = status != ReadAloudSessionStatus.Playing, stopped = !running) }
+                if (running || status != ReadAloudSessionStatus.Idle) linked = true
+                state.update { it.withPlayback(status, linked, running) }
             }
         }
         viewModelScope.launch {
             player.audioLanesMuted.collect { muted -> state.update { it.copy(audioLanesMuted = muted) } }
         }
         viewModelScope.launch {
-            val lines = sessions.state.map { it.playback.copy(chapterPosition = 0) }.distinctUntilChanged()
+            val lines = combine(sessions.state, preview) { session, initial ->
+                val live = session.playback
+                if (live.bookKey.isNotBlank() && (player.running || session.status != ReadAloudSessionStatus.Idle))
+                    live.copy(chapterPosition = 0) else initial
+            }.distinctUntilChanged()
             lines.map { it.chapter() }.distinctUntilChanged().collectLatest { chapter ->
                 val (book, source, index) = chapter
                 if (book.isBlank() || index < 0) {
@@ -63,15 +82,15 @@ internal class AudioVisualTheaterViewModel(
                 }
                 state.update { it.copy(loading = true, imagePath = "", portraitPath = "", dialogueText = "") }
                 val name = player.snapshot().bookName
-                val config = styles.load()
-                val choices = config.cards.map { TheaterStyle(it.id, it.name) }.toImmutableList()
+                styles.load()
                 val pictures = storyboard.playbackShots(book, source, index)
                 val portraitEvents = scheduler.events.filter {
                     it.bookKey == book && it.state == "READY" && "|portrait|" in it.taskKey
                 }.map { }.onStart { emit(Unit) }
                 val label = visual.chapterLabel(book, index)
-                combine(lines.filter { it.chapter() == chapter }, pictures, portraitEvents, refreshStyle) {
-                        line, shots, _, _ ->
+                combine(lines.filter { it.chapter() == chapter }, pictures, portraitEvents, refreshStyle, styles.config) {
+                        line, shots, _, _, config ->
+                    val choices = config.cards.map { TheaterStyle(it.id, it.name) }.toImmutableList()
                     val shot = shots.firstOrNull { line.lineOrdinal in it.startLine..it.endLine } ?: shots.firstOrNull()
                     val frame = shots.frameAt(line.lineOrdinal)
                     val narrator = line.roleType == SpeechRoleType.Narrator || line.characterId.isNullOrBlank()
@@ -93,13 +112,14 @@ internal class AudioVisualTheaterViewModel(
                         speakerName = line.characterName, emotionTag = line.emotionTag, emotionBucket = bucket,
                         portraitPath = portrait, styleCardId = style.card.id, styleName = style.card.name,
                         dialogSkinId = style.dialogSkinId, accentColor = style.card.accentColor,
+                        motion = TheaterMotion(config.theaterDialogAnimStyle, config.theaterDialogAnimMs),
                         styles = choices, lockedStyle = style.locked, aspectPreference = style.preferredAspect,
                     )
                 }.flowOn(Dispatchers.IO).collect { projection ->
                     state.update { old -> projection.copy(
                         isPaused = old.isPaused, stopped = old.stopped, audioLanesMuted = old.audioLanesMuted,
                         controlsVisible = old.controlsVisible, subtitlesVisible = old.subtitlesVisible,
-                        orientationLock = old.orientationLock,
+                        orientationLocked = old.orientationLocked, manualLandscape = old.manualLandscape, settingsOpen = old.settingsOpen,
                     ) }
                 }
             }
@@ -114,9 +134,11 @@ internal class AudioVisualTheaterViewModel(
             TheaterIntent.TogglePause -> player.togglePause()
             TheaterIntent.NextLine -> player.nextParagraph()
             TheaterIntent.NextChapter -> player.nextChapter()
-            TheaterIntent.RotateLock -> state.update {
-                val locks = OrientationLock.entries
-                it.copy(orientationLock = locks[(it.orientationLock.ordinal + 1) % locks.size])
+            is TheaterIntent.Rotate -> state.update { it.rotate(intent.landscape) }
+            is TheaterIntent.ToggleOrientationLock -> state.update { it.toggleLock(intent.landscape) }
+            is TheaterIntent.Settings -> state.update { it.copy(settingsOpen = intent.show, controlsVisible = true) }
+            is TheaterIntent.SetMotion -> viewModelScope.launch {
+                styles.update { it.copy(theaterDialogAnimStyle = intent.motion.style, theaterDialogAnimMs = intent.motion.ms) }
             }
             TheaterIntent.ToggleSubtitles -> state.update { it.copy(subtitlesVisible = !it.subtitlesVisible) }
             TheaterIntent.ToggleAudioLanes -> viewModelScope.launch { player.toggleAudioLanes() }
@@ -130,9 +152,12 @@ internal class AudioVisualTheaterViewModel(
             }
         }
         hideControls?.cancel()
-        if (state.value.controlsVisible) hideControls = viewModelScope.launch {
+        if (state.value.controlsVisible && !state.value.settingsOpen) hideControls = viewModelScope.launch {
             delay(3500)
             state.update { it.copy(controlsVisible = false) }
         }
     }
 }
+
+internal fun TheaterUiState.withPlayback(status: ReadAloudSessionStatus, linked: Boolean, running: Boolean) =
+    copy(isPaused = status != ReadAloudSessionStatus.Playing, stopped = linked && !running && status == ReadAloudSessionStatus.Idle)

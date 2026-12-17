@@ -252,6 +252,8 @@ object MainNavigator {
 
             MainRouteTtsCache,
             is MainRouteScriptReview,
+            is MainRouteShotAlbum,
+            is MainRoutePortraitAlbum,
             is MainRouteCharacterDetail,
             is MainRouteBookCharacterArchive -> {
                 if (
@@ -259,6 +261,8 @@ object MainNavigator {
                     currentRoute == MainRouteTtsCache ||
                     currentRoute == MainRouteBookCacheManage ||
                     currentRoute == MainRouteRoleScriptManage ||
+                    currentRoute is MainRoutePortraitAlbum ||
+                    currentRoute is MainRouteShotAlbum ||
                     currentRoute is MainRouteCharacterDetail ||
                     currentRoute is MainRouteBookCharacterArchive ||
                     currentRoute is MainRouteScriptReview ||
