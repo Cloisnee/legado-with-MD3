@@ -607,72 +607,70 @@ class CharacterCardRepository(
      * 在同一个 Room 事务里提交，避免中途失败留下“别名已删但新卡未建”的半状态。
      */
     suspend fun releaseAliasAsCard(bookKey: String, internalId: String, alias: String): RaCardEntity =
-        withContext(Dispatchers.IO) {
-            database.withTransaction {
-                val source = cardDao.cardByInternalId(internalId)
-                    ?.takeIf { it.bookKey == bookKey && it.status != "MERGED" }
-                    ?: error("原人物卡不存在")
-                val sourceDocument = decode(source.cardDocumentJson) ?: error("原人物档案损坏")
-                val normalized = CardAliasProjection.normalize(alias)
-                val released = sourceDocument.base.aliases.firstOrNull {
-                    CardAliasProjection.normalize(it.value) == normalized
-                } ?: error("该别名已不存在")
-                val name = released.value.trim()
-                require(name.isNotBlank()) { "别名不能为空" }
-                require(CardAliasProjection.normalize(source.displayName) != normalized) { "别名与主名相同" }
-                require(cardDao.cardsByName(bookKey, name).none {
-                    CardAliasProjection.normalize(it.displayName) == normalized
-                }) { "已有同名人物卡" }
+        database.withTransaction {
+            val source = cardDao.cardByInternalId(internalId)
+                ?.takeIf { it.bookKey == bookKey && it.status != "MERGED" }
+                ?: error("原人物卡不存在")
+            val sourceDocument = decode(source.cardDocumentJson) ?: error("原人物档案损坏")
+            val normalized = CardAliasProjection.normalize(alias)
+            val released = sourceDocument.base.aliases.firstOrNull {
+                CardAliasProjection.normalize(it.value) == normalized
+            } ?: error("该别名已不存在")
+            val name = released.value.trim()
+            require(name.isNotBlank()) { "别名不能为空" }
+            require(CardAliasProjection.normalize(source.displayName) != normalized) { "别名与主名相同" }
+            require(cardDao.cardsByName(bookKey, name).none {
+                CardAliasProjection.normalize(it.displayName) == normalized
+            }) { "已有同名人物卡" }
 
-                val now = System.currentTimeMillis()
-                val updatedDocument = sourceDocument.copy(
-                    base = sourceDocument.base.copy(
-                        aliases = sourceDocument.base.aliases.filterNot {
-                            CardAliasProjection.normalize(it.value) == normalized
-                        },
-                    ),
-                )
-                cardDao.updateHead(
-                    source.internalId, source.displayName, source.roleType, source.gender, source.ageBand,
-                    encodeAliases(updatedDocument), updatedDocument.doubts.isNotEmpty(), encode(updatedDocument),
-                    source.lastChapter, source.currentChapter, source.appearanceCount, now,
-                )
-                cardDao.markUserEdited(source.internalId, now)
+            val now = System.currentTimeMillis()
+            val updatedDocument = sourceDocument.copy(
+                base = sourceDocument.base.copy(
+                    aliases = sourceDocument.base.aliases.filterNot {
+                        CardAliasProjection.normalize(it.value) == normalized
+                    },
+                ),
+            )
+            cardDao.updateHead(
+                source.internalId, source.displayName, source.roleType, source.gender, source.ageBand,
+                encodeAliases(updatedDocument), updatedDocument.doubts.isNotEmpty(), encode(updatedDocument),
+                source.lastChapter, source.currentChapter, source.appearanceCount, now,
+            )
+            cardDao.markUserEdited(source.internalId, now)
 
-                overrides.setOverride(bookKey, internalId, "alias:$normalized", name, deleted = true, locked = true)
-                val created = createCard(bookKey, name, source.roleType, source.gender, source.ageBand,
-                    source.firstChapter, emptyList())
-                val newId = created.internalId
+            overrides.setOverride(bookKey, internalId, "alias:$normalized", name, deleted = true, locked = true)
+            val created = createCard(bookKey, name, source.roleType, source.gender, source.ageBand,
+                source.firstChapter, emptyList())
+            val newId = created.internalId
 
-                cardDao.insertChange(
-                    RaCardChangeEntity(
-                        id = UUID.randomUUID().toString(), bookKey = bookKey,
-                        internalCardId = internalId, chapterIndex = source.lastChapter,
-                        op = "ALIAS_RELEASE", beforeJson = RaJsonCodec.encode(mapOf("alias" to name)),
-                        afterJson = RaJsonCodec.encode(mapOf("removed" to name, "newCardId" to newId)),
-                        reason = "释放别名「$name」为独立人物卡 ${created.cardId}", source = "user", createdAt = now,
-                    ),
-                )
-                cardDao.insertChange(
-                    RaCardChangeEntity(
-                        id = UUID.randomUUID().toString(), bookKey = bookKey,
-                        internalCardId = newId, chapterIndex = created.firstChapter,
-                        op = "ALIAS_RELEASED", beforeJson = "{}",
-                        afterJson = RaJsonCodec.encode(mapOf("displayName" to name, "sourceCardId" to internalId)),
-                        reason = "由「${source.displayName}」释放别名创建", source = "user", createdAt = now,
-                    ),
-                )
-                database.raPlanADao.upsertEvent(
-                    io.legado.app.data.entities.readaloud.RaIdentityEventEntity(
-                        id = "ev_${UUID.randomUUID()}", bookKey = bookKey, op = "SPLIT",
-                        localId = internalId, sourceId = internalId, targetId = newId,
-                        beforeJson = RaJsonCodec.encode(mapOf("alias" to name, "owner" to internalId)),
-                        afterJson = RaJsonCodec.encode(mapOf("alias" to name, "newCard" to newId, "cardId" to created.cardId)),
-                        source = "USER", reason = "释放别名为独立人物角色", createdAt = now,
-                    ),
-                )
-                created
-            }
+            cardDao.insertChange(
+                RaCardChangeEntity(
+                    id = UUID.randomUUID().toString(), bookKey = bookKey,
+                    internalCardId = internalId, chapterIndex = source.lastChapter,
+                    op = "ALIAS_RELEASE", beforeJson = RaJsonCodec.encode(mapOf("alias" to name)),
+                    afterJson = RaJsonCodec.encode(mapOf("removed" to name, "newCardId" to newId)),
+                    reason = "释放别名「$name」为独立人物卡 ${created.cardId}", source = "user", createdAt = now,
+                ),
+            )
+            cardDao.insertChange(
+                RaCardChangeEntity(
+                    id = UUID.randomUUID().toString(), bookKey = bookKey,
+                    internalCardId = newId, chapterIndex = created.firstChapter,
+                    op = "ALIAS_RELEASED", beforeJson = "{}",
+                    afterJson = RaJsonCodec.encode(mapOf("displayName" to name, "sourceCardId" to internalId)),
+                    reason = "由「${source.displayName}」释放别名创建", source = "user", createdAt = now,
+                ),
+            )
+            database.raPlanADao.upsertEvent(
+                io.legado.app.data.entities.readaloud.RaIdentityEventEntity(
+                    id = "ev_${UUID.randomUUID()}", bookKey = bookKey, op = "SPLIT",
+                    localId = internalId, sourceId = internalId, targetId = newId,
+                    beforeJson = RaJsonCodec.encode(mapOf("alias" to name, "owner" to internalId)),
+                    afterJson = RaJsonCodec.encode(mapOf("alias" to name, "newCard" to newId, "cardId" to created.cardId)),
+                    source = "USER", reason = "释放别名为独立人物角色", createdAt = now,
+                ),
+            )
+            created
         }
 
     /** 手动新增人物卡（剧本页/旧 UI 入口）。 */
@@ -684,50 +682,48 @@ class CharacterCardRepository(
         ageBand: String,
         chapterIndex: Int,
         aliases: List<String>,
-    ): RaCardEntity = withContext(Dispatchers.IO) {
-        database.withTransaction {
-            val number = nextCardNumber(bookKey)
-            rememberCardNumber(bookKey, number)
-            val internalId = UUID.randomUUID().toString()
-            val now = System.currentTimeMillis()
-            val cleanAliases = aliases.map { it.trim() }
-                .filter { it.isNotEmpty() && it != displayName }
-                .distinct()
-                .map { CardFact(it, "用户手动添加") }
-            val document = CardDocument(
-                base = io.legado.app.domain.model.readaloud.cards.CardBase(
-                    name = CardFact(displayName, "用户手动添加"),
-                    roleType = CardFact(roleType, "用户手动添加"),
-                    gender = CardFact(gender, "用户手动添加"),
-                    age = CardFact(ageBand, "用户手动添加"),
-                    aliases = cleanAliases,
-                ),
-                summary = io.legado.app.domain.model.readaloud.cards.CardText(""),
-            )
-            val entity = RaCardEntity(
-                internalId = internalId,
-                bookKey = bookKey,
-                cardId = io.legado.app.domain.model.readaloud.cards.CardIds.official(number),
-                cardNumber = number,
-                displayName = displayName,
-                roleType = roleType,
-                gender = gender,
-                ageBand = ageBand,
-                aliasesJson = encodeAliases(document),
-                hasOpenDoubts = false,
-                cardDocumentJson = encode(document),
-                firstChapter = chapterIndex,
-                lastChapter = chapterIndex,
-                currentChapter = chapterIndex,
-                appearanceCount = 1,
-                userEdited = true,
-                status = "ACTIVE",
-                createdAt = now,
-                updatedAt = now,
-            )
-            cardDao.insertCard(entity)
-            entity
-        }
+    ): RaCardEntity = database.withTransaction {
+        val number = nextCardNumber(bookKey)
+        rememberCardNumber(bookKey, number)
+        val internalId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val cleanAliases = aliases.map { it.trim() }
+            .filter { it.isNotEmpty() && it != displayName }
+            .distinct()
+            .map { CardFact(it, "用户手动添加") }
+        val document = CardDocument(
+            base = io.legado.app.domain.model.readaloud.cards.CardBase(
+                name = CardFact(displayName, "用户手动添加"),
+                roleType = CardFact(roleType, "用户手动添加"),
+                gender = CardFact(gender, "用户手动添加"),
+                age = CardFact(ageBand, "用户手动添加"),
+                aliases = cleanAliases,
+            ),
+            summary = io.legado.app.domain.model.readaloud.cards.CardText(""),
+        )
+        val entity = RaCardEntity(
+            internalId = internalId,
+            bookKey = bookKey,
+            cardId = io.legado.app.domain.model.readaloud.cards.CardIds.official(number),
+            cardNumber = number,
+            displayName = displayName,
+            roleType = roleType,
+            gender = gender,
+            ageBand = ageBand,
+            aliasesJson = encodeAliases(document),
+            hasOpenDoubts = false,
+            cardDocumentJson = encode(document),
+            firstChapter = chapterIndex,
+            lastChapter = chapterIndex,
+            currentChapter = chapterIndex,
+            appearanceCount = 1,
+            userEdited = true,
+            status = "ACTIVE",
+            createdAt = now,
+            updatedAt = now,
+        )
+        cardDao.insertCard(entity)
+        entity
     }
 
     /** 手动合并：旧ID写入 redirect 并标记 MERGED，永不重用。 */
@@ -767,6 +763,7 @@ class CharacterCardRepository(
             if (redirect.bookKey != bookKey) return@withTransaction
             cardDao.deleteRedirect(bookKey, internalId)
             cardDao.updateStatus(internalId, "ACTIVE", System.currentTimeMillis())
+            recordChange(bookKey, internalId, card.lastChapter, "UNMERGE", "撤销人物合并")
         }
     }
 

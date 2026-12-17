@@ -68,8 +68,12 @@ class CardContractTest {
 
     @Test fun bookAssetExportUsesBookKeysInsteadOfAmbiguousDisplayNames() {
         val root = Path.of(System.getProperty("user.dir"))
-        val screen = Files.readString(root.resolve("src/main/java/io/legado/app/ui/ttssrv/BookManageScreen.kt"))
-        val viewModel = Files.readString(root.resolve("src/main/java/io/legado/app/ui/ttssrv/BookManageViewModel.kt"))
+        val gallery = root.resolve("src/main/java/io/legado/app/feature/audiovisual/gallery")
+        val screen = Files.readString(gallery.resolve("BookAssetTransfer.kt"))
+        val viewModel = Files.readString(gallery.resolve("BookVisualAssetsViewModel.kt"))
+        assertTrue(screen.contains("exportSel - b.bookKey else exportSel + b.bookKey"))
+        assertTrue(screen.contains("AssetsIntent.Export(pendingExportBooks, uri)"))
+        assertTrue(viewModel.contains("exportBooks(intent.keys, intent.uri)"))
         val exportAll = screen.substringAfter("title = \"导出全部书籍")
             .substringBefore("exportable.forEach")
         val exportSelected = screen.substringAfter("title = \"导出所选")

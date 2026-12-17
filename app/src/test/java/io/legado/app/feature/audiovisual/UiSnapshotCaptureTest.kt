@@ -67,7 +67,7 @@ class UiSnapshotCaptureTest {
 
     private fun snapshotOutput(): File {
         System.getProperty("ui.snapshot.dir")?.let { return File(it).absoluteFile }
-        val working = File(System.getProperty("user.dir")).canonicalFile
+        val working = File(System.getProperty("user.dir") ?: ".").canonicalFile
         val appDirectory = when {
             working.name == "app" && File(working, "build.gradle.kts").isFile -> working
             File(working, "app/build.gradle.kts").isFile -> File(working, "app")
@@ -88,7 +88,12 @@ class UiSnapshotCaptureTest {
                             controlsVisible = true, chapterTitle = "第一章", motion = TheaterMotion("none", 220)),
                         true, {}, {},
                     )
-                    3 -> TheaterMotionSheet(TheaterMotion("scale", 220), {}, {})
+                    3 -> AudioVisualTheaterScreen(
+                        TheaterUiState(loading = false, imagePath = PREVIEW_ASSET, isNarrator = false,
+                            speakerName = "林砚", dialogueText = "雨势渐急。", portraitPath = PREVIEW_ASSET,
+                            controlsVisible = true, settingsOpen = true, chapterTitle = "第一章"),
+                        true, {}, {},
+                    )
                     4 -> {
                         val book = BookAlbum("book", "雾岛", persistentListOf(PREVIEW_ASSET, PREVIEW_ASSET), persistentListOf(PREVIEW_ASSET))
                         BookCacheManageScreen(AssetsUiState(albums = persistentListOf(book)), { _ -> }, { _, _ -> },
@@ -116,7 +121,9 @@ class UiSnapshotCaptureTest {
                                 Box(Modifier.weight(1f)) { RoleScriptTabRow(2, {}) }
                                 PlanRerunAction {}
                             }
-                            PlanStyleCards(planState, {}) {}
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AudioVisualPlanTab(planState, StylePreview()) {}
+                            }
                         }
                     }
                     8 -> VisualStyleSheet(planState().copy(style = VisualStyleStore.defaults.first().id, locked = true), StylePreview(), {}, {})
@@ -136,17 +143,35 @@ class UiSnapshotCaptureTest {
 
     private fun capture(name: String, windowTag: String? = null) {
         compose.waitForIdle()
-        val root = if (windowTag == null) compose.onRoot()
-            else compose.onNode(isRoot() and hasAnyDescendant(hasTestTag(windowTag)), useUnmergedTree = true)
-        val image = root.captureToImage().asAndroidBitmap()
+        // 根节点在 Dialog 的语义节点之外，captureToImage 会错误回退到 Activity 窗口。
+        // 选 Dialog 语义本体才能让 Compose 从实际的 DialogWindowProvider 抓取像素。
+        val target = if (windowTag == null) compose.onRoot()
+            else compose.onNode(isDialog() and hasAnyDescendant(hasTestTag(windowTag)), useUnmergedTree = true)
+        val raw = target.captureToImage().asAndroidBitmap()
         val landscape = name.startsWith("02_")
-        assertEquals("$name width", if (landscape) 800 else 360, image.width)
-        assertEquals("$name height", if (landscape) 360 else 800, image.height)
-        assertTrue("$name has no visible area: ${image.width}x${image.height}", image.width > 300 && image.height > 300)
+        val width = if (landscape) 800 else 360
+        val height = if (landscape) 360 else 800
+        assertEquals("$name window width", width, raw.width)
+        // Robolectric 全屏 Dialog 的底部装饰多 1px；仅允许此精确情形，并留下原图供审计。
+        val image = if (windowTag != null && raw.height == height + 1) {
+            val originals = File(output, "raw").apply { mkdirs() }
+            File(originals, "$name.png").outputStream().use {
+                assertTrue(raw.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            Bitmap.createBitmap(raw, 0, 0, width, height)
+        } else raw
+        assertEquals("$name width", width, image.width)
+        assertEquals("$name height", height, image.height)
+        val pixels = IntArray(width * height)
+        image.getPixels(pixels, 0, width, 0, 0, width, height)
+        val colors = pixels.toSet().size
+        assertTrue("$name is blank or not rendered: $colors colors", colors > 128)
+        println("UI_SNAPSHOT $name raw=${raw.width}x${raw.height} output=${image.width}x${image.height} colors=$colors")
         val file = File(output, "$name.png")
         file.outputStream().use { assertTrue("PNG encode failed: $name", image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         assertTrue("Empty PNG: $file", file.length() > 2_000)
-        image.recycle()
+        if (image !== raw) image.recycle()
+        raw.recycle()
     }
 
     @Test fun captureElevenPortraitScenesWithGeometryAndCanonicalActions() {

@@ -130,20 +130,30 @@ class CharacterArchiveRefactorUiTest {
         val sheet = compose.onNodeWithTag("base-sheet").fetchSemanticsNode().boundsInRoot
         val window = compose.onNode(isRoot() and hasAnyDescendant(hasTestTag("base-sheet"))).fetchSemanticsNode().boundsInRoot
         assertTrue(sheet.top > window.top && window.bottom - sheet.bottom <= with(compose.density) { 80.dp.toPx() })
+        compose.onNode(hasSetTextAction()).performTextReplacement("林砚之")
         compose.onNodeWithText("保存").performClick()
         compose.onNodeWithTag("base-sheet").assertDoesNotExist()
+        compose.waitUntil(20_000) {
+            compose.onAllNodes(hasTestTag("base-name") and hasText("林砚之")).fetchSemanticsNodes().size == 1
+        }
         compose.onNodeWithTag("archive-detail").performScrollToNode(hasText("阿砚"))
         compose.onNodeWithText("阿砚").performClick()
         compose.onNodeWithTag("alias-sheet").assertExists()
         listOf("保存别名修改", "加入裸属类词库", "加入特殊词库", "释放为独立角色", "删除别名").forEach {
             compose.onNodeWithText(it).assertIsDisplayed()
         }
-        compose.onNodeWithText("释放为独立角色").performClick()
-        compose.waitUntil(20_000) { runBlocking {
-            f.room.cards.cards(f.bookKey).any { it.displayName == "阿砚" }
-        } }
+        compose.onNodeWithText("释放为独立角色").assertHasClickAction().performClick()
+        compose.onNodeWithTag("alias-sheet").assertDoesNotExist()
+        compose.waitUntil(20_000) {
+            val empty = compose.onAllNodesWithText("暂无别名").fetchSemanticsNodes().size == 1
+            val notice = org.robolectric.shadows.ShadowToast.getTextOfLatestToast().orEmpty()
+            assertFalse(notice, notice.startsWith("释放失败"))
+            empty && runBlocking { f.room.cards.cards(f.bookKey).any { it.displayName == "阿砚" } }
+        }
+        compose.onNodeWithText("阿砚").assertDoesNotExist()
         compose.runOnIdle { runBlocking {
             val original = requireNotNull(f.room.cards.card(id))
+            assertEquals("林砚之", original.displayName)
             val created = f.room.cards.cards(f.bookKey).single { it.displayName == "阿砚" }
             assertFalse(f.room.cards.decode(original.cardDocumentJson)!!.base.aliases.any { it.value == "阿砚" })
             assertEquals(3, created.cardNumber)
@@ -154,6 +164,27 @@ class CharacterArchiveRefactorUiTest {
         } }
         compose.onNodeWithTag("archive-detail").performScrollToNode(hasTestTag("section-默认声线"))
         compose.onNodeWithTag("section-默认声线").assertIsDisplayed()
+    }
+
+    @Test fun mergedCardCanUndoFromItsOwnArchiveWithoutRestoringRelationEditors() {
+        runBlocking {
+            f.room.cards.mergeCards(f.bookKey, id, related, "测试同一人物")
+            assertEquals("MERGED", f.room.cards.card(id)?.status)
+            assertEquals(related, f.db.characterCardDao.redirect(id)?.toCardId)
+        }
+        detail()
+        compose.onNodeWithText("撤销本次合并").assertIsDisplayed().performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("撤销本次合并").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithTag("detail-info").assertIsDisplayed()
+        runBlocking {
+            assertEquals("ACTIVE", f.room.cards.card(id)?.status)
+            assertNull(f.db.characterCardDao.redirect(id))
+            assertEquals(1, f.room.cards.changesOfCard(f.bookKey, id).count { it.op == "UNMERGE" })
+        }
+        compose.onNodeWithTag("archive-detail").performScrollToNode(hasTestTag("section-关联人物"))
+        compose.onNodeWithText("秦音 · 正式编号_2").assertHasClickAction()
+        compose.onNodeWithText("合并到另一人物").assertDoesNotExist()
+        compose.onNodeWithText("手动拆分所选台词").assertDoesNotExist()
     }
 
     @Test fun chapterEvidenceOpensGroupedSheetAndHighlightedThreeSliceContext() {

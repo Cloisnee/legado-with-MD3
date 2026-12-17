@@ -75,6 +75,7 @@ import io.legado.app.domain.model.readaloud.cards.CardAliasProjection
 import io.legado.app.domain.model.readaloud.cards.CardDocument
 import io.legado.app.domain.model.readaloud.cards.CardRef
 import io.legado.app.domain.model.readaloud.v4.RaCharacter
+import io.legado.app.domain.model.readaloud.v4.RaCharacterStatus
 import io.legado.app.domain.model.readaloud.v4.RaVoiceProfile
 import io.legado.app.ui.theme.adaptiveHorizontalPadding
 import io.legado.app.ui.theme.LegadoTheme
@@ -142,6 +143,7 @@ internal sealed interface ArchiveIntent {
     data class SaveAlias(val oldAlias: String, val newAlias: String) : ArchiveIntent
     data class RemoveAlias(val alias: String) : ArchiveIntent
     data class ReleaseAlias(val alias: String) : ArchiveIntent
+    data object UndoMerge : ArchiveIntent
     data class AddWord(val word: String, val special: Boolean) : ArchiveIntent
     data class ChooseVoice(val tag: String) : ArchiveIntent
     data class Audition(val tag: String) : ArchiveIntent
@@ -178,6 +180,7 @@ class CharacterDetailViewModel(
             is ArchiveIntent.SaveAlias -> editAlias(intent.oldAlias, intent.newAlias)
             is ArchiveIntent.RemoveAlias -> editAlias(intent.alias, null)
             is ArchiveIntent.ReleaseAlias -> releaseAlias(intent.alias)
+            ArchiveIntent.UndoMerge -> undoMerge()
             is ArchiveIntent.AddWord -> addWord(intent)
             is ArchiveIntent.ChooseVoice -> chooseVoice(intent.tag)
             is ArchiveIntent.Audition -> audition(intent.tag)
@@ -188,9 +191,15 @@ class CharacterDetailViewModel(
         }
     }
 
+    private var refresh: kotlinx.coroutines.Job? = null
+
     private fun load(bookKey: String, id: String) {
-        viewModelScope.launch {
-            _state.value = CharacterDetailUiState(bookKey = bookKey, loading = true)
+        refresh?.cancel()
+        refresh = viewModelScope.launch {
+            // 编辑后刷新同一张卡时，不能清空 actor，否则仍可见的 Sheet 会丢失紧接着发出的操作。
+            if (_state.value.actor?.id != id || _state.value.bookKey != bookKey) {
+                _state.value = CharacterDetailUiState(bookKey = bookKey, loading = true)
+            }
             val actor = characters.character(id)
             if (actor == null) {
                 _state.value = CharacterDetailUiState(bookKey = bookKey, loading = false)
@@ -287,11 +296,23 @@ class CharacterDetailViewModel(
         val state = _state.value
         val actor = state.actor ?: return
         viewModelScope.launch {
-            runCatching {
+            try {
                 cards.releaseAliasAsCard(state.bookKey, actor.id, alias)
                 _notices.emit("已将「$alias」释放为独立人物卡")
-            }.onFailure { _notices.emit("释放失败：${it.localizedMessage ?: it.javaClass.simpleName}") }
-            load(state.bookKey, actor.id)
+                load(state.bookKey, actor.id)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (e: Exception) {
+                _notices.emit("释放失败：${e.localizedMessage ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun undoMerge() {
+        val actor = _state.value.actor?.takeIf { it.status == RaCharacterStatus.MERGED } ?: return
+        viewModelScope.launch {
+            characters.unmergeCharacter(actor.id)
+            load(actor.bookKey, actor.id)
         }
     }
 
@@ -436,6 +457,16 @@ fun CharacterDetailRouteScreen(
             if (actor == null || document == null) {
                 item { AppText(if (state.loading) "正在读取人物档案…" else "角色不存在或档案损坏") }
             } else {
+                if (actor.status == RaCharacterStatus.MERGED) {
+                    item("merged") {
+                        GlassCard(Modifier.fillMaxWidth()) {
+                            TinyClickableSettingItem(
+                                title = "撤销本次合并", description = "此人物已合并，点击恢复为独立人物。",
+                                onClick = { vm.onIntent(ArchiveIntent.UndoMerge) },
+                            )
+                        }
+                    }
+                }
                 item("base") {
                     GlassCard(Modifier.fillMaxWidth()) {
                         Row(

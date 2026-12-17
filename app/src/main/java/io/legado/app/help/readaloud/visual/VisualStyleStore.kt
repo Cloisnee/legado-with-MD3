@@ -157,7 +157,8 @@ class VisualStyleStore(private val app: Application) {
         save(defaults.first { it.id == id }).also { cover(id).delete() }
     }
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
-        require(defaults.none { it.id == id })
+        // 内置画风不可删除，连用户替换的封面也要保留。
+        if (defaults.any { it.id == id }) return@withContext load()
         update { old -> old.copy(cards = old.cards.filterNot { it.id == id && !it.builtin }) }.also { cover(id).delete() }
     }
 }

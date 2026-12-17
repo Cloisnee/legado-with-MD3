@@ -34,6 +34,31 @@ class CardTemporalRoomTest {
         assertTrue(result.toString(), result is CardsOutcome.Ready)
     }
 
+    @Test fun releasingAliasIsAtomicAndCannotAllocateTwice() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val cards = f.room.cards
+            val owner = cards.createCard(f.bookKey, "林砚", "核心", "女", "少年", 4, listOf("阿砚", "秦音"))
+            cards.createCard(f.bookKey, "秦音", "核心", "男", "青年", 4, emptyList())
+            val duplicate = runCatching { cards.releaseAliasAsCard(f.bookKey, owner.internalId, "秦音") }
+            assertEquals("已有同名人物卡", duplicate.exceptionOrNull()?.message)
+            assertEquals(owner, cards.card(owner.internalId))
+            assertTrue(f.planA.overrides(f.bookKey, owner.internalId).isEmpty())
+            val child = withTimeout(10_000) { cards.releaseAliasAsCard(f.bookKey, owner.internalId, "阿砚") }
+            assertEquals("阿砚", child.displayName)
+            assertEquals(3, child.cardNumber)
+            assertEquals(owner.roleType, child.roleType)
+            assertEquals(owner.gender, child.gender)
+            assertEquals(owner.ageBand, child.ageBand)
+            assertEquals(owner.firstChapter, child.firstChapter)
+            val current = requireNotNull(cards.card(owner.internalId))
+            assertEquals(listOf("秦音"), requireNotNull(cards.decode(current.cardDocumentJson)).base.aliases.map { it.value })
+            val repeated = runCatching { cards.releaseAliasAsCard(f.bookKey, owner.internalId, "阿砚") }
+            assertEquals("该别名已不存在", repeated.exceptionOrNull()?.message)
+            assertEquals(3, cards.cards(f.bookKey).size)
+            assertEquals(1, f.db.raPlanADao.eventsForActor(f.bookKey, owner.internalId).count { it.op == "SPLIT" })
+        }
+    }
+
     @Test fun aliasTombstoneAndUnlockedAgeEditAreProjectedToS1AndSurvivePublication() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val initial = person(f, "林砚").also { card ->

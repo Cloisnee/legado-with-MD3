@@ -102,37 +102,42 @@ private fun Portrait(state: TheaterUiState, skin: Skin, landscape: Boolean) {
     }
 }
 
+private val TheaterUiState.isDialogueStyle: Boolean get() = !isNarrator && shotType != "cg"
+
 @Composable
 internal fun TheaterDialog(state: TheaterUiState, isLandscape: Boolean) {
-    val ms = state.motion.ms
-    AnimatedContent(state, contentKey = { !it.isNarrator && it.shotType != "cg" },
-        contentAlignment = Alignment.BottomCenter, label = "对白与字幕", transitionSpec = {
-            val transitions = when (state.motion.style) {
-                "none" -> EnterTransition.None togetherWith ExitTransition.None
-                "fade" -> fadeIn(tween(ms)) togetherWith fadeOut(tween(ms))
-                "slide" -> (slideInVertically(tween(ms)) { it / 3 } + fadeIn(tween(ms))) togetherWith
-                    (slideOutVertically(tween(ms)) { it / 3 } + fadeOut(tween(ms)))
-                else -> (scaleIn(tween(ms), initialScale = 0.92f) + fadeIn(tween(ms))) togetherWith
-                    (scaleOut(tween(ms), targetScale = 0.92f) + fadeOut(tween(ms)))
-            }
-            transitions.using(null)
-        }) { frame ->
-        val accent = runCatching { Color(frame.accentColor.toColorInt()) }.getOrDefault(Color(0xFF356496))
-        val skin = dialogSkin(frame.dialogSkinId, accent)
-        val dialogue = !frame.isNarrator && frame.shotType != "cg"
-        val face = dialogue && frame.portraitPath.isNotBlank()
-        val group = Modifier.fillMaxWidth().padding(horizontal = if (isLandscape) 16.dp else 14.dp, vertical = 14.dp)
-            .testTag(if (dialogue) "dialogue-group" else "subtitle-group")
-        if (isLandscape) {
-            Row(group, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
-                DialoguePanel(frame, skin, dialogue, Modifier.weight(1f), true)
-                if (face) Portrait(frame, skin, true)
-            }
-        } else {
-            Column(group, horizontalAlignment = Alignment.Start) {
-                if (face) Portrait(frame, skin, false)
-                DialoguePanel(frame, skin, dialogue, Modifier.fillMaxWidth(), false)
-            }
+    // None 也会让 AnimatedContent 保留上一帧到过渡结束；瞬切时按显示模式重建，绝不残留旧头像。
+    key(if (state.motion.style == "none") state.isDialogueStyle else null) {
+        val ms = state.motion.ms
+        AnimatedContent(state, contentKey = { it.isDialogueStyle },
+            contentAlignment = Alignment.BottomCenter, label = "对白与字幕", transitionSpec = {
+                val transitions = when (state.motion.style) {
+                    "none" -> EnterTransition.None togetherWith ExitTransition.None
+                    "fade" -> fadeIn(tween(ms)) togetherWith fadeOut(tween(ms))
+                    "slide" -> (slideInVertically(tween(ms)) { it / 3 } + fadeIn(tween(ms))) togetherWith
+                        (slideOutVertically(tween(ms)) { it / 3 } + fadeOut(tween(ms)))
+                    else -> (scaleIn(tween(ms), initialScale = 0.92f) + fadeIn(tween(ms))) togetherWith
+                        (scaleOut(tween(ms), targetScale = 0.92f) + fadeOut(tween(ms)))
+                }
+                transitions.using(null)
+            }) { frame ->
+                val accent = runCatching { Color(frame.accentColor.toColorInt()) }.getOrDefault(Color(0xFF356496))
+                val skin = dialogSkin(frame.dialogSkinId, accent)
+                val dialogue = frame.isDialogueStyle
+                val face = dialogue && frame.portraitPath.isNotBlank()
+                val group = Modifier.fillMaxWidth().padding(horizontal = if (isLandscape) 16.dp else 14.dp, vertical = 14.dp)
+                    .testTag(if (dialogue) "dialogue-group" else "subtitle-group")
+                if (isLandscape) {
+                    Row(group, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
+                        DialoguePanel(frame, skin, dialogue, Modifier.weight(1f), true)
+                        if (face) Portrait(frame, skin, true)
+                    }
+                } else {
+                    Column(group, horizontalAlignment = Alignment.Start) {
+                        if (face) Portrait(frame, skin, false)
+                        DialoguePanel(frame, skin, dialogue, Modifier.fillMaxWidth(), false)
+                    }
+                }
         }
     }
 }
