@@ -1,15 +1,18 @@
 package io.legado.app.feature.audiovisual.theater
 
 import android.app.Application
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.runBlocking
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -147,27 +150,49 @@ class AudioVisualTheaterUiTest {
         assertEquals(root, stage)
     }
 
-    @Test fun dialogAndPortraitShareSyncedTransitionAndRespectAnimPrefs() {
+    @Test fun instantDialogueModeRemovesPortraitWithoutTransitionResidue() {
         val line = TheaterUiState(loading = false, isNarrator = false, portraitPath = "/face.webp",
             speakerName = "林砚", dialogueText = "别怕。", motion = TheaterMotion("none", 120))
         val state = mutableStateOf(line)
-        compose.setContent { AppTheme(theme) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            TheaterDialog(state.value, false)
-        } } }
+        compose.setContent { AppTheme(theme) {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.align(Alignment.BottomCenter)) { TheaterDialog(state.value, false) }
+                Box(Modifier.align(Alignment.TopStart).requiredSize(48.dp).testTag("dialog-state").clickable {
+                    state.value = state.value.copy(isNarrator = !state.value.isNarrator)
+                })
+            }
+        } }
         compose.mainClock.autoAdvance = false
-        compose.runOnIdle { state.value = line.copy(isNarrator = true) }
+        compose.onNodeWithTag("dialog-state").performClick()
         compose.mainClock.advanceTimeByFrame()
         compose.onNodeWithTag("portrait", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("dialogue-group").assertDoesNotExist()
         compose.onNodeWithTag("subtitle-group").assertIsDisplayed()
+    }
+
+    @Test fun dialogAndPortraitShareSyncedTransitionAndRespectAnimPrefs() {
+        val line = TheaterUiState(loading = false, isNarrator = false, portraitPath = "/face.webp",
+            speakerName = "林砚", dialogueText = "别怕。", motion = TheaterMotion("none", 120))
+        val state = mutableStateOf(line)
+        compose.setContent { AppTheme(theme) {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.align(Alignment.BottomCenter)) { TheaterDialog(state.value, false) }
+                Box(Modifier.align(Alignment.TopStart).requiredSize(48.dp).testTag("dialog-state").clickable {
+                    state.value = state.value.copy(isNarrator = !state.value.isNarrator)
+                })
+            }
+        } }
+        compose.mainClock.autoAdvance = false
         for (style in listOf("fade", "scale", "slide")) {
             for (ms in listOf(120, 220, 360)) {
-                compose.runOnIdle { state.value = line.copy(motion = TheaterMotion(style, ms)) }
+                compose.runOnIdle { state.value = state.value.copy(motion = TheaterMotion(style, ms)) }
+                compose.mainClock.advanceTimeByFrame()
                 compose.mainClock.advanceTimeBy(ms + 64L)
                 compose.onNodeWithTag("portrait", useUnmergedTree = true).assertIsDisplayed()
-                compose.runOnIdle { state.value = state.value.copy(isNarrator = true) }
+
+                compose.onNodeWithTag("dialog-state").performClick()
                 compose.mainClock.advanceTimeByFrame()
-                compose.mainClock.advanceTimeBy(ms / 2L)
+                repeat((ms / 2L / 16L).toInt()) { compose.mainClock.advanceTimeByFrame() }
                 compose.onNodeWithTag("portrait", useUnmergedTree = true).assertExists()
                 compose.onNodeWithTag("dialogue-group").assertExists()
                 compose.onNodeWithTag("subtitle-group").assertExists()
@@ -175,6 +200,11 @@ class AudioVisualTheaterUiTest {
                 compose.onNodeWithTag("portrait", useUnmergedTree = true).assertDoesNotExist()
                 compose.onNodeWithTag("dialogue-group").assertDoesNotExist()
                 compose.onNodeWithTag("subtitle-group").assertIsDisplayed()
+
+                compose.onNodeWithTag("dialog-state").performClick()
+                compose.mainClock.advanceTimeByFrame()
+                compose.mainClock.advanceTimeBy(ms + 64L)
+                compose.onNodeWithTag("portrait", useUnmergedTree = true).assertIsDisplayed()
             }
         }
         val app = ApplicationProvider.getApplicationContext<Application>()
