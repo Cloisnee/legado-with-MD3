@@ -212,11 +212,14 @@ class VisualGenerationPipelineRoomTest {
             client.hold={it.referenceImages.isEmpty()&&it.prompt.contains("单人主体，画面仅此一人") }
             val card=f.room.cards.createCard(f.bookKey,"CG角色","核心","女","青年",0,emptyList())
             val planId="visual-plan-${f.bookKey}"
+            val street = "雨街上行人交错，一只手从石阶捡起铜钱"
+            f.visual.saveAiStyleUpdate(f.bookKey, 0, VisualStyleStore.DEFAULT, eraNote = " 北宋年间 ")
             insertShotPlan(f,listOf(
                 RaStoryboardShotEntity("cg-${f.bookKey}",planId,"analysis-${f.bookKey}",f.bookKey,0,1,1,1,1,1,
                     shotType="cg",aspect="16:9",sceneName="相遇",presentCardIdsJson=RaJsonCodec.encode(listOf(card.internalId)),imagePrompt="CG相遇",styleCardId=VisualStyleStore.DEFAULT),
                 RaStoryboardShotEntity("scene-${f.bookKey}",planId,"analysis-${f.bookKey}",f.bookKey,0,2,2,2,2,2,
-                    shotType="scene",aspect="16:9",sceneName="空房间",imagePrompt="空房间",styleCardId=VisualStyleStore.DEFAULT),
+                    shotType="scene",aspect="16:9",sceneName="雨街",presentCardIdsJson=RaJsonCodec.encode(emptyList<String>()),
+                    imagePrompt=street,styleCardId=VisualStyleStore.DEFAULT),
             ))
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,listOf(card.internalId))
             awaitShots(f){rows->rows.single{it.id=="scene-${f.bookKey}"}.status=="READY"}
@@ -229,10 +232,15 @@ class VisualGenerationPipelineRoomTest {
             val scene=f.visual.shot("scene-${f.bookKey}")!!
             assertEquals("READY",cg.status)
             val cgRequest=client.requests.first{it.prompt.contains("CG相遇")}
-            val sceneRequest=client.requests.first{it.prompt.contains("空房间")}
+            val sceneRequest = client.requests.single { street in it.prompt }
             assertEquals(1,cgRequest.referenceImages.size)
             assertTrue(cgRequest.prompt.contains("CG角色"))
             assertTrue(sceneRequest.referenceImages.isEmpty())
+            assertTrue(sceneRequest.referenceLabels.isEmpty())
+            val prompt = sceneRequest.prompt
+            assertTrue(prompt, "时代背景：北宋年间" in prompt)
+            assertTrue(prompt, prompt.endsWith("无人为文字、界面和水印"))
+            listOf("纯空景", "无人物", "时代与环境材质").forEach { assertFalse(prompt, it in prompt) }
             assertTrue(File(f.visual.displayImagePath(cg.imagePath)).isFile)
             assertTrue(File(f.visual.displayImagePath(scene.imagePath)).isFile)
         }

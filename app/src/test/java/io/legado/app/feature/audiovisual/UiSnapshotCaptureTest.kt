@@ -322,7 +322,17 @@ class UiSnapshotCaptureTest {
         capture("16_detail_choices", "base-sheet")
         compose.onNodeWithText("保存").performClick()
         compose.onNodeWithTag("base-name").performClick()
-        compose.onNodeWithTag("sheet-action-加入特殊词库", true).assertIsDisplayed()
+        val nameBounds = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("base-sheet")),
+            useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val actions = listOf("加入裸属类词库", "加入特殊词库", "保存").map { label ->
+            compose.onNodeWithTag("sheet-action-$label", true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        actions.forEach { action ->
+            assertTrue("主名输入框与动作卡宽度不同：$nameBounds / $action", abs(nameBounds.width - action.width) <= 2f)
+            assertTrue("主名输入框与动作卡左右未对齐：$nameBounds / $action",
+                abs(nameBounds.left - action.left) <= 2f && abs(nameBounds.right - action.right) <= 2f)
+        }
+        println("UI_GEOMETRY 17_detail_actions inputWidth=${nameBounds.width} actionWidths=${actions.joinToString(",") { it.width.toString() }}")
         capture("17_detail_actions", "base-sheet")
         compose.onNodeWithText("保存").performClick()
 

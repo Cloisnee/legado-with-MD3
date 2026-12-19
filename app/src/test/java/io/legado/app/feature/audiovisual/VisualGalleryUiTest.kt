@@ -105,6 +105,69 @@ class VisualGalleryUiTest {
         visiblePositiveWidth(name)
     }
 
+    @Test fun failedOnlyPortraitRemainsVisibleAndRecoverable() {
+        assertUnreadyPortraitCanBeRecovered("FAILED", "模型超时", "失败：模型超时")
+    }
+
+    @Test fun generatingOnlyPortraitRemainsVisibleAndRecoverableWithoutDuplicateGenerate() {
+        assertUnreadyPortraitCanBeRecovered("GENERATING", "", "生成中")
+    }
+
+    private fun assertUnreadyPortraitCanBeRecovered(status: String, reason: String, statusLabel: String) {
+        val asset = RaVisualAssetEntity("unready-base", "book", "portrait_base", cardId,
+            styleCardId = VisualStyleStore.DEFAULT, status = status, failReason = reason)
+        show(AudioVisualUiState(portraits = persistentListOf(RaVisualRepository.Portrait(cardId, name, "")),
+            assets = persistentListOf(asset), hasImageModels = true))
+        val placeholder = visiblePositiveWidth(statusLabel).assertHasClickAction()
+        listOf("演进外观", "相册替换").forEach { label ->
+            compose.onAllNodes(hasText(label) or hasContentDescription(label)).assertCountEquals(0)
+        }
+        compose.onAllNodes(hasText("×", substring = true)).assertCountEquals(0)
+        val expected = mutableListOf<PlanIntent>()
+        if (status == "FAILED") {
+            visiblePositiveWidth("生图").assertHasClickAction().performClick()
+            expected += PlanIntent.GeneratePortrait(cardId)
+        } else {
+            compose.onNodeWithText("生图").assertDoesNotExist()
+        }
+        placeholder.performClick()
+        compose.onNodeWithTag("lightbox").assertIsDisplayed()
+        compose.onNodeWithContentDescription("相册替换").assertHasClickAction().performClick()
+        expected += PlanIntent.ReplaceAsset(asset.id, pickedUri)
+        compose.onNodeWithContentDescription("重画").assertHasClickAction().performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("重试原立绘")
+        compose.onNodeWithText("提交生成").performClick()
+        expected += PlanIntent.RegenerateAsset(asset.id, "重试原立绘")
+        compose.runOnIdle {
+            assertEquals(1, pickerLaunches)
+            assertEquals(expected, intents)
+        }
+        placeholder.performClick()
+        compose.onNodeWithContentDescription("删除").assertHasClickAction().performClick()
+        compose.runOnIdle { assertEquals(expected + PlanIntent.DeleteAsset(asset.id), intents) }
+    }
+
+    @Test fun latestUsableReadyPortraitCoversTheAlbumWithoutDroppingUnreadyVersions() {
+        val base = RaVisualAssetEntity("old-base", "book", "portrait_base", cardId,
+            styleCardId = VisualStyleStore.DEFAULT, status = "READY", filePath = "/base.webp")
+        val ready = base.copy(id = "ready-appearance", kind = "portrait_appearance", appearanceVersion = 1, filePath = "/v1.webp")
+        show(AudioVisualUiState(portraits = persistentListOf(RaVisualRepository.Portrait(cardId, name, base.filePath)),
+            assets = persistentListOf(base, ready,
+                ready.copy(id = "no-file", appearanceVersion = 2, filePath = ""),
+                ready.copy(id = "evolving", appearanceVersion = 3, status = "PENDING", filePath = ""),
+                ready.copy(id = "pending-emotion", kind = "portrait_emotion", emotionBucket = "愤怒", status = "PENDING", filePath = "")),
+            hasImageModels = true))
+        visiblePositiveWidth("×4")
+        visiblePositiveWidth("待生成").assertHasClickAction()
+        compose.onNodeWithTag("cover-ready-appearance", true).assertIsDisplayed()
+        compose.onNodeWithTag("cover-no-file", true).assertDoesNotExist()
+        compose.onNodeWithTag("cover-evolving", true).assertDoesNotExist()
+        compose.onNodeWithText("基准大头照").performClick()
+        visiblePositiveWidth("$name · 基准大头照 v1 · 第1章")
+        visiblePositiveWidth("当前项（4张）")
+        visiblePositiveWidth("本角色全部（5张）")
+    }
+
     @Test fun compactStoryboardActionsStayVisibleAndTriggerTheirIntents() {
         val shot=RaStoryboardShotEntity("shot","plan","analysis","book",0,1,1,1,1,1,
             sceneName="庭院",imagePrompt="夜色庭院",styleCardId=VisualStyleStore.DEFAULT)

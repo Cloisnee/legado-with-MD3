@@ -530,8 +530,8 @@ class StoryboardVisualService(
         val effective = visual.effectiveStyleForChapter(book, chapter, styles.load())
         val style = effective.card
         val era = effective.row?.eraNote.orEmpty()
-        val prompt = listOf(extra, shot.imagePrompt, era.trim().takeIf { it.isNotBlank() }?.let { "时代与环境材质：$it" },
-            "画风要求：${style.artPrompt}", if (shot.shotType == "scene") "纯空景，无人物、无人物局部肢体、无文字界面" else "无人为文字和水印")
+        val prompt = listOf(extra, shot.imagePrompt, era.trim().takeIf { it.isNotBlank() }?.let { "时代背景：$it" },
+            "画风要求：${style.artPrompt}", "无人为文字、界面和水印")
             .filterNotNull().filter { it.isNotBlank() }.joinToString("。")
         val key="$book|$chapter|shot|${shot.id}"
         val currentRow=visual.shot(shot.id)?:return

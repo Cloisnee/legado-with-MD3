@@ -696,7 +696,8 @@ fun CharacterDetailRouteScreen(
         if (field != null) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 if (field == "name") {
-                    AppTextField(value = editValue, onValueChange = { editValue = it }, label = "主名", singleLine = true)
+                    AppTextField(value = editValue, onValueChange = { editValue = it }, modifier = Modifier.fillMaxWidth(),
+                        label = "主名", singleLine = true)
                     SheetAction("加入裸属类词库") { actor?.let { vm.onIntent(ArchiveIntent.AddWord(it.displayName, false)) } }
                     SheetAction("加入特殊词库") { actor?.let { vm.onIntent(ArchiveIntent.AddWord(it.displayName, true)) } }
                 } else {
@@ -728,7 +729,8 @@ fun CharacterDetailRouteScreen(
     }
 
     AppModalBottomSheet(show = addAliasSheet, onDismissRequest = { addAliasSheet = false }, title = "添加别名") {
-        AppTextField(value = aliasDraft, onValueChange = { aliasDraft = it }, label = "别名", singleLine = true)
+        AppTextField(value = aliasDraft, onValueChange = { aliasDraft = it }, modifier = Modifier.fillMaxWidth(),
+            label = "别名", singleLine = true)
         SheetAction("添加别名") { vm.onIntent(ArchiveIntent.AddAlias(aliasDraft)); addAliasSheet = false }
     }
 
@@ -741,7 +743,8 @@ fun CharacterDetailRouteScreen(
     ) {
         if (alias != null) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                AppTextField(value = aliasEditDraft, onValueChange = { aliasEditDraft = it }, label = "修改别名", singleLine = true)
+                AppTextField(value = aliasEditDraft, onValueChange = { aliasEditDraft = it }, modifier = Modifier.fillMaxWidth(),
+                    label = "修改别名", singleLine = true)
                 SheetAction("保存别名修改") { vm.onIntent(ArchiveIntent.SaveAlias(alias, aliasEditDraft)); selectedAlias = null }
                 SheetAction("加入裸属类词库") { vm.onIntent(ArchiveIntent.AddWord(alias, false)); selectedAlias = null }
                 SheetAction("加入特殊词库") { vm.onIntent(ArchiveIntent.AddWord(alias, true)); selectedAlias = null }
