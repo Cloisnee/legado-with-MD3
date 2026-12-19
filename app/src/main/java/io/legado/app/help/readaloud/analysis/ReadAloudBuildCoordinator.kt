@@ -351,17 +351,21 @@ class ReadAloudBuildCoordinator(
         soundscape.cancelDeferredAudio(s.bookKey, s.fence)
     }
 
-    fun reanalyze(bookUrl: String, chapterIndex: Int, rebuildCards: Boolean = false) {
+    fun reanalyzeChapters(bookUrl: String, chapters: Collection<Int>, rebuildCards: Boolean = false) {
         val buildGeneration = raBuild.generation()
+        val selected = chapters.distinct().sorted()
         scope.launch {
-            try {
-                val book = bookDao.getBook(bookUrl) ?: return@launch
-                val sourceKey = sourceKeyOf(book)
-                val bookKey = bookIdentity.keyOf(bookUrl, sourceKey, buildGeneration) ?: return@launch
-                if (!raBuild.canUseGeneration(bookKey, chapterIndex, buildGeneration)) return@launch
-                stopBook(bookKey, "显式重新分析")
-                val generation = chapterCards.invalidateInFlight(bookKey)
-                val text = textProvider.load(book, chapterIndex, allowDownload = true) ?: return@launch
+            if (selected.isEmpty()) return@launch
+            val book = bookDao.getBook(bookUrl) ?: return@launch
+            val sourceKey = sourceKeyOf(book)
+            val bookKey = bookIdentity.keyOf(bookUrl, sourceKey, buildGeneration) ?: return@launch
+            if (!raBuild.canUseGeneration(bookKey, selected.first(), buildGeneration)) return@launch
+            stopBook(bookKey, "显式重新分析")
+            // 整批仅换代一次；删除书籍或新的重析批次仍可中止余下章节。
+            val generation = chapterCards.invalidateInFlight(bookKey)
+            for (chapterIndex in selected) try {
+                if (!raBuild.canUseGeneration(bookKey, chapterIndex, generation)) return@launch
+                val text = textProvider.load(book, chapterIndex, allowDownload = true) ?: continue
                 val label = catalog.chapterShortLabel(bookUrl, chapterIndex)
                 val input = ChapterCardInput(bookUrl, book.name, bookKey, sourceKey, chapterIndex, label,
                     text.contentHash, text.paragraphs, text.prevText, text.nextText, generation,

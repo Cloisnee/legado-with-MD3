@@ -166,6 +166,27 @@ class CharacterArchiveRefactorUiTest {
         compose.onNodeWithTag("section-默认声线").assertIsDisplayed()
     }
 
+    @Test fun retainedCardListsActiveMergesAndUndoesOnlyChosenSourceWithBilateralAudit() {
+        runBlocking {
+            f.room.cards.mergeCards(f.bookKey, related, id, "同一人")
+            val sources = f.room.cards.mergedSources(f.bookKey, id)
+            assertEquals(related, sources.single().fromInternalId)
+            assertEquals("正式编号_2", sources.single().officialId)
+            assertEquals("已合并角色：秦音（正式编号_2）｜同一人",
+                f.room.cards.changesOfCard(f.bookKey, id).single { it.op == "MERGE_IN" }.reason)
+        }
+        detail()
+        compose.onNodeWithTag("archive-detail").performScrollToNode(hasText("撤销合并"))
+        compose.onNode(hasText("撤销合并") and hasAnyAncestor(hasTestTag("section-变更记录"))).assertHasClickAction().performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("撤销合并").fetchSemanticsNodes().isEmpty() }
+        runBlocking {
+            assertNull(f.db.characterCardDao.redirect(related))
+            assertEquals("ACTIVE", f.room.cards.card(related)?.status)
+            assertTrue(f.room.cards.mergedSources(f.bookKey, id).isEmpty())
+            for (owner in listOf(id, related)) assertEquals(1, f.room.cards.changesOfCard(f.bookKey, owner).count { it.op == "UNMERGE" })
+        }
+    }
+
     @Test fun mergedCardCanUndoFromItsOwnArchiveWithoutRestoringRelationEditors() {
         runBlocking {
             f.room.cards.mergeCards(f.bookKey, id, related, "测试同一人物")

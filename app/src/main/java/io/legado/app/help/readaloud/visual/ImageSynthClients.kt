@@ -33,7 +33,7 @@ data class ImageGenRequest(
     val referenceLabels: List<String> = emptyList(),
 )
 
-data class ImageGenResult(val bytes: ByteArray, val mimeType: String, val latencyMs: Long, val routeUsed: String)
+data class ImageGenResult(val bytes: ByteArray, val mimeType: String, val latencyMs: Long, val routeUsed: String, val refsUsed: Int = 0)
 
 /** 外部响应、下载链接、请求头和异常 cause 均不带出网络层。 */
 class ImageSynthException(
@@ -79,7 +79,7 @@ class ImageSynthClients : ImageSynthClient {
         val size = when (aspect) { "16:9" -> "1312x736"; "9:16" -> "736x1312"; else -> "1024x1024" }
         val imageSize = when (aspect) { "16:9" -> "1280x720"; "9:16" -> "720x1280"; else -> "1024x1024" }
         fun prompt(reference: Boolean): String = if (!reference && input.referenceImages.isNotEmpty())
-            input.prompt + "。严格按上述外貌档案固定五官与发色，服饰按本镜画面描述，保持同一人物。" else input.prompt
+            input.prompt + "。严格按上述外貌档案固定五官与发色，保持同一人物。" else input.prompt
 
         fun builder(path: String) = Request.Builder().url("$base/$path").apply {
             if (platform == "gemini_image") header("x-goog-api-key", provider.apiKey)
@@ -180,7 +180,12 @@ class ImageSynthClients : ImageSynthClient {
                     }
                 })
             }
-            return extract(result, route)
+            val count = when {
+                !usesRef -> 0
+                route == "siliconflow_image" -> 1
+                else -> refs.size
+            }
+            return extract(result, route).copy(refsUsed = count)
         }
 
         suspend fun gemini(): ImageGenResult {
@@ -201,7 +206,7 @@ class ImageSynthClients : ImageSynthClient {
                     putJsonObject("imageConfig") { put("aspectRatio", aspect) }
                 }
             })
-            return extract(result, "gemini_native")
+            return extract(result, "gemini_native").copy(refsUsed = refs.size)
         }
 
         suspend fun wanx(): ImageGenResult {

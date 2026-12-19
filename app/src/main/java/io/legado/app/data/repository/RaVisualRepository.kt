@@ -93,19 +93,6 @@ class RaVisualRepository(
         dao.saveShots(shots)
     }
 
-    suspend fun replaceAppearanceSignals(book: String, chapter: Int, style: String, changes: Map<String, String>) {
-        dao.clearPending(book, chapter)
-        if (changes.isEmpty()) return
-        val assets = assetsOfBook(book).groupBy { it.internalCardId }
-        dao.saveAssets(changes.map { (id, summary) ->
-            val prior = assets[id].orEmpty()
-            val version = (prior.maxOfOrNull { it.appearanceVersion } ?: 0) + 1
-            RaVisualAssetEntity("va_${book}_${id}_v${version}_平静", book, "portrait_appearance", id,
-                version, chapter, styleCardId = style, changeSummary = summary, promptText = summary,
-                referenceAssetId = prior.find { it.kind == "portrait_base" }?.id)
-        })
-    }
-
     suspend fun assetsOfBook(bookKey: String) = dao.assetsOfBook(bookKey)
     fun displayImagePath(path:String):String = if(path.isBlank()) "" else {
         val file=File(path)
@@ -116,8 +103,9 @@ class RaVisualRepository(
     suspend fun insertAsset(row:RaVisualAssetEntity)=dao.insertAssetIfMissing(row)!=-1L
     suspend fun updateAsset(id:String,status:String,path:String,width:Int,height:Int,modelId:String,reason:String)=
         dao.updateGeneratedAsset(id,status,path,width,height,modelId,reason,System.currentTimeMillis())
-    suspend fun claimAsset(id:String, prompt:String, reference:String?)=
-        dao.claimGeneratedAsset(id,prompt,reference,System.currentTimeMillis())==1
+    suspend fun claimAsset(row: RaVisualAssetEntity) = dao.claimGeneratedAsset(
+        row.id, row.promptText, row.referenceAssetId, row.styleCardId, row.changeSummary, System.currentTimeMillis(),
+    ) == 1
     suspend fun failAsset(id:String,reason:String)=dao.failGeneratedAsset(id,reason,System.currentTimeMillis())
     suspend fun resetGeneratedAsset(id:String,prompt:String)=dao.resetGeneratedAsset(id,"PENDING",prompt,System.currentTimeMillis())
     suspend fun markAssetUser(id:String,path:String,width:Int,height:Int)=dao.updateUserAsset(id,path,width,height,System.currentTimeMillis())
@@ -136,7 +124,7 @@ class RaVisualRepository(
         dao.updateShotGenerated(id,status,path,modelId,reason,System.currentTimeMillis())
     suspend fun failShot(id:String,reason:String)=dao.failShotGenerated(id,reason,System.currentTimeMillis())
     suspend fun updateShotPrompt(id:String,prompt:String)=dao.updateShotPrompt(id,prompt,System.currentTimeMillis())
-    suspend fun claimShot(id:String)=dao.claimShot(id,System.currentTimeMillis())==1
+    suspend fun claimShot(id:String, style:String)=dao.claimShot(id,style,System.currentTimeMillis())==1
     suspend fun markShotUser(id:String,path:String)=dao.updateShotUser(id,path,System.currentTimeMillis())
     suspend fun clearShotImage(id:String)=dao.clearShotImage(id,System.currentTimeMillis())
 

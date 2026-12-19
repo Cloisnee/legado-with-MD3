@@ -29,7 +29,8 @@ import io.legado.app.help.readaloud.visual.VisualStyleStore
 import io.legado.app.support.CardFirstIntegrationFixture
 import io.legado.app.ui.book.cache.manage.*
 import io.legado.app.ui.theme.AppTheme
-import io.legado.app.ui.ttssrv.PlanRerunAction
+import io.legado.app.ui.ttssrv.CinemaActions
+import io.legado.app.ui.ttssrv.ChapterRerunSheet
 import io.legado.app.ui.ttssrv.RoleScriptTabRow
 import kotlinx.collections.immutable.*
 import kotlinx.coroutines.runBlocking
@@ -111,15 +112,20 @@ class UiSnapshotCaptureTest {
                         val base = visualAsset("base", cardId, "portrait_base", PREVIEW_ASSET)
                         AlbumScreen(AudioVisualUiState(bookName = "雾岛",
                             portraits = persistentListOf(RaVisualRepository.Portrait(cardId, "林砚", PREVIEW_ASSET)),
-                            assets = persistentListOf(base, base.copy(id = "appearance", kind = "portrait_appearance", appearanceVersion = 1)),
+                            assets = persistentListOf(base, base.copy(id = "appearance", kind = "portrait_appearance", appearanceVersion = 1, effectiveChapter = 3),
+                                base.copy(id = "angry", kind = "portrait_emotion", emotionBucket = "愤怒")),
                             hasImageModels = true), false, {}, {}, {}, {})
                     }
                     7 -> {
-                        val planState = planState()
+                        val planState = planState().copy(
+                            sounds = persistentListOf(PlanRow("音效 · 第 11 行 · 踹门声 · 可用", "木门猛然撞开，短促低沉。")),
+                            shots = persistentListOf(PlanRow("镜2 · 中景 · 仰拍 · 轻震 · 行11–17",
+                                "庙门破开对峙 · 16:9 · 硬切\n演员：沈青、秦音\n门板向内撞开，沈青半蹲起身。\n声效：行11 踹门声")),
+                        )
                         Column(Modifier.fillMaxSize()) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 Box(Modifier.weight(1f)) { RoleScriptTabRow(2, {}) }
-                                PlanRerunAction {}
+                                CinemaActions(false, 2, {}, {})
                             }
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 AudioVisualPlanTab(planState, StylePreview()) {}
@@ -209,6 +215,13 @@ class UiSnapshotCaptureTest {
         compose.onNodeWithContentDescription("搜索").assertDoesNotExist()
         compose.onNodeWithText("筛选").assertDoesNotExist()
         compose.onNodeWithText("未在架").assertDoesNotExist()
+        compose.onNodeWithText("暂无文本缓存").assertIsDisplayed()
+        compose.onNodeWithText("书架书籍").assertDoesNotExist()
+        capture("13_book_text_clean")
+        compose.onNodeWithText("书籍音频").performClick()
+        compose.onNodeWithText("暂无音频缓存").assertIsDisplayed()
+        compose.onAllNodesWithText("书籍音频").assertCountEquals(1)
+        capture("14_book_audio_clean")
         compose.onNodeWithText("书籍图集").performClick()
         compose.onNodeWithTag("album-人物立绘").assertIsDisplayed()
         compose.onNodeWithTag("album-章节分镜").assertIsDisplayed()
@@ -232,7 +245,14 @@ class UiSnapshotCaptureTest {
 
         // 06 — fullscreen pager remains scoped to one character; floating capsule geometry.
         goTo(6)
-        compose.onNodeWithText("基准锚点").performClick()
+        compose.onNodeWithText("×2").assertIsDisplayed()
+        compose.onNodeWithText("演进外观").assertDoesNotExist()
+        compose.onNodeWithText("相册替换").assertDoesNotExist()
+        capture("15_portrait_groups")
+        compose.onNodeWithText("基准大头照").performClick()
+        compose.onNodeWithText("当前项（2张）").assertIsDisplayed()
+        compose.onNodeWithText("本角色全部（3张）").assertIsDisplayed()
+        compose.onNodeWithTag("pager").performTouchInput { swipeRight() }
         compose.onNodeWithTag("lightbox").assertIsDisplayed()
         compose.onNodeWithText("1 / 2").assertIsDisplayed()
         val capsule = compose.onNodeWithTag("capsule").fetchSemanticsNode().boundsInRoot
@@ -247,6 +267,8 @@ class UiSnapshotCaptureTest {
         assertTrue(abs(style07.width - aspect07.width) <= 1f && abs(style07.top - aspect07.top) <= 1f)
         compose.onNodeWithContentDescription("重析").assertHasClickAction()
         listOf("演员", "剧本", "视听规划").forEach { compose.onNodeWithText(it).assertExists() }
+        compose.onNodeWithText("镜2 · 中景 · 仰拍 · 轻震 · 行11–17").assertIsDisplayed()
+        compose.onNodeWithText("声效：行11 踹门声", substring = true).assertIsDisplayed()
         capture("07_cinema_plan_dual_cards")
 
         // 08 — two-column style picker and selected card.
@@ -266,6 +288,8 @@ class UiSnapshotCaptureTest {
         val photo09 = compose.onAllNodesWithTag("archive-photo", true).assertCountEquals(2).onFirst().fetchSemanticsNode().boundsInRoot
         val info09 = compose.onAllNodesWithTag("archive-info", true).assertCountEquals(2).onFirst().fetchSemanticsNode().boundsInRoot
         assertTrue(abs(photo09.width * 2 - info09.width) <= 2f)
+        val number09 = compose.onAllNodesWithTag("archive-number", true).onFirst().fetchSemanticsNode().boundsInRoot
+        assertTrue(abs(number09.center.x - photo09.center.x) <= 1f && number09.top >= photo09.bottom)
         capture("09_archive_list_card")
 
         // 10 — detail top: 1:2 geometry, inset dividers, summary before voice, no edit or lock button.
@@ -281,7 +305,26 @@ class UiSnapshotCaptureTest {
         val voice10 = compose.onNodeWithTag("section-默认声线").fetchSemanticsNode().boundsInRoot
         assertTrue(summary10.top < voice10.top)
         assertTrue(compose.onAllNodesWithTag("base-divider").fetchSemanticsNodes().size >= 3)
+        val number10 = compose.onNodeWithTag("detail-number", true).fetchSemanticsNode().boundsInRoot
+        assertTrue(abs(number10.center.x - face10.center.x) <= 1f && number10.top >= face10.bottom)
+        val inSummary = hasAnyAncestor(hasTestTag("section-人物综述"))
+        val entry = compose.onNode(hasTestTag("fact-entry") and inSummary, true).fetchSemanticsNode().boundsInRoot
+        val badge = compose.onNode(hasTestTag("inline-evidence") and inSummary, true).fetchSemanticsNode().boundsInRoot
+        val body = compose.onNode(hasTestTag("evidence-body") and inSummary, true).fetchSemanticsNode().boundsInRoot
+        assertTrue(entry.width > body.width && badge.left >= body.left && badge.right <= body.right + 1f)
+        assertTrue(badge.center.y in body.top..body.bottom && badge.width > 0 && badge.height > 0)
         capture("10_character_detail_top")
+        compose.onNodeWithTag("base-roleType").performClick()
+        compose.onNodeWithTag("choice-chips").assertIsDisplayed()
+        val chipA = compose.onNodeWithTag("choice-核心").fetchSemanticsNode().boundsInRoot
+        val chipB = compose.onNodeWithTag("choice-特殊").fetchSemanticsNode().boundsInRoot
+        assertTrue(chipA.right < chipB.left && abs(chipA.center.y - chipB.center.y) <= 1f)
+        capture("16_detail_choices", "base-sheet")
+        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithTag("base-name").performClick()
+        compose.onNodeWithTag("sheet-action-加入特殊词库", true).assertIsDisplayed()
+        capture("17_detail_actions", "base-sheet")
+        compose.onNodeWithText("保存").performClick()
 
         // 11 — separate event/doubt/relation cards, grouped chapter rows, and evidence sheet behaviour.
         goTo(11)
@@ -309,13 +352,75 @@ class UiSnapshotCaptureTest {
         compose.onNodeWithText("100").assertDoesNotExist()
         detailList.performScrollToNode(hasTestTag("chapter-header-2"))
         capture("12_character_chapter_groups")
-        detailList.performScrollToNode(hasText("雨夜里，林砚说出了真相。"))
+        detailList.performScrollToNode(hasText("雨夜里，林砚说出了真相。\uFFFC"))
         compose.onNode(hasContentDescription("查看原文证据") and hasAnyAncestor(hasTestTag("section-人物综述"))).performClick()
         compose.onNodeWithTag("evidence-0").assertIsDisplayed()
         compose.onNodeWithText("[2]").performClick()
         compose.waitUntil(20_000) { compose.onAllNodesWithTag("active-slice").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("active-slice").assertIsDisplayed()
         compose.onAllNodesWithTag("context-slice").assertCountEquals(2)
+    }
+
+    @Test fun embeddedCinemaHasNoRerunAndBothStandaloneTabsOfferOrderedChapterSelection() {
+        val embedded = mutableStateOf(true)
+        val tab = mutableStateOf(1)
+        val open = mutableStateOf(false)
+        val accepted = mutableListOf<Pair<List<Int>, Boolean>>()
+        compose.setContent {
+            AppTheme(settings) {
+                Row { CinemaActions(embedded.value, tab.value, {}, { open.value = true }) }
+                if (open.value) ChapterRerunSheet(tab.value == 2, listOf(4, 2, 0, 1, 3), 1,
+                    { "第${it + 1}章 · ${listOf("山门", "雨夜", "风起", "渡河", "重逢")[it]}" }, { open.value = false }) { set, rebuild ->
+                    accepted += set.toList() to rebuild
+                    open.value = false
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("搜索").assertExists()
+        compose.onNodeWithContentDescription("重析").assertDoesNotExist()
+        compose.runOnIdle { tab.value = 2 }
+        compose.onNodeWithContentDescription("重析").assertDoesNotExist()
+        compose.runOnIdle { embedded.value = false; tab.value = 1 }
+        val search = compose.onNodeWithContentDescription("搜索").fetchSemanticsNode().boundsInRoot
+        val action = compose.onNodeWithContentDescription("重析")
+        assertTrue(action.fetchSemanticsNode().boundsInRoot.left >= search.right - 1f)
+        action.performClick()
+        compose.onNodeWithText("自选章节重析").assertIsDisplayed()
+        compose.onNodeWithText("已选 1 / 5 章").assertIsDisplayed()
+        compose.onNodeWithTag("rerun-4").performClick()
+        compose.onNodeWithTag("rerun-0").performClick()
+        compose.onNodeWithText("重做人物卡与剧本（完整流程）").performClick()
+        capture("18_rerun_script", "chapter-rerun")
+        compose.onNodeWithText("确认重析").performClick()
+        compose.runOnIdle { assertEquals(listOf(0, 1, 4) to true, accepted.single()); tab.value = 2 }
+        compose.onNodeWithContentDescription("搜索").assertDoesNotExist()
+        compose.onNodeWithContentDescription("重析").performClick()
+        compose.onNodeWithText("自选章节更新视听规划").assertIsDisplayed()
+        compose.onNodeWithText("已选 1 / 5 章").assertIsDisplayed()
+        compose.onNodeWithText("仅重做剧本").assertDoesNotExist()
+        compose.onNodeWithText("全选").performClick()
+        compose.onNodeWithText("已选 5 / 5 章").assertIsDisplayed()
+        capture("19_rerun_plan", "chapter-rerun")
+        compose.onNodeWithText("取消全选").performClick()
+        compose.onNodeWithText("更新视听规划").assertIsNotEnabled()
+        compose.onNodeWithTag("rerun-2").performClick()
+        compose.onNodeWithText("更新视听规划").performClick()
+        compose.runOnIdle { assertEquals(listOf(2) to false, accepted.last()) }
+    }
+
+    @Test fun bookAssetsLiveImmediatelyBelowCinemaInReadAloudGroup() {
+        val navigated = mutableListOf<io.legado.app.ui.main.my.PrefClickEvent>()
+        compose.setContent { AppTheme(settings) {
+            io.legado.app.ui.main.my.MyScreen(io.legado.app.ui.main.my.MyUiState(), {}, {}, { navigated += it })
+        } }
+        compose.onNodeWithText("朗读日志").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("书籍资产管理").assertIsDisplayed()
+        val cinema = compose.onNodeWithText("影视中心").fetchSemanticsNode().boundsInRoot
+        val assets = compose.onNodeWithText("书籍资产管理").fetchSemanticsNode().boundsInRoot
+        val logs = compose.onNodeWithText("朗读日志").fetchSemanticsNode().boundsInRoot
+        assertTrue(cinema.top < assets.top && assets.top < logs.top)
+        compose.onNodeWithText("书籍资产管理").performClick()
+        compose.runOnIdle { assertEquals(io.legado.app.ui.main.my.PrefClickEvent.OpenBookCacheManage, navigated.single()) }
     }
 
     @Test @Config(qualifiers = "zh-rCN-w800dp-h360dp-land-mdpi")

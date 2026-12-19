@@ -26,12 +26,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.unit.em
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -128,6 +131,7 @@ internal data class CharacterDetailUiState(
     val linkedCharacters: ImmutableList<RaCharacter> = persistentListOf(),
     val allCards: ImmutableList<CardArchiveRow> = persistentListOf(),
     val voice: RaVoiceProfile? = null,
+    val mergedSources: ImmutableList<CharacterCardRepository.MergedSource> = persistentListOf(),
     val changes: ImmutableList<RaCardChangeEntity> = persistentListOf(),
     val speechChapters: ImmutableList<Int> = persistentListOf(),
     val chapterLabels: ImmutableMap<Int, String> = persistentMapOf(),
@@ -144,6 +148,7 @@ internal sealed interface ArchiveIntent {
     data class RemoveAlias(val alias: String) : ArchiveIntent
     data class ReleaseAlias(val alias: String) : ArchiveIntent
     data object UndoMerge : ArchiveIntent
+    data class UndoMergeSource(val id: String) : ArchiveIntent
     data class AddWord(val word: String, val special: Boolean) : ArchiveIntent
     data class ChooseVoice(val tag: String) : ArchiveIntent
     data class Audition(val tag: String) : ArchiveIntent
@@ -181,6 +186,15 @@ class CharacterDetailViewModel(
             is ArchiveIntent.RemoveAlias -> editAlias(intent.alias, null)
             is ArchiveIntent.ReleaseAlias -> releaseAlias(intent.alias)
             ArchiveIntent.UndoMerge -> undoMerge()
+            is ArchiveIntent.UndoMergeSource -> {
+                val state = _state.value
+                val actor = state.actor ?: return
+                if (state.mergedSources.none { it.fromInternalId == intent.id }) return
+                viewModelScope.launch {
+                    cards.unmerge(state.bookKey, intent.id)
+                    load(state.bookKey, actor.id)
+                }
+            }
             is ArchiveIntent.AddWord -> addWord(intent)
             is ArchiveIntent.ChooseVoice -> chooseVoice(intent.tag)
             is ArchiveIntent.Audition -> audition(intent.tag)
@@ -233,6 +247,7 @@ class CharacterDetailViewModel(
                 linkedCharacters = characters.linkedCharacters(bookKey, id).toImmutableList(),
                 allCards = cards.archiveRows(bookKey).toImmutableList(),
                 voice = characters.voiceProfilesOf(id).firstOrNull(),
+                mergedSources = cards.mergedSources(bookKey, id).toImmutableList(),
                 changes = cards.changesOfCard(bookKey, id).toImmutableList(),
                 speechChapters = chapterRows.map { it.chapterIndex }.distinct().sorted().toImmutableList(),
                 chapterLabels = labels.toImmutableMap(),
@@ -474,7 +489,8 @@ fun CharacterDetailRouteScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Surface(
                                     modifier = Modifier.fillMaxWidth().aspectRatio(1f).testTag("detail-photo")
                                         .clip(RoundedCornerShape(12.dp)).clickable { portraitSheet = true },
@@ -521,24 +537,26 @@ fun CharacterDetailRouteScreen(
                 }
                 item("voice") {
                     FactSection("默认声线") {
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
-                                voiceRequest = VoiceTagPickRequest(actor.roleType, actor.gender, actor.ageBand, "选择人物声线") { tag ->
-                                    vm.onIntent(ArchiveIntent.ChooseVoice(tag))
+                        EntryCard {
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                                    voiceRequest = VoiceTagPickRequest(actor.roleType, actor.gender, actor.ageBand, "选择人物声线") { tag ->
+                                        vm.onIntent(ArchiveIntent.ChooseVoice(tag))
+                                    }
+                                },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    AppText(voice?.voiceTag?.ifBlank { "未配音" } ?: "未配音", style = LegadoTheme.typography.titleSmall)
+                                    AppText("点击更换声线", style = LegadoTheme.typography.bodySmall, color = LegadoTheme.colorScheme.onSurfaceVariant)
                                 }
-                            }.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                AppText(voice?.voiceTag?.ifBlank { "未配音" } ?: "未配音", style = LegadoTheme.typography.titleSmall)
-                                AppText("点击更换声线", style = LegadoTheme.typography.bodySmall, color = LegadoTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (!voice?.voiceTag.isNullOrBlank()) {
-                                SmallPlainButton(
-                                    onClick = { vm.onIntent(ArchiveIntent.Audition(voice.voiceTag)) },
-                                    icon = Icons.Default.PlayArrow,
-                                    contentDescription = "试听人物声线",
-                                )
+                                if (!voice?.voiceTag.isNullOrBlank()) {
+                                    SmallPlainButton(
+                                        onClick = { vm.onIntent(ArchiveIntent.Audition(voice.voiceTag)) },
+                                        icon = Icons.Default.PlayArrow,
+                                        contentDescription = "试听人物声线",
+                                    )
+                                }
                             }
                         }
                     }
@@ -623,9 +641,18 @@ fun CharacterDetailRouteScreen(
                 }
                 item("changes") {
                     FactSection("变更记录") {
-                        if (state.changes.isEmpty()) AppText("暂无变更记录")
+                        if (state.changes.isEmpty() && state.mergedSources.isEmpty()) AppText("暂无变更记录")
+                        state.mergedSources.forEach { source ->
+                            EntryCard {
+                                AppText("${source.displayName}（${source.officialId}） · ${chapterLabel(source.createdChapter, state.chapterLabels)}")
+                                AppText(source.reason)
+                                androidx.compose.material3.TextButton(onClick = {
+                                    vm.onIntent(ArchiveIntent.UndoMergeSource(source.fromInternalId))
+                                }) { AppText("撤销合并") }
+                            }
+                        }
                         state.changes.forEach { change ->
-                            AppText("${chapterLabel(change.chapterIndex, state.chapterLabels)} · ${change.op} · ${change.reason}")
+                            EntryCard { AppText("${chapterLabel(change.chapterIndex, state.chapterLabels)} · ${change.op} · ${change.reason}") }
                         }
                     }
                 }
@@ -670,20 +697,21 @@ fun CharacterDetailRouteScreen(
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 if (field == "name") {
                     AppTextField(value = editValue, onValueChange = { editValue = it }, label = "主名", singleLine = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SmallPlainButton(onClick = { actor?.let { vm.onIntent(ArchiveIntent.AddWord(it.displayName, false)) } }, text = "加入裸属类词库")
-                        SmallPlainButton(onClick = { actor?.let { vm.onIntent(ArchiveIntent.AddWord(it.displayName, true)) } }, text = "加入特殊词库")
-                    }
+                    SheetAction("加入裸属类词库") { actor?.let { vm.onIntent(ArchiveIntent.AddWord(it.displayName, false)) } }
+                    SheetAction("加入特殊词库") { actor?.let { vm.onIntent(ArchiveIntent.AddWord(it.displayName, true)) } }
                 } else {
                     val choices = when (field) {
                         "roleType" -> listOf("核心", "路人", "特殊")
                         "gender" -> listOf("男", "女", "其他")
                         else -> listOf("幼年", "少年", "青年", "中年", "老年")
                     }
-                    choices.forEach { option ->
-                        Row(Modifier.fillMaxWidth().testTag("choice-$option").clickable { editValue = option }, verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = editValue == option, onClick = { editValue = option })
-                            AppText(option)
+                    FlowRow(Modifier.fillMaxWidth().testTag("choice-chips"), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        choices.forEach { option ->
+                            androidx.compose.material3.FilterChip(
+                                selected = editValue == option, onClick = { editValue = option },
+                                label = { AppText(option) }, shape = CircleShape, modifier = Modifier.testTag("choice-$option"),
+                            )
                         }
                     }
                 }
@@ -691,23 +719,17 @@ fun CharacterDetailRouteScreen(
                     Checkbox(checked = editLocked, onCheckedChange = { editLocked = it })
                     AppText("锁定此字段，AI 后续不覆盖")
                 }
-                SmallPlainButton(
-                    onClick = {
-                        vm.onIntent(ArchiveIntent.EditBase(field, editValue, editLocked))
-                        editField = null
-                    },
-                    text = "保存",
-                )
+                SheetAction("保存") {
+                    vm.onIntent(ArchiveIntent.EditBase(field, editValue, editLocked))
+                    editField = null
+                }
             }
         }
     }
 
     AppModalBottomSheet(show = addAliasSheet, onDismissRequest = { addAliasSheet = false }, title = "添加别名") {
         AppTextField(value = aliasDraft, onValueChange = { aliasDraft = it }, label = "别名", singleLine = true)
-        SmallPlainButton(
-            onClick = { vm.onIntent(ArchiveIntent.AddAlias(aliasDraft)); addAliasSheet = false },
-            text = "添加别名",
-        )
+        SheetAction("添加别名") { vm.onIntent(ArchiveIntent.AddAlias(aliasDraft)); addAliasSheet = false }
     }
 
     val alias = selectedAlias
@@ -720,21 +742,21 @@ fun CharacterDetailRouteScreen(
         if (alias != null) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 AppTextField(value = aliasEditDraft, onValueChange = { aliasEditDraft = it }, label = "修改别名", singleLine = true)
-                SmallPlainButton(onClick = { vm.onIntent(ArchiveIntent.SaveAlias(alias, aliasEditDraft)); selectedAlias = null }, text = "保存别名修改")
-                SmallPlainButton(onClick = { vm.onIntent(ArchiveIntent.AddWord(alias, false)); selectedAlias = null }, text = "加入裸属类词库")
-                SmallPlainButton(onClick = { vm.onIntent(ArchiveIntent.AddWord(alias, true)); selectedAlias = null }, text = "加入特殊词库")
-                SmallPlainButton(onClick = { vm.onIntent(ArchiveIntent.ReleaseAlias(alias)); selectedAlias = null }, text = "释放为独立角色")
-                SmallPlainButton(onClick = { vm.onIntent(ArchiveIntent.RemoveAlias(alias)); selectedAlias = null }, text = "删除别名", icon = Icons.Default.Delete, contentDescription = "删除别名")
+                SheetAction("保存别名修改") { vm.onIntent(ArchiveIntent.SaveAlias(alias, aliasEditDraft)); selectedAlias = null }
+                SheetAction("加入裸属类词库") { vm.onIntent(ArchiveIntent.AddWord(alias, false)); selectedAlias = null }
+                SheetAction("加入特殊词库") { vm.onIntent(ArchiveIntent.AddWord(alias, true)); selectedAlias = null }
+                SheetAction("释放为独立角色") { vm.onIntent(ArchiveIntent.ReleaseAlias(alias)); selectedAlias = null }
+                SheetAction("删除别名", destructive = true) { vm.onIntent(ArchiveIntent.RemoveAlias(alias)); selectedAlias = null }
             }
         }
     }
 
     AppModalBottomSheet(show = portraitSheet, onDismissRequest = { portraitSheet = false }, title = "人物大头照") {
-        SmallPlainButton(
-            onClick = { portraitSheet = false; picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            text = "从相册换图",
-        )
-        SmallPlainButton(onClick = { vm.onIntent(ArchiveIntent.ClearPortrait); portraitSheet = false }, text = "清除寸照")
+        SheetAction("从相册换图") {
+            portraitSheet = false
+            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
+        SheetAction("清除寸照", destructive = true) { vm.onIntent(ArchiveIntent.ClearPortrait); portraitSheet = false }
     }
 
     AppModalBottomSheet(show = evidenceSheet, onDismissRequest = { evidenceSheet = false }, title = "原文证据") {
@@ -840,7 +862,7 @@ private fun FactSection(
     content: @Composable () -> Unit,
 ) {
     GlassCard(Modifier.fillMaxWidth().testTag("section-$title")) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 AppText(title, Modifier.weight(1f), style = LegadoTheme.typography.titleMedium)
                 endAction?.invoke()
@@ -857,16 +879,47 @@ private fun EvidenceText(
     onEvidence: (List<CardRef>) -> Unit,
     textModifier: Modifier = Modifier,
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        AppText(text, textModifier.weight(1f))
-        if (refs.isNotEmpty()) {
-            IconButton(onClick = { onEvidence(refs) }, modifier = Modifier.size(40.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.BookmarkBorder, contentDescription = "查看原文证据")
-                    AppText(refs.distinct().size.toString(), style = LegadoTheme.typography.labelSmall)
+    EntryCard {
+        if (refs.isEmpty()) {
+            AppText(text, textModifier)
+        } else {
+            val count = refs.distinct().size
+            val annotated = buildAnnotatedString {
+                append(text.trimEnd())
+                appendInlineContent("evidence", "\uFFFC")
+            }
+            val badge = InlineTextContent(Placeholder((1.8f + count.toString().length * .65f).em, 1.35.em,
+                PlaceholderVerticalAlign.TextCenter)) {
+                Row(Modifier.fillMaxSize().testTag("inline-evidence").clip(CircleShape)
+                    .background(LegadoTheme.colorScheme.secondaryContainer).clickable { onEvidence(refs) },
+                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.BookmarkBorder, "查看原文证据", Modifier.size(14.dp))
+                    AppText(count.toString(), style = LegadoTheme.typography.labelSmall)
                 }
             }
+            androidx.compose.material3.Text(annotated, textModifier.testTag("evidence-body"),
+                inlineContent = mapOf("evidence" to badge), color = LegadoTheme.colorScheme.onSurface,
+                style = LegadoTheme.typography.bodyMedium)
         }
+    }
+}
+
+@Composable
+private fun EntryCard(content: @Composable () -> Unit) {
+    Surface(Modifier.fillMaxWidth().testTag("fact-entry"), shape = RoundedCornerShape(12.dp),
+        color = LegadoTheme.colorScheme.surfaceContainerHighest.copy(alpha = .55f)) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+    }
+}
+
+@Composable
+private fun SheetAction(text: String, destructive: Boolean = false, action: () -> Unit) {
+    val colors = LegadoTheme.colorScheme
+    Surface(Modifier.fillMaxWidth().padding(vertical = 3.dp).testTag("sheet-action-$text")
+        .clip(RoundedCornerShape(14.dp)).clickable(onClick = action), shape = RoundedCornerShape(14.dp),
+        color = if (destructive) colors.error.copy(alpha = .10f) else colors.surfaceContainerHighest) {
+        AppText(text, Modifier.padding(15.dp), color = if (destructive) colors.error else colors.onSurface,
+            style = LegadoTheme.typography.titleSmall)
     }
 }
 

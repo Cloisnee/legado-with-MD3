@@ -140,8 +140,6 @@ internal fun BookCacheManageScreen(
             audioCacheLoaded = true
         }
     }
-    val bookshelfSectionTitle = stringResource(R.string.cache_section_bookshelf)
-    val bookshelfSectionEmptyText = stringResource(R.string.cache_empty_bookshelf)
     AppScaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
@@ -200,8 +198,6 @@ internal fun BookCacheManageScreen(
                     },
                 )
                 else cacheSection(
-                    title = bookshelfSectionTitle,
-                    emptyText = bookshelfSectionEmptyText,
                     books = state.shelfBooks,
                     expandedBookUrls = state.expandedBookUrls,
                     chaptersByBookUrl = state.chaptersByBookUrl,
@@ -255,8 +251,6 @@ internal fun BookCacheManageScreen(
 }
 
 private fun LazyListScope.cacheSection(
-    title: String,
-    emptyText: String,
     books: List<BookCacheBookItem>,
     expandedBookUrls: Set<String>,
     chaptersByBookUrl: Map<String, List<BookCacheChapterItem>>,
@@ -265,28 +259,17 @@ private fun LazyListScope.cacheSection(
     onDeleteBook: (BookCacheBookItem) -> Unit,
     onDeleteChapter: (BookCacheBookItem, BookCacheChapterItem) -> Unit,
 ) {
-    item(key = "$title-header") {
-        AppText(
-            text = title,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            style = LegadoTheme.typography.titleSmallEmphasized,
-            color = LegadoTheme.colorScheme.primary
-        )
-    }
     if (books.isEmpty()) {
-        item(key = "$title-empty") {
-            TextCard(
-                text = emptyText,
-                modifier = Modifier.fillMaxWidth(),
-                verticalPadding = 12.dp,
-                horizontalPadding = 12.dp
-            )
+        item(key = "text-empty") {
+            AppText("暂无文本缓存", Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                color = LegadoTheme.colorScheme.onSurfaceVariant)
         }
     } else {
         books.forEach { item ->
             val bookUrl = item.bookUrl
             val expanded = expandedBookUrls.contains(bookUrl)
-            item(key = "$title-book-$bookUrl") {
+            item(key = "text-book-$bookUrl") {
                 BookCacheBookCard(
                     item = item,
                     expanded = expanded,
@@ -299,7 +282,7 @@ private fun LazyListScope.cacheSection(
             if (expanded) {
                 items(
                     items = chaptersByBookUrl[bookUrl].orEmpty(),
-                    key = { chapter -> "$title-chapter-$bookUrl-${chapter.chapterUrl}" }
+                    key = { chapter -> "text-chapter-$bookUrl-${chapter.chapterUrl}" }
                 ) { chapter ->
                     BookCacheChapterRow(
                         item = chapter,

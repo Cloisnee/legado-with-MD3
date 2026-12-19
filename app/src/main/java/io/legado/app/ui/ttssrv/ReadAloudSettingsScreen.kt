@@ -353,6 +353,11 @@ fun ReadAloudSettingsScreen(
             }
             item {
                 SplicedColumnGroup(title = "视听与画面") {
+                    TinySwitchSettingItem(
+                        title = "允许自动生图", checked = visual.autoImageGenEnabled,
+                        description = "关闭时仅生成视听规划与分镜脚本；开启后自动按规划生图。手动生图、补图、重绘和生成样图不受影响。",
+                        onCheckedChange = { enabled -> scope.launch { styles.update { it.copy(autoImageGenEnabled = enabled) } } },
+                    )
                     TinyDropdownSettingItem(title = "全局默认画幅", selectedValue = visual.defaultAspectMode,
                         displayEntries = arrayOf("自适应", "9:16 竖屏", "16:9 横屏"), entryValues = VisualStyleStore.aspects.toTypedArray(),
                         onValueChange = { value -> scope.launch { styles.update { it.copy(defaultAspectMode = value) } } })

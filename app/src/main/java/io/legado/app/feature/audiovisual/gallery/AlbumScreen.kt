@@ -84,8 +84,7 @@ internal fun AlbumScreen(state: AudioVisualUiState, shots: Boolean, back: () -> 
 }
 
 private fun RaVisualAssetEntity.label() = when (kind) {
-    "portrait_base" -> "基准锚点"
-    "portrait_appearance" -> "外观 v$appearanceVersion"
+    "portrait_base", "portrait_appearance" -> "基准大头照"
     else -> emotionBucket
 }
 
@@ -102,30 +101,28 @@ private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (Strin
     var evolve by rememberSaveable { mutableStateOf<String?>(null) }
     var redraw by rememberSaveable { mutableStateOf<String?>(null) }
     var prompt by rememberSaveable { mutableStateOf("") }
-    var pickCard by rememberSaveable { mutableStateOf<String?>(null) }
     var pickImage by rememberSaveable { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            pickCard?.let { send(PlanIntent.ReplacePortrait(it, uri)) }
             pickImage?.let { send(if (shots) PlanIntent.ReplaceShot(it, uri) else PlanIntent.ReplaceAsset(it, uri)) }
         }
-        pickCard = null
         pickImage = null
     }
     fun pick() = picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-    val versions = remember(state.assets) { state.assets.filter { it.kind.startsWith("portrait_") }
+    val versions = remember(state.assets) { state.assets.filter { it.kind.startsWith("portrait_") && it.status == "READY" && it.filePath.isNotBlank() }
         .sortedWith(compareBy<RaVisualAssetEntity> { when (it.kind) { "portrait_base" -> 0; "portrait_appearance" -> 1; else -> 2 } }
             .thenBy { it.appearanceVersion }.thenBy { it.emotionBucket }).groupBy { it.internalCardId } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (state.error != null) item { Text(state.error) }
-        if (!state.hasImageModels) item { Text("未配置图像合成模型，仍可手动从相册换图", style = MaterialTheme.typography.bodySmall) }
+        if (!state.hasImageModels) item { Text("未配置图像合成模型，可在人物档案或大图预览中换图", style = MaterialTheme.typography.bodySmall) }
         items(state.imageTasks) { Text(it) }
         if (!shots) {
             if (state.portraits.isEmpty()) item { Text("暂无人物档案") }
             items(state.portraits, key = { it.id }) { person ->
                 val rows = versions[person.id].orEmpty()
-                val base = rows.firstOrNull { it.kind == "portrait_base" && it.status == "READY" }
+                val base = rows.firstOrNull { it.kind == "portrait_base" }
+                val groups = rows.groupBy { it.label() }
                 GlassCard(Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -137,21 +134,20 @@ private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (Strin
                                 Text(person.name, style = MaterialTheme.typography.titleSmall)
                                 Text(if (rows.isEmpty()) "尚无立绘" else "本角色相册 · 共 ${rows.size} 张", style = MaterialTheme.typography.bodySmall)
                             }
+                            if (base == null) TextButton(onClick = { send(PlanIntent.GeneratePortrait(person.id)) }) { Text("生图") }
                             TextButton(onClick = { open(person.id) }) { Text("详情") }
                         }
-                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
-                            if (base == null) OutlinedButton(onClick = { send(PlanIntent.GeneratePortrait(person.id)) }) { Text("生成立绘") }
-                            else OutlinedButton(onClick = { evolve = person.id; prompt = "" }) { Text("演进外观") }
-                            OutlinedButton(onClick = { pickCard = person.id; pick() }) { Text("相册替换") }
-                        }
                         if (rows.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            rows.forEach { row ->
+                            groups.forEach { (category, history) ->
+                                val row = history.maxBy { it.appearanceVersion }
                                 Column(Modifier.width(86.dp).clickable { selected = row.id }, horizontalAlignment = Alignment.CenterHorizontally) {
                                     Box(Modifier.size(86.dp).clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                                        if (row.filePath.isNotBlank()) AsyncImage(row.filePath, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                        else Text(statusText(row.status, row.failReason), style = MaterialTheme.typography.labelSmall)
+                                        AsyncImage(row.filePath, null, Modifier.fillMaxSize().testTag("cover-${row.id}"), contentScale = ContentScale.Crop)
+                                        if (history.size > 1) Text("×${history.size}", Modifier.align(Alignment.TopEnd)
+                                            .padding(4.dp).background(Color.Black.copy(alpha = .72f), RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp), color = Color.White, style = MaterialTheme.typography.labelSmall)
                                     }
-                                    Text(row.label(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                                    Text(category, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }
@@ -190,7 +186,8 @@ private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (Strin
         val pages = if (shots) state.visualShots.filter { it.chapterIndex == state.key?.index }.map {
             AlbumPage(it.id, it.imagePath, "镜${it.shotNo} · ${it.sceneName} (${it.typeLabel})", it.imagePrompt, it.modelId == "user")
         } else versions[person].orEmpty().map {
-            AlbumPage(it.id, it.filePath, "$name · ${it.label()}", it.promptText, it.source == "user")
+            AlbumPage(it.id, it.filePath, "$name · ${it.label()} v${it.appearanceVersion} · 第${it.effectiveChapter + 1}章",
+                it.promptText, it.source == "user", it.label())
         }
         if (pages.any { it.id == id }) VisualLightboxDialog(pages, id, person != null && !shots, { selected = null },
             { evolve = person; prompt = "" }, { redraw = it.id; prompt = it.prompt }, { pickImage = it.id; pick() }, {

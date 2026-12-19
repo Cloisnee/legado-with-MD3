@@ -398,8 +398,11 @@ internal suspend fun resolvePreview(
 ): io.legado.app.domain.model.readaloud.ReadAloudPlaybackInfo {
     val book = if (url.isNotBlank() && index >= 0) catalog.bookKeyByBookUrl(url) else null
     val source = book?.let { catalog.sourceKeyByBookUrl(url) }
+    val line = if (book != null && source != null && first.isBlank()) catalog.firstScriptLine(book, source, index) else null
     return io.legado.app.domain.model.readaloud.ReadAloudPlaybackInfo(
         bookUrl = url, chapterIndex = index, bookKey = book.orEmpty(), sourceKey = source.orEmpty(),
-        lineOrdinal = 1, text = first,
+        lineOrdinal = 1, text = line?.text ?: first,
+        roleType = line?.roleType ?: io.legado.app.domain.model.readaloud.SpeechRoleType.Narrator,
+        characterId = line?.characterId, characterName = line?.surfaceName.orEmpty(),
     )
 }

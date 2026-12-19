@@ -232,6 +232,8 @@ class BookManageViewModel : ViewModel() {
             val newCharacterId = if (isNarrator) null else pendingIds[lineIndex]?.takeIf { it.isNotBlank() }
             if (!isNarrator && newCharacterId.isNullOrBlank()) return@forEach
             if (name == line.speaker && newCharacterId == line.characterId) return@forEach
+            raBuild.assignSegments(state.currentBookKey, ch, listOf(line.segmentId), newCharacterId,
+                if (isNarrator) "" else name)
             raBuild.saveOverride(
                 bookKey = state.currentBookKey,
                 chapterIndex = ch,
@@ -282,7 +284,7 @@ class BookManageViewModel : ViewModel() {
         }
     }
 
-    fun reanalyze(chapter: Int, rebuildCards: Boolean = false) {
+    fun reanalyze(chapters: Collection<Int>, rebuildCards: Boolean = false) {
         viewModelScope.launch {
             val url = externalBookUrl ?: _uiState.value.currentBookUrl
             if (url.isBlank()) {
@@ -291,10 +293,10 @@ class BookManageViewModel : ViewModel() {
             }
             val ok = runCatching {
                 val scheduler: ReadAloudBuildCoordinator = GlobalContext.get().get()
-                scheduler.reanalyze(url, chapter, rebuildCards)
+                scheduler.reanalyzeChapters(url, chapters, rebuildCards)
             }.onFailure { AppLog.put("重析入队失败: ${it.localizedMessage}", it) }.isSuccess
             _effects.tryEmit(
-                if (ok) "已提交重新分析（${chLabel(chapter)}）" else "重析提交失败，请查看日志",
+                if (ok) "已提交重新分析（${chapters.size} 章）" else "重析提交失败，请查看日志",
             )
         }
     }

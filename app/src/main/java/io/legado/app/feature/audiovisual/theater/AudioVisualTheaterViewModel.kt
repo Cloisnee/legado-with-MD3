@@ -49,11 +49,12 @@ internal class AudioVisualTheaterViewModel(
     private var opened = false
 
     suspend fun open(url: String, index: Int) {
-        if (opened || linked) return
+        if (opened || sessions.state.value.playback.bookKey.isNotBlank()) return
         val line = player.previewLine(url, index)
-        if (!linked) {
+        // 待命也有前台服务，但此时没有任何实时台词。IO 期间若已开播，实时行优先。
+        if (sessions.state.value.playback.bookKey.isBlank()) {
             preview.value = line
-            onIntent(TheaterIntent.ToggleControls)
+            state.update { it.copy(controlsVisible = true, isPaused = true) }
         }
         opened = true
     }

@@ -21,13 +21,18 @@ import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 
 @Stable
-internal data class AlbumPage(val id: String, val path: String, val title: String, val prompt: String, val user: Boolean)
+internal data class AlbumPage(val id: String, val path: String, val title: String, val prompt: String, val user: Boolean, val category: String = "")
 
 @Composable
-internal fun VisualLightboxDialog(pages: List<AlbumPage>, start: String, portrait: Boolean, close: () -> Unit,
+internal fun VisualLightboxDialog(album: List<AlbumPage>, start: String, portrait: Boolean, close: () -> Unit,
     evolve: () -> Unit, redraw: (AlbumPage) -> Unit, replace: (AlbumPage) -> Unit, delete: (AlbumPage) -> Unit) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        val pager = rememberPagerState(pages.indexOfFirst { it.id == start }) { pages.size }
+        var all by remember(start) { mutableStateOf(false) }
+        val category = album.first { it.id == start }.category
+        val group = album.filter { it.category == category }
+        val pages = if (portrait && !all) group else album
+        var position by remember(start) { mutableStateOf(start) }
+        val pager = key(all, start) { rememberPagerState(pages.indexOfFirst { it.id == position }.coerceAtLeast(0)) { pages.size } }
         val page = pages[pager.currentPage.coerceIn(pages.indices)]
         Column(Modifier.fillMaxSize().background(Color(0xFF09090D)).testTag("lightbox").safeDrawingPadding(),
             horizontalAlignment = Alignment.CenterHorizontally) {
@@ -36,6 +41,17 @@ internal fun VisualLightboxDialog(pages: List<AlbumPage>, start: String, portrai
                 Column(Modifier.weight(1f)) {
                     Text(page.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${pager.currentPage + 1} / ${pages.size}", color = Color.LightGray, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            if (portrait) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("当前项（${group.size}张）", "本角色全部（${album.size}张）").forEachIndexed { index, title ->
+                    val active = (index == 1) == all
+                    Text(title, Modifier.background(Color.White.copy(alpha = if (active) .18f else .04f), CircleShape)
+                        .clickable(enabled = !active) {
+                            position = page.id.takeIf { index == 1 || page.category == category } ?: start
+                            all = index == 1
+                        }.padding(horizontal = 12.dp, vertical = 9.dp), color = if (active) Color.White else Color.LightGray,
+                        style = MaterialTheme.typography.labelLarge)
                 }
             }
             HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().testTag("pager"), key = { pages[it].id }) { index ->

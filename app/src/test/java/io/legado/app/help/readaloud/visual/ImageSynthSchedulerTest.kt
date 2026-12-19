@@ -223,6 +223,31 @@ class ImageSynthSchedulerTest {
         }
     }
 
+    @Test fun oneTerminalLogCarriesWholeFallbackChainRouteAndActualReferenceCount() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            configure(f.models, f.server.address.port, 1)
+            val scheduler = ImageSynthScheduler(f.models, ImageSynthClient { _, model, request ->
+                if (model.id == "img1") error("first unavailable")
+                val count = if (request.prompt == "edit") 2 else 0
+                ImageGenResult(png, "image/png", 1, if (count == 2) "openai_edits" else "openai_gen", count)
+            })
+            try {
+                for (name in listOf("edit", "fallback")) {
+                    val key = "book|3|log-r2-$name"
+                    scheduler.submit(key, "book", 3, ImageTaskPriority.P0_MANUAL, "synthStoryboard",
+                        ImageGenRequest(name, referenceImages = listOf(png, png)), { _, _ -> })
+                    val entries = withTimeout(4000) {
+                        io.legado.app.constant.AppLog.logsFlow.first { rows -> rows.any { key in it.message } }
+                    }
+                    val line = entries.single { key in it.message }.message
+                    assertTrue(line, "image/model-img1 → image/model-img2" in line && "最终模型 image/model-img2" in line)
+                    if (name == "edit") assertTrue(line, "路由 openai_edits" in line && "参考图2张" in line && "降级" !in line)
+                    else assertTrue(line, "路由 openai_gen" in line && "参考图0张/降级文生图" in line)
+                }
+            } finally { scheduler.close() }
+        }
+    }
+
     @Test fun taskLogUsesResolvedChapterLabelBeforeOrdinal() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             configure(f.models, f.server.address.port, 1)

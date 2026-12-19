@@ -49,7 +49,7 @@ class VisualGalleryUiTest {
     private val registry=object:ActivityResultRegistry() {
         override fun <I,O> onLaunch(requestCode:Int,contract:ActivityResultContract<I,O>,input:I,options:ActivityOptionsCompat?) {
             pickerLaunches++
-            // Exercise the real Activity Result callback, including conversion to ReplacePortrait.
+            // Exercise the real Activity Result callback, including conversion to ReplaceAsset.
             dispatchResult(requestCode,pickedUri)
         }
     }
@@ -79,15 +79,13 @@ class VisualGalleryUiTest {
         show(AudioVisualUiState(portraits=persistentListOf(RaVisualRepository.Portrait(cardId,name,""))))
         visiblePositiveWidth(name)
         visiblePositiveWidth("尚无立绘")
-        visiblePositiveWidth("生成立绘").assertHasClickAction().performClick()
+        visiblePositiveWidth("生图").assertHasClickAction().performClick()
         assertEquals(PlanIntent.GeneratePortrait(cardId),intents.single())
         visiblePositiveWidth("详情").performClick()
         assertEquals(listOf(cardId),opened)
-        visiblePositiveWidth("相册替换").assertHasClickAction().performClick()
-        compose.runOnIdle {
-            assertEquals(1,pickerLaunches)
-            assertEquals(PlanIntent.ReplacePortrait(cardId,pickedUri),intents.last())
-        }
+        compose.onNodeWithText("演进外观").assertDoesNotExist()
+        compose.onNodeWithText("相册替换").assertDoesNotExist()
+        assertEquals(0, pickerLaunches)
     }
 
     @Test fun portraitFullscreenPreviewUsesChineseNameInsteadOfInternalUuid() {
@@ -95,8 +93,13 @@ class VisualGalleryUiTest {
         show(AudioVisualUiState(portraits=persistentListOf(RaVisualRepository.Portrait(cardId,name,asset.filePath)),
             assets=persistentListOf(asset),hasImageModels=true))
         visiblePositiveWidth(name)
-        compose.onNodeWithText("基准锚点").performClick()
-        visiblePositiveWidth("$name · 基准锚点")
+        compose.onNodeWithText("基准大头照").performClick()
+        visiblePositiveWidth("$name · 基准大头照 v0 · 第1章")
+        compose.onNodeWithContentDescription("相册替换").assertHasClickAction().performClick()
+        compose.runOnIdle {
+            assertEquals(1, pickerLaunches)
+            assertEquals(PlanIntent.ReplaceAsset(asset.id, pickedUri), intents.single())
+        }
         compose.onAllNodes(hasText(cardId,substring=true)).assertCountEquals(0)
         compose.onNodeWithContentDescription("关闭").assertIsDisplayed().performClick()
         visiblePositiveWidth(name)
@@ -136,17 +139,32 @@ class VisualGalleryUiTest {
             styleCardId = VisualStyleStore.DEFAULT, status = "READY", filePath = "/a.webp")
         show(AudioVisualUiState(portraits = persistentListOf(RaVisualRepository.Portrait(cardId, name, base.filePath),
             RaVisualRepository.Portrait("b", "秦音", "/b.webp")), assets = persistentListOf(base,
-            base.copy(id = "v", kind = "portrait_appearance", appearanceVersion = 1),
+            base.copy(id = "v", kind = "portrait_appearance", appearanceVersion = 1, effectiveChapter = 4),
+            base.copy(id = "angry", kind = "portrait_emotion", emotionBucket = "愤怒"),
             base.copy(id = "b", internalCardId = "b", filePath = "/b.webp")), hasImageModels = true))
-        compose.onAllNodesWithText("基准锚点")[0].performClick()
+        compose.onNodeWithText("生图").assertDoesNotExist()
+        compose.onNodeWithText("相册替换").assertDoesNotExist()
+        compose.onNodeWithText("演进外观").assertDoesNotExist()
+        visiblePositiveWidth("×2")
+        compose.onNodeWithTag("cover-v", true).assertIsDisplayed()
+        compose.onAllNodesWithText("基准大头照")[0].performClick()
+        visiblePositiveWidth("当前项（2张）")
+        visiblePositiveWidth("本角色全部（3张）").performClick()
+        visiblePositiveWidth("2 / 3")
+        compose.onNodeWithTag("pager").performTouchInput { swipeLeft() }
+        visiblePositiveWidth("3 / 3")
+        visiblePositiveWidth("$name · 愤怒 v0 · 第1章")
+        visiblePositiveWidth("当前项（2张）").performClick()
+        visiblePositiveWidth("2 / 2")
+        compose.onNodeWithTag("pager").performTouchInput { swipeRight() }
         visiblePositiveWidth("1 / 2")
         repeat(2) { compose.onNodeWithTag("pager").performTouchInput { swipeLeft() }; compose.waitForIdle() }
         visiblePositiveWidth("2 / 2")
-        visiblePositiveWidth("$name · 外观 v1")
+        visiblePositiveWidth("$name · 基准大头照 v1 · 第5章")
         compose.onNodeWithContentDescription("演进外观").performClick()
-        compose.onNode(hasSetTextAction()).performTextReplacement("佩戴银色发簪")
+        compose.onNode(hasSetTextAction()).performTextReplacement("眉间多了一颗痣")
         compose.onNodeWithText("提交生成").performClick()
-        compose.runOnIdle { assertEquals(PlanIntent.Evolve(cardId, "佩戴银色发簪"), intents.single()) }
+        compose.runOnIdle { assertEquals(PlanIntent.Evolve(cardId, "眉间多了一颗痣"), intents.single()) }
     }
 
     @Test fun compactCinemaHasOnlyThreeTabsInCanonicalOrder() {

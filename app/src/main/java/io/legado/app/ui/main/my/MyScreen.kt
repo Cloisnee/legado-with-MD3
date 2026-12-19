@@ -231,6 +231,13 @@ fun MyScreen(
                     onClick = { onNavigate(PrefClickEvent.OpenRoleScriptManage) }
                 )
                 ClickableSettingItem(
+                    title = stringResource(R.string.cache_management),
+                    imageVector = Icons.Default.Download,
+                    onClick = {
+                        onNavigate(PrefClickEvent.OpenBookCacheManage)
+                    }
+                )
+                ClickableSettingItem(
                     title = stringResource(R.string.tts_cache_manage),
                     imageVector = Icons.Default.BugReport,
                     onClick = { onNavigate(PrefClickEvent.OpenReadAloudLogs) }
@@ -257,13 +264,6 @@ fun MyScreen(
                     imageVector = Icons.Default.History,
                     onClick = {
                         onNavigate(PrefClickEvent.OpenReadRecord)
-                    }
-                )
-                ClickableSettingItem(
-                    title = stringResource(R.string.cache_management),
-                    imageVector = Icons.Default.Download,
-                    onClick = {
-                        onNavigate(PrefClickEvent.OpenBookCacheManage)
                     }
                 )
                 ClickableSettingItem(

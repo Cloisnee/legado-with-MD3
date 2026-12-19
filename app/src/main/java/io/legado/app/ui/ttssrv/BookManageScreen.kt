@@ -17,6 +17,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -170,10 +172,12 @@ fun BookManageScreen(
 
     fun tailMin(): Int = vm.tailMin()
 
-    var showReanalysisMenu by remember { mutableStateOf(false) }
-    fun enqueueReanalyze(rebuildCards: Boolean = false) {
-        val ch = state.selectedChapter ?: return
-        vm.reanalyze(ch, rebuildCards)
+    var showReanalysis by remember(state.currentBookKey, hostTab, embedded) { mutableStateOf(false) }
+    if (showReanalysis) ChapterRerunSheet(hostTab == 2, state.chapters, state.selectedChapter, ::chFullTitle,
+        dismiss = { showReanalysis = false }) { selected, rebuild ->
+        showReanalysis = false
+        if (hostTab == 1) vm.reanalyze(selected, rebuild)
+        else plan.onIntent(io.legado.app.feature.audiovisual.PlanIntent.Rerun(selected))
     }
 
     LaunchedEffect(Unit) {
@@ -231,35 +235,10 @@ fun BookManageScreen(
                     }
                 },
                 actions = {
-                    if (hostTab == 1) TopBarActionButton(
-                        onClick = {
-                            searchMode = !searchMode
-                            if (!searchMode) query = ""
-                        },
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "搜索",
-                    )
-                    // 独立入口（二合一面）顶栏只保留搜索：重析仅剧本审查（嵌入）提供
-                    if (embedded && hostTab == 1) {
-                        Box {
-                            TopBarActionButton(
-                                onClick = { showReanalysisMenu = true },
-                                imageVector = Icons.Default.FindReplace,
-                                contentDescription = "重新分析本章",
-                            )
-                            RoundDropdownMenu(expanded = showReanalysisMenu, onDismissRequest = { showReanalysisMenu = false }) {
-                                RoundDropdownMenuItem(text = "只重做本章剧本", onClick = {
-                                    showReanalysisMenu = false; enqueueReanalyze()
-                                })
-                                RoundDropdownMenuItem(text = "重做本章人物卡与剧本", onClick = {
-                                    showReanalysisMenu = false; enqueueReanalyze(true)
-                                })
-                            }
-                        }
-                    }
-                    if (hostTab == 2) PlanRerunAction {
-                        plan.onIntent(io.legado.app.feature.audiovisual.PlanIntent.Rerun)
-                    }
+                    CinemaActions(embedded, hostTab, onSearch = {
+                        searchMode = !searchMode
+                        if (!searchMode) query = ""
+                    }, onRerun = { showReanalysis = true })
                 },
                 bottomContent = {
                     AnimatedVisibility(
@@ -995,6 +974,49 @@ private fun SmallChoiceTag(text: String, selected: Boolean, onClick: () -> Unit)
     }
 }
 @Composable
-internal fun PlanRerunAction(onClick: () -> Unit) {
-    TopBarActionButton(onClick = onClick, imageVector = Icons.Default.FindReplace, contentDescription = "重析")
+internal fun CinemaActions(embedded: Boolean, tab: Int, onSearch: () -> Unit, onRerun: () -> Unit) {
+    if (tab == 1) TopBarActionButton(onClick = onSearch, imageVector = Icons.Default.Search, contentDescription = "搜索")
+    if (!embedded && tab in 1..2) TopBarActionButton(onClick = onRerun,
+        imageVector = Icons.Default.FindReplace, contentDescription = "重析")
+}
+
+@Composable
+internal fun ChapterRerunSheet(visual: Boolean, chapters: List<Int>, current: Int?, label: (Int) -> String,
+    dismiss: () -> Unit, submit: (Set<Int>, Boolean) -> Unit) {
+    val ordered = remember(chapters) { chapters.distinct().sorted() }
+    var selected by remember(ordered, current) { mutableStateOf(setOfNotNull(current?.takeIf { it in ordered })) }
+    var rebuild by remember { mutableStateOf(false) }
+    AppModalBottomSheet(show = true, onDismissRequest = dismiss, modifier = Modifier.testTag("chapter-rerun"),
+        title = if (visual) "自选章节更新视听规划" else "自选章节重析") {
+        if (!visual) {
+            listOf("仅重做剧本", "重做人物卡与剧本（完整流程）").forEachIndexed { index, title ->
+                Row(Modifier.fillMaxWidth().clickable { rebuild = index == 1 }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.RadioButton(selected = (index == 1) == rebuild, onClick = null)
+                    AppText(title, Modifier.padding(start = 10.dp))
+                }
+            }
+        }
+        val all = ordered.isNotEmpty() && selected.size == ordered.size
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            AppText("已选 ${selected.size} / ${ordered.size} 章", Modifier.weight(1f))
+            androidx.compose.material3.TextButton(enabled = ordered.isNotEmpty(),
+                onClick = { selected = if (all) emptySet() else ordered.toSet() }) { AppText(if (all) "取消全选" else "全选") }
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 360.dp)) {
+            items(ordered, key = { it }) { chapter ->
+                val checked = chapter in selected
+                Row(Modifier.fillMaxWidth().testTag("rerun-$chapter").clickable {
+                    selected = if (checked) selected - chapter else selected + chapter
+                }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AppCheckbox(checked, onCheckedChange = null)
+                    AppText(label(chapter), Modifier.padding(start = 10.dp), maxLines = 2)
+                }
+            }
+        }
+        androidx.compose.material3.FilledTonalButton(modifier = Modifier.fillMaxWidth(), enabled = selected.isNotEmpty(),
+            onClick = { submit(selected.toSortedSet(), rebuild) }) {
+            AppText(if (visual) "更新视听规划" else "确认重析")
+        }
+    }
 }

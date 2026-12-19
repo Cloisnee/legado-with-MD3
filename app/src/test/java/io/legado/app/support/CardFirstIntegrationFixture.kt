@@ -118,7 +118,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
             key
         }
     }
-    fun newPipeline() = CardFirstPipeline(room.cards,room.chapters,config,models,ai,catalog,casting,planA,room.builds,CardBuildOwners(),genericClassifier)
+    fun newPipeline() = CardFirstPipeline(room.cards,room.chapters,config,models,ai,catalog,casting,planA,room.builds,CardBuildOwners(),genericClassifier,portraitVisual)
     suspend fun configureModels(s1:Boolean=true,s2:Boolean=true,s3:Boolean=true,director:Boolean=false) {
         models.save(AiModelsConfig(providers=listOf(AiProvider("fixture","fixture","http://127.0.0.1:${server.address.port}","fixture-key",maxConcurrency=2)),
             models=(1..3).map { AiModelEntry("stage$it","fixture","stage$it","stage$it",requestAttempts=1,validateRetries=1,timeoutMs=10_000) } +
@@ -131,20 +131,20 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
         val input = user(request)
         val count = input.getInt("lineCount")
         val example = JSONObject(AudioDirectorPrompt.DEFAULT.substringAfter("\n```json\n").substringBefore("\n```"))
-        val audio = example.getJSONObject("audio")
-        audio.put("bgm", JSONArray())
-        if (allLines) {
-            // 一条环境声占第 1 行，其余行各一条音效，精确验证有序行锚点。
-            audio.put("sfx", JSONArray((2..count).map { line ->
-                JSONObject().put("line", line).put("pos", "中").put("tag", "动静$line").put("desc", "顺序验收")
-            }))
-        } else {
-            audio.getJSONArray("sfx").getJSONObject(0).put("line", 1)
-        }
         val shots = example.getJSONArray("storyboard")
         val shot = shots.getJSONObject(0).put("endLine", count)
+        val audio = shot.getJSONObject("audio")
+        val sfx = shots.getJSONObject(1).getJSONObject("audio").getJSONArray("sfx")
+        if (allLines) {
+            audio.put("sfx", JSONArray((2..count).map { line ->
+                JSONObject().put("line", line).put("pos", "中").put("delayMs", 0).put("tag", "动静$line")
+                    .put("desc", "顺序验收").put("anchor", "原文锚点$line")
+            }))
+        } else {
+            sfx.getJSONObject(0).put("line", 1)
+            audio.put("sfx", sfx)
+        }
         example.put("storyboard", JSONArray().put(shot))
-        example.put("characterVisualUpdates", JSONArray().put(JSONObject().put("cardId", "正式编号_1").put("changeSummary", "换上银甲")))
         return example.toString()
     }
 

@@ -15,6 +15,11 @@ import io.legado.app.ui.book.readaloud.player.theaterCoverInfo
 import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.withTimeout
+import io.legado.app.domain.model.readaloud.ReadAloudSessionStatus
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -99,6 +104,54 @@ class AudioVisualTheaterTest {
             assertEquals(first.id, frames.frameAt(0)?.id)
             assertTrue(file.delete())
             assertNull(pictures.first().frameAt(1))
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun armedServiceWithNoPlaybackShowsRealFrameAndFirstLineThenHandsOverToLiveStream() = runBlocking {
+        val service = io.legado.app.service.BaseReadAloudService::class.java.getDeclaredField("isRun")
+        service.isAccessible = true
+        val before = service.getBoolean(null)
+        val store = androidx.lifecycle.ViewModelStore()
+        Dispatchers.setMain(kotlinx.coroutines.test.UnconfinedTestDispatcher())
+        try {
+            CardFirstIntegrationFixture().use { f ->
+                val input = f.input()
+                val result = f.pipeline.ensureScript(input, io.legado.app.help.readaloud.analysis.AiPriority.P0_CURRENT)
+                assertTrue(result is io.legado.app.help.readaloud.cardfirst.ScriptOutcome.Ready)
+                val analysis = requireNotNull(f.room.builds.getBuild(f.bookKey, f.sourceKey, 0)?.analysisId)
+                val first = f.room.builds.segments(analysis).first().text
+                val file = File(f.app.cacheDir, "armed.png")
+                file.outputStream().use { Bitmap.createBitmap(16, 32, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+                f.db.raDirectionDao.upsertPlan(RaDirectionPlanEntity("armed", analysis, f.bookKey, 0, SoundscapeDirectorService.MODULE, "READY"))
+                f.visual.saveStoryboard("armed", listOf(RaStoryboardShotEntity("shot-armed", "armed", analysis, f.bookKey, 0,
+                    1, 1, 3, 1, 3, sceneName = "雨夜", imagePrompt = "雨夜", styleCardId = VisualStyleStore.DEFAULT,
+                    status = "READY", imagePath = file.absolutePath)))
+                val sessions = io.legado.app.model.ReadAloudSessionStore()
+                sessions.setStatus(ReadAloudSessionStatus.Paused)
+                service.setBoolean(null, true)
+                val player = io.legado.app.ui.book.readaloud.player.ReadAloudPlayerCoordinator(f.app, sessions, f.aloud,
+                    io.legado.app.data.repository.BookRepository(f.db.bookDao, f.db.bookChapterDao, f.db), f.catalog)
+                assertTrue(player.running && sessions.state.value.playback.bookKey.isBlank())
+                val vm = AudioVisualTheaterViewModel(sessions, f.visual, f.styles, f.portraitVisual, f.storyboardVisual, f.imageScheduler, player)
+                store.put("armed", vm)
+                vm.open(f.book.bookUrl, 0)
+                val preview = withTimeout(8000) { vm.uiState.first { !it.loading && it.imagePath.isNotEmpty() } }
+                assertEquals(file.absolutePath, preview.imagePath)
+                assertEquals(first, preview.dialogueText)
+                assertTrue(first.isNotBlank() && preview.isPaused && preview.controlsVisible && !preview.stopped)
+                sessions.updatePlayback(sessions.state.value.playback.copy(bookKey = f.bookKey, sourceKey = f.sourceKey,
+                    chapterIndex = 0, lineOrdinal = 2, text = "第二句"))
+                sessions.setStatus(ReadAloudSessionStatus.Playing)
+                val live = withTimeout(8000) { vm.uiState.first { it.dialogueText == "第二句" && !it.isPaused } }
+                assertEquals(file.absolutePath, live.imagePath)
+                store.clear()
+                assertTrue(file.delete())
+            }
+        } finally {
+            service.setBoolean(null, before)
+            store.clear()
+            Dispatchers.resetMain()
         }
     }
 

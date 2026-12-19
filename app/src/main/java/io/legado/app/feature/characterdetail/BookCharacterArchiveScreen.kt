@@ -145,7 +145,8 @@ fun BookCharacterArchiveRouteScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = androidx.compose.ui.Alignment.Top,
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Column(Modifier.weight(1f), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Surface(
                                     modifier = Modifier.fillMaxWidth().aspectRatio(1f).testTag("archive-photo").clip(RoundedCornerShape(12.dp)),
                                     shape = RoundedCornerShape(12.dp),

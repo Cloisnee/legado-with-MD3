@@ -128,6 +128,9 @@ class ReadAloudCatalogRepository(
     suspend fun chapterShortLabelsByBookKey(bookKey: String): Map<Int, String> =
         resolvedChaptersByBookKey(bookKey).mapValues { it.value.shortLabel }
 
+    suspend fun firstScriptLine(bookKey: String, sourceKey: String, index: Int) =
+        buildGateway.segmentsOfChapter(bookKey, sourceKey, index).firstOrNull { it.text.isNotBlank() }
+
     suspend fun lineCounts(bookKey: String, sourceKey: String): Map<Int, Int> =
         buildGateway.lineCounts(bookKey, sourceKey)
 

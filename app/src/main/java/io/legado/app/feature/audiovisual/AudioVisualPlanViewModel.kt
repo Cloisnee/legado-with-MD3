@@ -15,7 +15,6 @@ import io.legado.app.help.readaloud.visual.StoryboardVisualService
 import io.legado.app.help.readaloud.visual.ImageTaskPriority
 import io.legado.app.help.readaloud.analysis.queueRefs
 import io.legado.app.data.repository.cameraLabel
-import io.legado.app.data.repository.typeLabel
 import io.legado.app.help.readaloud.audio.AudioPlanStore
 import io.legado.app.help.readaloud.audio.AudioTagCodec
 import io.legado.app.help.readaloud.audio.SoundscapeDirectorService
@@ -70,13 +69,12 @@ internal sealed interface PlanIntent {
     data class GeneratePortrait(val cardId:String):PlanIntent
     data class Evolve(val cardId:String,val summary:String):PlanIntent
     data class RegenerateAsset(val id:String,val prompt:String?):PlanIntent
-    data class ReplacePortrait(val cardId:String,val uri:Uri):PlanIntent
     data class ReplaceAsset(val id:String,val uri:Uri):PlanIntent
     data class DeleteAsset(val id:String):PlanIntent
     data class RegenerateShot(val id:String,val prompt:String?):PlanIntent
     data class ReplaceShot(val id:String,val uri:Uri):PlanIntent
     data class DeleteShot(val id:String):PlanIntent
-    data object Rerun : PlanIntent
+    data class Rerun(val chapters: Set<Int>) : PlanIntent
 }
 
 internal data class StylePreview(val id: String = "", val image: ByteArray? = null, val busy: Boolean = false)
@@ -156,13 +154,15 @@ internal class AudioVisualPlanViewModel(
                     }
                     is PlanIntent.Restore -> styles.restore(intent.id)
                     is PlanIntent.Delete -> styles.delete(intent.id)
-                    PlanIntent.Rerun -> key.index?.let { messages.emit(director.rerun(key.url, key.book, key.source, it)) }
+                    is PlanIntent.Rerun -> {
+                        val outcomes = intent.chapters.sorted().map { director.rerun(key.url, key.book, key.source, it) }
+                        messages.emit(outcomes.groupingBy { it }.eachCount().entries.joinToString("；") { "${it.value}章：${it.key}" })
+                    }
                     PlanIntent.FillShots -> generateChapter(key, false)
                     PlanIntent.RedrawShots -> generateChapter(key, true)
                     is PlanIntent.GeneratePortrait -> portraitsService.scheduleChapter(key.book,key.index?:0,listOf(intent.cardId),priority=ImageTaskPriority.P0_MANUAL)
                     is PlanIntent.Evolve -> portraitsService.evolveAppearance(key.book,intent.cardId,intent.summary,key.index?:0)
                     is PlanIntent.RegenerateAsset -> portraitsService.regenerateAsset(intent.id,intent.prompt)
-                    is PlanIntent.ReplacePortrait -> portraitsService.replacePortraitFromUri(key.book,key.index?:0,intent.cardId,intent.uri)
                     is PlanIntent.ReplaceAsset -> portraitsService.replaceAssetFromUri(intent.id,intent.uri)
                     is PlanIntent.DeleteAsset -> portraitsService.deleteAssetFile(intent.id)
                     is PlanIntent.RegenerateShot -> storyboardService.regenerateShot(intent.id,intent.prompt)
@@ -245,12 +245,23 @@ internal class AudioVisualPlanViewModel(
         val shots = cues.shots.map { shot ->
             val transition = when (shot.transition) { "cut" -> "硬切"; "flash_white" -> "闪白"; else -> "淡入淡出" }
             val present = RaJsonCodec.decode<List<String>>(shot.presentCardIdsJson).mapNotNull(names::get)
-            PlanRow("镜${shot.shotNo} · ${shot.sceneName} · 第 ${shot.startLine}–${shot.endLine} 行",
-                "${shot.typeLabel} · ${shot.aspect} · ${shot.cameraLabel} · $transition\n" +
-                    (if (present.isEmpty()) "" else "在场：${present.joinToString("、")}\n") + shot.imagePrompt)
+            val framing = shot.imagePrompt.substringBefore('】', "").removePrefix("【").replace("·", " · ")
+            val cuesHere = cues.audio.filter { it.para in shot.startLine..shot.endLine }
+                .joinToString("、") { "行${it.para} ${it.displayName}" }
+            PlanRow("镜${shot.shotNo} · ${framing.ifBlank { shot.sceneName }} · ${shot.cameraLabel} · 行${shot.startLine}–${shot.endLine}",
+                "${shot.sceneName} · ${shot.aspect} · $transition\n演员：${present.joinToString("、").ifBlank { "无" }}\n" +
+                    "${shot.imagePrompt.substringAfter('】')}\n声效：${cuesHere.ifBlank { "无" }}")
         }
         val updates = assets.filter { it.effectiveChapter == key.index && it.kind == "portrait_appearance" }
-            .map { PlanRow("${names[it.internalCardId].orEmpty()} · 外观 v${it.appearanceVersion} · 待演进", it.changeSummary) }
+            .map { asset ->
+                val status = when (asset.status) {
+                    "READY" -> "已就绪"
+                    "GENERATING" -> "生成中"
+                    "FAILED" -> "生成失败"
+                    else -> "待演进"
+                }
+                PlanRow("${names[asset.internalCardId].orEmpty()} · 外观 v${asset.appearanceVersion} · $status", asset.changeSummary)
+            }
         return AudioVisualUiState(key, style.card.id, if (album) albumName else "", style.bookAspect,
             style.locked, chapters.toImmutableMap(), cfg.cards.toImmutableList(), sounds.toImmutableList(),
             shots.toImmutableList(), updates.toImmutableList(), portraits.toImmutableList(), assets.toImmutableList(),

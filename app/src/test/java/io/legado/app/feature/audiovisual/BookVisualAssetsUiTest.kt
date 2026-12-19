@@ -59,12 +59,14 @@ class BookVisualAssetsUiTest {
         fun tab(title: String) = compose.onNode(hasText(title) and isSelectable())
         tab("书籍文本").assertIsSelected().assertIsDisplayed()
         tab("书籍音频").performClick().assertIsSelected()
-        compose.onNodeWithText("暂无朗读音频缓存").assertIsDisplayed()
+        compose.onNodeWithText("暂无音频缓存").assertIsDisplayed()
+        compose.onAllNodesWithText("书籍音频").assertCountEquals(1)
         tab("书籍图集").performClick().assertIsSelected()
         compose.onNodeWithTag("album-人物立绘").assertIsDisplayed()
         compose.onNodeWithTag("album-章节分镜").assertIsDisplayed()
         tab("书籍文本").performClick().assertIsSelected()
-        compose.onNodeWithText("书架书籍").assertExists()
+        compose.onNodeWithText("书架书籍").assertDoesNotExist()
+        compose.onNodeWithText("暂无文本缓存").assertIsDisplayed()
     }
 
     @Test fun bookAlbumKeepsTwoIndependentPhotoContainersAndClearKeepsIntentScoped() {

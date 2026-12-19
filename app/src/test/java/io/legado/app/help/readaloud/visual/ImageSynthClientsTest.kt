@@ -64,6 +64,7 @@ class ImageSynthClientsTest {
 
             val ref=client.synthesize(provider,f.model(),ImageGenRequest("SECOND portrait",referenceImages=listOf(byteArrayOf(1,2,3))))
             assertArrayEquals(png,ref.bytes)
+            assertEquals(1,ref.refsUsed)
             val genHits=f.hits.filter { it.path.endsWith("generations") }
             val imageRequest=json(genHits.last()).getValue("extra_body").jsonObject
             assertTrue(imageRequest.getValue("image").jsonArray.single().jsonPrimitive.content.startsWith("data:image/jpeg;base64,"))
@@ -128,6 +129,7 @@ class ImageSynthClientsTest {
         } }).use { f ->
             val result=ImageSynthClients().synthesize(f.provider(),f.model(),ImageGenRequest("text-only fallback",referenceImages=listOf(byteArrayOf(8,9))))
             assertArrayEquals(png,result.bytes)
+            assertEquals(0,result.refsUsed)
             assertTrue(f.hits.last().path.endsWith("/chat/completions"))
         }
         Fixture({ 401 to """{"error":{"message":"invalid fixture-secret"}}""" }).use { f ->
@@ -141,9 +143,10 @@ class ImageSynthClientsTest {
         Fixture({ 200 to """{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"${b64(png)}"}}]}}]}""" }).use { f ->
             val refs = listOf(byteArrayOf(1, 2), byteArrayOf(3, 4))
             val labels = listOf("参考图1（宫理）：", "参考图2（池昕）：")
-            ImageSynthClients().synthesize(f.provider("gemini_image"), f.model(),
+            val result = ImageSynthClients().synthesize(f.provider("gemini_image"), f.model(),
                 ImageGenRequest("构图", referenceImages = refs, referenceLabels = labels))
             val parts = json(f.hits.single()).getValue("contents").jsonArray.first().jsonObject.getValue("parts").jsonArray
+            assertEquals(2, result.refsUsed)
             assertEquals(5, parts.size)
             for (i in refs.indices) {
                 assertEquals(labels[i], parts[2*i].jsonObject.getValue("text").jsonPrimitive.content)

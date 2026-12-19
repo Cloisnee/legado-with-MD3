@@ -5,6 +5,11 @@ import io.legado.app.domain.model.readaloud.spanOverrideKey
 import io.legado.app.help.readaloud.analysis.AiPriority
 import io.legado.app.support.CardFirstIntegrationFixture
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.test.resetMain
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -495,6 +500,87 @@ class CardTemporalRoomTest {
             assertEquals("用户最新名", f.room.cards.card(original.internalId)?.displayName)
             assertEquals("SCRIPT_READY", f.room.chapters.build(f.bookKey, f.sourceKey, 0)?.state)
         }
+    }
+
+    @Test fun manualBatchDeduplicatesAndRunsAscendingWithoutInvalidatingItsNextChapter() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            f.cacheChapters(0..2)
+            val events = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(30_000) { f.coordinator.events.take(3).toList() }
+            }
+            f.coordinator.reanalyzeChapters(f.book.bookUrl, listOf(2, 0, 2, 1), rebuildCards = true)
+            assertEquals(listOf(0, 1, 2), events.await().map { it.chapterIndex })
+            assertEquals(3, f.requests.count { it.getString("model") == "stage3" })
+            for (ch in 0..2) assertEquals("SCRIPT_READY", f.room.chapters.build(f.bookKey, f.sourceKey, ch)?.state)
+        }
+    }
+
+    @Test fun publishedFacialRevisionCreatesOnePendingVersionWithoutDirectorOrImageModels() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val first = person(f, "林砚").put("details", JSONObject().put("appearance", JSONArray().put(fact("黑发"))))
+            ready(f, 0, response(first))
+            val card = f.room.cards.cards(f.bookKey).single()
+            val anchor = io.legado.app.data.entities.readaloud.RaVisualAssetEntity("frozen", f.bookKey, "portrait_base",
+                card.internalId, 0, 0, styleCardId = "urban_modern", status = "READY", filePath = "old.webp", changeSummary = "黑发")
+            assertTrue(f.visual.insertAsset(anchor))
+            fun add(value: String) = revisions(JSONObject().put("id", card.cardId).put("detailUpdates",
+                JSONObject().put("appearance", JSONArray().put(fact(value).put("action", "add")))))
+            ready(f, 1, add("红色睡裙"))
+            assertEquals(listOf(anchor), f.visual.assetsOfBook(f.bookKey))
+            ready(f, 2, add("面色苍白"))
+            ready(f, 3, revisions(JSONObject().put("id", card.cardId)))
+            val rows = f.visual.assetsOfBook(f.bookKey)
+            assertEquals(2, rows.size)
+            assertEquals(anchor, rows.first())
+            val next = rows.last()
+            assertEquals("PENDING", next.status)
+            assertEquals("portrait_appearance", next.kind)
+            assertEquals(2, next.effectiveChapter)
+            assertEquals(1, next.appearanceVersion)
+            assertEquals("frozen", next.referenceAssetId)
+            assertTrue("面色苍白" in next.changeSummary && "睡裙" !in next.changeSummary)
+            assertEquals(0, f.imageScheduler.taskCount(f.bookKey))
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun savingActorAndNarratorUpdatesRoomOverrideAndVisibleLinesBeforeReanalysis() = runBlocking {
+        Dispatchers.setMain(kotlinx.coroutines.test.UnconfinedTestDispatcher())
+        val store = androidx.lifecycle.ViewModelStore()
+        try {
+            CardFirstIntegrationFixture().use { f ->
+                org.koin.core.context.loadKoinModules(org.koin.dsl.module {
+                    single { f.catalog }; single { f.visual }
+                    single<io.legado.app.domain.gateway.RaCharacterGateway> { io.legado.app.data.repository.RaCharacterRepository(f.room.cards) }
+                    single<io.legado.app.domain.gateway.RaBuildGateway> { f.room.builds }
+                    single<io.legado.app.domain.gateway.RaDirectionGateway> { io.legado.app.data.repository.RaDirectionRepository(f.db.raDirectionDao) }
+                })
+                assertTrue(f.pipeline.ensureScript(f.input(), AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+                val actor = f.room.cards.createCard(f.bookKey, "新演员", "核心", "女", "青年", 0, emptyList())
+                val vm = io.legado.app.ui.ttssrv.BookManageViewModel()
+                store.put("script", vm)
+                vm.configure(f.book.bookUrl, true, 0)
+                vm.load()
+                val line = withTimeout(8000) { vm.uiState.first { it.lines.isNotEmpty() }.lines.first() }
+                val id = requireNotNull(f.room.builds.getBuild(f.bookKey, f.sourceKey, 0)?.analysisId)
+                f.db.raDirectionDao.upsertPlan(io.legado.app.data.entities.readaloud.RaDirectionPlanEntity(
+                    "play-$id", id, f.bookKey, 0, "PLAYBACK_BASE", "READY"))
+                for (name in listOf("新演员", "旁白")) {
+                    val target = actor.internalId.takeIf { name != "旁白" }
+                    vm.savePending(mapOf(0 to name), mapOf(0 to target.orEmpty()))
+                    withTimeout(8000) { vm.uiState.first { it.lines.firstOrNull()?.speaker == name } }
+                    val saved = requireNotNull(f.db.raBuildDao.segment(line.segmentId))
+                    assertEquals(target, saved.characterId)
+                    assertEquals(if (target == null) "" else name, saved.surfaceName)
+                    assertEquals(if (target == null) "narrator" else "character", saved.roleType)
+                    val override = f.room.builds.overrides(f.bookKey, 0).single { it.textHash == line.overrideKey }
+                    assertEquals(target, override.characterId)
+                    assertEquals(target == null, override.narrator)
+                    assertEquals("STALE", f.db.raDirectionDao.plan(id, "PLAYBACK_BASE")?.status)
+                }
+                store.clear()
+            }
+        } finally { store.clear(); Dispatchers.resetMain() }
     }
 
     @Test fun manualSplitAssignsChosenRealSegmentsAndUnmergeRestoresOriginalIdentity() = runBlocking {

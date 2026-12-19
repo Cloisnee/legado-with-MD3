@@ -186,6 +186,9 @@ interface CharacterCardDao {
     @Query("select * from ra_card_redirect where fromCardId = :fromCardId limit 1")
     suspend fun redirect(fromCardId: String): RaCardRedirectEntity?
 
+    @Query("select * from ra_card_redirect where bookKey = :bookKey and toCardId = :id order by createdAt desc, fromCardId")
+    suspend fun redirectsTo(bookKey: String, id: String): List<RaCardRedirectEntity>
+
     @Query("delete from ra_card_redirect where fromCardId = :fromCardId and bookKey = :bookKey")
     suspend fun deleteRedirect(bookKey: String, fromCardId: String)
 

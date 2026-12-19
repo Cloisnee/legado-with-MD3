@@ -51,8 +51,8 @@ interface RaVisualDao {
     @Query("UPDATE ra_visual_asset SET status=:status,filePath=:path,width=:width,height=:height,modelId=:modelId,failReason=:reason,updatedAt=:updated WHERE id=:id AND source!='user'")
     suspend fun updateGeneratedAsset(id:String,status:String,path:String,width:Int,height:Int,modelId:String,reason:String,updated:Long):Int
 
-    @Query("UPDATE ra_visual_asset SET status='GENERATING',failReason='',promptText=:prompt,referenceAssetId=:reference,updatedAt=:updated WHERE id=:id AND source!='user' AND status IN ('PENDING','FAILED')")
-    suspend fun claimGeneratedAsset(id:String,prompt:String,reference:String?,updated:Long):Int
+    @Query("UPDATE ra_visual_asset SET status='GENERATING',styleCardId=:style,changeSummary=:summary,failReason='',promptText=:prompt,referenceAssetId=:reference,updatedAt=:updated WHERE id=:id AND source!='user' AND status IN ('PENDING','FAILED')")
+    suspend fun claimGeneratedAsset(id:String,prompt:String,reference:String?,style:String,summary:String,updated:Long):Int
 
     @Query("UPDATE ra_visual_asset SET status='FAILED',filePath='',width=0,height=0,modelId='',failReason=:reason,updatedAt=:updated WHERE id=:id AND source!='user' AND status!='READY'")
     suspend fun failGeneratedAsset(id:String,reason:String,updated:Long):Int
@@ -90,17 +90,14 @@ interface RaVisualDao {
     @Query("DELETE FROM ra_storyboard_shot WHERE id=:id")
     suspend fun deleteShot(id:String):Int
 
-    @Query("UPDATE ra_storyboard_shot SET status='GENERATING',failReason='',updatedAt=:updated WHERE id=:id AND modelId!='user' AND status IN ('PLANNED','FAILED')")
-    suspend fun claimShot(id:String,updated:Long):Int
+    @Query("UPDATE ra_storyboard_shot SET status='GENERATING',styleCardId=:style,failReason='',updatedAt=:updated WHERE id=:id AND modelId!='user' AND status IN ('PLANNED','FAILED')")
+    suspend fun claimShot(id:String,style:String,updated:Long):Int
 
     @Query("SELECT * FROM ra_storyboard_shot WHERE id=:id LIMIT 1")
     suspend fun shot(id:String):RaStoryboardShotEntity?
 
     @Query("DELETE FROM ra_storyboard_shot WHERE planId=:plan")
     suspend fun deleteShots(plan: String)
-
-    @Query("DELETE FROM ra_visual_asset WHERE bookKey=:book AND effectiveChapter=:chapter AND kind='portrait_appearance' AND status='PENDING' AND source='ai'")
-    suspend fun clearPending(book: String, chapter: Int)
 
     @Query("DELETE FROM ra_book_visual_style WHERE bookKey=:book AND (effectiveChapter IN (:chapters) OR effectiveChapter>=:start)")
     suspend fun deleteStyles(book: String, chapters: List<Int>, start: Int?)

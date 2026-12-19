@@ -60,13 +60,23 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
     }
     private suspend fun run(task:Task,refs:List<ModelRef>,first:ModelRef) {
         var reason="图像任务失败"
+        val attempts = mutableListOf<String>()
+        var output: ImageGenResult? = null
+        fun terminal(state: String, failure: String = "") {
+            val count = output?.refsUsed ?: 0
+            val fallback = if (output != null && count == 0 && task.request.referenceImages.isNotEmpty()) "/降级文生图" else ""
+            val chain = attempts.joinToString(" → ").ifEmpty { "未调用" }
+            val model = attempts.lastOrNull() ?: "无"
+            val detail = "${task.key.take(72)} · 尝试链 $chain · 最终模型 $model · 路由 ${output?.routeUsed ?: "未完成"} · 参考图${count}张$fallback"
+            logTask(task, state, if (failure.isEmpty()) detail else "$detail（$failure）")
+        }
         var heldProvider:String?=first.provider.id
         try {
             try { task.starting() }
             catch(e:CancellationException) { throw e }
             catch(e:Exception) {
                 val terminalReason=failTask(task,"图像任务启动失败（${e.javaClass.simpleName}）")
-                logTask(task,"失败","${task.key.take(72)}（$terminalReason）")
+                terminal("失败", terminalReason)
                 return
             }
             _events.emit(ImageTaskEvent(task.key,task.book,task.chapter,"RUNNING"))
@@ -80,28 +90,29 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
                         delay(50)
                     }
                 }
+                attempts += "${ref.provider.name}/${ref.model.modelId}"
                 val result = try {
                     clients.synthesize(ref.provider,ref.model,task.request)
                 } catch(e:CancellationException){throw e}
                 catch(e:Exception){reason=e.message.orEmpty().take(200);null}
                 finally {withContext(NonCancellable) {lock.withLock {heldProvider?.let(::releasePermit);heldProvider=null;pump()}}}
                 if(result==null)continue
+                output = result
                 try {
                     task.done(result,ref)
                 } catch(e:CancellationException) { throw e }
                 catch(e:Exception) {
                     reason="保存生成结果失败（${e.javaClass.simpleName}）"
                     val terminalReason=failTask(task,reason)
-                    logTask(task,"失败","${task.key.take(72)}（$terminalReason）")
+                    terminal("失败", terminalReason)
                     return
                 }
                 notifyTerminal(task.key,true)
                 _events.emit(ImageTaskEvent(task.key,task.book,task.chapter,"READY",result.routeUsed))
-                logTask(task,"完成",task.key.take(72))
+                terminal("完成")
                 return
             }
-            failTask(task,reason)
-            logTask(task,"失败","${task.key.take(72)}（$reason）")
+            terminal("失败", failTask(task, reason))
         } catch(e:CancellationException){withContext(NonCancellable){notifyTerminal(task.key,false);_events.tryEmit(ImageTaskEvent(task.key,task.book,task.chapter,"CANCELLED"))};throw e}
         finally {withContext(NonCancellable){lock.withLock {heldProvider?.let(::releasePermit);heldProvider=null;running.remove(task.key);activeTasks.values.remove(task.key);keys.remove(task.key);pump()}}}
     }

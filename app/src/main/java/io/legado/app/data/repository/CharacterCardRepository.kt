@@ -79,6 +79,19 @@ class CharacterCardRepository(
         cardDao.cardByInternalId(internalId)
     }
 
+    data class MergedSource(
+        val fromInternalId: String, val displayName: String, val officialId: String,
+        val createdChapter: Int, val reason: String,
+    )
+
+    suspend fun mergedSources(bookKey: String, id: String) = database.withTransaction {
+        cardDao.redirectsTo(bookKey, id).mapNotNull { edge ->
+            cardDao.cardByInternalId(edge.fromCardId)?.takeIf { it.bookKey == bookKey }?.let { source ->
+                MergedSource(source.internalId, source.displayName, source.cardId, edge.createdChapter, edge.reason)
+            }
+        }
+    }
+
     suspend fun changesOfCard(bookKey: String, internalId: String) = withContext(Dispatchers.IO) {
         cardDao.changesOfCard(bookKey, internalId)
     }
@@ -739,7 +752,7 @@ class CharacterCardRepository(
             val to = cardDao.cardByInternalId(toInternalId) ?: return@withTransaction
             if (from.bookKey != bookKey || to.bookKey != bookKey) return@withTransaction
             val resolved = resolveInternal(bookKey, toInternalId) ?: toInternalId
-            if (resolved == fromInternalId) return@withTransaction
+            if (resolved == fromInternalId || cardDao.redirect(fromInternalId) != null) return@withTransaction
             cardDao.upsertRedirect(
                 io.legado.app.data.entities.readaloud.RaCardRedirectEntity(
                     fromCardId = fromInternalId,
@@ -752,6 +765,8 @@ class CharacterCardRepository(
                 ),
             )
             cardDao.updateStatus(fromInternalId, "MERGED", System.currentTimeMillis())
+            recordChange(bookKey, resolved, maxOf(from.lastChapter, to.lastChapter), "MERGE_IN",
+                "已合并角色：${from.displayName}（${from.cardId}）｜$reason")
         }
     }
 
@@ -761,6 +776,8 @@ class CharacterCardRepository(
             if (card.bookKey != bookKey) return@withTransaction
             val redirect = cardDao.redirect(internalId) ?: return@withTransaction
             if (redirect.bookKey != bookKey) return@withTransaction
+            recordChange(bookKey, redirect.toCardId, redirect.createdChapter, "UNMERGE",
+                "已撤销合并：${card.displayName}（${card.cardId}）｜${redirect.reason}")
             cardDao.deleteRedirect(bookKey, internalId)
             cardDao.updateStatus(internalId, "ACTIVE", System.currentTimeMillis())
             recordChange(bookKey, internalId, card.lastChapter, "UNMERGE", "撤销人物合并")

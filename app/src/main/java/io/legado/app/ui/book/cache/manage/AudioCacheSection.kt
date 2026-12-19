@@ -56,22 +56,11 @@ fun LazyListScope.audioCacheSection(
     onStopChapter: (String, Int) -> Unit,
     onDeleteChapter: (String, Int) -> Unit,
 ) {
-    item(key = "audio-header") {
-        AppText(
-            text = stringResource(R.string.tts_audio_books_section),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            style = LegadoTheme.typography.titleSmallEmphasized,
-            color = LegadoTheme.colorScheme.primary,
-        )
-    }
     if (books.isEmpty()) {
         item(key = "audio-empty") {
-            TextCard(
-                text = stringResource(R.string.tts_audio_books_empty),
-                modifier = Modifier.fillMaxWidth(),
-                verticalPadding = 12.dp,
-                horizontalPadding = 12.dp,
-            )
+            AppText("暂无音频缓存", Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                color = LegadoTheme.colorScheme.onSurfaceVariant)
         }
     } else {
         books.forEach { item ->

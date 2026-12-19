@@ -67,6 +67,7 @@ class VisualGenerationPipelineRoomTest {
     }
 
     private suspend fun configure(f:CardFirstIntegrationFixture,portrait:Boolean=true) {
+        f.styles.update { it.copy(autoImageGenEnabled = true) }
         val provider=AiProvider("image","Room 图像厂商","http://127.0.0.1:${f.server.address.port}/v1","fixture-key",
             kind="image",maxConcurrency=3,supportsImg2Img=true)
         val model=AiModelEntry("img","image","Room 图像模型","fixture-image",enabled=true,testOk=true,modality="image")
@@ -101,7 +102,7 @@ class VisualGenerationPipelineRoomTest {
             val release=kotlinx.coroutines.CompletableDeferred<Unit>()
             client.entered=kotlinx.coroutines.CompletableDeferred()
             client.release=release
-            client.hold={it.referenceImages.isEmpty()&&it.prompt.contains("单人头肩肖像，画面仅此一人") }
+            client.hold={it.referenceImages.isEmpty()&&it.prompt.contains("单人主体，画面仅此一人") }
             val card=f.room.cards.createCard(f.bookKey,"基准角色","核心","女","青年",0,emptyList())
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(card.internalId),
                 mapOf(card.internalId to listOf("平静","开心","愤怒","开心")))
@@ -208,7 +209,7 @@ class VisualGenerationPipelineRoomTest {
             val release=kotlinx.coroutines.CompletableDeferred<Unit>()
             client.entered=kotlinx.coroutines.CompletableDeferred()
             client.release=release
-            client.hold={it.referenceImages.isEmpty()&&it.prompt.contains("单人头肩肖像，画面仅此一人") }
+            client.hold={it.referenceImages.isEmpty()&&it.prompt.contains("单人主体，画面仅此一人") }
             val card=f.room.cards.createCard(f.bookKey,"CG角色","核心","女","青年",0,emptyList())
             val planId="visual-plan-${f.bookKey}"
             insertShotPlan(f,listOf(
@@ -397,7 +398,7 @@ class VisualGenerationPipelineRoomTest {
             val second=characterWithAppearance(f,"第二在场角色")
             val third=characterWithAppearance(f,"第三在场角色")
             client.entered=kotlinx.coroutines.CompletableDeferred();client.release=kotlinx.coroutines.CompletableDeferred()
-            client.hold={it.prompt.contains("单人头肩肖像，画面仅此一人")}
+            client.hold={it.prompt.contains("单人主体，画面仅此一人")}
             val shot=cg(f,listOf(id,second,third));insertShotPlan(f,listOf(shot))
             // The chapter dialogue list is empty: CG attendance, not speech, must schedule these anchors.
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
@@ -457,8 +458,8 @@ class VisualGenerationPipelineRoomTest {
             configure(f)
             val id=characterWithAppearance(f,"在途失败角色")
             client.entered=kotlinx.coroutines.CompletableDeferred();client.release=kotlinx.coroutines.CompletableDeferred()
-            client.hold={it.prompt.contains("单人头肩肖像，画面仅此一人")}
-            client.failure={it.prompt.contains("单人头肩肖像，画面仅此一人")}
+            client.hold={it.prompt.contains("单人主体，画面仅此一人")}
+            client.failure={it.prompt.contains("单人主体，画面仅此一人")}
             val shot=cg(f,listOf(id));insertShotPlan(f,listOf(shot))
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
             withTimeout(3_000){client.entered!!.await()}
@@ -504,7 +505,7 @@ class VisualGenerationPipelineRoomTest {
             awaitAssets(f){it.count{row->row.status=="READY"}==2}
             withTimeout(3_000){while(f.imageScheduler.taskCount(f.bookKey)>0)delay(10)}
             val rows=f.visual.assetsOfBook(f.bookKey);val base=rows.single{it.kind=="portrait_base"}
-            assertTrue(base.promptText.contains("1K 方形肩部与锁骨以上的头肩特写肖像，正面微侧四分之三角度"))
+            assertTrue(base.promptText.contains("1K 方形纯大头照，面部特写肖像，正面微侧四分之三角度"))
             assertFalse(base.promptText.contains("$1K"))
             f.portraitVisual.regenerateAsset(base.id,"从零重画基准图")
             awaitAssets(f){it.any{row->row.id==base.id&&row.status=="READY"&&row.filePath!=base.filePath}}
@@ -528,6 +529,7 @@ class VisualGenerationPipelineRoomTest {
             configure(f,portrait=false)
             val custom=VisualStyleCard("closure-custom","冷启动画风","test","冷启动自定义水彩画风",negativePrompt="冷启动负面词")
             f.styles.save(custom)
+            f.visual.setUserBookStyleLock(f.bookKey, custom.id)
             val cold=VisualStyleStore(f.app)
             assertFalse(cold.config.value.cards.any{it.id==custom.id})
             val service=StoryboardVisualService(f.app,f.db,f.visual,f.visualStorage,f.models,f.imageScheduler,f.portraitVisual,cold)
@@ -635,10 +637,101 @@ class VisualGenerationPipelineRoomTest {
             awaitAssets(f) { rows -> rows.any { it.kind == "portrait_emotion" && it.status == "READY" } }
             val request = client.requests.single { "收口CG" in it.prompt }
             assertTrue(early in request.prompt)
-            assertTrue(early in client.requests.single { it.referenceImages.isEmpty() }.prompt)
+            assertTrue("无机质双眸" in client.requests.single { it.referenceImages.isEmpty() }.prompt)
             assertTrue(client.requests.none { "粉色貂毛大衣" in it.prompt || "额头血洞" in it.prompt })
             assertArrayEquals(base, request.referenceImages.single())
             assertArrayEquals(base, client.requests.single { "愤怒" in it.prompt }.referenceImages.single())
+        }
+    }
+
+    @Test fun manualRedrawUsesLockedStyleAndCastNameOrderBeforeTruncatingToTwo() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val ids = listOf("甲方", "乙方", "丙方").map { characterWithAppearance(f, it) }
+            val negative = "禁止错画手指"
+            val chosen = VisualStyleCard("new-style", "替换画风", "画风切换", "海蓝水粉", negativePrompt = negative)
+            f.styles.save(chosen)
+            f.portraitVisual.scheduleChapter(f.bookKey, 0, ids)
+            awaitAssets(f) { it.size == 3 && it.all { row -> row.status == "READY" } }
+            val primary = f.visual.assetsOfBook(f.bookKey).single { it.internalCardId == ids.first() }
+            val first = anchor(f, ids[2], 1, 0, Color.BLUE)
+            val second = anchor(f, ids[1], 1, 0, Color.GREEN)
+            anchor(f, ids[2], 2, 4, Color.RED)
+            f.visual.setUserBookStyleLock(f.bookKey, chosen.id)
+            f.portraitVisual.regenerateAsset(primary.id, primary.promptText)
+            awaitAssets(f) { it.any { row -> row.id == primary.id && row.filePath != primary.filePath && row.status == "READY" } }
+            val updated = requireNotNull(f.visual.asset(primary.id))
+            assertEquals(chosen.id, updated.styleCardId)
+            assertTrue(chosen.artPrompt in updated.promptText && "蓝色外套" !in updated.promptText)
+            assertEquals(negative, client.requests.last().negativePrompt)
+            val shot = cg(f, ids).copy(imagePrompt = "丙方拔剑，乙方后退，甲方观望")
+            insertShotPlan(f, listOf(shot))
+            f.storyboardVisual.regenerateShot(shot.id)
+            awaitShots(f) { it.single().status == "READY" }
+            val request = client.requests.last()
+            assertEquals(chosen.id, f.visual.shot(shot.id)?.styleCardId)
+            assertEquals(negative, request.negativePrompt)
+            assertTrue(chosen.artPrompt in request.prompt)
+            assertEquals(listOf("参考图1（丙方）：", "参考图2（乙方）："), request.referenceLabels)
+            assertEquals(2, request.referenceImages.size)
+            assertArrayEquals(first, request.referenceImages[0])
+            assertArrayEquals(second, request.referenceImages[1])
+        }
+    }
+
+    @Test fun automaticGateDefaultsOffButManualGenerationAndLaterFaceEvolutionAreIndependent() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            assertFalse(f.styles.load().autoImageGenEnabled)
+            assertFalse(RaJsonCodec.decode<VisualStyleConfig>("{}").autoImageGenEnabled)
+            configure(f)
+            f.styles.update { it.copy(autoImageGenEnabled = false) }
+            val id = characterWithAppearance(f, "林音")
+            val shot = cg(f, emptyList()).copy(shotType = "scene")
+            insertShotPlan(f, listOf(shot))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, listOf(id))
+            f.storyboardVisual.scheduleLive(f.bookKey, f.sourceKey, 0, 1, id)
+            f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(id))
+            assertEquals(0, f.imageScheduler.taskCount(f.bookKey))
+            assertTrue(client.requests.isEmpty())
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, listOf(id),
+                mapOf(id to listOf("愤怒")), ImageTaskPriority.P0_MANUAL)
+            awaitShots(f) { it.single().status == "READY" }
+            awaitAssets(f) { it.size == 2 && it.all { row -> row.status == "READY" } }
+            val original = f.visual.assetsOfBook(f.bookKey)
+            val base = original.single { it.kind == "portrait_base" }
+            val card = requireNotNull(f.room.cards.card(id))
+            val doc = requireNotNull(f.room.cards.decode(card.cardDocumentJson))
+            val keywords = "眼目眸瞳眉额口唇嘴发毛脸鼻耳面颊颧颌疤痣纹妆胡须鬓伤血".map { it.toString() } + listOf("下巴", "刘海", "寸头", "光头", "眼镜")
+            for (word in keywords) {
+                val look = "新增$word"
+                val frozen = doc.copy(details = doc.details.copy(appearance = listOf(CardFact("睡裙", "依据"), CardFact(look, "依据"))))
+                assertEquals(look, faceSummary(frozen))
+            }
+            val frozen = doc.copy(details = doc.details.copy(appearance = listOf(CardFact("银发，面色苍白，红色睡裙", "依据"))))
+            f.db.characterCardDao.upsertVersion(io.legado.app.data.entities.readaloud.RaCardVersionEntity(
+                "face-v1", f.bookKey, id, card.cardId, 2, "face-build", card.displayName, card.roleType,
+                card.gender, card.ageBand, cardDocumentJson = f.room.cards.encode(frozen)))
+            repeat(2) { f.portraitVisual.onPublished(f.bookKey, f.sourceKey, 2, false) }
+            val pending = f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_appearance" }
+            assertEquals(1, pending.appearanceVersion)
+            assertEquals("PENDING", pending.status)
+            assertEquals(base.id, pending.referenceAssetId)
+            assertEquals(3, client.requests.size)
+            f.styles.update { it.copy(autoImageGenEnabled = true) }
+            assertTrue(VisualStyleStore(f.app).load().autoImageGenEnabled)
+            f.portraitVisual.scheduleChapter(f.bookKey, 2, listOf(id), mapOf(id to listOf("愤怒")))
+            awaitAssets(f) { rows -> rows.size == 4 && rows.all { it.status == "READY" } }
+            val rows = f.visual.assetsOfBook(f.bookKey)
+            assertTrue(rows.containsAll(original))
+            val emotion = rows.single { it.kind == "portrait_emotion" && it.appearanceVersion == 1 }
+            assertEquals(pending.id, emotion.referenceAssetId)
+            assertTrue(client.requests.takeLast(2).all { "纯大头照" in it.prompt && "睡裙" !in it.prompt && it.referenceImages.size == 1 })
+            assertEquals(f.visual.displayImagePath(original.single { it.kind == "portrait_emotion" }.filePath),
+                f.portraitVisual.theaterPortrait(f.bookKey, 0, id, io.legado.app.domain.model.readaloud.visual.EmotionBucket.愤怒))
+            assertEquals(f.visual.displayImagePath(emotion.filePath),
+                f.portraitVisual.theaterPortrait(f.bookKey, 2, id, io.legado.app.domain.model.readaloud.visual.EmotionBucket.愤怒))
         }
     }
 
@@ -708,22 +801,22 @@ class VisualGenerationPipelineRoomTest {
         }
     }
 
-    @Test fun portraitBasePromptOrderIsSubjectEraStyleHeadShoulderFraming() = runBlocking {
+    @Test fun portraitBasePromptOrderIsSubjectEraStyleHeadOnlyFraming() = runBlocking {
         val client = ImageFixtureClient()
         CardFirstIntegrationFixture(client).use { f ->
             configure(f)
             val card = characterWithAppearance(f, "叶舟")
             val style = VisualStyleStore.defaults.first()
-            f.visual.saveAiStyleUpdate(f.bookKey, 0, style.id, "宋代常服", "细雨落在青石上")
+            f.visual.saveAiStyleUpdate(f.bookKey, 0, style.id, "北宋年间", "细雨落在青石上")
             f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(card))
             awaitAssets(f) { it.singleOrNull()?.status == "READY" }
             val request = client.requests.single()
             val prompt = request.prompt
-            val offsets = listOf("单人头肩肖像，画面仅此一人", "年轻女子、银色长发与蓝色外套", "时代服饰语境：宋代常服",
-                "画风要求：${style.artPrompt}", "构图规范：", "肩部与锁骨以上", "前侧柔和漫射光").map { prompt.indexOf(it) }
+            val offsets = listOf("单人主体，画面仅此一人", "年轻女子，银色长发", "时代背景：北宋年间",
+                "画风要求：${style.artPrompt}", "构图规范：", "纯大头照", "前侧柔和漫射光").map { prompt.indexOf(it) }
             assertEquals(0, offsets.first())
             assertTrue(prompt, offsets.zipWithNext().all { (a, b) -> a < b })
-            assertFalse("半身" in prompt || "细雨落在青石上" in prompt)
+            assertFalse("半身" in prompt || "细雨落在青石上" in prompt || "外套" in prompt || "服饰" in prompt || "肩部" in prompt)
             assertEquals(style.negativePrompt, request.negativePrompt)
             assertTrue(request.referenceImages.isEmpty())
         }
