@@ -180,5 +180,6 @@ object AudioDirectorPrompt {
 1. 顶层仅含 `styleUpdate` 与 `storyboard`，纯 JSON、无围栏、无重复键；
 2. `styleLocked == true` 时 `styleUpdate` 为 `null`；`eraNote` 仅为 4～10 字纯时代短语；
 3. `storyboard` 从 `1` 无缝覆盖到 `M`，共 `3～8` 镜；`cast` 编号全部出自 `characters` 且与画面直呼角色名一致；
-4. 每镜 `audio` 行号均落在该镜 `startLine..endLine` 内；全章环境声 `0～5` 条、BGM `0～2` 条、同行最多 1 条音效；所有枚举与 BGM 四维词严格合法。"""
+4. 每镜 `audio` 行号均落在该镜 `startLine..endLine` 内；全章环境声 `0～5` 条、BGM `0～2` 条、同行最多 1 条音效；所有枚举与 BGM 四维词严格合法。
+"""
 }

@@ -54,10 +54,13 @@ internal fun VisualLightboxDialog(album: List<AlbumPage>, start: String, portrai
                         style = MaterialTheme.typography.labelLarge)
                 }
             }
-            HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().testTag("pager"), key = { pages[it].id }) { index ->
-                val current = pages[index]
-                if (current.path.isBlank()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("暂无图片", color = Color.White) }
-                else AsyncImage(current.path, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            // 切相册时同步重建分页布局，避免旧的页数与新相册的 key 索引短暂交叉。
+            key(pager) {
+                HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().testTag("pager"), key = { pages[it].id }) { index ->
+                    val current = pages[index]
+                    if (current.path.isBlank()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("暂无图片", color = Color.White) }
+                    else AsyncImage(current.path, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                }
             }
             Text(page.prompt, Modifier.padding(horizontal = 18.dp).heightIn(max = 62.dp).verticalScroll(rememberScrollState()),
                 color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
