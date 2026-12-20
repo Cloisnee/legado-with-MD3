@@ -87,9 +87,6 @@ interface RaVisualDao {
     @Query("UPDATE ra_storyboard_shot SET status='PLANNED',imagePath='',modelId='',failReason='',updatedAt=:updated WHERE id=:id")
     suspend fun clearShotImage(id:String,updated:Long):Int
 
-    @Query("DELETE FROM ra_storyboard_shot WHERE id=:id")
-    suspend fun deleteShot(id:String):Int
-
     @Query("UPDATE ra_storyboard_shot SET status='GENERATING',styleCardId=:style,failReason='',updatedAt=:updated WHERE id=:id AND modelId!='user' AND status IN ('PLANNED','FAILED')")
     suspend fun claimShot(id:String,style:String,updated:Long):Int
 

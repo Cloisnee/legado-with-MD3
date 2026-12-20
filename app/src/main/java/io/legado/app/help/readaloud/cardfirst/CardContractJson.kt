@@ -1,7 +1,6 @@
 package io.legado.app.help.readaloud.cardfirst
 
-import io.legado.app.help.readaloud.cardfirst.CardJsonShape
-import io.legado.app.help.readaloud.cardfirst.JsonShapeException
+import io.legado.app.domain.model.readaloud.cards.CardIds
 import kotlinx.serialization.json.Json
 
 /** 结构/引用校验失败：带准确字段路径，供一次重答与最终一行日志。 */
@@ -35,32 +34,21 @@ internal object CardContractJson {
         return json
     }
 
-    fun requireNonBlank(value: String, path: String) {
-        if (value.isBlank()) throw CardContractException(path, "不能为空")
-    }
+    fun ev(ev: List<Int>, sliceCount: Int): List<Int> =
+        ev.filter { it in 1..sliceCount }.distinct().sorted()
 
-    /** 短值宽松硬上限 20 Unicode 码点；提示词引导 8 字，9 字必须通过。 */
-    fun requireShort(value: String, path: String) {
-        if (value.codePointCount(0, value.length) > MAX_SHORT_CODE_POINTS) {
-            throw CardContractException(path, "超过 ${MAX_SHORT_CODE_POINTS} 码点")
-        }
-    }
+    private val official = Regex("正式编号_[0-9]+")
 
-    /** Unicode 码点截取（用于 S3 指导 40 码点软修）。 */
-    fun truncateCodePoints(value: String, max: Int): String {
-        if (value.codePointCount(0, value.length) <= max) return value
-        val end = value.offsetByCodePoints(0, max)
-        return value.substring(0, end)
-    }
+    // 仅从本次实际发给模型的名单匹配；不拿别名、同名或多个编号猜人。
+    fun uniqueNames(roster: Collection<Pair<String, String>>): Map<String, String> =
+        roster.distinct().groupBy({ it.first.trim() }, { it.second }).mapNotNull { (name, ids) ->
+            ids.distinct().singleOrNull()?.takeIf { name.isNotBlank() }?.let { name to it }
+        }.toMap()
 
-    fun ev(ev: List<Int>, sliceCount: Int, path: String): List<Int> {
-        ev.forEach { number ->
-            if (number !in 1..sliceCount) {
-                throw CardContractException(path, "ev=$number 越界（合法范围 1..$sliceCount）")
-            }
-        }
-        return ev.distinct().sorted()
+    fun resolveOfficial(raw: String, allowed: Set<String>, names: Map<String, String>): String? {
+        val value = raw.trim()
+        val ids = official.findAll(value).map { it.value }.distinct().take(2).toList()
+        val id = if (ids.isEmpty()) names[value] else ids.singleOrNull()
+        return id?.takeIf { it in allowed && CardIds.isOfficial(it) }
     }
-
-    const val MAX_SHORT_CODE_POINTS = 20
 }

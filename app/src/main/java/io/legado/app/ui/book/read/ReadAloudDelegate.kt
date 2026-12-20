@@ -7,7 +7,6 @@ import io.legado.app.constant.EventBus
 import io.legado.app.data.repository.ReadAloudSettingsRepository
 import io.legado.app.data.repository.ReadSettingsRepository
 import io.legado.app.domain.model.PlaybackTimer
-import io.legado.app.domain.model.readaloud.ReadAloudSessionStatus
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.VoiceCatalogEntry
 import io.legado.app.domain.model.settings.ReadAloudSettings
@@ -23,12 +22,10 @@ import io.legado.app.utils.TTSCacheUtils
 import io.legado.app.utils.postEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 朗读域。
@@ -507,45 +504,9 @@ class ReadAloudDelegate(
         host.updateState { it.copy(defaultReadAloudInterface = value) }
     }
 
-    /**
-     * 原版「多说话人」开关。换掉合成管线要重启服务：
-     * 正在朗读时重启，重启前记住页内位置，等服务真的回到 Idle 再重放，避免新旧管线叠音。
-     */
+    /** 只写设置；服务统一处理阅读器、独立播放器和设置页发出的切换。 */
     fun setUseMultiSpeaker(value: Boolean) {
-        scope.launch {
-            val shouldRestart = ReadBook.isCurrentBookReadAloud
-            val resumePlaying = shouldRestart && !BaseReadAloudService.pause
-            val chapterPosition = readAloudSessionStore.state.value.playback.chapterPosition
-            readAloudSettingsRepository.update { it.copy(useMultiSpeaker = value) }
-            host.updateState { it.copy(useMultiSpeaker = value) }
-            if (shouldRestart) {
-                restartReadAloudWithNewPipeline(resumePlaying, chapterPosition)
-            }
-        }
-    }
-
-    /**
-     * 换掉朗读管线后重启朗读服务。
-     *
-     * 先 stop 并等旧服务真的回到 Idle 再重放，否则新旧两条管线会同时出声（叠音）。
-     * [chapterPosition] 是重启前记住的页内位置，让用户听回来刚才那句而不是章首。
-     */
-    private suspend fun restartReadAloudWithNewPipeline(resumePlaying: Boolean, chapterPosition: Int) {
-        if (ReadBook.readerChapterInputWindow.current == null) return
-        ReadAloud.stop(context)
-        val stopped = withTimeoutOrNull(2_000) {
-            readAloudSessionStore.state.first {
-                it.status == ReadAloudSessionStatus.Idle
-            }
-        }
-        if (stopped == null) return
-        ReadAloud.refreshReadAloudClass()
-        ReadAloud.play(
-            context = context,
-            play = resumePlaying,
-            chapterPosition = chapterPosition.coerceAtLeast(0),
-            continueAnalysisSession = true,
-        )
+        updateSettings { it.copy(useMultiSpeaker = value) }
     }
 
     private inline fun updateSettings(

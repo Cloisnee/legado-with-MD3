@@ -26,7 +26,6 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.domain.gateway.OtherSettingsGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.gateway.ReadSettingsGateway
-import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackCursor
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackQueue
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
@@ -53,7 +52,6 @@ import io.legado.app.data.repository.sourceKeyOf
 import io.legado.app.domain.gateway.RaBookIdentityGateway
 import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.data.repository.TtsServerCenterRepository
-import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
 import io.legado.app.help.readaloud.audio.AudioChapterPrelude
 import io.legado.app.help.readaloud.audio.AudioLaneEngine
 import io.legado.app.help.readaloud.audio.AudioPlanStore
@@ -168,7 +166,6 @@ class HttpReadAloudService : BaseReadAloudService(),
     private val catalog: ReadAloudCatalogRepository by lazy {
         GlobalContext.get().get<ReadAloudCatalogRepository>()
     }
-    private val analysisConfig by lazy { GlobalContext.get().get<AnalysisConfigStore>() }
 
     // ---- B33 音效/BGM/环境·四轨（音频小闭环；全部 runCatching 静默降级，不影响原朗读链路）----
     private var laneEngine: AudioLaneEngine? = null
@@ -242,7 +239,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         val cue = laneCueInfo(nowSpeak)
         playingPara = cue?.para ?: 0
         runCatching { engine.onCue(nowSpeak, cue) }
-        if (cue != null && !cue.isChapterTitle && cue.para > 0) {
+        if (readAloudSettings.useMultiSpeaker && cue != null && !cue.isChapterTitle && cue.para > 0) {
             val chapter=readerReadAloudChapter?.chapterIndex ?: ReadBook.durChapterIndex
             val book=activeBookKey;val source=ReadBook.book?.let(::sourceKeyOf).orEmpty()
             if(book.isNotBlank()&&chapter>=0) lifecycleScope.launch {
@@ -274,7 +271,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     private var playingPara = 0
 
     private fun attachPlan(ev: AudioPlanStore.PlanUpdated) {
-        if (destroyed || !ev.matches(activeBookKey, ReadBook.book?.bookUrl, readerReadAloudChapter?.chapterIndex,
+        if (destroyed || !readAloudSettings.useMultiSpeaker || !ev.matches(activeBookKey, ReadBook.book?.bookUrl, readerReadAloudChapter?.chapterIndex,
                 currentChapterScriptHash, chapterSoundscape?.directorRevision ?: 0L)) return
         chapterSoundscape = ev.plan
         val key = "${ev.bookUrl}|${ev.chapterIndex}"
@@ -293,6 +290,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         exoPlayer.setPlaybackSpeed(globalPlaybackSpeed)
         lifecycleScope.launch {
             readAloudSettingsGateway.settings.collectLatest {
+                if (readAloudSettings.useMultiSpeaker != it.useMultiSpeaker) preDownloadJob?.cancel()
                 readAloudSettings = it
                 // 全局语速为播放端变速, 设置变化即时生效, 无需重新合成
                 exoPlayer.setPlaybackSpeed(globalPlaybackSpeed)
@@ -884,77 +882,38 @@ class HttpReadAloudService : BaseReadAloudService(),
                 bookSession.owns(book.bookUrl) && it.chapterIndex == chapter.index
             }?.pageStarts.orEmpty(),
         )
-        // 等该章朗读分析就绪再预合成：分析未就绪时会退化成「本地规则 + 默认声线」，
-        // 白合成且污染缓存（用户实测：新章立刻用 duihuaA01 合成）
+        val multi = readAloudSettingsGateway.currentSettings.useMultiSpeaker
         val paragraphs = readAloudChapter.canonicalSpeechParagraphs()
         val bookKey = bookIdentity.bookKeyOf(book.bookUrl)
-        if (bookKey == null || !waitForChapterAnalysis(book, bookKey, chapter.index, paragraphs)) {
+        val sourceKey = sourceKeyOf(book)
+        val hash = SpeechIdentity.chapterContentHash(paragraphs)
+        val ready = !multi || (bookKey != null && chapterCards.build(bookKey, sourceKey, chapter.index)?.let {
+            it.state == "SCRIPT_READY" && it.contentHash == hash && chapterCards.hasScriptAnalysis(
+                bookKey, sourceKey, chapter.index, hash,
+                io.legado.app.help.readaloud.cardfirst.CardFirstPipeline.RESOLVER_VERSION,
+            )
+        } == true)
+        if (bookKey == null || !ready) {
             AppLog.putAudio(
                 "【音频缓存·${catalog.chapterShortLabel(book.bookUrl, chapter.index)}】跳过预合成（朗读分析未就绪）"
             )
             return null
         }
-        val planOutcome = buildSpeechPlan(book, chapter.index, paragraphs, bookKey)
+        val planOutcome = buildSpeechPlan(book, chapter.index, paragraphs, bookKey, multi, readyOnly = true)
         if (planOutcome is PlanOutcome.Blocked) {
             AppLog.putAudio(
                 "【音频缓存·${catalog.chapterShortLabel(book.bookUrl, chapter.index)}】跳过预合成（${planOutcome.message}）"
             )
             return null
         }
-        val items = when (planOutcome) {
-            is PlanOutcome.Ready -> planOutcome.items
-            is PlanOutcome.QuickFallback -> planOutcome.items
-            is PlanOutcome.Blocked -> return null
-        }
-        if (items.isEmpty()) {
-            if (readAloudSettings.useMultiSpeaker) {
-                // 多角色已开启却没有计划：绝不拿单声线去污染多角色音频缓存。
-                AppLog.putAudio(
-                    "【音频缓存·${catalog.chapterShortLabel(book.bookUrl, chapter.index)}】跳过预合成（多角色计划为空）"
-                )
-                return null
-            }
-            // 多角色关闭：沿用旧的单声线预合成，不生成多角色队列。
-            val contentList = listOf(displayTitle.trim()).filter { it.isNotEmpty() } +
-                readAloudChapter.readAloudParagraphs().map { it.text.replace(Regex("[袮祢꧁\\uFFFC]"), " ") }
-            return PreDownloadChapter(book.name, bookKey, chapter.index, displayTitle, ReadAloudPlaybackQueue.Empty, contentList, audioGeneration)
-        }
+        val items = (planOutcome as PlanOutcome.Ready).items
+        if (items.isEmpty() || multi != readAloudSettingsGateway.currentSettings.useMultiSpeaker) return null
         val queue = runCatching {
             ReadAloudPlaybackQueue.from(items)
                 .withChapterTitle(displayTitle, ReadAloudPlaybackQueue.narratorVoiceOf(items))
         }.getOrDefault(ReadAloudPlaybackQueue.Empty)
         val contentList = queue.cues.map { it.text }
         return PreDownloadChapter(book.name, bookKey, chapter.index, displayTitle, queue, contentList, audioGeneration)
-    }
-
-    /** 预合成只消费所传书籍快照对应的已解析正文。 */
-    private suspend fun waitForChapterAnalysis(
-        book: Book,
-        bookKey: String,
-        chapterIndex: Int,
-        paragraphs: List<CanonicalSpeechParagraph>,
-    ): Boolean {
-        if (book.bookUrl.isEmpty() || paragraphs.isEmpty()) return false
-        val timeoutMs = runCatching { analysisConfig.load().waitAnalysisSec * 1000L }
-            .getOrDefault(180_000L)
-        val sourceKey = sourceKeyOf(book)
-        val contentHash = SpeechIdentity.chapterContentHash(paragraphs)
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (true) {
-            val ready = runCatching {
-                val build = chapterCards.build(bookKey, sourceKey, chapterIndex)
-                build?.state == io.legado.app.domain.model.readaloud.v4.RaChapterState.SCRIPT_READY.storageValue &&
-                    build.contentHash == contentHash &&
-                    chapterCards.hasScriptAnalysis(
-                        bookKey, sourceKey, chapterIndex, contentHash,
-                        io.legado.app.help.readaloud.cardfirst.CardFirstPipeline.RESOLVER_VERSION,
-                    )
-            }.getOrDefault(false)
-            if (ready) return true
-            if (System.currentTimeMillis() >= deadline) return false
-            currentCoroutineContext().ensureActive()
-            delay(3_000)
-        }
     }
 
     private suspend fun preDownloadAudios() {
@@ -973,20 +932,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 }
                 val targetIndex = currentIdx + i
                 val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, targetIndex) ?: break
-                // B33.4a：计划就绪即预热——未就绪不再一次性跳过，改为限时等待（每 30s 重查，最长 5 分钟）
-                var prepared = getPreDownloadChapter(book, chapter)
-                var waitedMs = 0L
-                while (prepared == null && waitedMs < 5 * 60_000L) {
-                    delay(30_000)
-                    waitedMs += 30_000
-                    prepared = getPreDownloadChapter(book, chapter)
-                }
-                if (prepared == null) {
-                    AppLog.putAudio(
-                        "【音频缓存·${catalog.chapterShortLabel(book.bookUrl, targetIndex)}】跳过预合成（等待分析就绪超时）"
-                    )
-                    continue
-                }
+                val prepared = getPreDownloadChapter(book, chapter) ?: continue
                 val chapterLabel = catalog.chapterShortLabel(book.bookUrl, targetIndex)
                 AppLog.putAudio(
                     "【音频缓存·$chapterLabel】预合成 ${prepared.contentList.size}条"
@@ -994,7 +940,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 val chapterFailed = synthesizeChapterCues(prepared, concurrency, chapterLabel)
                 consecutiveFailures = if (chapterFailed) consecutiveFailures + 1 else 0
                 // 声效预取独立运行，下一章人声无需等待。
-                lifecycleScope.launch { runCatching {
+                if (readAloudSettings.useMultiSpeaker) lifecycleScope.launch { runCatching {
                     audioPreludeOrCreate()?.prepareAhead(
                         chapterKey = "${book.bookUrl}|$targetIndex",
                         texts = prepared.queue.cues.map { it.text },

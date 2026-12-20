@@ -1,13 +1,6 @@
 package io.legado.app.help.readaloud.cardfirst
 
-import org.json.JSONObject
-
-/**
- * 普通 JSON 解码铁律（02 §1）：
- *  - 允许外层空白或至多一层完整 Markdown 围栏；
- *  - 尾随说明/第二个根/截断残片整卷判失败，绝不自动补 `}` 或截取最后一个 `}`；
- *  - 进入 Map/JSONObject 之前先做重复键检测（含 Unicode 转义等价键）。
- */
+/** 只提取一个闭合对象；严格扫描字符串转义、数字和重复键，绝不补闭合符。 */
 class JsonShapeException(message: String) : Exception(message)
 
 object CardJsonShape {
@@ -15,25 +8,41 @@ object CardJsonShape {
     data class ScanResult(val duplicatePaths: List<String>)
 
     fun extract(raw: String): String {
-        var text = raw.removePrefix("\uFEFF").trim()
-        if (text.startsWith("```")) {
-            val firstLineEnd = text.indexOf('\n')
-            if (firstLineEnd < 0) throw JsonShapeException("围栏缺内容")
-            val fenceLang = text.substring(3, firstLineEnd).trim()
-            if (fenceLang.isNotEmpty() && !fenceLang.equals("json", ignoreCase = true)) {
-                throw JsonShapeException("不支持的围栏语言：$fenceLang")
-            }
-            val closing = text.lastIndexOf("```")
-            if (closing <= firstLineEnd) throw JsonShapeException("围栏未闭合")
-            if (text.substring(closing + 3).isNotBlank()) throw JsonShapeException("围栏外存在尾随内容")
-            text = text.substring(firstLineEnd + 1, closing).trim()
+        val text = raw.removePrefix("\uFEFF").trim()
+        val start = text.indexOf('{')
+        if (start < 0) throw JsonShapeException("响应不是 JSON 对象")
+        val prefix = text.substring(0, start)
+        if ('}' in prefix || prefix.lastIndexOf('[') > prefix.lastIndexOf(']')) {
+            throw JsonShapeException("响应不是 JSON 对象")
         }
-        if (text.isEmpty()) throw JsonShapeException("空响应")
-        val start = text.indexOfFirst { !it.isWhitespace() }
-        if (start < 0 || text[start] != '{') throw JsonShapeException("响应不是 JSON 对象")
         val end = matchingBrace(text, start) ?: throw JsonShapeException("JSON 截断（未闭合）")
-        if (text.substring(end + 1).isNotBlank()) throw JsonShapeException("存在尾随说明或第二个 JSON 根")
+        val suffix = text.substring(end + 1)
+        if ('{' in suffix || '}' in suffix || suffix.trimStart().startsWith(']')) {
+            throw JsonShapeException("存在第二个 JSON 根或多余闭合符")
+        }
+        if ("```" in prefix && "```" !in suffix) throw JsonShapeException("围栏未闭合")
         return text.substring(start, end + 1)
+    }
+
+    /** 扫描失败时只允许去掉有效值之后、字符串之外的尾逗号。 */
+    private fun cleanTrailingCommas(json: String): String = buildString(json.length) {
+        var quoted = false
+        var escaped = false
+        var prior = ' '
+        for ((i, c) in json.withIndex()) {
+            if (quoted) {
+                if (escaped) escaped = false
+                else if (c == '\\') escaped = true
+                else if (c == '"') quoted = false
+            } else if (c == '"') quoted = true
+            else if (c == ',' && prior !in "[{,:") {
+                var j = i + 1
+                while (j < json.length && json[j].isWhitespace()) j++
+                if (j < json.length && json[j] in "]}") continue
+            }
+            if (!c.isWhitespace()) prior = c
+            append(c)
+        }
     }
 
     fun scan(json: String): ScanResult {
@@ -46,8 +55,13 @@ object CardJsonShape {
     }
 
     fun decodeObject(raw: String): Pair<String, List<String>> {
-        val json = extract(raw)
-        val result = scan(json)
+        var json = extract(raw)
+        val result = try { scan(json) } catch (e: JsonShapeException) {
+            val cleaned = cleanTrailingCommas(json)
+            if (cleaned == json) throw e
+            json = cleaned
+            scan(json)
+        }
         return json to result.duplicatePaths
     }
 
@@ -65,8 +79,8 @@ object CardJsonShape {
             }
             when (c) {
                 '"' -> inString = true
-                '{', '[' -> depth++
-                '}', ']' -> {
+                '{' -> depth++
+                '}' -> {
                     depth--
                     if (depth == 0) return i
                 }
@@ -107,8 +121,7 @@ object CardJsonShape {
                 skipWs()
                 if (i >= text.length || text[i] != '"') throw JsonShapeException("对象键不是字符串")
                 val key = parseString()
-                val normalized = unescapeKeyEquivalence(key)
-                if (!keys.add(normalized)) duplicates.add("$path.$key")
+                if (!keys.add(key)) duplicates.add("$path.$key")
                 skipWs()
                 if (i >= text.length || text[i] != ':') throw JsonShapeException("对象键后缺冒号")
                 i++
@@ -161,12 +174,14 @@ object CardJsonShape {
                             'u' -> {
                                 if (i + 4 > text.length) throw JsonShapeException("Unicode 转义截断")
                                 val hex = text.substring(i, i + 4)
-                                sb.append(hex.toIntOrNull(16)?.toChar() ?: throw JsonShapeException("非法 Unicode 转义"))
+                                if (hex.any { it !in "0123456789abcdefABCDEF" }) throw JsonShapeException("非法 Unicode 转义")
+                                sb.append(hex.toInt(16).toChar())
                                 i += 4
                             }
                             else -> throw JsonShapeException("非法转义：\\$esc")
                         }
                     }
+                    in '\u0000'..'\u001f' -> throw JsonShapeException("未转义控制字符")
                     else -> sb.append(c)
                 }
             }
@@ -174,19 +189,19 @@ object CardJsonShape {
         }
 
         private fun parseNumber() {
-            val start = i
-            if (i < text.length && text[i] == '-') i++
-            while (i < text.length && text[i].isDigit()) i++
-            if (i < text.length && text[i] == '.') {
-                i++
-                while (i < text.length && text[i].isDigit()) i++
+            fun digits() {
+                val start = i
+                while (i < text.length && text[i] in '0'..'9') i++
+                if (start == i) throw JsonShapeException("非法 JSON 数字")
             }
-            if (i < text.length && (text[i] == 'e' || text[i] == 'E')) {
+            if (text.getOrNull(i) == '-') i++
+            if (text.getOrNull(i) == '0') i++ else digits()
+            if (text.getOrNull(i) == '.') { i++; digits() }
+            if (i < text.length && text[i] in "eE") {
                 i++
-                if (i < text.length && (text[i] == '+' || text[i] == '-')) i++
-                while (i < text.length && text[i].isDigit()) i++
+                if (i < text.length && text[i] in "+-") i++
+                digits()
             }
-            if (i == start) throw JsonShapeException("非法 JSON 值")
         }
 
         private fun expect(word: String) {
@@ -194,7 +209,4 @@ object CardJsonShape {
             i += word.length
         }
     }
-
-    /** `"1"` 与 `"\u0031"` 视为同一个键。 */
-    private fun unescapeKeyEquivalence(key: String): String = key
 }

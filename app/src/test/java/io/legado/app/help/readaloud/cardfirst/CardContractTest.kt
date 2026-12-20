@@ -85,23 +85,24 @@ class CardContractTest {
         assertFalse(exportSelected, Regex("pendingExportBooks\\s*=\\s*[^\\n]*\\.name").containsMatchIn(exportSelected))
     }
 
-    @Test fun unifiedUpdatesRejectResolveAndInvalidActionsButAllowValueOmissionForRemove() {
+    @Test fun unifiedUpdatesDropInvalidRowsAndAllowValueOmissionForRemove() {
         fun decodeUpdate(update: String, field: String = "identity") = CardExtractionContract.decode(
             """{"revisions":[{"id":"正式编号_1","detailUpdates":{"$field":[$update]}}]}""",
             2, listOf("正式编号_1"),
         )
-        val resolve = assertThrows(CardContractException::class.java) {
-            decodeUpdate("""{"action":"resolve","target":"旧","value":"新","reason":"依据","ev":[1]}""")
-        }
-        assertTrue(resolve.message.orEmpty().contains("add / update / remove"))
-        assertThrows(CardContractException::class.java) {
-            decodeUpdate("""{"action":"update","value":"新","reason":"依据","ev":[1]}""")
-        }
-        assertThrows(CardContractException::class.java) {
-            decodeUpdate("""{"action":"update","target":"旧","value":"","reason":"依据","ev":[1]}""")
-        }
-        assertThrows(CardContractException::class.java) {
-            decodeUpdate("""{"action":"remove","value":"","reason":"依据","ev":[1]}""")
+        for (bad in listOf(
+            """{"action":"resolve","target":"旧","value":"新","reason":"依据","ev":[1]}""",
+            """{"action":"update","value":"新","reason":"依据","ev":[1]}""",
+            """{"action":"update","target":"旧","value":"","reason":"依据","ev":[1]}""",
+            """{"action":"remove","value":"","reason":"依据","ev":[1]}""",
+            """{"action":"add","value":"无"}""",
+        )) assertEquals(bad, 0, decodeUpdate(bad).extraction.revisions.single().detailUpdates.totalCount)
+        for ((given, expected) in mapOf("APPEND" to "add", "insert" to "add", "modify" to "update",
+            "Edit" to "update", "replace" to "update", "delete" to "remove", "DEL" to "remove")) {
+            val normalized = decodeUpdate("""{"action":"$given","target":"旧","value":"新"}""")
+                .extraction.revisions.single().detailUpdates.identity.single()
+            assertEquals(expected, normalized.action)
+            assertEquals(if (expected == "remove") "" else "新", normalized.value)
         }
         val removed = decodeUpdate("""{"action":"remove","target":"旧","reason":"已不成立","ev":[2]}""")
             .extraction.revisions.single().detailUpdates.identity.single()
@@ -123,20 +124,58 @@ class CardContractTest {
         assertTrue(error.message.orEmpty().contains("临时编号交阶段2比对"))
     }
 
-    @Test fun rejectsDuplicateKeysIllegalEnumsAndOutOfRangeEvidence() {
-        val duplicate = """{"newCards":[],"newCards":[]}"""
-        assertThrows(CardContractException::class.java) { CardExtractionContract.decode(duplicate, 1, emptyList()) }
-        assertThrows(CardContractException::class.java) { CardExtractionContract.decode(s1(age = "未知"), 1, emptyList()) }
-        val badEv = s1().replace("\"ev\":[1]", "\"ev\":[2]")
-        assertThrows(CardContractException::class.java) { CardExtractionContract.decode(badEv, 1, emptyList()) }
+    @Test fun strictJsonAllowsProseAndTrailingCommasButNeverTruncationOrDuplicateKeys() {
+        val wrapped = "好的，结果如下：\n```json\n" +
+            """{"newCards":[],"extra":["逗号,}与,]不动，\"{",],}""" + "\n```\n以上供参考。"
+        val clean = CardContractJson.decodeStrict(wrapped)
+        assertEquals("""{"newCards":[],"extra":["逗号,}与,]不动，\"{"]}""", clean)
+        assertTrue(CardExtractionContract.decode(wrapped, 1, emptyList()).extraction.newCards.isEmpty())
+        for (bad in listOf("""{"newCards":[],"newCards":[]}""", """{"x":0,"\u0078":1,}""",
+            """{"lines":{"1":["旁白"]}""", "{} 后面还有 {}", "[{}]", "{,}", """{"a":[,]}""", """{"x":01}""")) {
+            assertThrows(bad, CardContractException::class.java) { CardContractJson.decodeStrict(bad) }
+        }
     }
 
-    @Test fun rejectsTwentyOneCodePointShortFact() {
-        val tooLong = "一二三四五六七八九十一二三四五六七八九十百"
-        assertEquals(21, tooLong.codePointCount(0, tooLong.length))
-        assertThrows(CardContractException::class.java) {
-            CardExtractionContract.decode(s1(detail = tooLong), 1, emptyList())
+    @Test fun normalizesEnumAndFiltersEvidenceWithoutTruncatingLongFacts() {
+        val long = "一二三四五六七八九十一二三四五六七八九十百"
+        assertEquals(21, long.codePointCount(0, long.length))
+        val raw = s1(role = "系统", age = "女童", alias = long, detail = long, optional = """,
+          "relations":[{"targetName":"甲","targetId":"正式编号_999","relation":"$long"},{"relation":"坏行"}],
+          "linkedCards":[{"id":"正式编号_1"},{"id":"临时编号_1"},{"id":"正式编号_3"}],"voiceFrom":"错号"""" )
+            .replace("男", "女性").replace("\"reason\":\"原文依据\",", "").replace("\"ev\":[1]", "\"ev\":[3,1,-1,0,1,2]")
+        val card = CardExtractionContract.decode(raw, 2, listOf("正式编号_1")).extraction.newCards.single()
+        assertEquals(listOf("特殊", "女", "幼年"), listOf(card.base.roleType.value, card.base.gender.value, card.base.age.value))
+        assertEquals(long, card.base.alias?.value)
+        assertEquals(ExtractionFact(long, "", listOf(1, 2)), card.details.appearance.single())
+        assertEquals(ExtractionRelation(null, "甲", long), card.relations.single())
+        assertEquals(ExtractionLink("正式编号_1", "关联"), card.linkedCards.single())
+        assertNull(card.voiceFrom)
+        assertEquals("青年", CardExtractionContract.decode(s1(age = "未知"), 1, emptyList()).extraction.newCards.single().base.age.value)
+        val badEv = s1().replace("\"ev\":[1]", "\"ev\":[2]")
+        assertEquals(emptyList<Int>(), CardExtractionContract.decode(badEv, 1, emptyList()).extraction.newCards.single().base.name.ev)
+    }
+
+    @Test fun onlyIdentityAndFinalCyclesAreFatal() {
+        val ids = listOf("正式编号_1", "正式编号_2")
+        val self = """{"id":"正式编号_1","mergeInto":{"id":"正式编号_1"}}"""
+        val one = """{"tempId":"临时编号_1","base":{"name":{"value":"林砚"}}}"""
+        for (bad in listOf(s1(name = "无"), s1(name = "  "), """{"newCards":[$one,$one]}""",
+            """{"newCards":[${one.replace("临时编号_1", "正式编号_1")}]}""", """{"revisions":[$self]}""",
+            """{"revisions":[{"id":"正式编号_1"},{"id":"正式编号_1"}]}""",
+            """{"revisions":[{"id":"正式编号_1","mergeInto":{"id":"正式编号_2"}},{"id":"正式编号_2","mergeInto":{"id":"正式编号_1"}}]}""",
+            """{"revisions":[{"id":"正式编号_1","voiceFrom":"正式编号_2"},{"id":"正式编号_2","voiceFrom":"正式编号_1"}]}""")) {
+            assertThrows(bad, CardContractException::class.java) { CardExtractionContract.decode(bad, 2, ids) }
         }
+        val newCard = CardExtractionContract.decode("""{"newCards":[$one]}""", 1, ids).extraction.newCards.single()
+        assertEquals("", newCard.summary.text)
+        assertEquals("", newCard.event.text)
+        val revision = CardExtractionContract.decode("""{"revisions":[{"id":"正式编号_1","voiceFrom":"正式编号_1",
+            "baseUpdates":{"addAliases":[{"value":"正式编号_1"},{"value":"林砚"},{"value":"无"},{"value":"小林"}]},
+            "event":{"text":" "},"summary":{"text":""},"mergeInto":{"id":"正式编号_2"}}]}""", 1, ids,
+            mapOf(ids.first() to "林砚")).extraction.revisions.single()
+        assertEquals("小林", revision.baseUpdates?.addAliases?.single()?.value)
+        assertEquals("", revision.mergeInto?.reason)
+        assertNull(revision.voiceFrom); assertNull(revision.event); assertNull(revision.summary)
     }
 
     private fun history(id: String = "正式编号_1", internal: String = "internal-1", doc: CardDocument = document()): CardHistoryView =
@@ -199,12 +238,36 @@ class CardContractTest {
     @Test fun closedScriptRequiresAllNumberedRowsAndExplicitNarrator() {
         val valid = ClosedScriptContract.decode("""{"lines":{"1":["旁白"],"2":["正式编号_1","温柔","轻声说话"]}}""", 2, setOf("正式编号_1"))
         assertEquals(listOf(null, "正式编号_1"), valid.lines.map { it.cardId })
-        assertThrows(CardContractException::class.java) {
-            ClosedScriptContract.decode("""{"lines":{"01":["旁白"]}}""", 1, emptySet())
-        }
+        assertNull(ClosedScriptContract.decode("""{"lines":{"01":["旁白"]}}""", 1, emptySet()).lines.single().cardId)
         assertThrows(CardContractException::class.java) {
             ClosedScriptContract.decode("""{"lines":{"1":["正式编号_1","温柔","自然"]}}""", 2, setOf("正式编号_1"))
         }
+    }
+
+    @Test fun decisionLetterDoesNotRelaxCandidateBoundary() {
+        val groups = listOf(S2GroupExpectation("临时编号_1", setOf("正式编号_1")))
+        fun decode(letter: String, id: String) = HistoryMatchContract.decode(
+            """{"results":[{"tempId":"临时编号_1","decision":"$letter","targetId":"$id","linkedLabel":"旧值","voiceFrom":"临时编号_1"}]}""",
+            groups, emptySet()).results.single()
+        assertEquals(MatchDecision("临时编号_1", "A", reason = "历史比对判定"), decode("A（新建）", "正式编号_9"))
+        assertEquals("B", decode("b", "正式编号_1").decision)
+        assertEquals("C", decode("C-同一人", "正式编号_1").decision)
+        for (letter in listOf("B", "C", "X")) assertThrows(CardContractException::class.java) { decode(letter, "正式编号_9") }
+    }
+
+    @Test fun normalizedLineNumbersAndUniqueSpeakersStillRequireAnExactCover() {
+        val ids = setOf("正式编号_1", "正式编号_2")
+        val names = CardContractJson.uniqueNames(listOf("甲" to "正式编号_1", "同名" to "正式编号_2", "同名" to "正式编号_1"))
+        assertEquals(mapOf("甲" to "正式编号_1"), names)
+        fun decode(lines: String, count: Int = 1) = ClosedScriptContract.decode("""{"lines":{$lines}}""", count, ids, names)
+        val result = decode(""""[1]":["甲"],"#2":["[正式编号_2]","（愤怒。）"]," 3 ":["正式编号_1（甲）"],"04":[" 叙述者 "]""", 4)
+        assertEquals(listOf("正式编号_1", "正式编号_2", "正式编号_1", null), result.lines.map { it.cardId })
+        assertEquals(listOf("平静", "愤怒", "平静", ""), result.lines.map { it.emotion })
+        assertEquals(List(3) { "自然朗读" }, result.lines.take(3).map { it.instruction })
+        for (speaker in listOf("同名", "正式编号_9", "不存在", "", "正式编号_1或正式编号_2")) {
+            assertThrows(CardContractException::class.java) { decode(""""1":["$speaker"]""") }
+        }
+        assertThrows(CardContractException::class.java) { decode(""""1":["甲"],"01":["旁白"]""", 2) }
     }
 
     @Test fun closedScriptSoftFixesEmotionInstructionAndExtras() {
@@ -220,12 +283,13 @@ class CardContractTest {
         assertEquals(7, result.lines[0].softFixed)
     }
 
-    @Test fun closedScriptInstructionTruncatesAtFortyUnicodeCodePoints() {
+    @Test fun closedScriptInstructionKeepsAllUnicodeCodePoints() {
         val text = "😀".repeat(41)
         val escaped = "\\uD83D\\uDE00".repeat(41)
         val result = ClosedScriptContract.decode("""{"lines":{"1":["正式编号_1","平静","$escaped"]}}""", 1, setOf("正式编号_1"))
-        assertEquals(40, result.lines.single().instruction.codePointCount(0, result.lines.single().instruction.length))
-        assertEquals(text.substring(0, text.offsetByCodePoints(0, 40)), result.lines.single().instruction)
+        assertEquals(41, result.lines.single().instruction.codePointCount(0, result.lines.single().instruction.length))
+        assertEquals(text, result.lines.single().instruction)
+        assertEquals(0, result.softInstruction)
     }
 
     @Test fun promptTextKeepsContextOrderAndFreezesByCodePoint() {

@@ -18,28 +18,12 @@ data class AudioChapterStats(
     val missing: Int get() = (total - cached).coerceAtLeast(0)
 }
 
-data class AudioBookStats(
-    val book: String,
-    val chapters: List<AudioChapterStats>,
-) {
-    val cached: Int get() = chapters.sumOf { it.cached }
-    val total: Int get() = chapters.sumOf { it.total }
-    val sizeBytes: Long get() = chapters.sumOf { it.sizeBytes }
-}
-
 @Serializable
 data class AudioBookMeta(
     @SerialName("bookKey") val bookKey: String,
     @SerialName("bookUrl") val bookUrl: String = "",
     @SerialName("bookName") val bookName: String = "",
     @SerialName("author") val author: String = "",
-)
-
-data class AudioBookEntry(
-    val bookKey: String,
-    val metaName: String,
-    val metaAuthor: String,
-    val metaBookUrl: String,
 )
 
 /**
@@ -123,11 +107,6 @@ class ReadAloudAudioCacheRepository(private val app: Application) {
             if (!tmp.renameTo(f)) tmp.copyTo(f, overwrite = true)
             tmp.delete()
         }
-    }
-
-    fun listBookEntries(): List<AudioBookEntry> = listBooks().map { key ->
-        val meta = readMeta(key)
-        AudioBookEntry(key, meta?.bookName.orEmpty(), meta?.author.orEmpty(), meta?.bookUrl.orEmpty())
     }
 
     fun chapterSizeBytes(bookKey: String, chapterIndex: Int): Long =

@@ -409,6 +409,22 @@ abstract class BaseReadAloudService : BaseService(),
             handlePlayRequest(play, pageIndex, startPos, chapterPosition)
         }
         lifecycleScope.launch {
+            val settings = get<ReadAloudSettingsGateway>(ReadAloudSettingsGateway::class.java)
+            var multi = settings.currentSettings.useMultiSpeaker
+            settings.settings.collect { updated ->
+                if (multi == updated.useMultiSpeaker) return@collect
+                multi = updated.useMultiSpeaker
+                if (!multi) stopAnalysisSession()
+                if (!sessionPrepared || standbyArmed || stopRequested) return@collect
+                val pending = blockedPreparation ?: preparingFrom
+                if (pending != null) {
+                    newReadAloud(prepareShouldPlay, pending.pageIndex, pending.startPos, pending.chapterPosition)
+                } else {
+                    newReadAloud(!pause, pageIndex, 0, sessionStore.state.value.playback.chapterPosition)
+                }
+            }
+        }
+        lifecycleScope.launch {
             merge(
                 AppConfigStore.observeBoolean(PreferKey.ignoreAudioFocus).drop(1),
                 AppConfigStore.observeBoolean(PreferKey.pauseReadAloudWhilePhoneCalls).drop(1),
@@ -472,6 +488,8 @@ abstract class BaseReadAloudService : BaseService(),
                 if (intent.hasExtra("sessionGeneration") &&
                     intent.getLongExtra("sessionGeneration", -1) != bookSession.state.value.generation
                 ) return super.onStartCommand(intent, flags, startId)
+                // 直读升到文件合成时，当前会话已经确认过待命。
+                if (intent.getBooleanExtra("resumePrepared", false)) sessionPrepared = true
                 handlePlayRequest(
                     intent.getBooleanExtra("play", true),
                     intent.getIntExtra("pageIndex", ReadBook.durPageIndex),
@@ -522,6 +540,9 @@ abstract class BaseReadAloudService : BaseService(),
         val startPos: Int,
         val chapterPosition: Int?,
     )
+
+    /** 正在准备的章节还未提交游标，切换模式须保留原始请求，不能跳到上一章的偏移。 */
+    private var preparingFrom: PendingPreparation? = null
 
     /** 开播被阻断的位置；胶囊播放键恢复时从这里重新进入准备。 */
     @Volatile
@@ -593,6 +614,16 @@ abstract class BaseReadAloudService : BaseService(),
         retryBlocked: Boolean = false,
     ) {
         if (stopRequested) return
+        // 直读不会播放角色池的文件声线。先让旧服务退出，复用 playRequest 已有的
+        // 销毁等待、请求序号和分析代际栅栏；独立播放器不能从阅读器另取一本书。
+        if (this is TTSReadAloudService && ReadConfig.useMultiSpeaker) {
+            val snapshot = bookSession.state.value
+            ReadAloud.stop(this)
+            ReadAloud.playRequest(this, snapshot, play, requestedPageIndex, requestedStartPos,
+                requestedChapterPosition, continueAnalysisSession = true, resumePrepared = true)
+            return
+        }
+        preparingFrom = PendingPreparation(requestedPageIndex, requestedStartPos, requestedChapterPosition)
         blockedPreparation = null
         sessionPrepared = true
         prepareShouldPlay = play
@@ -640,15 +671,17 @@ abstract class BaseReadAloudService : BaseService(),
                 .map { it.text }
             var preparedContentChapterPositions: List<Int?> =
                 preparedParagraphs.map { it.chapterPosition }
-            // 先安装本章分析会话，随后等待同一份书籍快照的播放计划。
-            // 本次开播起点必须早于 startSession：前台秒败时 prepare 才能认出这是本轮失败而非旧快照。
-            val attemptStartedAt = System.currentTimeMillis()
+            val multi = ReadConfig.useMultiSpeaker
             val coordinator: ReadAloudBuildCoordinator = get(ReadAloudBuildCoordinator::class.java)
             val sessionEpoch = withContext(Main.immediate) {
                 if (!currentPreparation() || book.bookUrl.isEmpty()) return@withContext null
+                if (!multi) {
+                    coordinator.stopSession(analysisOwner)
+                    return@withContext null
+                }
                 coordinator.startSession(book, input.chapter.index, paused = !prepareShouldPlay,
                     owner = analysisOwner, buildGeneration = buildGeneration,
-                    blockOnFailure = ReadConfig.useMultiSpeaker, retryBlocked = retryBlocked)
+                    blockOnFailure = true, retryBlocked = retryBlocked)
             }
             if (!currentPreparation()) return@execute
             val onBlocked: (String) -> Unit = { reason ->
@@ -671,7 +704,7 @@ abstract class BaseReadAloudService : BaseService(),
             }.getOrNull()
             activeBookKey = bookKey.orEmpty()
             val planOutcome = buildSpeechPlan(book, input.chapter.index,
-                preparedChapter.canonicalSpeechParagraphs(), bookKey, attemptStartedAt, onBlocked,
+                preparedChapter.canonicalSpeechParagraphs(), bookKey, multi, onBlocked,
                 sessionEpoch?.let { coordinator.playbackContext(analysisOwner, it) },
                 blockedMessage = { sessionEpoch?.let { coordinator.playbackBlockReason(analysisOwner, it) } })
             if (!currentPreparation()) return@execute
@@ -680,7 +713,8 @@ abstract class BaseReadAloudService : BaseService(),
                 AppLog.putAudio("【朗读准备·$tag】${planOutcome.message}")
                 withContext(Main.immediate) {
                     if (!currentPreparation()) return@withContext
-                    blockedPreparation = PendingPreparation(requestedPageIndex, requestedStartPos, requestedChapterPosition)
+                    blockedPreparation = preparingFrom
+                    preparingFrom = null
                     prepareShouldPlay = false
                     pause = true
                     if (useWakeLock) {
@@ -696,14 +730,7 @@ abstract class BaseReadAloudService : BaseService(),
                 }
                 return@execute
             }
-            val preparedSpeechPlan = when (planOutcome) {
-                is PlanOutcome.Ready -> planOutcome.items
-                is PlanOutcome.QuickFallback -> planOutcome.items
-                is PlanOutcome.Blocked -> emptyList()
-            }
-            (planOutcome as? PlanOutcome.QuickFallback)?.notice?.let { notice ->
-                withContext(Main.immediate) { if (currentPreparation()) toastOnUi(notice) }
-            }
+            val preparedSpeechPlan = (planOutcome as PlanOutcome.Ready).items
             var preparedPlaybackQueue = runCatching {
                 ReadAloudPlaybackQueue.from(preparedSpeechPlan)
             }.onFailure {
@@ -771,10 +798,11 @@ abstract class BaseReadAloudService : BaseService(),
             }
             val scriptHash = io.legado.app.domain.model.readaloud.SpeechIdentity
                 .chapterContentHash(preparedChapter.canonicalSpeechParagraphs())
-            val preparedSoundscape = io.legado.app.help.readaloud.audio.AudioPlanStore.load(activeBookKey, book.bookUrl, input.chapter.index)
+            val preparedSoundscape = if (!multi) null else io.legado.app.help.readaloud.audio.AudioPlanStore.load(activeBookKey, book.bookUrl, input.chapter.index)
                 ?.takeIf { it.scriptHash == scriptHash }
             withContext(Main.immediate) {
                 if (!currentPreparation()) return@withContext
+                preparingFrom = null
                 currentChapterScriptHash = scriptHash
                 chapterSoundscape = preparedSoundscape
                 this@BaseReadAloudService.pageIndex = pageIndex
@@ -805,16 +833,13 @@ abstract class BaseReadAloudService : BaseService(),
         chapterIndex: Int,
         paragraphs: List<CanonicalSpeechParagraph>,
         bookKey: String?,
-        attemptStartedAt: Long = 0L,
+        useMultiSpeaker: Boolean,
         onBlocked: (String) -> Unit = {},
         analysisContext: io.legado.app.help.readaloud.analysis.AiSchedulerContext? = null,
         blockedMessage: () -> String? = { null },
+        readyOnly: Boolean = false,
     ): PlanOutcome {
         val bookUrl = book.bookUrl
-        if (bookUrl.isEmpty()) return PlanOutcome.QuickFallback(emptyList())
-        // 「多角色朗读」是唯一的发声开关：关掉就没有任何计划，整章回到用户在朗读设置里
-        // 选的默认引擎。
-        if (!ReadConfig.useMultiSpeaker) return PlanOutcome.QuickFallback(emptyList())
         val sourceKey = sourceKeyOf(book)
         val prepareSpeechPlan: PrepareChapterSpeechPlanUseCase =
             get(PrepareChapterSpeechPlanUseCase::class.java)
@@ -825,9 +850,9 @@ abstract class BaseReadAloudService : BaseService(),
                 sourceKey = sourceKey,
                 chapterIndex = chapterIndex,
                 paragraphs = paragraphs,
-                useMultiSpeaker = true,
+                useMultiSpeaker = useMultiSpeaker,
                 bookName = book.name,
-                attemptStartedAt = attemptStartedAt, onBlocked = onBlocked, analysisContext = analysisContext,
+                readyOnly = readyOnly, onBlocked = onBlocked, analysisContext = analysisContext,
                 blockedMessage = blockedMessage,
             )
         } catch (e: CancellationException) {
@@ -1837,6 +1862,7 @@ abstract class BaseReadAloudService : BaseService(),
 
     /** 通知分析调度：朗读跨章（触点2） */
     private fun notifyAnalysisChapterChanged() {
+        if (!ReadConfig.useMultiSpeaker) return
         runCatching {
             val scheduler: ReadAloudBuildCoordinator = get(ReadAloudBuildCoordinator::class.java)
             val snapshot = bookSession.state.value

@@ -55,8 +55,6 @@ data class ExportBookV6(
     @SerialName("segments") val segments: List<RaSegmentEntity> = emptyList(),
     @SerialName("directionPlans") val directionPlans: List<RaDirectionPlanEntity> = emptyList(),
     @SerialName("directionAudio") val directionAudio: List<io.legado.app.data.entities.readaloud.RaDirectionAudioEntity> = emptyList(),
-    @SerialName("directionScenes") val directionScenes: List<io.legado.app.data.entities.readaloud.RaDirectionSceneEntity> = emptyList(),
-    @SerialName("scenes") val scenes: List<io.legado.app.data.entities.readaloud.RaSceneEntity> = emptyList(),
     @SerialName("directionLines") val directionLines: List<RaDirectionLineEntity> = emptyList(),
     @SerialName("segmentOverrides") val segmentOverrides: List<RaSegmentOverrideEntity> = emptyList(),
     @SerialName("userOverrides") val userOverrides: List<RaUserOverrideEntity> = emptyList(),
@@ -81,7 +79,7 @@ data class ExportBookV6(
             chapterCards.map { it.bookKey } + cardLinks.map { it.bookKey } + cardRedirects.map { it.bookKey } +
             cardVoices.map { it.bookKey } + cardChanges.map { it.bookKey } + builds.map { it.bookKey } +
             analyses.map { it.bookKey } + slices.map { it.bookKey } + segments.map { it.bookKey } +
-            directionPlans.map { it.bookKey } + segmentOverrides.map { it.bookKey } + userOverrides.map { it.bookKey } + scenes.map { it.bookKey }).any { it != bookKey }) return "资产行跨书"
+            directionPlans.map { it.bookKey } + segmentOverrides.map { it.bookKey } + userOverrides.map { it.bookKey }).any { it != bookKey }) return "资产行跨书"
         if (visualStyles.any { it.bookKey != bookKey } || storyboardShots.any { it.bookKey != bookKey } ||
             visualAssets.any { it.bookKey != bookKey }) return "视听资产跨书"
         val keys = listOf(visualStyles.map { it.id }, storyboardShots.map { it.id }, visualAssets.map { it.id },
@@ -89,7 +87,7 @@ data class ExportBookV6(
             visualAssets.map { "${it.internalCardId}|${it.appearanceVersion}|${it.emotionBucket}" },
             identities.map { it.bookUrl },cardVersions.map { it.id },chapterCards.map { it.id },
             cardLinks.map { it.id },cardRedirects.map { it.fromCardId },cardVoices.map { it.internalCardId },
-            cardChanges.map { it.id },analyses.map { it.id },segments.map { it.id },directionPlans.map { it.id },scenes.map { it.id },
+            cardChanges.map { it.id },analyses.map { it.id },segments.map { it.id },directionPlans.map { it.id },
             portraits.map { it.cardId },slices.map { "${it.analysisId}|${it.sliceNo}" })
         if (keys.any { it.size != it.toSet().size }) return "资产唯一键重复"
         if (cardVersions.any { it.internalCardId !in ids || cardMap[it.internalCardId]?.cardId != it.cardId }) return "版本引用悬空"
@@ -119,7 +117,7 @@ data class ExportBookV6(
         if (segments.any { it.characterId != null && it.characterId !in ids || it.analysisId !in analysisMap }) return "台词引用悬空"
         if (slices.any { it.sliceNo <= 0 || it.start < 0 || it.end < it.start }) return "切片坐标非法"
         if (directionPlans.any { it.analysisId !in analysisMap } || directionLines.any { it.planId !in planIds || it.segmentId !in segmentIds }) return "演绎引用悬空"
-        if (directionAudio.any { it.planId !in planIds } || directionScenes.any { it.planId !in planIds }) return "声景引用悬空"
+        if (directionAudio.any { it.planId !in planIds }) return "声景引用悬空"
         if (segmentOverrides.any { it.characterId != null && it.characterId !in ids } || userOverrides.any { it.subjectKey !in ids }) return "手动覆盖引用悬空"
         if (builds.any { it.state == "SCRIPT_READY" && it.analysisId !in analysisMap }) return "就绪剧本缺少分析行"
         fun jsonIds(json: String): List<String> = JSONArray(json).let { a -> (0 until a.length()).map { a.getString(it) } }

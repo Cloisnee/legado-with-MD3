@@ -6,26 +6,6 @@ import androidx.room.Index
 import kotlinx.serialization.Serializable
 
 @Entity(
-    tableName = "ra_scene",
-    primaryKeys = ["id"],
-    indices = [Index(value = ["bookKey", "name"])],
-)
-@Serializable
-data class RaSceneEntity(
-    val id: String,
-    val bookKey: String,
-    val name: String,
-    @ColumnInfo(defaultValue = "0")
-    val firstChapter: Int = 0,
-    @ColumnInfo(defaultValue = "0")
-    val lastChapter: Int = 0,
-    @ColumnInfo(defaultValue = "{}")
-    val attributesJson: String = "{}",
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
-)
-
-@Entity(
     tableName = "ra_direction_plan",
     primaryKeys = ["id"],
     indices = [
@@ -106,36 +86,6 @@ data class RaDirectionAudioEntity(
     val anchor: String = "",
     @ColumnInfo(defaultValue = "")
     val sceneKey: String = "",
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
-)
-
-@Entity(
-    tableName = "ra_direction_scene",
-    primaryKeys = ["planId", "sceneKey"],
-    indices = [Index(value = ["planId"])],
-)
-@Serializable
-data class RaDirectionSceneEntity(
-    val planId: String,
-    val sceneKey: String,
-    val sceneId: String? = null,
-    @ColumnInfo(defaultValue = "0")
-    val fromPara: Int = 0,
-    @ColumnInfo(defaultValue = "0")
-    val toPara: Int = 0,
-    @ColumnInfo(defaultValue = "")
-    val location: String = "",
-    @ColumnInfo(defaultValue = "")
-    val time: String = "",
-    @ColumnInfo(defaultValue = "")
-    val weather: String = "",
-    @ColumnInfo(defaultValue = "")
-    val lighting: String = "",
-    @ColumnInfo(defaultValue = "")
-    val atmosphere: String = "",
-    @ColumnInfo(defaultValue = "")
-    val soundscape: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

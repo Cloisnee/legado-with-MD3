@@ -5,6 +5,9 @@ import io.legado.app.data.repository.AiModelEntry
 import io.legado.app.data.repository.AiModelRepository
 import io.legado.app.data.repository.AiProvider
 import io.legado.app.data.repository.AiThinkingMode
+import io.legado.app.data.repository.AiThinkingProbe
+import io.legado.app.data.repository.CLAUDE_REQUIRED_MAX_TOKENS
+import io.legado.app.data.repository.streamClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -23,13 +26,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 import java.io.IOException
 
 /** Shared service-provider scheduling, ordinary JSON streaming and physical request cancellation. */
 class AiSpeechClient(
     private val aiModels: AiModelRepository,
-    private val analysisConfig: AnalysisConfigStore,
     private val scheduler: AiRequestScheduler,
 ) {
 
@@ -48,32 +49,9 @@ class AiSpeechClient(
     private class AuthFailedException(message: String) : Exception(message)
     private class ParamRejectedException(message: String) : Exception(message)
 
-    /** 路由级一次性降级记录（stream/thinking 等可选参数被 400/422 拒时，同路由最多降级 1 次为最简非流式）。 */
-    private val downgradedRoutes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private class ThinkingOnly(finish: String) : IOException("模型仅输出思考过程、正文为空（finish=$finish）")
 
-    private fun routeKey(ref: ModelRef): String =
-        "${ref.provider.baseUrl.trim().trimEnd('/')}|${ref.provider.protocol.lowercase()}|${ref.model.modelId}|${ref.model.effectiveThinkingMode}"
-
-    private companion object {
-        /** Anthropic Messages API 规范强制必填 max_tokens（缺失直接 400），仅 Claude 分支保留。 */
-        const val CLAUDE_REQUIRED_MAX_TOKENS = 8192
-    }
-
-    /** 统一分析超时（毫秒）：AI 分析设置 timeoutSec（30..600，默认 120） */
-    private suspend fun unifiedTimeoutMs(): Long =
-        runCatching { analysisConfig.load().timeoutSec }
-            .getOrDefault(120)
-            .coerceIn(30, 600) * 1000L
-
-    /** 流式客户端：read/write 按「每次读写」计；callTimeout 按「整次请求」计（总超时）；禁隐式重连。 */
-    private fun streamClient(timeoutMs: Long, totalTimeoutMs: Long = timeoutMs): OkHttpClient =
-        aiModels.http().newBuilder()
-            .retryOnConnectionFailure(false)
-            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .callTimeout(totalTimeoutMs, TimeUnit.MILLISECONDS)
-            .build()
+    internal fun streamClient(idleTimeoutMs: Long): OkHttpClient = aiModels.http().streamClient(idleTimeoutMs)
 
     /**
      * 统一预算账本（03 §2）：
@@ -81,7 +59,7 @@ class AiSpeechClient(
      *  - 429：前 2 次同模型退避重发，第 3 次直接切下一模型（不扣 R/V）；
      *  - 响应类失败：每模型 requestAttempts（R）次；
      *  - 结构硬拒：每模型 validateRetries（V）次，失败原因仅同模型顺延、绝不泄给下一模型；
-     *  - R/V 独立计数不连乘；合批总超时 = min(t * 章数, 1800s)。
+     *  - R/V 独立计数不连乘，不叠加整次请求时限。
      */
     suspend fun <T> completeValidated(
         refs: List<ModelRef>,
@@ -94,21 +72,16 @@ class AiSpeechClient(
         onProgress: ((String) -> Unit)? = null,
         /** 返回 true 立即中止本次调用（多章溢出交给上层拆批，不消耗 R/V）。 */
         onFailure: ((String) -> Boolean)? = null,
+        onExhausted: ((String) -> Unit)? = null,
         validate: (String) -> ValidateOutcome<T>,
     ): T? = withContext(Dispatchers.IO) {
-        val globalTimeoutMs = unifiedTimeoutMs()
-        val chapterCount = (context?.chapters?.size ?: 1).coerceAtLeast(1)
         val summaries = ArrayList<String>()
-        for (ref in refs) {
-            // 模型设置里的「超时」与全局「统一超时」取更短者；合批按章数乘算且封顶 1800s。
-            val timeoutMs = minOf(
-                ref.model.timeoutMs.coerceIn(5_000L, 600_000L),
-                globalTimeoutMs,
-            )
-            val totalTimeoutMs = minOf(timeoutMs * chapterCount, 1_800_000L)
+        for (original in refs) {
+            var ref = original
+            var probed = false
+            var calls = 0
             val respMax = ref.model.requestAttempts.coerceIn(1, 5)
             val validMax = ref.model.validateRetries.coerceIn(0, 5)
-            val rKey = routeKey(ref)
             var respFails = 0
             var validFails = 0
             var failHint = ""
@@ -116,16 +89,13 @@ class AiSpeechClient(
             var rateLimits = 0
             var lastReason = ""
             while (true) {
-                val plainFallback = rKey in downgradedRoutes
+                calls++
                 val call = callOnce(
                     ref = ref,
                     system = system,
                     user = promptFactory(failHint),
-                    timeoutMs = timeoutMs,
-                    totalTimeoutMs = totalTimeoutMs,
                     context = context,
                     rateLimitAttempt = consecutive429 + 1,
-                    plainFallback = plainFallback,
                     onProgress = onProgress,
                 )
                 val raw = call.raw
@@ -136,12 +106,30 @@ class AiSpeechClient(
                         onFailure?.invoke(reason)
                         break
                     }
-                    if (onFailure?.invoke(reason) == true) return@withContext null
-                    // 03 §1：可选参数（stream/thinking）被 400/422 拒时，同路由至多降级 1 次为最简非流式纯文本。
-                    if (call.paramRejected && !plainFallback && downgradedRoutes.add(rKey)) {
-                        summaries.add("${ref.model.name} 可选参数被拒，已切非流式纯文本")
-                        continue
+                    // 一次探测、一次立即重发；不跨模型，不消耗结构校验预算，仍受许可和会话取消约束。
+                    if (call.paramRejected && !probed && AiThinkingProbe.supported(ref.provider, ref.model)) {
+                        probed = true
+                        val detection = try {
+                            aiModels.probeThinking(ref.model, ref.provider) { request ->
+                                executeCall(ref, request, context, consecutive429 + 1, probe = true, read = AiThinkingProbe::read)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            currentCoroutineContext().ensureActive()
+                            context?.fence?.reason?.let { throw CancellationException(it) }
+                            lastReason = "$reason；探测失败：${e.localizedMessage}"
+                            null
+                        }
+                        if (detection != null && detection.test.ok) {
+                            ref = ref.copy(model = ref.model.copy(detectedThinkingParam = detection.param))
+                            continue
+                        }
+                        if (detection != null) lastReason = "$reason；探测失败：${detection.test.message}"
+                        onFailure?.invoke(lastReason)
+                        break
                     }
+                    if (onFailure?.invoke(reason) == true) return@withContext null
                     if (call.rateLimited) {
                         consecutive429++
                         rateLimits++
@@ -177,22 +165,22 @@ class AiSpeechClient(
                 failHint = outcome.failReason
                 delay(1000)
             }
-            summaries.add("${ref.model.name} 失败（响应 $respFails、校验 $validFails、限流 $rateLimits）：${lastReason.take(160)}")
+            val safeReason = lastReason.replace(ref.provider.apiKey.ifBlank { "\u0000" }, "***").replace('\n', ' ')
+            summaries.add("${ref.model.name} 失败（尝试 $calls、响应失败 $respFails、校验失败 $validFails、限流 $rateLimits）：$safeReason")
         }
-        if (context?.kind != AiTaskKind.DIRECTOR) AppLog.putAnalysis("【$logTag】${summaries.joinToString(" → ")}，队列耗尽")
+        val summary = "${summaries.joinToString(" → ")}，队列耗尽"
+        onExhausted?.invoke(summary)
+        if (context?.kind != AiTaskKind.DIRECTOR) AppLog.putAnalysis("【$logTag】$summary")
         null
     }
 
-    /** 单次调用：默认 stream=true（SSE 优先，普通 JSON 回退）；降级路由走最简非流式纯文本请求。 */
+    /** 单次调用：默认 stream=true（SSE 优先，普通 JSON 回退）。 */
     private suspend fun callOnce(
         ref: ModelRef,
         system: String,
         user: String,
-        timeoutMs: Long,
-        totalTimeoutMs: Long,
         context: AiSchedulerContext?,
         rateLimitAttempt: Int,
-        plainFallback: Boolean = false,
         onProgress: ((String) -> Unit)? = null,
     ): CallOutcome {
         return try {
@@ -204,8 +192,7 @@ class AiSpeechClient(
             val request = when (protocol) {
                 "google" -> Request.Builder()
                     .url(
-                        if (plainFallback) "$base/models/${ref.model.modelId}:generateContent?key=${ref.provider.apiKey}"
-                        else "$base/models/${ref.model.modelId}:streamGenerateContent?alt=sse&key=${ref.provider.apiKey}",
+                        "$base/models/${ref.model.modelId}:streamGenerateContent?alt=sse&key=${ref.provider.apiKey}",
                     )
                     .post(
                         JSONObject().apply {
@@ -222,7 +209,7 @@ class AiSpeechClient(
                                 "generationConfig",
                                 JSONObject().apply {
                                     put("temperature", 0)
-                                    if (!plainFallback && ref.model.effectiveThinkingMode != AiThinkingMode.NONE) {
+                                    if (ref.model.effectiveThinkingMode == AiThinkingMode.AUTO) {
                                         put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                                     }
                                 },
@@ -241,11 +228,9 @@ class AiSpeechClient(
                             put("max_tokens", CLAUDE_REQUIRED_MAX_TOKENS)
                             put("temperature", 0)
                             put("system", system)
-                            if (!plainFallback) {
-                                put("stream", true)
-                                if (ref.model.effectiveThinkingMode != AiThinkingMode.NONE) {
-                                    put("thinking", JSONObject().put("type", "disabled"))
-                                }
+                            put("stream", true)
+                            if (ref.model.effectiveThinkingMode == AiThinkingMode.AUTO) {
+                                put("thinking", JSONObject().put("type", "disabled"))
                             }
                             put(
                                 "messages",
@@ -257,16 +242,18 @@ class AiSpeechClient(
                     )
                     .build()
 
-                else -> openAiRequest(ref, base, system, user, plainFallback = plainFallback)
+                else -> openAiRequest(ref, base, system, user)
             }
-            val text = executeCall(ref, request, timeoutMs, totalTimeoutMs, context, rateLimitAttempt) { response ->
-                readStreamBody(protocol, response, totalTimeoutMs, onProgress)?.takeIf(String::isNotBlank) ?: error("空响应")
+            val text = executeCall(ref, request, context, rateLimitAttempt) { response ->
+                readStreamBody(protocol, response, onProgress)?.takeIf(String::isNotBlank) ?: error("空响应")
             }
             CallOutcome(text)
         } catch (e: RateLimitedException) {
             CallOutcome(null, e.message ?: "HTTP 429", rateLimited = true)
         } catch (e: AuthFailedException) {
             CallOutcome(null, e.message ?: "HTTP 401 鉴权失败", authFailed = true)
+        } catch (e: ThinkingOnly) {
+            CallOutcome(null, e.message.orEmpty(), paramRejected = true)
         } catch (e: ParamRejectedException) {
             CallOutcome(null, e.message ?: "HTTP 400 参数被拒", paramRejected = true)
         } catch (e: Throwable) {
@@ -274,7 +261,7 @@ class AiSpeechClient(
             // 协程取消时 OkHttp 抛出 IOException("Canceled")：转成取消，不当作失败。
             currentCoroutineContext().ensureActive()
             context?.fence?.reason?.let { throw CancellationException(it) }
-            val reason = if (e.isTimeoutError()) "超时 ${totalTimeoutMs / 1000}s"
+            val reason = if (e.isTimeoutError()) "模型连接或读写超时（空闲设置：${ref.model.timeoutLabel}）"
             else (e.localizedMessage ?: e.javaClass.simpleName)
             CallOutcome(null, reason)
         }
@@ -285,7 +272,6 @@ class AiSpeechClient(
         base: String,
         system: String,
         user: String,
-        plainFallback: Boolean = false,
     ): Request {
         val body = JSONObject()
             .put("model", ref.model.modelId)
@@ -293,10 +279,8 @@ class AiSpeechClient(
                 .put(JSONObject().put("role", "system").put("content", system))
                 .put(JSONObject().put("role", "user").put("content", user)))
             .put("temperature", 0)
-        if (!plainFallback) {
-            body.put("stream", true)
-            applyOpenAiThinking(body, ref.model)
-        }
+            .put("stream", true)
+        AiThinkingProbe.applyOpenAiThinking(body, ref.model)
         return Request.Builder().url("$base/chat/completions")
             .header("Authorization", "Bearer ${ref.provider.apiKey}")
             .header("Connection", "keep-alive")
@@ -307,14 +291,12 @@ class AiSpeechClient(
     private suspend fun <T> executeCall(
         ref: ModelRef,
         request: Request,
-        timeoutMs: Long,
-        totalTimeoutMs: Long,
         context: AiSchedulerContext?,
         rateLimitAttempt: Int,
-        onStart: () -> Unit = {},
+        probe: Boolean = false,
         read: (Response) -> T,
     ): T {
-        val client = streamClient(timeoutMs, totalTimeoutMs)
+        val client = streamClient(ref.model.timeoutMs)
         val call = client.newCall(request)
         val scheduled = context ?: AiSchedulerContext(AiTaskKind.STAGE2, AiPriority.P0_CURRENT, "", emptyList(), false)
         return scheduler.withPermit(ref, scheduled) {
@@ -330,8 +312,8 @@ class AiSpeechClient(
                             if (gate?.register(close) == false) throw CancellationException(gate.reason)
                             val result = try {
                                 if (!cont.isActive || call.isCanceled()) throw CancellationException(gate?.reason)
-                                onStart()
                                 call.execute().use { response ->
+                                    if (probe) return@use read(response)
                                     if (response.code == 429) throw RateLimitedException("HTTP 429")
                                     if (response.code == 401 || response.code == 403) {
                                         throw AuthFailedException("HTTP ${response.code} 鉴权失败")
@@ -370,24 +352,6 @@ class AiSpeechClient(
         }
     }
 
-    /** OpenAI 兼容协议的关闭思考字段：按模型设置发送，避免固定发 thinking 被新网关 400。 */
-    private fun applyOpenAiThinking(body: JSONObject, model: AiModelEntry) {
-        when (model.effectiveThinkingMode) {
-            AiThinkingMode.AUTO -> body.put("enable_thinking", false)
-            AiThinkingMode.REASONING_EFFORT_NONE -> body.put("reasoning_effort", "none")
-            AiThinkingMode.REASONING_EFFORT_MINIMAL -> body.put("reasoning_effort", "minimal")
-            AiThinkingMode.REASONING_OBJECT_NONE ->
-                body.put("reasoning", JSONObject().put("effort", "none"))
-            AiThinkingMode.ENABLE_THINKING_FALSE -> body.put("enable_thinking", false)
-            AiThinkingMode.THINKING_DISABLED ->
-                body.put("thinking", JSONObject().put("type", "disabled"))
-            AiThinkingMode.CHAT_TEMPLATE_KWARGS ->
-                body.put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
-            AiThinkingMode.THINKING_BUDGET_ZERO -> body.put("thinking_budget", 0)
-            AiThinkingMode.NONE -> Unit
-        }
-    }
-
     private fun Throwable.isTimeoutError(): Boolean =
         this is java.io.InterruptedIOException ||
             this is java.net.SocketTimeoutException ||
@@ -402,11 +366,10 @@ class AiSpeechClient(
     private fun readStreamBody(
         protocol: String,
         resp: Response,
-        totalTimeoutMs: Long,
         onProgress: ((String) -> Unit)? = null,
     ): String? {
         val source = resp.body.source()
-        val deadline = System.currentTimeMillis() + totalTimeoutMs
+        var reasoning = false
         var mode = -1 // -1 未知 / 0 普通JSON / 1 SSE
         val plain = StringBuilder()
         val sse = StringBuilder()
@@ -415,10 +378,6 @@ class AiSpeechClient(
         var normalEnd = false
         var abnormalFinish = false
         while (true) {
-            // callTimeout 之外的兜底：SSE keep-alive 持续来行时也要有总时限。
-            if (System.currentTimeMillis() > deadline) {
-                throw java.io.InterruptedIOException("timeout")
-            }
             val line = source.readUtf8Line() ?: break
             if (line.isBlank()) continue
             when {
@@ -428,7 +387,7 @@ class AiSpeechClient(
                     val payload = line.substring(5).trim()
                     if (payload == "[DONE]") {
                         if (!abnormalFinish) normalEnd = true
-                        continue
+                        break
                     }
                     if (payload.isEmpty()) continue
                     val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: continue
@@ -462,6 +421,7 @@ class AiSpeechClient(
                             ?.takeIf { it.isNotBlank() } ?: chunk.opt("error")?.toString().orEmpty()
                         continue
                     }
+                    reasoning = reasoning || hasThought(protocol, chunk)
                     when (protocol) {
                         "google" -> {
                             appendGoogleChunk(sse, chunk)
@@ -482,13 +442,14 @@ class AiSpeechClient(
                     }
                     onProgress?.let { progress -> runCatching { progress(sse.toString()) } }
                 }
-                line.startsWith("event:") -> Unit // SSE 事件名行；类型以 data JSON 内字段为准
+                line.startsWith(":") || line.startsWith("id:") || line.startsWith("retry:") || line.startsWith("event:") -> Unit // SSE 事件名行；类型以 data JSON 内字段为准
                 else -> {
                     if (mode == -1) mode = 0
                     if (mode == 0) plain.append(line).append('\n')
                 }
             }
         }
+        if (mode == 1 && errMsg == null && sse.isBlank() && reasoning) throw ThinkingOnly(finishReason)
         if (mode == 1 && finishReason.lowercase() in setOf("length", "max_tokens")) {
             throw java.io.IOException("流达到长度上限（$finishReason）")
         }
@@ -537,39 +498,37 @@ class AiSpeechClient(
         }
     }
 
-    /** 普通（非流式）响应解析：兜底路径共用 */
-    private fun extractContent(protocol: String, body: String): String? {
-        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
-        val text = when (protocol) {
-            "google" -> buildString {
-                val parts = root.optJSONArray("candidates")?.optJSONObject(0)
-                    ?.optJSONObject("content")?.optJSONArray("parts") ?: return@buildString
-                for (i in 0 until parts.length()) {
-                    val part = parts.optJSONObject(i) ?: continue
-                    if (!part.optBoolean("thought", false)) append(part.optNonNullString("text"))
-                }
-            }
-            "claude" -> root.optJSONArray("content")?.optJSONObject(0)?.optNonNullString("text")
-            // 03 §1：严禁把思考字段 reasoning_content 混入正文，只取可见正文 content。
-            else -> root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                ?.optNonNullString("content")
-        }
-        return text?.takeIf { it.isNotBlank() }
+    private fun hasThought(protocol: String, root: JSONObject): Boolean = when (protocol) {
+        "google" -> root.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")
+            ?.optJSONArray("parts")?.objects()?.any { it.optBoolean("thought") } == true
+        "claude" -> root.optJSONObject("delta")?.optNonNullString("thinking").orEmpty().isNotEmpty() ||
+            root.optJSONObject("content_block")?.optNonNullString("type") == "thinking" ||
+            root.optJSONArray("content")?.objects()?.any { it.optNonNullString("type") == "thinking" } == true
+        else -> AiThinkingProbe.thinking(root.optJSONArray("choices")?.optJSONObject(0))
     }
 
-    /** 提取模型输出中的 JSON（剥 ```json 围栏 → 首{ 末}） */
-    fun extractJson(raw: String): JSONObject? {
-        var s = raw.trim()
-        if (s.startsWith("```")) {
-            s = s.removePrefix("```json").removePrefix("```")
-            val fenceEnd = s.lastIndexOf("```")
-            if (fenceEnd >= 0) s = s.substring(0, fenceEnd)
-            s = s.trim()
+    /** 普通 JSON 与流式只取可见文本，不能将思考块当正文。 */
+    private fun extractContent(protocol: String, body: String): String? {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val text = StringBuilder()
+        val finish = when (protocol) {
+            "google" -> {
+                appendGoogleChunk(text, root)
+                root.optJSONArray("candidates")?.optJSONObject(0)?.optNonNullString("finishReason")
+            }
+            "claude" -> {
+                root.optJSONArray("content")?.objects()?.forEach {
+                    if (it.optNonNullString("type") != "thinking") text.append(it.optNonNullString("text"))
+                }
+                root.optNonNullString("stop_reason")
+            }
+            else -> {
+                appendOpenAiChunk(text, root)
+                root.optJSONArray("choices")?.optJSONObject(0)?.optNonNullString("finish_reason")
+            }
         }
-        val start = s.indexOf('{')
-        val end = s.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        return runCatching { JSONObject(s.substring(start, end + 1)) }.getOrNull()
+        if (text.isBlank() && hasThought(protocol, root)) throw ThinkingOnly(finish.orEmpty())
+        return text.toString().takeIf { it.isNotBlank() }
     }
 }
 

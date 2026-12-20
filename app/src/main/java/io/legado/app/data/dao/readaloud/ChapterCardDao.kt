@@ -52,17 +52,8 @@ interface ChapterCardDao {
     @Query("select * from ra_chapter_slice where analysisId = :analysisId and sliceNo = :sliceNo limit 1")
     suspend fun slice(analysisId: String, sliceNo: Int): RaChapterSliceEntity?
 
-    @Query(
-        "select * from ra_chapter_slice where bookKey = :bookKey and chapterIndex = :chapterIndex " +
-            "order by createdAt desc, sliceNo limit 1",
-    )
-    suspend fun latestSliceAt(bookKey: String, chapterIndex: Int): RaChapterSliceEntity?
-
     @Query("delete from ra_chapter_slice where analysisId = :analysisId")
     suspend fun deleteSlicesOfAnalysis(analysisId: String)
-
-    @Query("delete from ra_chapter_slice where bookKey = :bookKey and chapterIndex >= :fromChapter")
-    suspend fun deleteSlicesFrom(bookKey: String, fromChapter: Int)
 
     @Query("delete from ra_chapter_slice where bookKey = :bookKey and chapterIndex in (:chapters)")
     suspend fun deleteSlicesOfChapters(bookKey: String, chapters: List<Int>)

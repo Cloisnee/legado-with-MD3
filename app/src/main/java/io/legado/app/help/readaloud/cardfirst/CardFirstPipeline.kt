@@ -227,7 +227,8 @@ class CardFirstPipeline(
                     validate = { raw ->
                         try {
                             ValidateOutcome(
-                                CardExtractionContract.decode(raw, slices.size, historyIds.toSet()), "",
+                                CardExtractionContract.decode(raw, slices.size, historyIds,
+                                    selected.all.associate { it.cardId to it.document.base.name.value }), "",
                             )
                         } catch (e: CardContractException) {
                             ValidateOutcome(null, e.message.orEmpty().take(300))
@@ -562,6 +563,7 @@ class CardFirstPipeline(
                         )
                     },
                 )
+                if (ok) notifyPortraits(input, scriptReady = true)
                 return@withContext if (ok) ScriptOutcome.Ready(0) else ScriptOutcome.Stale
             }
 
@@ -596,7 +598,12 @@ class CardFirstPipeline(
                 ) to (internal to (version ?: pseudoVersion(card.cardId, internal, document)))
             }
             val cardsJson = kotlinx.serialization.json.buildJsonArray { cardViews.forEach { add(it.first) } }
-            val validOfficialIds = chapterIds.mapNotNull { internal -> cards.card(internal)?.cardId }.toSet()
+            val officialToInternal = cardViews.associate { it.second.second.cardId to it.second.first }
+            val validOfficialIds = officialToInternal.keys
+            val uniqueNames = CardContractJson.uniqueNames(cardViews.map {
+                val version = it.second.second
+                version.displayName to version.cardId
+            })
             val prev = CardPromptBuilder.freezeContext(input.prevText, cfg.prevLimit, true)
             val next = CardPromptBuilder.freezeContext(input.nextText, cfg.nextLimit, false)
             val user = CardPromptBuilder.s3User(label, slices.size, cardsJson, slices, prev, next)
@@ -640,7 +647,7 @@ class CardFirstPipeline(
                     onModelUsed = { modelUsed = it },
                     validate = { raw ->
                         try {
-                            ValidateOutcome(ClosedScriptContract.decode(raw, slices.size, validOfficialIds), "")
+                            ValidateOutcome(ClosedScriptContract.decode(raw, slices.size, validOfficialIds, uniqueNames), "")
                         } catch (e: CardContractException) {
                             ValidateOutcome(null, e.message.orEmpty().take(300))
                         }
@@ -667,9 +674,6 @@ class CardFirstPipeline(
             }
             val finalScript = script
 
-            val officialToInternal = chapterIds.mapNotNull { internal ->
-                cards.card(internal)?.let { it.cardId to internal }
-            }.toMap()
             val segments = ArrayList<RaSegmentEntity>(slices.size)
             val emotionBySeq = HashMap<Int, String>()
             val instructionBySeq = HashMap<Int, String>()
@@ -804,13 +808,14 @@ class CardFirstPipeline(
         val analysisId = SpeechIdentity.analysisId(
             input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash, RESOLVER_VERSION,
         )
-        return ChapterSlicer.slice(input.paragraphs).mapNotNull { slice ->
-            val paragraph = input.paragraphs.firstOrNull { it.index == slice.paragraphIndex } ?: return@mapNotNull null
+        val byIndex = input.paragraphs.associateBy { it.index }
+        return ChapterSlicer.slice(input.paragraphs).map { slice ->
+            val paragraph = byIndex.getValue(slice.paragraphIndex)
             segment(
                 analysisId, input, slice, paragraph,
-                roleType = SpeechRoleType.Narrator,
+                roleType = if (slice.dialogue) SpeechRoleType.Character else SpeechRoleType.Narrator,
                 characterId = null,
-                seq = 0,
+                seq = slice.sliceNo,
                 surfaceName = "",
                 source = SpeechResolutionSource.Fallback,
             )

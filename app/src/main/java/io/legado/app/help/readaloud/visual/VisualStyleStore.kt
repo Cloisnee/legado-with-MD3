@@ -30,7 +30,8 @@ data class VisualStyleCard(
 
 @Serializable
 data class VisualStyleConfig(
-    @SerialName("autoImageGenEnabled") val autoImageGenEnabled: Boolean = false,
+    @SerialName("autoPortraitGenEnabled") val autoPortraitGenEnabled: Boolean = false,
+    @SerialName("autoStoryboardGenEnabled") val autoStoryboardGenEnabled: Boolean = false,
     @SerialName("defaultAspectMode") val defaultAspectMode: String = "auto",
     @SerialName("passerbyPortraitMode") val passerbyPortraitMode: String = "dialogue",
     @SerialName("theaterDialogAnimStyle") val theaterDialogAnimStyle: String = "scale",

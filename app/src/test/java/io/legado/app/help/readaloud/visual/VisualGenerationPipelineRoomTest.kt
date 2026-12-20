@@ -67,7 +67,7 @@ class VisualGenerationPipelineRoomTest {
     }
 
     private suspend fun configure(f:CardFirstIntegrationFixture,portrait:Boolean=true) {
-        f.styles.update { it.copy(autoImageGenEnabled = true) }
+        f.styles.update { it.copy(autoPortraitGenEnabled = true, autoStoryboardGenEnabled = true) }
         val provider=AiProvider("image","Room 图像厂商","http://127.0.0.1:${f.server.address.port}/v1","fixture-key",
             kind="image",maxConcurrency=3,supportsImg2Img=true)
         val model=AiModelEntry("img","image","Room 图像模型","fixture-image",enabled=true,testOk=true,modality="image")
@@ -255,7 +255,7 @@ class VisualGenerationPipelineRoomTest {
             awaitAssets(f){rows->rows.count{it.status=="READY"}==2}
             f.imageScheduler.cancelBook(f.bookKey)
             val original=f.visual.assetsOfBook(f.bookKey).single{it.kind=="portrait_base"}
-            f.storyboardVisual.clearBookImages(f.bookKey)
+            f.visual.clearAiImageFiles(f.bookKey).forEach { f.visualStorage.delete(it) }
             assertTrue(f.visual.assetsOfBook(f.bookKey).all{it.status=="PENDING"&&it.filePath.isBlank()})
             assertEquals("",f.room.cards.card(card.internalId)?.portraitPath)
             assertFalse(File(f.visual.displayImagePath(original.filePath)).exists())
@@ -294,13 +294,16 @@ class VisualGenerationPipelineRoomTest {
             val card=f.room.cards.createCard(f.bookKey,"手动角色","核心","男","青年",0,emptyList())
             val file=File(f.base,"manual-input-${f.bookKey}.png").apply{writeBytes(client.png)}
             try {
-                f.portraitVisual.replacePortraitFromUri(f.bookKey,0,card.internalId,android.net.Uri.fromFile(file))
+                val asset = RaVisualAssetEntity("manual-base", f.bookKey, "portrait_base", card.internalId,
+                    styleCardId = VisualStyleStore.DEFAULT)
+                assertTrue(f.visual.insertAsset(asset))
+                f.portraitVisual.replaceAssetFromUri(asset.id, android.net.Uri.fromFile(file))
                 val row=f.visual.assetsOfBook(f.bookKey).single()
                 assertEquals("user",row.source)
                 assertEquals("READY",row.status)
                 assertTrue(File(f.visual.displayImagePath(row.filePath)).isFile)
                 assertEquals(f.visual.displayImagePath(row.filePath),f.room.cards.card(card.internalId)?.portraitPath)
-                f.storyboardVisual.clearBookImages(f.bookKey)
+                f.visual.clearAiImageFiles(f.bookKey).forEach { f.visualStorage.delete(it) }
                 assertEquals(row,f.visual.asset(row.id))
                 assertTrue(File(f.visual.displayImagePath(row.filePath)).isFile)
                 assertTrue(client.requests.isEmpty())
@@ -616,6 +619,79 @@ class VisualGenerationPipelineRoomTest {
         return requireNotNull(f.visualStorage.readAsReferenceJpeg(saved.relativePath))
     }
 
+    @Test fun lateClickAndLegacyFutureBaseAreRealFirstChapterReferences() = runBlocking {
+        for (legacy in listOf(false, true)) {
+            val client = ImageFixtureClient()
+            CardFirstIntegrationFixture(client).use { f ->
+                configure(f)
+                val id = characterWithAppearance(f, "张三")
+                if (legacy) anchor(f, id, 0, 1, Color.RED)
+                else f.portraitVisual.scheduleChapter(f.bookKey, 1, listOf(id), priority = ImageTaskPriority.P0_MANUAL)
+                awaitAssets(f) { rows -> rows.any { it.status == "READY" } }
+                val base = f.visual.assetsOfBook(f.bookKey).single()
+                assertEquals(if (legacy) 1 else 0, base.effectiveChapter)
+                assertEquals(0, base.appearanceVersion)
+                val bytes = requireNotNull(f.visualStorage.readAsReferenceJpeg(base.filePath))
+                anchor(f, id, 1, 2, Color.BLUE)
+                f.styles.update { it.copy(autoPortraitGenEnabled = false) }
+                assertEquals(f.visual.displayImagePath(base.filePath), f.portraitVisual.theaterPortrait(f.bookKey, 0, id,
+                    io.legado.app.domain.model.readaloud.visual.EmotionBucket.平静))
+                insertShotPlan(f, listOf(cg(f, listOf(id))))
+                f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0)
+                awaitShots(f) { it.single().status == "READY" }
+                val request = client.requests.single { "收口CG" in it.prompt }
+                assertEquals(1, request.referenceImages.size)
+                assertArrayEquals(bytes, request.referenceImages.single())
+                assertEquals(2, f.visual.assetsOfBook(f.bookKey).size)
+            }
+        }
+    }
+
+    @Test fun scriptPublicationAloneStartsPortraitAndExpressionWithoutPlanning() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            f.configureModels()
+            val chat = f.models.load()
+            configure(f)
+            val images = f.models.load()
+            assertTrue(f.models.save(chat.copy(providers = (chat.providers + images.providers).distinctBy { it.id },
+                models = chat.models + images.models, stages = chat.stages.copy(synthPortrait = listOf("img"), synthStoryboard = listOf("img")))))
+            f.styles.update { it.copy(autoStoryboardGenEnabled = false) }
+            val outcome = f.pipeline.ensureScript(f.input(), io.legado.app.help.readaloud.analysis.AiPriority.P0_CURRENT)
+            assertTrue(outcome.toString(), outcome is io.legado.app.help.readaloud.cardfirst.ScriptOutcome.Ready)
+            awaitAssets(f) { rows -> rows.size == 2 && rows.all { it.status == "READY" } }
+            val rows = f.visual.assetsOfBook(f.bookKey)
+            assertEquals(setOf("portrait_base", "portrait_emotion"), rows.map { it.kind }.toSet())
+            val actor = rows.first().internalCardId
+            insertShotPlan(f, listOf(cg(f, listOf(actor))))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0)
+            assertEquals("PLANNED", f.visual.imagesOfBook(f.bookKey).single().status)
+            assertEquals(2, client.requests.size)
+            assertTrue(f.requests.none { it.optString("model") == "director" })
+        }
+    }
+
+    @Test fun onlyStoryboardUsesTextEvenWithPortraitModelAndManualRedrawCanFillAnchor() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            f.styles.update { it.copy(autoPortraitGenEnabled = false) }
+            val id = characterWithAppearance(f, "文字角色")
+            val shot = cg(f, listOf(id))
+            insertShotPlan(f, listOf(shot))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, listOf(id))
+            awaitShots(f) { it.single().status == "READY" }
+            assertTrue(client.requests.single().referenceImages.isEmpty())
+            assertTrue("文字角色：年轻女子、银色长发与蓝色外套" in client.requests.single().prompt)
+            assertTrue(f.visual.assetsOfBook(f.bookKey).isEmpty())
+            f.styles.update { it.copy(autoStoryboardGenEnabled = false) }
+            f.storyboardVisual.regenerateShot(shot.id, "手动重绘")
+            awaitShots(f) { it.single().status == "READY" }
+            assertEquals(1, client.requests.single { "手动重绘" in it.prompt }.referenceImages.size)
+            assertEquals("READY", f.visual.assetsOfBook(f.bookKey).single().status)
+        }
+    }
+
     @Test fun firstChapterUsesFrozenFeaturesAndNeverUsesFifthChapterCoatOrImage() = runBlocking {
         val client = ImageFixtureClient()
         CardFirstIntegrationFixture(client).use { f ->
@@ -640,7 +716,8 @@ class VisualGenerationPipelineRoomTest {
             val future = anchor(f, id, 1, 4, Color.MAGENTA)
             assertFalse(base.contentEquals(future))
             insertShotPlan(f, listOf(cg(f, listOf(id))))
-            f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, listOf(id), mapOf(id to listOf("愤怒")))
+            f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(id), mapOf(id to listOf("愤怒")))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0)
             awaitShots(f) { it.single().status == "READY" }
             awaitAssets(f) { rows -> rows.any { it.kind == "portrait_emotion" && it.status == "READY" } }
             val request = client.requests.single { "收口CG" in it.prompt }
@@ -691,10 +768,12 @@ class VisualGenerationPipelineRoomTest {
     @Test fun automaticGateDefaultsOffButManualGenerationAndLaterFaceEvolutionAreIndependent() = runBlocking {
         val client = ImageFixtureClient()
         CardFirstIntegrationFixture(client).use { f ->
-            assertFalse(f.styles.load().autoImageGenEnabled)
-            assertFalse(RaJsonCodec.decode<VisualStyleConfig>("{}").autoImageGenEnabled)
+            assertFalse(f.styles.load().autoPortraitGenEnabled)
+            assertFalse(f.styles.load().autoStoryboardGenEnabled)
+            assertFalse(RaJsonCodec.decode<VisualStyleConfig>("{}").autoPortraitGenEnabled)
+            assertFalse(RaJsonCodec.decode<VisualStyleConfig>("{}").autoStoryboardGenEnabled)
             configure(f)
-            f.styles.update { it.copy(autoImageGenEnabled = false) }
+            f.styles.update { it.copy(autoPortraitGenEnabled = false, autoStoryboardGenEnabled = false) }
             val id = characterWithAppearance(f, "林音")
             val shot = cg(f, emptyList()).copy(shotType = "scene")
             insertShotPlan(f, listOf(shot))
@@ -727,8 +806,9 @@ class VisualGenerationPipelineRoomTest {
             assertEquals("PENDING", pending.status)
             assertEquals(base.id, pending.referenceAssetId)
             assertEquals(3, client.requests.size)
-            f.styles.update { it.copy(autoImageGenEnabled = true) }
-            assertTrue(VisualStyleStore(f.app).load().autoImageGenEnabled)
+            f.styles.update { it.copy(autoPortraitGenEnabled = true, autoStoryboardGenEnabled = true) }
+            assertTrue(VisualStyleStore(f.app).load().autoPortraitGenEnabled)
+            assertTrue(VisualStyleStore(f.app).load().autoStoryboardGenEnabled)
             f.portraitVisual.scheduleChapter(f.bookKey, 2, listOf(id), mapOf(id to listOf("愤怒")))
             awaitAssets(f) { rows -> rows.size == 4 && rows.all { it.status == "READY" } }
             val rows = f.visual.assetsOfBook(f.bookKey)

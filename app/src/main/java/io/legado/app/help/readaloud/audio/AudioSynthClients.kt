@@ -4,7 +4,8 @@ import android.util.Base64
 import io.legado.app.data.repository.AiModelEntry
 import io.legado.app.data.repository.AiProvider
 import io.legado.app.data.repository.AudioSynthPlatforms
-import io.legado.app.help.http.await
+import io.legado.app.data.repository.readCancellable
+import kotlinx.coroutines.withTimeoutOrNull
 import io.legado.app.help.http.okHttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -37,25 +38,31 @@ object AudioSynthClients {
     data class GenResult(val bytes: ByteArray, val detail: String)
 
     private const val MUSIC_POLL_MS = 6_000L
-    private const val MUSIC_TIMEOUT_MS = 10 * 60 * 1000L
 
     private val JSON_TYPE = "application/json".toMediaType()
 
-    /** 长超时客户端（音乐异步轮询/生成等待；连接池复用宿主） */
-    private val http: OkHttpClient by lazy {
-        okHttpClient.newBuilder()
-            .callTimeout(300, TimeUnit.SECONDS)
-            .readTimeout(300, TimeUnit.SECONDS)
+    private fun clientFor(model: AiModelEntry): OkHttpClient {
+        val ms = model.timeoutMs
+        return okHttpClient.newBuilder()
+            .connectTimeout(ms, TimeUnit.MILLISECONDS)
+            .writeTimeout(ms, TimeUnit.MILLISECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .readTimeout(ms, TimeUnit.MILLISECONDS)
             .build()
     }
 
-    /** 按模型设置生成单次请求客户端：模型「超时」用于每次 HTTP 请求（音乐轮询总时限仍是 MUSIC_TIMEOUT_MS）。 */
-    private fun clientFor(model: AiModelEntry): OkHttpClient {
-        val ms = model.timeoutMs.coerceIn(5_000L, 600_000L)
-        return http.newBuilder()
-            .callTimeout(ms, TimeUnit.MILLISECONDS)
-            .readTimeout(ms, TimeUnit.MILLISECONDS)
-            .build()
+    private suspend fun music(model: AiModelEntry, generate: suspend () -> GenResult): GenResult =
+        if (model.timeoutMs == 0L) generate()
+        else withTimeoutOrNull(model.timeoutMs) { generate() } ?: error("音乐轮询超时（${model.timeoutLabel}）")
+
+    /** 完整读取由取消钩子保护，避免收到响应头后无限挂起。 */
+    private data class AudioResponse(val code: Int, val contentType: String, val bytes: ByteArray) {
+        val isSuccessful get() = code in 200..299
+        val text get() = bytes.decodeToString()
+    }
+
+    private suspend fun OkHttpClient.fetch(request: Request) = newCall(request).readCancellable {
+        AudioResponse(it.code, it.header("Content-Type").orEmpty(), it.body.bytes())
     }
 
     /** 按平台生成一条音频；成功返回 mp3 字节。desc=Ai 导演生成描述（提示词 desc 优先，见 [AudioPrompts]） */
@@ -78,14 +85,14 @@ object AudioSynthClients {
             when (platform) {
                 AudioSynthPlatforms.PLATFORM_STEPFUN ->
                     if (isMusicModel(model.modelId)) {
-                        stepfunMusic(base, provider.apiKey, model, prompt, client)
+                        music(model) { stepfunMusic(base, provider.apiKey, model, prompt, client) }
                     } else {
                         stepfunGen(base, provider.apiKey, model, prompt, client)
                     }
 
                 AudioSynthPlatforms.PLATFORM_SENSEAUDIO -> when {
                     isMusicModel(model.modelId) ->
-                        senseMusic(base, provider.apiKey, model, prompt, client)
+                        music(model) { senseMusic(base, provider.apiKey, model, prompt, client) }
 
                     isAudioGenModel(model.modelId) ->
                         senseAudioGenerate(base, provider.apiKey, model, prompt, client)
@@ -130,10 +137,10 @@ object AudioSynthClients {
             .addHeader("Authorization", "Bearer $key")
             .post(body.toRequestBody(JSON_TYPE))
             .build()
-        val resp = client.newCall(req).await()
-        val ctype = resp.header("Content-Type").orEmpty()
+        val resp = client.fetch(req)
+        val ctype = resp.contentType
         if (ctype.contains("json", ignoreCase = true)) {
-            val text = resp.body?.string().orEmpty()
+            val text = resp.text
             require(resp.isSuccessful) { "HTTP ${resp.code}: ${text.take(160)}" }
             val url = JSONObject(text).let { o ->
                 o.optJSONObject("data")?.optString("url").orEmpty()
@@ -143,10 +150,10 @@ object AudioSynthClients {
             return downloadAudio(url, client)
         }
         if (!resp.isSuccessful) {
-            val text = resp.body?.string().orEmpty()
+            val text = resp.text
             error("HTTP ${resp.code}: ${text.take(160)}")
         }
-        val bytes = resp.body?.bytes() ?: ByteArray(0)
+        val bytes = resp.bytes
         require(bytes.isNotEmpty()) { "空响应" }
         return GenResult(bytes, "mp3 ${bytes.size / 1024}KB")
     }
@@ -171,17 +178,16 @@ object AudioSynthClients {
             .addHeader("Authorization", "Bearer $key")
             .post(submitBody.toRequestBody(JSON_TYPE))
             .build()
-        val submitResp = client.newCall(submitReq).await()
-        val submitText = submitResp.body?.string().orEmpty()
+        val submitResp = client.fetch(submitReq)
+        val submitText = submitResp.text
         require(submitResp.isSuccessful) { "submit HTTP ${submitResp.code}: ${submitText.take(160)}" }
         val taskId = JSONObject(submitText).let { o ->
             o.optString("task_id").ifBlank { o.optJSONObject("data")?.optString("task_id").orEmpty() }
         }
         require(taskId.isNotBlank()) { "submit 无 task_id：${submitText.take(160)}" }
 
-        val deadline = System.currentTimeMillis() + MUSIC_TIMEOUT_MS
         var consecutiveFails = 0
-        while (System.currentTimeMillis() < deadline) {
+        while (true) {
             delay(MUSIC_POLL_MS)
             val poll = try {
                 queryMusicOnce(base, key, taskId, client)
@@ -201,7 +207,6 @@ object AudioSynthClients {
                 error("任务失败：${poll.raw.take(160)}")
             }
         }
-        error("等待超时（${MUSIC_TIMEOUT_MS / 60_000} 分钟）")
     }
 
     private data class MusicPoll(val status: String, val audioB64: String, val raw: String)
@@ -218,8 +223,8 @@ object AudioSynthClients {
             .addHeader("Authorization", "Bearer $key")
             .post(body.toRequestBody(JSON_TYPE))
             .build()
-        val resp = client.newCall(req).await()
-        val text = resp.body?.string().orEmpty()
+        val resp = client.fetch(req)
+        val text = resp.text
         require(resp.isSuccessful) { "query HTTP ${resp.code}: ${text.take(160)}" }
         val o = JSONObject(text)
         val data = o.optJSONObject("data")
@@ -254,15 +259,15 @@ object AudioSynthClients {
             .addHeader("Authorization", "Bearer $key")
             .post(body.toRequestBody(JSON_TYPE))
             .build()
-        val resp = client.newCall(req).await()
-        val ctype = resp.header("Content-Type").orEmpty()
+        val resp = client.fetch(req)
+        val ctype = resp.contentType
         if (ctype.contains("audio", ignoreCase = true)) {
             require(resp.isSuccessful) { "HTTP ${resp.code}" }
-            val bytes = resp.body?.bytes() ?: ByteArray(0)
+            val bytes = resp.bytes
             require(bytes.isNotEmpty()) { "空响应" }
             return GenResult(bytes, "mp3 ${bytes.size / 1024}KB")
         }
-        val text = resp.body?.string().orEmpty()
+        val text = resp.text
         require(resp.isSuccessful) { "HTTP ${resp.code}: ${text.take(160)}" }
         return extractAudioFromJson(JSONObject(text), text, client)
     }
@@ -286,8 +291,8 @@ object AudioSynthClients {
             .addHeader("Authorization", "Bearer $key")
             .post(body.toRequestBody(JSON_TYPE))
             .build()
-        val resp = client.newCall(req).await()
-        val text = resp.body?.string().orEmpty()
+        val resp = client.fetch(req)
+        val text = resp.text
         require(resp.isSuccessful) { "HTTP ${resp.code}: ${text.take(160)}" }
         return extractAudioFromJson(JSONObject(text), text, client)
     }
@@ -312,17 +317,16 @@ object AudioSynthClients {
             .addHeader("Authorization", "Bearer $key")
             .post(submitBody.toRequestBody(JSON_TYPE))
             .build()
-        val submitResp = client.newCall(submitReq).await()
-        val submitText = submitResp.body?.string().orEmpty()
+        val submitResp = client.fetch(submitReq)
+        val submitText = submitResp.text
         require(submitResp.isSuccessful) { "submit HTTP ${submitResp.code}: ${submitText.take(160)}" }
         val taskId = JSONObject(submitText).let { o ->
             o.optString("task_id").ifBlank { o.optJSONObject("data")?.optString("task_id").orEmpty() }
         }
         require(taskId.isNotBlank()) { "submit 无 task_id：${submitText.take(160)}" }
 
-        val deadline = System.currentTimeMillis() + MUSIC_TIMEOUT_MS
         var consecutiveFails = 0
-        while (System.currentTimeMillis() < deadline) {
+        while (true) {
             delay(MUSIC_POLL_MS)
             val poll = try {
                 querySenseMusicOnce(base, key, taskId, client)
@@ -342,7 +346,6 @@ object AudioSynthClients {
                 error("任务失败：${poll.failReason.ifBlank { poll.raw.take(160) }}")
             }
         }
-        error("等待超时（${MUSIC_TIMEOUT_MS / 60_000} 分钟）")
     }
 
     private data class SenseMusicPoll(val status: String, val url: String, val failReason: String, val raw: String)
@@ -358,8 +361,8 @@ object AudioSynthClients {
             .addHeader("Authorization", "Bearer $key")
             .get()
             .build()
-        val resp = client.newCall(req).await()
-        val text = resp.body?.string().orEmpty()
+        val resp = client.fetch(req)
+        val text = resp.text
         require(resp.isSuccessful) { "query HTTP ${resp.code}: ${text.take(160)}" }
         val o = JSONObject(text)
         val item = o.optJSONObject("response")?.optJSONArray("data")?.optJSONObject(0)
@@ -390,11 +393,11 @@ object AudioSynthClients {
             .addHeader("xi-api-key", key)
             .post(body.toRequestBody(JSON_TYPE))
             .build()
-        val resp = client.newCall(req).await()
+        val resp = client.fetch(req)
         if (!resp.isSuccessful) {
-            error("HTTP ${resp.code}: ${resp.body?.string()?.take(160).orEmpty()}")
+            error("HTTP ${resp.code}: ${resp.text.take(160)}")
         }
-        val bytes = resp.body?.bytes() ?: ByteArray(0)
+        val bytes = resp.bytes
         require(bytes.isNotEmpty()) { "空响应" }
         return GenResult(bytes, "mp3 ${bytes.size / 1024}KB")
     }
@@ -442,9 +445,9 @@ object AudioSynthClients {
     }
 
     private suspend fun downloadAudio(url: String, client: OkHttpClient): GenResult {
-        val resp = client.newCall(Request.Builder().url(url).build()).await()
+        val resp = client.fetch(Request.Builder().url(url).build())
         require(resp.isSuccessful) { "音频下载失败 HTTP ${resp.code}" }
-        val bytes = resp.body?.bytes() ?: ByteArray(0)
+        val bytes = resp.bytes
         require(bytes.isNotEmpty()) { "音频下载为空" }
         return GenResult(bytes, "url 下载 ${bytes.size / 1024}KB")
     }

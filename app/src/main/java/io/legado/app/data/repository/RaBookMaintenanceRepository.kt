@@ -137,8 +137,6 @@ class RaBookMaintenanceRepository(
                 directionPlans = directionDao.plansOfBook(bookKey),
                 directionLines = directionDao.linesOfBook(bookKey),
                 directionAudio = directionDao.plansOfBook(bookKey).flatMap { directionDao.audio(it.id) },
-                directionScenes = directionDao.plansOfBook(bookKey).flatMap { directionDao.scenes(it.id) },
-                scenes = directionDao.sceneEntities(bookKey),
                 segmentOverrides = buildDao.overridesOfBook(bookKey),
                 userOverrides = planADao.overridesOfBook(bookKey),
                 portraits = portraitRows,
@@ -179,7 +177,7 @@ class RaBookMaintenanceRepository(
                     val ids = book.cardVersions.map { "ra_card_version" to it.id } + book.chapterCards.map { "ra_chapter_cards" to it.id } +
                         book.cardLinks.map { "ra_card_link" to it.id } + book.cardChanges.map { "ra_card_change" to it.id } +
                         book.analyses.map { "ra_chapter_analysis" to it.id } + book.segments.map { "ra_segment" to it.id } +
-                        book.directionPlans.map { "ra_direction_plan" to it.id } + book.scenes.map { "ra_scene" to it.id } +
+                        book.directionPlans.map { "ra_direction_plan" to it.id } +
                         book.visualStyles.map { "ra_book_visual_style" to it.id } +
                         book.storyboardShots.map { "ra_storyboard_shot" to it.id } +
                         book.visualAssets.map { "ra_visual_asset" to it.id } +
@@ -220,9 +218,7 @@ class RaBookMaintenanceRepository(
         planADao.deleteEventsOfBook(bookKey)
         directionDao.deleteLinesOfBook(bookKey)
         directionDao.deleteAudioOfBook(bookKey)
-        directionDao.deleteScenesOfBook(bookKey)
         directionDao.deletePlansOfBook(bookKey)
-        directionDao.deleteScenesOfBookEntities(bookKey)
     }
 
     private suspend fun insertBook(book: ExportBookV6) {
@@ -249,8 +245,6 @@ class RaBookMaintenanceRepository(
         database.raVisualDao.saveAssets(book.visualAssets)
         book.directionPlans.forEach { directionDao.upsertPlan(it) }
         if (book.directionAudio.isNotEmpty()) directionDao.upsertAudio(book.directionAudio)
-        if (book.directionScenes.isNotEmpty()) directionDao.upsertScenes(book.directionScenes)
-        if (book.scenes.isNotEmpty()) directionDao.upsertSceneEntities(book.scenes)
         if (book.directionLines.isNotEmpty()) directionDao.upsertLines(book.directionLines)
         book.segmentOverrides.forEach { buildDao.upsertOverride(it) }
         book.userOverrides.forEach { planADao.upsertOverride(it) }

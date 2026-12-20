@@ -161,7 +161,6 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
 
     suspend fun cancelBook(book:String)=cancel { it.book==book }
     suspend fun cancelChapter(book:String,chapter:Int)=cancel { it.book==book&&it.chapter==chapter }
-    suspend fun cancelFrom(book:String,chapter:Int)=cancel { it.book==book&&(it.chapter?:-1)>=chapter }
     suspend fun cancelTask(taskKey:String)=cancel { it.key==taskKey }
     private suspend fun cancel(match:(Task)->Boolean) {
         val jobs=lock.withLock {

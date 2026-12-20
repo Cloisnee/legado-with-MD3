@@ -64,12 +64,6 @@ interface RaBuildDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBuild(entity: RaChapterBuildEntity)
 
-    @Query(
-        "delete from ra_chapter_build where bookKey = :bookKey and sourceKey = :sourceKey " +
-            "and chapterIndex in (:chapterIndexes)",
-    )
-    suspend fun deleteBuilds(bookKey: String, sourceKey: String, chapterIndexes: List<Int>)
-
     @Query("delete from ra_chapter_build where bookKey = :bookKey and chapterIndex in (:chapters)")
     suspend fun deleteBuildsAllSources(bookKey: String, chapters: List<Int>)
 
@@ -148,18 +142,6 @@ interface RaBuildDao {
     @Query("delete from ra_segment where bookKey = :bookKey")
     suspend fun deleteSegmentsOfBook(bookKey: String)
 
-    @Query("select * from ra_segment where characterId = :characterId order by chapterIndex, paragraphIndex, start")
-    suspend fun segmentsOfCharacter(characterId: String): List<RaSegmentEntity>
-
-    @Query("update ra_segment set characterId = :toCharacterId, updatedAt = :updatedAt where characterId = :fromCharacterId")
-    suspend fun reassignSegmentCharacter(fromCharacterId: String, toCharacterId: String, updatedAt: Long)
-
-    @Query("update ra_segment set characterId = null, updatedAt = :updatedAt where characterId = :characterId")
-    suspend fun clearSegmentCharacter(characterId: String, updatedAt: Long)
-
-    @Query("update ra_segment set characterId = :characterId, source = 'user', updatedAt = :updatedAt where id in (:ids)")
-    suspend fun updateSegmentCharacterByIds(ids: List<String>, characterId: String?, updatedAt: Long)
-
     @Query("update ra_segment set characterId = :characterId, roleType = :roleType, surfaceName = :surfaceName, source = 'user', updatedAt = :updatedAt where bookKey = :bookKey and chapterIndex = :chapterIndex and id in (:ids)")
     suspend fun assignSegments(bookKey: String, chapterIndex: Int, ids: List<String>, characterId: String?, roleType: String, surfaceName: String, updatedAt: Long)
 
@@ -171,28 +153,12 @@ interface RaBuildDao {
     @Query("select * from ra_segment_override where bookKey = :bookKey")
     suspend fun overridesOfBook(bookKey: String): List<RaSegmentOverrideEntity>
 
-    @Query(
-        "select * from ra_segment_override where bookKey = :bookKey and chapterIndex = :chapterIndex " +
-            "and paragraphIndex = :paragraphIndex limit 1",
-    )
-    suspend fun currentSegmentsForOverride(
-        bookKey: String,
-        chapterIndex: Int,
-        paragraphIndex: Int,
-    ): List<RaSegmentOverrideEntity>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertOverride(entity: RaSegmentOverrideEntity)
-
-    @Query("delete from ra_segment_override where bookKey = :bookKey and chapterIndex = :chapterIndex")
-    suspend fun deleteOverrides(bookKey: String, chapterIndex: Int)
 
     @Query("delete from ra_segment_override where bookKey = :bookKey and chapterIndex in (:chapters)")
     suspend fun deleteOverridesOfChapters(bookKey: String, chapters: List<Int>)
 
     @Query("delete from ra_segment_override where bookKey = :bookKey")
     suspend fun deleteOverridesOfBook(bookKey: String)
-
-    @Query("update ra_segment_override set characterId = :to, updatedAt = :now where characterId = :from")
-    suspend fun reassignSegmentOverrides(from: String, to: String?, now: Long)
 }

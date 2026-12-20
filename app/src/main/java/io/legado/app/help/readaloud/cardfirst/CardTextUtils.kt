@@ -84,10 +84,4 @@ object CardTextUtils {
             block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
             block == Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS
     }
-
-    fun takeCodePoints(value: String, max: Int): String {
-        if (max <= 0) return ""
-        if (value.codePointCount(0, value.length) <= max) return value
-        return value.substring(0, value.offsetByCodePoints(0, max))
-    }
 }

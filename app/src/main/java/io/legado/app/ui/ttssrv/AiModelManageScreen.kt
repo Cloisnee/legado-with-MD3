@@ -146,16 +146,9 @@ private val STAGE_CARDS = listOf(
     "synthStoryboard" to "合成 · 分镜场景图",
 )
 
-/** 关闭思考方式 → 下拉显示文案（顺序与 AiThinkingMode.ALL 一致） */
+/** 关闭思考方式 → 下拉显示文案 */
 private val THINKING_MODE_LABELS = linkedMapOf(
-    AiThinkingMode.AUTO to "自动（按协议）",
-    AiThinkingMode.REASONING_EFFORT_NONE to "reasoning_effort = none",
-    AiThinkingMode.REASONING_EFFORT_MINIMAL to "reasoning_effort = minimal",
-    AiThinkingMode.REASONING_OBJECT_NONE to "reasoning.effort = none",
-    AiThinkingMode.ENABLE_THINKING_FALSE to "enable_thinking = false",
-    AiThinkingMode.THINKING_DISABLED to "thinking = disabled",
-    AiThinkingMode.CHAT_TEMPLATE_KWARGS to "chat_template_kwargs",
-    AiThinkingMode.THINKING_BUDGET_ZERO to "thinking_budget = 0",
+    AiThinkingMode.AUTO to "自动检测",
     AiThinkingMode.NONE to "不发送（不干预）",
 )
 
@@ -1088,7 +1081,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                     onValueChange = { qTimeoutSec = it },
                     modifier = Modifier.fillMaxWidth(),
                     backgroundColor = LegadoTheme.colorScheme.surface,
-                    label = "超时（秒）",
+                    label = "空闲超时（秒，0=不限时）",
                     singleLine = true,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1105,7 +1098,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                         selectedValue = qThinkingMode,
                         displayEntries = THINKING_MODE_LABELS.values.toTypedArray(),
                         entryValues = THINKING_MODE_LABELS.keys.toTypedArray(),
-                        description = "自动：OpenAI 兼容发 enable_thinking；新版网关可改 reasoning_effort；不发送=不干预",
+                        description = "自动检测会在测通时选择可用的关闭参数；不发送则由模型自行决定",
                         onValueChange = { qThinkingMode = AiThinkingMode.normalize(it) },
                     )
                 }
@@ -1122,8 +1115,12 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                             val isAudio = quotaIsAudio
                             val attempts = (qAttempts.toIntOrNull() ?: 2).coerceIn(1, 5)
                             val validate = (qValidate.toIntOrNull() ?: 2).coerceIn(0, 5)
-                            val timeoutMs = ((qTimeoutSec.toLongOrNull() ?: 120L)
-                                .coerceIn(5L, 600L)) * 1000L
+                            val seconds = qTimeoutSec.trim().toLongOrNull()
+                            if (seconds == null || (seconds != 0L && seconds !in 5L..3600L)) {
+                                context.toastOnUi("请输入 0 或 5～3600 秒")
+                                return@AppFloatingActionButton
+                            }
+                            val timeoutMs = seconds * 1000L
                             val thinkingMode = AiThinkingMode.normalize(qThinkingMode)
                             quotaTarget = null
                             scope.launch {
@@ -1610,9 +1607,9 @@ private fun AllocationPage(
                             title = "$index. ${m?.name ?: modelId}",
                             subtitle = m?.let {
                                 if (AiStageAssignments.kindFor(key) != "chat") {
-                                    "${it.modelId} · 尝试${it.requestAttempts} · ${it.timeoutMs / 1000}s"
+                                    "${it.modelId} · 尝试${it.requestAttempts} · ${it.timeoutLabel}"
                                 } else {
-                                    "${it.modelId} · 尝试${it.requestAttempts}/校验${it.validateRetries} · ${it.timeoutMs / 1000}s"
+                                    "${it.modelId} · 尝试${it.requestAttempts}/校验${it.validateRetries} · ${it.timeoutLabel}"
                                 }
                             },
                             inSelectionMode = thisCtx && selQueue.isNotEmpty(),

@@ -65,7 +65,6 @@ class RaDirectionRepository(
                     updatedAt = now,
                 )
             },
-            scenes = emptyList(),
         )
     }
 

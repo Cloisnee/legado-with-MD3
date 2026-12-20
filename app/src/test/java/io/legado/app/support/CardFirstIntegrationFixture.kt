@@ -49,7 +49,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     val models = AiModelRepository(app)
     val config = AnalysisConfigStore(app)
     val scheduler = AiRequestScheduler()
-    val ai = AiSpeechClient(models,config,scheduler)
+    val ai = AiSpeechClient(models,scheduler)
     val identities = RaBookIdentityRepository(db,db.raBuildDao,db.bookDao,room.builds)
     val catalog = ReadAloudCatalogRepository(db.bookDao,db.bookChapterDao,db.raBuildDao,room.builds)
     val casting = CardVoiceCasting(ReadAloudVoicePoolRepository(app),room.cards,db,room.gate)

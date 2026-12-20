@@ -60,7 +60,7 @@ class AiSpeechClientCancellationTest {
         val provider = AiProvider("local", "local", "http://127.0.0.1:${server.localPort}", "fixture-key")
         val model = AiModelEntry("m", provider.id, "m", "m", requestAttempts = 1)
         val ref = AiSpeechClient.ModelRef(model, provider)
-        val client = AiSpeechClient(AiModelRepository(app), AnalysisConfigStore(app), scheduler)
+        val client = AiSpeechClient(AiModelRepository(app), scheduler)
         val context = AiSchedulerContext(AiTaskKind.STAGE2, AiPriority.P3_BACKGROUND, "bk", listOf(0), true)
         val job = launch(Dispatchers.IO) {
             client.completeValidated(listOf(ref), "", { "fixture" }, logTag = "cancel-test", context = context) {

@@ -8,7 +8,6 @@ import io.legado.app.data.repository.AiModelRepository
 import io.legado.app.data.repository.AiProvider
 import io.legado.app.help.readaloud.analysis.AiRequestScheduler
 import io.legado.app.help.readaloud.analysis.AiSpeechClient
-import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
 import io.legado.app.help.readaloud.analysis.ValidateOutcome
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -33,18 +32,23 @@ class FourStageRound3ProtocolTest {
     @Before fun setup() {
         val app: Application = ApplicationProvider.getApplicationContext()
         app.injectAsAppCtx()
-        ai = AiSpeechClient(AiModelRepository(app), AnalysisConfigStore(app), AiRequestScheduler())
+        ai = AiSpeechClient(AiModelRepository(app), AiRequestScheduler())
     }
 
     private data class Reply(val value: String?, val validated: List<String>, val progress: List<String>)
 
-    private fun reply(protocol: String, body: String, sse: Boolean = true): Reply {
+    private fun reply(protocol: String, body: String, sse: Boolean = true, expectedProbes: Int = 0): Reply {
         val calls = AtomicInteger()
+        val probes = java.util.concurrent.CopyOnWriteArrayList<String>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { ex ->
             calls.incrementAndGet()
             try {
-                ex.requestBody.use { it.readBytes() }
+                val request = JSONObject(ex.requestBody.bufferedReader().use { it.readText() })
+                if (request.optJSONArray("messages")?.optJSONObject(0)?.optString("content") == "只回复1") {
+                    probes += listOf("enable_thinking", "reasoning_effort", "thinking", "chat_template_kwargs", "thinking_budget")
+                        .singleOrNull(request::has) ?: "none"
+                }
                 val bytes = body.toByteArray(Charsets.UTF_8)
                 ex.responseHeaders.set("Content-Type", if (sse) "text/event-stream" else "application/json")
                 ex.sendResponseHeaders(200, bytes.size.toLong())
@@ -65,7 +69,10 @@ class FourStageRound3ProtocolTest {
                     ValidateOutcome(it)
                 }
             }
-            assertEquals("每个协议样本只允许一次真实 HTTP", 1, calls.get())
+            assertEquals("每个协议样本只允许一次正式请求", 1, calls.get() - probes.size)
+            assertEquals(expectedProbes, probes.size)
+            if (expectedProbes > 0) assertEquals(listOf("enable_thinking", "reasoning_effort", "thinking",
+                "chat_template_kwargs", "thinking_budget", "none"), probes)
             return Reply(value, validated, progress)
         } finally { server.stop(0) }
     }
@@ -136,7 +143,7 @@ class FourStageRound3ProtocolTest {
             "google" to google("""[{"text":null}]""", "\"STOP\""),
         )
         for ((protocol, body) in samples) {
-            val result = reply(protocol, body, sse = false)
+            val result = reply(protocol, body, sse = false, expectedProbes = if (protocol == "openai") 6 else 0)
             assertNull(protocol, result.value)
             assertTrue(protocol, result.validated.isEmpty())
         }

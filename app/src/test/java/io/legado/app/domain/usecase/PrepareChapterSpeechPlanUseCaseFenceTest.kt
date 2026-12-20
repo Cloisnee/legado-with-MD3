@@ -25,7 +25,7 @@ class PrepareChapterSpeechPlanUseCaseFenceTest {
         override suspend fun defaultDialog(gender: String, seed: Int): ReadAloudVoice? = null
     }
     private fun useCase(f: CardFirstIntegrationFixture) = PrepareChapterSpeechPlanUseCase(
-        BuildSpeechPlanUseCase(f.room.cards, voices), f.room.chapters, f.pipeline, f.config, f.catalog, f.soundscape, f.room.builds,
+        BuildSpeechPlanUseCase(f.room.cards, voices), f.room.chapters, f.pipeline, f.catalog, f.soundscape, f.room.builds,
     )
     private fun deferredJob(f: CardFirstIntegrationFixture, analysisId: String): Job {
         val field = f.soundscape.javaClass.getDeclaredField("deferredJobs").apply { isAccessible = true }
@@ -81,6 +81,56 @@ class PrepareChapterSpeechPlanUseCaseFenceTest {
             assertTrue(result is PlanOutcome.Ready)
             delay(250)
             assertEquals(0, f.requests.count { it.optString("model") == "director" })
+        }
+    }
+
+    @Test fun localPlaybackAndPreloadIgnorePublishedAiAndUseTwoStableVoices() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            f.configureModels(director = true)
+            assertTrue(f.pipeline.ensureScript(f.input(), AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            f.requests.clear()
+            val narrator = ReadAloudVoice("n", "tts_server", "n", "n", "旁白")
+            val dialog = narrator.copy(id = "d", speakerId = "d", displayName = "对白")
+            var selected: ReadAloudVoice? = dialog
+            val source = object : SpeechVoiceSource {
+                override suspend fun byTag(tag: String): ReadAloudVoice = error("不应读取人物声线")
+                override suspend fun narrator() = narrator
+                override suspend fun defaultDialog(gender: String, seed: Int): ReadAloudVoice? {
+                    assertEquals(f.bookKey.hashCode(), seed)
+                    return selected
+                }
+            }
+            val prepare = PrepareChapterSpeechPlanUseCase(BuildSpeechPlanUseCase(f.room.cards, source),
+                f.room.chapters, f.pipeline, f.catalog, f.soundscape, f.room.builds)
+            suspend fun local(ch: Int, preload: Boolean) = (prepare(f.book.bookUrl, f.bookKey, f.sourceKey, ch,
+                f.input(ch).paragraphs, useMultiSpeaker = false, readyOnly = preload) as PlanOutcome.Ready).items
+            for (chapter in 0..1) for (preload in listOf(false, true)) {
+                val items = local(chapter, preload)
+                assertEquals(listOf("林砚说道：", "“你好。”"), items.map { it.segment.text })
+                assertEquals(listOf(narrator, dialog), items.map { it.voice })
+                assertEquals(listOf(narrator), items.last().fallbackVoices)
+                assertTrue(items.all { it.segment.characterId == null && it.emotionTag.isEmpty() })
+            }
+            selected = null
+            assertEquals(listOf(narrator, narrator), local(1, false).map { it.voice })
+            assertNull(f.room.chapters.build(f.bookKey, f.sourceKey, 1))
+            assertTrue(f.requests.isEmpty())
+        }
+    }
+
+    @Test fun multiSpeakerRequiresModelAndPreloadNeverStartsAnAnalysis() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val prepare = useCase(f)
+            suspend fun run(preload: Boolean) = prepare(f.book.bookUrl, f.bookKey, f.sourceKey, 0, f.input().paragraphs,
+                useMultiSpeaker = true, readyOnly = preload) as PlanOutcome.Blocked
+            assertEquals(BlockReason.ANALYSIS_FAILED, run(true).reason)
+            f.configureModels(s1 = false)
+            assertEquals(BlockReason.NO_VERIFIED_MODEL, run(false).reason)
+            assertTrue(f.requests.isEmpty())
+            f.configureModels()
+            f.status = { 401 }
+            assertEquals(BlockReason.ANALYSIS_FAILED, run(false).reason)
+            assertEquals(1, f.requests.size)
         }
     }
 }

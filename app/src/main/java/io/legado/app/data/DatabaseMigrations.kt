@@ -25,7 +25,7 @@ object DatabaseMigrations {
             migration_108_109, migration_109_110, migration_110_111, migration_111_112, migration_112_113,
             migration_113_114,
             migration_114_115,
-            migration_115_116, migration_116_117,
+            migration_115_116, migration_116_117, MIGRATION_117_118,
         )
     }
 
@@ -1496,6 +1496,36 @@ object DatabaseMigrations {
             db.execSQL("CREATE UNIQUE INDEX `index_ra_visual_asset_bookKey_internalCardId_appearanceVersion_emotionBucket` ON `ra_visual_asset` (`bookKey`, `internalCardId`, `appearanceVersion`, `emotionBucket`)")
             db.execSQL("CREATE INDEX `index_ra_visual_asset_bookKey_internalCardId` ON `ra_visual_asset` (`bookKey`, `internalCardId`)")
             db.execSQL("CREATE INDEX `index_ra_visual_asset_bookKey_status` ON `ra_visual_asset` (`bookKey`, `status`)")
+        }
+    }
+
+    val MIGRATION_117_118 = object : Migration(117, 118) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("DROP TABLE IF EXISTS `ra_scene`")
+            db.execSQL("DROP TABLE IF EXISTS `ra_direction_scene`")
+            db.execSQL("""
+                CREATE TABLE `ra_book_visual_style_new` (
+                    `id` TEXT NOT NULL PRIMARY KEY,
+                    `bookKey` TEXT NOT NULL,
+                    `effectiveChapter` INTEGER NOT NULL,
+                    `styleCardId` TEXT NOT NULL,
+                    `eraNote` TEXT NOT NULL,
+                    `dialogSkinOverride` TEXT NOT NULL,
+                    `aspectMode` TEXT NOT NULL,
+                    `source` TEXT NOT NULL,
+                    `locked` INTEGER NOT NULL,
+                    `reason` TEXT NOT NULL,
+                    `createdAt` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL
+                )
+            """.trimIndent())
+            val columns = "id, bookKey, effectiveChapter, styleCardId, eraNote, dialogSkinOverride, " +
+                "aspectMode, source, locked, reason, createdAt, updatedAt"
+            db.execSQL("INSERT INTO ra_book_visual_style_new ($columns) SELECT $columns FROM ra_book_visual_style")
+            db.execSQL("DROP TABLE ra_book_visual_style")
+            db.execSQL("ALTER TABLE ra_book_visual_style_new RENAME TO ra_book_visual_style")
+            db.execSQL("CREATE UNIQUE INDEX `index_ra_book_visual_style_bookKey_source_effectiveChapter` ON `ra_book_visual_style` (`bookKey`, `source`, `effectiveChapter`)")
+            db.execSQL("CREATE INDEX `index_ra_book_visual_style_bookKey_effectiveChapter` ON `ra_book_visual_style` (`bookKey`, `effectiveChapter`)")
         }
     }
 }

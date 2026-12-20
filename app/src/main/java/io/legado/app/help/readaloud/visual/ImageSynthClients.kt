@@ -46,7 +46,7 @@ fun interface ImageSynthClient {
 
 class ImageSynthClients : ImageSynthClient {
     private val http = OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false)
-        .connectTimeout(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS)
+        .connectTimeout(0, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS)
         .writeTimeout(0, TimeUnit.SECONDS).build().apply { dispatcher.maxRequestsPerHost = 8 }
     private val downloads = http.newBuilder().followRedirects(true).build()
     private val learned = ConcurrentHashMap<Triple<String, String, Boolean>, String>()
@@ -60,7 +60,9 @@ class ImageSynthClients : ImageSynthClient {
             if (provider.apiKey.isBlank()) throw ImageSynthException(AiModelTestCategory.AUTH)
             val start = System.nanoTime()
             try {
-                val result = withTimeoutOrNull(model.timeoutMs) { Session(provider, model.modelId, input).generate() }
+                val session = Session(provider, model.modelId, input)
+                val result = if (model.timeoutMs == 0L) session.generate()
+                else withTimeoutOrNull(model.timeoutMs) { session.generate() }
                     ?: throw ImageSynthException(AiModelTestCategory.NETWORK)
                 result.copy(latencyMs = (System.nanoTime() - start) / 1_000_000)
             } catch (e: CancellationException) { throw e }
@@ -282,7 +284,7 @@ class ImageSynthClients : ImageSynthClient {
                             throw ImageSynthException(AiModelTestCategory.classify(it.code, detail),
                                 if (download) 0 else it.code, detail.contains("image_size", true))
                         }
-                        val limit = if (download) 24L shl 20 else 32L shl 20
+                        val limit = 128L shl 20
                         val source = requireNotNull(it.body).source()
                         val buffer = Buffer()
                         var total = 0L

@@ -128,10 +128,4 @@ class ReadAloudVoicePoolRepository(private val app: Application) {
 
     fun expectedVoicePrefix(roletype: String, gender: String, age: String): String =
         io.legado.app.help.readaloud.cardfirst.CardVoiceMapping.tagPrefix(roletype, gender, age)
-
-    fun voiceAgePrefix(voice: String): String {
-        val match = Regex("^(路人)?(男童|女童|少年|少女|男青年|女青年|男中年|女中年|男老年|女老年|特殊男|特殊女)")
-            .find(voice)
-        return match?.value.orEmpty()
-    }
 }

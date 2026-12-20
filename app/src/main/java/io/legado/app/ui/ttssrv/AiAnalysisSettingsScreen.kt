@@ -45,7 +45,6 @@ import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
 import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 import io.legado.app.ui.widget.components.settingItem.TinyClickableSettingItem
-import io.legado.app.ui.widget.components.settingItem.TinySwitchSettingItem
 import io.legado.app.ui.widget.components.text.AppText
 import io.legado.app.ui.widget.components.topbar.GlassMediumFlexibleTopAppBar
 import io.legado.app.ui.widget.components.topbar.GlassTopAppBarDefaults
@@ -56,7 +55,6 @@ import org.koin.core.context.GlobalContext
 
 /**
  * 「AI 分析设置」独立页（B10.4·A1-A5）——我的 → 朗读 →「AI 分析设置」：
- *  - 请求：统一超时（覆盖模型级 timeoutMs）· 等分析就绪最长等待；
  *  - 提示词：stage1 人物建卡 / stage2 历史比对 / stage3 闭集剧本 / 视听规划（留空 = 内置默认）；
  *  - 取文与窗口：前情/后续参考字数 · 历史窗口/候选数 · 后台超前缓冲。
  * 全部落盘 `_store/analysis_config.json`，保存即生效（下次分析）。
@@ -103,8 +101,6 @@ fun AiAnalysisSettingsScreen(
     LaunchedEffect(Unit) {
         cfg = store.load()
     }
-    var showTimeout by remember { mutableStateOf(false) }
-    var showWait by remember { mutableStateOf(false) }
     var showPrev by remember { mutableStateOf(false) }
     var showNext by remember { mutableStateOf(false) }
     var showCoreCh by remember { mutableStateOf(false) }
@@ -148,26 +144,6 @@ fun AiAnalysisSettingsScreen(
                 bottom = 120.dp,
             ),
         ) {
-            item {
-                SplicedColumnGroup(title = "请求") {
-                    TinyClickableSettingItem(
-                        title = "统一超时",
-                        description = "全局超时上限；与模型设置里的超时取更短者 · ${cfg.timeoutSec} 秒",
-                        onClick = { showTimeout = true },
-                    )
-                    TinyClickableSettingItem(
-                        title = "等分析就绪最长等待",
-                        description = "预合成前等待本章分析就绪 · ${cfg.waitAnalysisSec} 秒",
-                        onClick = { showWait = true },
-                    )
-                    TinySwitchSettingItem(
-                        title = "先用默认声线出声",
-                        description = "开：分析未就绪先出声（默认声线；重进本章即切换）；关：等待分析就绪再出声（上限=上方等待秒数）",
-                        checked = cfg.fallbackDefaultVoice,
-                        onCheckedChange = { v -> update { it.copy(fallbackDefaultVoice = v) } },
-                    )
-                }
-            }
             item {
                 SplicedColumnGroup(title = "历史窗口与后台") {
                     val status = buildStatus
@@ -351,26 +327,6 @@ fun AiAnalysisSettingsScreen(
     }
 
     // ---------------- 数值配置 ----------------
-    ReadAloudNumberConfigSheet(
-        show = showTimeout,
-        title = "统一超时",
-        description = "全局超时上限；与模型设置里的超时取更短者",
-        value = cfg.timeoutSec,
-        defaultValue = 120,
-        valueRange = 30f..600f,
-        onValueChange = { v -> update { it.copy(timeoutSec = v.coerceIn(30, 600)) } },
-        onDismissRequest = { showTimeout = false },
-    )
-    ReadAloudNumberConfigSheet(
-        show = showWait,
-        title = "等分析就绪最长等待",
-        description = "预合成前等待本章分析就绪",
-        value = cfg.waitAnalysisSec,
-        defaultValue = 600,
-        valueRange = 30f..600f,
-        onValueChange = { v -> update { it.copy(waitAnalysisSec = v.coerceIn(30, 600)) } },
-        onDismissRequest = { showWait = false },
-    )
     ReadAloudNumberConfigSheet(
         show = showPrev,
         title = "前情提要字数",

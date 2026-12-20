@@ -20,7 +20,6 @@ data class RaBookVisualStyleEntity(
     @SerialName("effectiveChapter") val effectiveChapter: Int,
     @SerialName("styleCardId") val styleCardId: String,
     @SerialName("eraNote") val eraNote: String = "",
-    @SerialName("customArtSuffix") val customArtSuffix: String = "",
     @SerialName("dialogSkinOverride") val dialogSkinOverride: String = "",
     @SerialName("aspectMode") val aspectMode: String = "",
     @SerialName("source") val source: String = "ai",

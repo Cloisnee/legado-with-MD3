@@ -416,10 +416,10 @@ class CardTemporalRoomTest {
             assertEquals(-1, corpus.single { it.internalId == futureHead.internalId }.lastAppearanceChapter)
         }
     }
-    @Test fun voiceCopySelfReferenceAndTwoCardCyclesRejectBeforeAnyPublication() = runBlocking {
+    @Test fun voiceCopySelfReferenceDropsAndTwoCardCyclesRejectBeforeAnyPublication() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val self = response(person(f, "甲").put("voiceFrom", "临时编号_1"))
-            assertThrows(CardContractException::class.java) { CardExtractionContract.decode(self, 2, emptyList()) }
+            assertNull(CardExtractionContract.decode(self, 2, emptyList()).extraction.newCards.single().voiceFrom)
             val cycle = response(person(f, "甲").put("voiceFrom", "临时编号_2"), person(f, "乙", 2).put("voiceFrom", "临时编号_1"))
             assertThrows(CardContractException::class.java) { CardExtractionContract.decode(cycle, 2, emptyList()) }
             assertTrue(f.room.cards.cards(f.bookKey).isEmpty())

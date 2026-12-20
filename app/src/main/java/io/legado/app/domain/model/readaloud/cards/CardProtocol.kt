@@ -7,23 +7,23 @@ import kotlinx.serialization.json.JsonElement
 /** 网络证据只有本章切片号；发布时转换为带来源的 CardRef。 */
 @Serializable
 data class ExtractionFact(
-    @SerialName("value") val value: String,
-    @SerialName("reason") val reason: String,
-    @SerialName("ev") val ev: List<Int>,
+    @SerialName("value") val value: String = "",
+    @SerialName("reason") val reason: String = "",
+    @SerialName("ev") val ev: List<Int> = emptyList(),
 )
 
 @Serializable
 data class ExtractionText(
-    @SerialName("text") val text: String,
-    @SerialName("ev") val ev: List<Int>,
+    @SerialName("text") val text: String = "",
+    @SerialName("ev") val ev: List<Int> = emptyList(),
 )
 
 @Serializable
 data class ExtractionBase(
     @SerialName("name") val name: ExtractionFact,
-    @SerialName("roleType") val roleType: ExtractionFact,
-    @SerialName("gender") val gender: ExtractionFact,
-    @SerialName("age") val age: ExtractionFact,
+    @SerialName("roleType") val roleType: ExtractionFact = ExtractionFact(),
+    @SerialName("gender") val gender: ExtractionFact = ExtractionFact(),
+    @SerialName("age") val age: ExtractionFact = ExtractionFact(),
     @SerialName("alias") val alias: ExtractionFact? = null,
 )
 
@@ -50,18 +50,18 @@ data class ExtractionDetails(
 @Serializable
 data class ExtractionRelation(
     @SerialName("targetId") val targetId: String? = null,
-    @SerialName("targetName") val targetName: String,
-    @SerialName("relation") val relation: String,
-    @SerialName("reason") val reason: String,
-    @SerialName("ev") val ev: List<Int>,
+    @SerialName("targetName") val targetName: String = "",
+    @SerialName("relation") val relation: String = "",
+    @SerialName("reason") val reason: String = "",
+    @SerialName("ev") val ev: List<Int> = emptyList(),
 )
 
 @Serializable
 data class ExtractionLink(
-    @SerialName("id") val id: String,
-    @SerialName("label") val label: String,
-    @SerialName("reason") val reason: String,
-    @SerialName("ev") val ev: List<Int>,
+    @SerialName("id") val id: String = "",
+    @SerialName("label") val label: String = "",
+    @SerialName("reason") val reason: String = "",
+    @SerialName("ev") val ev: List<Int> = emptyList(),
 )
 
 @Serializable
@@ -70,9 +70,9 @@ data class NewCard(
     @SerialName("base") val base: ExtractionBase,
     @SerialName("details") val details: ExtractionDetails = ExtractionDetails(),
     @SerialName("relations") val relations: List<ExtractionRelation> = emptyList(),
-    @SerialName("event") val event: ExtractionText,
+    @SerialName("event") val event: ExtractionText = ExtractionText(),
     @SerialName("doubts") val doubts: List<ExtractionFact> = emptyList(),
-    @SerialName("summary") val summary: ExtractionText,
+    @SerialName("summary") val summary: ExtractionText = ExtractionText(),
     @SerialName("linkedCards") val linkedCards: List<ExtractionLink> = emptyList(),
     @SerialName("voiceFrom") val voiceFrom: String? = null,
 )
@@ -89,11 +89,11 @@ data class BaseUpdates(
 
 @Serializable
 data class FactUpdate(
-    @SerialName("action") val action: String,
+    @SerialName("action") val action: String = "",
     @SerialName("target") val target: String = "",
     @SerialName("value") val value: String = "",
-    @SerialName("reason") val reason: String,
-    @SerialName("ev") val ev: List<Int>,
+    @SerialName("reason") val reason: String = "",
+    @SerialName("ev") val ev: List<Int> = emptyList(),
 )
 
 @Serializable
@@ -117,8 +117,8 @@ data class DetailUpdates(
 @Serializable
 data class CardMerge(
     @SerialName("id") val id: String,
-    @SerialName("reason") val reason: String,
-    @SerialName("ev") val ev: List<Int>,
+    @SerialName("reason") val reason: String = "",
+    @SerialName("ev") val ev: List<Int> = emptyList(),
 )
 
 @Serializable
@@ -151,7 +151,7 @@ data class MatchDecision(
     @SerialName("targetId") val targetId: String? = null,
     @SerialName("linkedLabel") val linkedLabel: String = "",
     @SerialName("voiceFrom") val voiceFrom: String? = null,
-    @SerialName("reason") val reason: String,
+    @SerialName("reason") val reason: String = "",
 )
 
 @Serializable

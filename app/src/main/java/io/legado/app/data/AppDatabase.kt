@@ -89,8 +89,6 @@ import io.legado.app.data.entities.readaloud.RaChapterSliceEntity
 import io.legado.app.data.entities.readaloud.RaDirectionAudioEntity
 import io.legado.app.data.entities.readaloud.RaDirectionLineEntity
 import io.legado.app.data.entities.readaloud.RaDirectionPlanEntity
-import io.legado.app.data.entities.readaloud.RaDirectionSceneEntity
-import io.legado.app.data.entities.readaloud.RaSceneEntity
 import io.legado.app.data.entities.readaloud.RaIdentityEventEntity
 import io.legado.app.data.entities.readaloud.RaStageCheckpointEntity
 import io.legado.app.data.entities.readaloud.RaUserOverrideEntity
@@ -117,7 +115,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 117,
+    version = 118,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -134,10 +132,10 @@ val appDb by lazy {
         BookMarking::class,
         // V4 朗读分析（Room 唯一真源；116 起只保留书身份/构建/切片/段/演绎）
         RaBookIdentityEntity::class, RaChapterBuildEntity::class, RaChapterAnalysisEntity::class,
-        RaSegmentEntity::class, RaSegmentOverrideEntity::class, RaSceneEntity::class,
+        RaSegmentEntity::class, RaSegmentOverrideEntity::class,
         RaBookVisualStyleEntity::class, RaStoryboardShotEntity::class, RaVisualAssetEntity::class,
         RaDirectionPlanEntity::class, RaDirectionLineEntity::class,
-        RaDirectionAudioEntity::class, RaDirectionSceneEntity::class,
+        RaDirectionAudioEntity::class,
         RaStageCheckpointEntity::class, RaUserOverrideEntity::class, RaIdentityEventEntity::class,
         RaChapterSliceEntity::class,
         // ROOM116 · 先人后话三阶段人物卡

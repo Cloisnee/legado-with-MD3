@@ -104,7 +104,8 @@ class CardRecallTest {
 
     @Test fun jsonShapeRejectsTruncationTrailingRootsAndUnicodeDuplicateKeys() {
         assertEquals("{\"a\":1}",CardJsonShape.extract("```json\n{\"a\":1}\n```"))
-        listOf("{\"a\":", "{} {}", "{}说明").forEach { raw -> assertThrows(JsonShapeException::class.java) { CardJsonShape.extract(raw) } }
+        assertEquals("{}", CardJsonShape.extract("{}说明"))
+        listOf("{\"a\":", "{} {}", "[{}]").forEach { raw -> assertThrows(JsonShapeException::class.java) { CardJsonShape.extract(raw) } }
         assertTrue(CardJsonShape.scan("{\"a\":1,\"\\u0061\":2}").duplicatePaths.isNotEmpty())
     }
 }

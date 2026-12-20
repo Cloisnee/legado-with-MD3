@@ -6,10 +6,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import okhttp3.MediaType.Companion.toMediaType
+import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -21,11 +20,11 @@ import java.io.File
  *
  * 结构（_store/ai_models.json）：
  *  providers：[{id,name,baseUrl,apiKey,protocol,enabled}]
- *  models   ：[{id,providerId,name,modelId,enabled,requestAttempts,validateRetries,timeoutMs,thinkingMode}]
+ *  models   ：[{id,providerId,name,modelId,enabled,requestAttempts,validateRetries,timeoutMs,thinkingMode,detectedThinkingParam}]
  *  stages   ：{stage1:[...], stage2:[...], stage3:[...], audioDirector:[...]}
  *   - requestAttempts：响应尝试次数（超时/HTTP错/非JSON → 算一次），1=只试一次
  *   - validateRetries：内容校验重试次数（JSON合法但字段不符 → 算一次）
- *   - thinkingMode：关闭思考发送方式（auto/reasoning_effort…/none）
+ *   - thinkingMode：关闭思考发送方式（auto/none）
  */
 data class AiProvider(
     val id: String,
@@ -43,40 +42,13 @@ data class AiProvider(
     val supportsImg2Img: Boolean = true,
 )
 
-/**
- * 「关闭思考」发送方式。不同 OpenAI 兼容网关支持的字段不同，固定发某一种会 400：
- *  - auto：按协议；OpenAI 兼容发 enable_thinking=false（不再附带 thinking，避免新版网关拒绝）
- *  - reasoning_effort_none/minimal：OpenAI 新版 reasoning_effort 字段
- *  - reasoning_object_none：部分网关的 reasoning:{effort:"none"}
- *  - enable_thinking_false / thinking_disabled / chat_template_kwargs / thinking_budget_zero：各厂商兼容写法
- *  - none：不发送任何关闭字段（不干预）
- */
 object AiThinkingMode {
     const val AUTO = "auto"
     const val NONE = "none"
-    const val REASONING_EFFORT_NONE = "reasoning_effort_none"
-    const val REASONING_EFFORT_MINIMAL = "reasoning_effort_minimal"
-    const val REASONING_OBJECT_NONE = "reasoning_object_none"
-    const val ENABLE_THINKING_FALSE = "enable_thinking_false"
-    const val THINKING_DISABLED = "thinking_disabled"
-    const val CHAT_TEMPLATE_KWARGS = "chat_template_kwargs"
-    const val THINKING_BUDGET_ZERO = "thinking_budget_zero"
-
-    val ALL = listOf(
-        AUTO,
-        REASONING_EFFORT_NONE,
-        REASONING_EFFORT_MINIMAL,
-        REASONING_OBJECT_NONE,
-        ENABLE_THINKING_FALSE,
-        THINKING_DISABLED,
-        CHAT_TEMPLATE_KWARGS,
-        THINKING_BUDGET_ZERO,
-        NONE,
-    )
-
-    fun normalize(value: String?): String =
-        value?.trim().orEmpty().takeIf { it in ALL } ?: AUTO
+    fun normalize(value: String?) = if (value?.trim() == NONE) NONE else AUTO
 }
+
+private fun Long.modelTimeout() = if (this == 0L) 0L else coerceIn(5_000L, 3_600_000L)
 
 data class AiModelEntry(
     val id: String,
@@ -95,6 +67,7 @@ data class AiModelEntry(
     val testAt: Long = 0L,
     val testCategory: String? = null,
     val modality: String = "",
+    val detectedThinkingParam: String = "",
 ) {
     val effectiveTestCategory: String
         get() = testCategory ?: when (testOk) {
@@ -102,6 +75,8 @@ data class AiModelEntry(
             false -> AiModelTestCategory.classify(0, testMessage.orEmpty())
             null -> ""
         }
+
+    val timeoutLabel: String get() = if (timeoutMs == 0L) "不限时" else "${timeoutMs / 1000}s"
 
     /** 规范化后的关闭思考方式 */
     val effectiveThinkingMode: String
@@ -156,6 +131,7 @@ data class AiModelsConfig(
 class AiModelRepository(private val app: Application) {
 
     companion object {
+        private val fileLock = Any()
         private val _changes = MutableStateFlow(0L)
         internal val changes = _changes.asStateFlow()
         private val _cardRevision = MutableStateFlow(0L)
@@ -165,25 +141,26 @@ class AiModelRepository(private val app: Application) {
     private fun file(): File =
         File(TtsDirProvider.baseDir(app), "_store/ai_models.json")
 
-    suspend fun load(): AiModelsConfig = withContext(Dispatchers.IO) {
+    suspend fun load(): AiModelsConfig = withContext(Dispatchers.IO) { synchronized(fileLock) { readConfig() } }
+
+    private fun readConfig(): AiModelsConfig =
         runCatching {
             val f = file()
             if (!f.exists()) {
                 val seeded = seedAudioProviders(AiModelsConfig())
-                save(seeded)
+                writeConfig(seeded)
                 return@runCatching seeded
             }
             val obj = JSONObject(f.readText().removePrefix("\uFEFF"))
             if (!obj.optBoolean("audioSeeded", false)) {
                 // B33：首次升级 —— 播种内置音频合成平台（阶跃/SenseAudio/ElevenLabs）
                 val seeded = seedAudioProviders(parse(obj))
-                save(seeded)
+                writeConfig(seeded)
                 seeded
             } else {
                 parse(obj)
             }
         }.getOrDefault(AiModelsConfig())
-    }
 
     /** 播种内置音频合成平台（幂等：已存在同 id 平台则跳过） */
     private fun seedAudioProviders(cfg: AiModelsConfig): AiModelsConfig {
@@ -276,9 +253,10 @@ class AiModelRepository(private val app: Application) {
                         enabled = m.optBoolean("enabled", true),
                         requestAttempts = m.optInt("requestAttempts", 2).coerceIn(1, 5),
                         validateRetries = m.optInt("validateRetries", 2).coerceIn(0, 5),
-                        timeoutMs = m.optLong("timeoutMs", 120_000L).coerceIn(5_000L, 600_000L),
-                        thinkingMode = m.optNonNullString("thinkingMode")
-                            .trim().ifBlank { AiThinkingMode.AUTO },
+                        timeoutMs = m.optLong("timeoutMs", 120_000L).modelTimeout(),
+                        thinkingMode = AiThinkingMode.normalize(m.optNonNullString("thinkingMode")),
+                        detectedThinkingParam = m.optNonNullString("detectedThinkingParam")
+                            .takeIf { it in AiThinkingProbe.candidates }.orEmpty(),
                         testOk = if (m.has("testOk") && !m.isNull("testOk")) {
                             m.optBoolean("testOk")
                         } else {
@@ -327,6 +305,10 @@ class AiModelRepository(private val app: Application) {
     }
 
     suspend fun save(cfg: AiModelsConfig): Boolean = withContext(Dispatchers.IO) {
+        synchronized(fileLock) { writeConfig(cfg) }
+    }
+
+    private fun writeConfig(cfg: AiModelsConfig): Boolean =
         runCatching {
             val o = JSONObject()
             val pArr = JSONArray()
@@ -347,7 +329,8 @@ class AiModelRepository(private val app: Application) {
                     put("modelId", m.modelId); put("enabled", m.enabled)
                     put("requestAttempts", m.requestAttempts)
                     put("validateRetries", m.validateRetries)
-                    put("timeoutMs", m.timeoutMs)
+                    put("timeoutMs", m.timeoutMs.modelTimeout())
+                    put("detectedThinkingParam", m.detectedThinkingParam)
                     put("thinkingMode", m.effectiveThinkingMode)
                     put("testOk", m.testOk ?: JSONObject.NULL)
                     put("testLatencyMs", m.testLatencyMs ?: JSONObject.NULL)
@@ -381,12 +364,11 @@ class AiModelRepository(private val app: Application) {
             if (previous != cfg) _changes.update { it + 1 }
             true
         }.getOrDefault(false)
-    }
 
     private fun AiModelsConfig.cardConfiguration(): Triple<List<AiProvider>, List<AiModelEntry>, AiStageAssignments> {
         val ids = (stages.stage1 + stages.stage2 + stages.stage3).toSet()
         val active = models.filter { it.id in ids }.map {
-            it.copy(testOk = null, testLatencyMs = null, testMessage = null, testAt = 0, testCategory = null)
+            it.copy(testOk = null, testLatencyMs = null, testMessage = null, testAt = 0, testCategory = null, detectedThinkingParam = "")
         }
         val providerIds = active.mapTo(HashSet()) { it.providerId }
         return Triple(providers.filter { it.id in providerIds }, active,
@@ -411,8 +393,13 @@ class AiModelRepository(private val app: Application) {
         val newP = p.copy(id = id)
         val list = cfg.providers.toMutableList()
         val idx = list.indexOfFirst { it.id == id }
+        val old = list.getOrNull(idx)
         if (idx >= 0) list[idx] = newP else list.add(newP)
-        return if (save(cfg.copy(providers = normalizeProviderOrder(list)))) id else null
+        val changed = old?.baseUrl != newP.baseUrl || old.protocol != newP.protocol
+        val models = if (!changed) cfg.models else cfg.models.map {
+            if (it.providerId == id) it.copy(detectedThinkingParam = "") else it
+        }
+        return if (save(cfg.copy(providers = normalizeProviderOrder(list), models = models))) id else null
     }
 
     suspend fun deleteProvider(id: String): Boolean {
@@ -443,7 +430,11 @@ class AiModelRepository(private val app: Application) {
         val newM = m.copy(id = id)
         val list = cfg.models.toMutableList()
         val idx = list.indexOfFirst { it.id == id }
-        if (idx >= 0) list[idx] = newM else list.add(newM)
+        if (idx < 0) list.add(newM) else {
+            val old = list[idx]
+            list[idx] = if (old.providerId != newM.providerId || old.modelId != newM.modelId)
+                newM.copy(detectedThinkingParam = "") else newM
+        }
         return save(cfg.copy(models = list))
     }
 
@@ -543,60 +534,39 @@ class AiModelRepository(private val app: Application) {
             }
         }
 
-    /** 单模型连通性测试（最小请求；返回延迟与错误信息） */
-    suspend fun testModel(m: AiModelEntry, p: AiProvider): TestResult =
-        withContext(Dispatchers.IO) {
-            if (p.kind == "image") return@withContext ImageSynthPlatforms.probeProvider(p)
-            val start = System.currentTimeMillis()
-            try {
-                val base = p.baseUrl.trim().trimEnd('/')
-                require(base.isNotBlank()) { "BaseUrl 为空" }
-                val client = http()
-                val jsonType = "application/json; charset=utf-8".toMediaType()
-                val request = when (p.protocol.lowercase()) {
-                    "google" -> Request.Builder()
-                        .url("$base/models/${m.modelId}:generateContent?key=${p.apiKey}")
-                        .post(
-                            """{"contents":[{"parts":[{"text":"ping"}]}]}"""
-                                .toRequestBody(jsonType)
-                        )
-                        .build()
-
-                    "claude" -> Request.Builder()
-                        .url("$base/messages")
-                        .header("x-api-key", p.apiKey)
-                        .header("anthropic-version", "2023-06-01")
-                        .post(
-                            """{"model":"${m.modelId}","max_tokens":1,"messages":[{"role":"user","content":"ping"}]}"""
-                                .toRequestBody(jsonType)
-                        )
-                        .build()
-
-                    else -> Request.Builder()
-                        .url("$base/chat/completions")
-                        .header("Authorization", "Bearer ${p.apiKey}")
-                        .post(
-                            """{"model":"${m.modelId}","messages":[{"role":"user","content":"ping"}],"max_tokens":1}"""
-                                .toRequestBody(jsonType)
-                        )
-                        .build()
-                }
-                client.newCall(request).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    val latency = System.currentTimeMillis() - start
-                    AiModelTestCategory.response(resp.code, body, latency)
-                        .let { result -> result.copy(message = result.message.replace(p.apiKey.takeIf { it.isNotBlank() } ?: "\u0000", "<redacted>")) }
-                }
-            } catch (e: Exception) {
-                TestResult(
-                    ok = false,
-                    latencyMs = System.currentTimeMillis() - start,
-                    message = "[网络/超时] " + (e.localizedMessage ?: e.javaClass.simpleName)
-                        .replace(p.apiKey.takeIf { it.isNotBlank() } ?: "\u0000", "<redacted>"),
-                    category = AiModelTestCategory.NETWORK,
-                )
+    /** 只更新同一端点的同一模型；不覆盖探测期间用户的编辑，也不改变在途建卡的配置版本。 */
+    internal suspend fun probeThinking(
+        m: AiModelEntry, p: AiProvider, send: suspend (Request) -> AiThinkingProbe.Reply,
+    ): AiThinkingProbe.Detection = withContext(Dispatchers.IO) {
+        val detection = AiThinkingProbe.run(m, p, send)
+        if (detection.param.isNotEmpty()) synchronized(fileLock) {
+            val cfg = readConfig()
+            val index = cfg.models.indexOfFirst { it.id == m.id && it.providerId == p.id && it.modelId == m.modelId &&
+                it.effectiveThinkingMode == AiThinkingMode.AUTO }
+            if (index >= 0 && cfg.providers.any { it.id == p.id && it.baseUrl == p.baseUrl && it.protocol == p.protocol }) {
+                val models = cfg.models.toMutableList()
+                models[index] = models[index].copy(detectedThinkingParam = detection.param)
+                check(writeConfig(cfg.copy(models = models))) { "探测结果保存失败" }
             }
         }
+        val secret = p.apiKey.ifBlank { "\u0000" }
+        detection.copy(test = detection.test.copy(message = detection.test.message.replace(secret, "<redacted>")))
+    }
+
+    suspend fun testModel(m: AiModelEntry, p: AiProvider): TestResult = withContext(Dispatchers.IO) {
+        if (p.kind == "image") return@withContext ImageSynthPlatforms.probeProvider(p)
+        val start = System.currentTimeMillis()
+        try {
+            val client = http().streamClient(m.timeoutMs)
+            probeThinking(m, p) { request -> client.newCall(request).readCancellable(AiThinkingProbe::read) }.test
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TestResult(false, System.currentTimeMillis() - start,
+                "[网络/超时] " + (e.localizedMessage ?: e.javaClass.simpleName)
+                    .replace(p.apiKey.ifBlank { "\u0000" }, "<redacted>"), AiModelTestCategory.NETWORK)
+        }
+    }
 
     /** 手填是显式模态确认；自动拉取不能反向覆盖此选择。 */
     suspend fun confirmImageModel(providerId: String, modelId: String): Boolean {
@@ -690,7 +660,6 @@ class AiModelRepository(private val app: Application) {
     internal fun http(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
-        .callTimeout(45, TimeUnit.SECONDS)
         .build()
 }
 

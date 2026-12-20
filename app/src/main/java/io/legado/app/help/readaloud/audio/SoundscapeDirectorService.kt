@@ -16,6 +16,7 @@ import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.domain.model.readaloud.cards.CardDocument
 import io.legado.app.help.readaloud.analysis.*
+import io.legado.app.help.readaloud.cardfirst.CardContractJson
 import io.legado.app.help.readaloud.visual.VisualStyleStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,7 +79,7 @@ class SoundscapeDirectorService(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                AppLog.putAudioVisual("【视听·规划·$label】失败：${e.message.orEmpty().take(200)}")
+                AppLog.putAudioVisual("【视听·规划·$label】失败：${e.message.orEmpty()}")
             }
         }
         val entry = DeferredAudio(c.book, parent?.fence, job)
@@ -137,14 +138,16 @@ class SoundscapeDirectorService(
         val catalogSnapshot = styles.load()
         val style = visual.effectiveStyleForChapter(c.book, c.index, catalogSnapshot)
         val ids = builds.chapterCardIds(c.book, c.source, c.index) + c.segments.mapNotNull { it.characterId }
-        val cards = ids.mapNotNull { id -> db.characterCardDao.cardByInternalId(id)?.takeIf { it.bookKey == c.book } }
+        val cards = ids.distinct().mapNotNull { id -> db.characterCardDao.cardByInternalId(id)?.takeIf { it.bookKey == c.book } }
         val mapping = cards.associate { it.cardId to it.internalId }
         val official = cards.associate { it.internalId to it.cardId }
-        val portraits = visual.assetsOfBook(c.book).filter { it.kind == "portrait_base" && it.status == "READY" && it.effectiveChapter <= c.index }
+        val portraits = visual.assetsOfBook(c.book).filter { it.kind == "portrait_base" && it.status == "READY" && it.appearanceVersion == 0 }
+        val roster = mutableListOf<Pair<String, String>>()
         val characters = cards.map { card ->
             val version = visual.cardVersion(c.book, card.internalId, c.index)
             val name = version?.displayName ?: card.displayName
             val doc = RaJsonCodec.decode<CardDocument>(version?.cardDocumentJson ?: card.cardDocumentJson)
+            roster += name to card.cardId
             val role = version?.roleType ?: card.roleType
             buildJsonObject {
                 put("id", card.cardId)
@@ -191,15 +194,13 @@ class SoundscapeDirectorService(
         val context = AiSchedulerContext(AiTaskKind.DIRECTOR, AiPriority.P4_DIRECTOR, c.book,
             listOf(c.index), preemptible = true, sourceKey = c.source, canDispatch = parent?.canDispatch,
             cancelReason = parent?.cancelReason, fence = parent?.fence)
-        var reason = "请求超时"
-        val result = withTimeoutOrNull(cfg.audioDirectorJoinTimeoutMs) {
-            ai.completeValidated(refs, cfg.audioDirectorPrompt.ifBlank { AudioDirectorPrompt.DEFAULT },
-                { hint -> if (hint.isEmpty()) input else "$input\n\n【上次结构错误】$hint" },
-                logTag = "$label·视听规划", logSuccess = false, context = context,
-                onFailure = { reason = it; false }) { raw ->
-                AudioVisualDirectorContract.validate(raw, c.segments.size, catalogSnapshot.cards.map { it.id }.toSet(),
-                    mapping, style.locked, style.preferredAspect)
-            }
+        var reason = "视听规划队列耗尽"
+        val result = ai.completeValidated(refs, cfg.audioDirectorPrompt.ifBlank { AudioDirectorPrompt.DEFAULT },
+            { hint -> if (hint.isEmpty()) input else "$input\n\n【上次结构错误】$hint" },
+            logTag = "$label·视听规划", logSuccess = false, context = context,
+            onExhausted = { reason = it }) { raw ->
+            AudioVisualDirectorContract.validate(raw, c.segments.size, catalogSnapshot.cards.map { it.id }.toSet(),
+                mapping, style.locked, style.preferredAspect, CardContractJson.uniqueNames(roster))
         } ?: error(reason)
         gate.withPublication(c.book, c.generation) {
             val plan = db.withTransaction {
@@ -216,7 +217,7 @@ class SoundscapeDirectorService(
                         theme = item.theme, scene = item.scene, mood = item.mood, speed = item.speed, anchor = item.anchor)
                 }
                 direction.savePlan(RaDirectionPlanEntity(planId, c.id, c.book, c.index, MODULE, "READY", revision,
-                    origin = if (manual) "MANUAL" else "FOREGROUND"), emptyList(), rows, emptyList())
+                    origin = if (manual) "MANUAL" else "FOREGROUND"), emptyList(), rows)
                 result.styleUpdate?.let { visual.saveAiStyleUpdate(c.book, c.index, it.styleCardId, it.eraNote, reason = it.reason) }
                 val card = result.styleUpdate?.styleCardId ?: style.card.id
                 visual.saveStoryboard(planId, result.storyboard.map { shot ->
@@ -231,11 +232,9 @@ class SoundscapeDirectorService(
             if (AudioPlanStore.saveIfCurrent(c.book, c.url, c.index, plan) { current(c, parent) }) {
                 val name = catalogSnapshot.cards.find { it.id == result.styleUpdate?.styleCardId }?.name ?: style.card.name
                 AppLog.putAudioVisual("【视听·规划·$label】完成：画风 $name、镜头 ${result.storyboard.size} 镜、${plan.countsText()}")
-                if (styles.load().autoImageGenEnabled) visualGeneration?.let { service -> scope.launch {
+                if (styles.load().autoStoryboardGenEnabled) visualGeneration?.let { service -> scope.launch {
                     runCatching {
-                        val emotions=c.segments.mapNotNull { segment->segment.characterId?.let { id -> id to lines[segment.id]?.emotionTag.orEmpty() } }
-                            .groupBy({it.first},{it.second})
-                        service.scheduleChapterVisuals(c.book,c.source,c.index,c.segments.mapNotNull { it.characterId }.distinct(),emotions)
+                        service.scheduleChapterVisuals(c.book, c.source, c.index)
                     }
                 } }
             }
@@ -251,6 +250,6 @@ internal fun AudioPlan.snapAnchors(lines: List<String>, shots: List<IntRange> = 
         val shot = shots.firstOrNull { item.para in it } ?: return@map item
         val range = maxOf(shot.first, item.para - 3)..minOf(shot.last, item.para + 3)
         range.singleOrNull { core in lines[it - 1] }?.let { item.copy(para = it) } ?: item
-    }.sortedBy { it.para }.distinctBy { it.para }
-    return copy(ambience = snap(ambience), sfx = snap(sfx))
+    }.sortedBy { it.para }
+    return copy(ambience = snap(ambience), sfx = snap(sfx).distinctBy { it.para })
 }

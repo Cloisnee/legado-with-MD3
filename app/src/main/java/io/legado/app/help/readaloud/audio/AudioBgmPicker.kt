@@ -170,12 +170,6 @@ object AudioBgmPicker {
         return BestPick.Local(AudioLibrary.ResolvedAsset(downloaded, file(downloaded)), score)
     }
 
-    fun pickLocal(context: Context, q: Query): AudioLibrary.ResolvedAsset? =
-        (pickBest(q, AudioLibrary.snapshot(), emptyList()) { AudioLibrary.fileOf(context, it) } as? BestPick.Local)?.resolved
-
-    fun pickNet(q: Query): AudioNetStore.NetAsset? =
-        (pickBest(q, emptyList(), AudioNetStore.snapshot()) { error("No local pool") } as? BestPick.Remote)?.asset
-
     // ---------------- 轮换（进程内小窗） ----------------
 
     private const val RECENT_CAP = 30

@@ -72,8 +72,6 @@ data class GroupRow(
     val roleType: String = "",
 )
 
-data class EngineOption(val value: String?, val label: String)
-
 data class VarField(
     val key: String,
     val label: String,
@@ -240,13 +238,6 @@ class TtsServerCenterRepository(private val app: Application) {
 
     // ---------------- 引擎选择 ----------------
 
-    suspend fun loadEngineOptions(): List<EngineOption> = withContext(Dispatchers.IO) {
-        buildList {
-            add(EngineOption(null, "系统 TTS"))
-            add(EngineOption(BUILTIN_ENGINE_JSON, "内置引擎（TTS Server）"))
-        }
-    }
-
     fun currentEngineValue(): String? =
         ReadBook.book?.getTtsEngine() ?: gateway().currentSettings.ttsEngine
 
@@ -310,44 +301,6 @@ class TtsServerCenterRepository(private val app: Application) {
                 hit
             }.getOrDefault(false)
         }
-
-    suspend fun deletePlugin(pluginId: String): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val file = TtsConfigStore.pluginsFile(ctx)
-            val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
-            val out = JSONArray()
-            var hit = false
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("pluginId").ifBlank { o.optString("id") }
-                if (id == pluginId) hit = true else out.put(o)
-            }
-            if (hit) file.writeText(out.toString())
-            hit
-        }.getOrDefault(false)
-    }
-
-    suspend fun pluginVarsText(pluginId: String): String = withContext(Dispatchers.IO) {
-        runCatching {
-            val arr = TtsConfigStore.loadPlugins(ctx)
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("pluginId").ifBlank { o.optString("id") }
-                if (id == pluginId) {
-                    return@runCatching buildString {
-                        appendLine("插件：${o.optString("name")} ($id)")
-                        appendLine()
-                        appendLine("defVars（插件定义变量）：")
-                        appendLine(o.optJSONObject("defVars")?.toString(2) ?: "{}")
-                        appendLine()
-                        appendLine("userVars（用户变量）：")
-                        appendLine(o.optJSONObject("userVars")?.toString(2) ?: "{}")
-                    }
-                }
-            }
-            "插件不存在：$pluginId"
-        }.getOrDefault("读取失败")
-    }
 
     // ---------------- 声线条目操作 ----------------
 
@@ -551,22 +504,6 @@ class TtsServerCenterRepository(private val app: Application) {
         val f = File(exportsDir(), "plugins_${ts()}.json")
         f.writeText(arr.toString())
         f.absolutePath
-    }
-
-    suspend fun exportPlugin(pluginId: String): String = withContext(Dispatchers.IO) {
-        runCatching {
-            val arr = TtsConfigStore.loadPlugins(ctx)
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("pluginId").ifBlank { o.optString("id") }
-                if (id == pluginId) {
-                    val f = File(exportsDir(), "plugin_${pluginId}_${ts()}.json")
-                    f.writeText(JSONArray().put(o).toString())
-                    return@runCatching f.absolutePath
-                }
-            }
-            "插件不存在：$pluginId"
-        }.getOrDefault("导出失败")
     }
 
     suspend fun exportVoices(): String = withContext(Dispatchers.IO) {
@@ -1397,7 +1334,6 @@ class TtsServerCenterRepository(private val app: Application) {
             }.getOrElse { AuditionOutcome(false, null, "写文件失败: ${it.stackTraceToString()}") }
         }
 
-
     // ---------------- 插件：壳字段 / 变量 / UI 会话 ----------------
 
     /** 读取插件壳（原始 JSONObject 副本） */
@@ -1448,32 +1384,6 @@ class TtsServerCenterRepository(private val app: Application) {
         }
 
     // ---------------- 插件：排序 / 批量 ----------------
-
-    suspend fun movePlugin(pluginId: String, action: String): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val file = TtsConfigStore.pluginsFile(ctx)
-                val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
-                val list = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.toMutableList()
-                fun idOf(o: JSONObject) = o.optString("pluginId").ifBlank { o.optString("id") }
-                val idx = list.indexOfFirst { idOf(it) == pluginId }
-                if (idx < 0) return@runCatching false
-                val newIdx = when (action) {
-                    "up" -> (idx - 1).coerceAtLeast(0)
-                    "down" -> (idx + 1).coerceAtMost(list.size - 1)
-                    "top" -> 0
-                    else -> list.size - 1
-                }
-                if (newIdx != idx) {
-                    val item = list.removeAt(idx)
-                    list.add(newIdx, item)
-                }
-                val out = JSONArray()
-                list.forEachIndexed { i, o -> o.put("order", i); out.put(o) }
-                file.writeText(out.toString())
-                true
-            }.getOrDefault(false)
-        }
 
     suspend fun setPluginsOrder(orderedIds: List<String>): Boolean = withContext(Dispatchers.IO) {
         runCatching {

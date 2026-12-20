@@ -114,11 +114,6 @@ class ChapterCardRepository(
         } ?: false
     }
 
-    suspend fun chapterCardsAt(bookKey: String, chapterIndex: Int): RaChapterCardsEntity? =
-        withContext(Dispatchers.IO) {
-            chapterCardDao.atChapter(bookKey, chapterIndex).firstOrNull()
-        }
-
     suspend fun chapterCardsOfBook(bookKey: String): List<RaChapterCardsEntity> = withContext(Dispatchers.IO) {
         chapterCardDao.ofBook(bookKey)
     }
@@ -261,8 +256,8 @@ class ChapterCardRepository(
                 // The previous playable result remains intact until this replacement transaction succeeds.
                 buildDao.getBuild(bookKey, sourceKey, chapterIndex)?.analysisId?.let { analysis ->
                     buildDao.deleteSegments(analysis)
-                    directionDao.plansOfChapter(bookKey, chapterIndex).filter { it.analysisId == analysis }
-                        .forEach { directionDao.deletePlanCompletely(it.id) }
+                    directionDao.deletePlansCompletely(directionDao.plansOfChapter(bookKey, chapterIndex)
+                        .filter { it.analysisId == analysis }.map { it.id })
                 }
             }
             chapterCardDao.upsertSlices(slices.map { slice ->
@@ -472,8 +467,8 @@ class ChapterCardRepository(
                 return@withTransaction true
             }
             buildDao.deleteSegments(publication.analysisId)
-            directionDao.plansOfChapter(publication.bookKey, publication.chapterIndex)
-                .filter { it.analysisId == publication.analysisId }.forEach { directionDao.deletePlanCompletely(it.id) }
+            directionDao.deletePlansCompletely(directionDao.plansOfChapter(publication.bookKey, publication.chapterIndex)
+                .filter { it.analysisId == publication.analysisId }.map { it.id })
             buildDao.upsertAnalysis(
                 RaChapterAnalysisEntity(
                     id = publication.analysisId,
@@ -529,7 +524,6 @@ class ChapterCardRepository(
                     updatedAt = now,
                 ),
                 publication.directionLines.map { it.copy(planId = planId) },
-                emptyList(),
                 emptyList(),
             )
             buildDao.upsertBuild(
@@ -657,7 +651,7 @@ class ChapterCardRepository(
             }
             if (rollbackFrom != null) chapterCardDao.deleteSlicesOfChapters(bookKey, chapters)
             buildDao.deleteOverridesOfChapters(bookKey, chapters)
-            directionDao.plansOfChapters(bookKey, chapters).forEach { directionDao.deletePlanCompletely(it.id) }
+            directionDao.deletePlansCompletely(directionDao.plansOfChapters(bookKey, chapters).map { it.id })
             if (rollbackFrom != null) {
                 cardDao.maxCardNumber(bookKey)?.let { characterCards.rememberCardNumber(bookKey, it) }
                 cardDao.deleteVersionsFrom(bookKey, rollbackFrom)
@@ -743,9 +737,7 @@ class ChapterCardRepository(
             planADao.deleteEventsOfBook(bookKey)
             directionDao.deleteLinesOfBook(bookKey)
             directionDao.deleteAudioOfBook(bookKey)
-            directionDao.deleteScenesOfBook(bookKey)
             directionDao.deletePlansOfBook(bookKey)
-            directionDao.deleteScenesOfBookEntities(bookKey)
             buildDao.deleteSegmentsOfBook(bookKey)
             buildDao.deleteAnalysesOfBook(bookKey)
             buildDao.deleteOverridesOfBook(bookKey)

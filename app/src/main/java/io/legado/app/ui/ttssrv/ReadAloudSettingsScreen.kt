@@ -112,11 +112,6 @@ fun ReadAloudSettingsScreen(
         preDownloadNum = st.audioPreDownloadNum
         bgMode = AppConfigStore.getInt(PreferKey.readAloudPlayerBgMode) ?: ReadAloudBgMode.Blur
         loudness = extRepo.getLoudnessBalance()
-        // 多角色开关已移除：默认全开（新分析管线接管）
-        if (!st.useMultiSpeaker) {
-            st = st.copy(useMultiSpeaker = true)
-            repo.update { it.copy(useMultiSpeaker = true) }
-        }
     }
 
     var showPreDownload by remember { mutableStateOf(false) }
@@ -225,6 +220,12 @@ fun ReadAloudSettingsScreen(
             }
             item {
                 SplicedColumnGroup(title = "播放行为") {
+                    TinySwitchSettingItem(
+                        title = "多角色朗读",
+                        description = "开启后需配置 AI 分析模型精准分配角色声线（分析失败将暂停并提示）；关闭后不调 AI 分析，直接按本地规则用默认旁白 + 默认对话声线出声",
+                        checked = st.useMultiSpeaker,
+                        onCheckedChange = { enabled -> update { it.copy(useMultiSpeaker = enabled) } },
+                    )
                     TinySwitchSettingItem(
                         title = stringResource(R.string.ignore_audio_focus_title),
                         description = stringResource(R.string.ignore_audio_focus_summary),
@@ -354,9 +355,14 @@ fun ReadAloudSettingsScreen(
             item {
                 SplicedColumnGroup(title = "视听与画面") {
                     TinySwitchSettingItem(
-                        title = "允许自动生图", checked = visual.autoImageGenEnabled,
-                        description = "关闭时仅生成视听规划与分镜脚本；开启后自动按规划生图。手动生图、补图、重绘和生成样图不受影响。",
-                        onCheckedChange = { enabled -> scope.launch { styles.update { it.copy(autoImageGenEnabled = enabled) } } },
+                        title = "允许自动生成大头照", checked = visual.autoPortraitGenEnabled,
+                        description = "关闭时仅手动生成立绘；开启后阶段 3 剧本就绪及外貌变化时自动生成人物大头照与表情差分，不依赖视听规划。手动操作不受影响。",
+                        onCheckedChange = { enabled -> scope.launch { styles.update { it.copy(autoPortraitGenEnabled = enabled) } } },
+                    )
+                    TinySwitchSettingItem(
+                        title = "允许自动生成分镜", checked = visual.autoStoryboardGenEnabled,
+                        description = "关闭时仅生成视听规划与分镜脚本；开启后视听规划完成时自动生成分镜画面。手动补图、重绘与生成样图不受影响。",
+                        onCheckedChange = { enabled -> scope.launch { styles.update { it.copy(autoStoryboardGenEnabled = enabled) } } },
                     )
                     TinyDropdownSettingItem(title = "全局默认画幅", selectedValue = visual.defaultAspectMode,
                         displayEntries = arrayOf("自适应", "9:16 竖屏", "16:9 横屏"), entryValues = VisualStyleStore.aspects.toTypedArray(),

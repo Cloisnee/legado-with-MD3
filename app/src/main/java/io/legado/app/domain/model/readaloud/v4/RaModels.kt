@@ -144,10 +144,7 @@ data class RaCharacterView(
     val appearanceCount: Int = 0,
     val appearanceChapters: List<Int> = emptyList(),
     val status: String = RaCharacterStatus.ACTIVE.storageValue,
-) {
-    fun aliasList(): List<String> =
-        aliases.split('|').map { it.trim() }.filter { it.isNotEmpty() }
-}
+)
 
 data class RaScriptLineRow(
     val segmentId: String,

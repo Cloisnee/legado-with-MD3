@@ -533,7 +533,7 @@ class CardPublicationPlanner(
                     refs = refs(relation.ev),
                 )
             },
-            events = listOf(CardEvent(chapterIndex, card.event.text, refs(card.event.ev))),
+            events = if (card.event.text.isBlank()) emptyList() else listOf(CardEvent(chapterIndex, card.event.text, refs(card.event.ev))),
             doubts = card.doubts.map { fact(it) },
             summary = CardText(card.summary.text, refs(card.summary.ev)),
             voiceFrom = voiceFromInternal,

@@ -50,6 +50,7 @@ interface CharacterCardDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertCards(entities: List<RaCardEntity>)
 
+    @androidx.annotation.VisibleForTesting
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCard(entity: RaCardEntity)
 
@@ -215,9 +216,6 @@ interface CharacterCardDao {
     @Query("delete from ra_card_voice where internalCardId = :internalCardId")
     suspend fun deleteVoice(internalCardId: String)
 
-    @Query("delete from ra_card_voice where internalCardId in (:internalCardIds)")
-    suspend fun deleteVoices(internalCardIds: List<String>)
-
     @Query("delete from ra_card_voice where bookKey = :bookKey")
     suspend fun deleteVoicesOfBook(bookKey: String)
 
@@ -235,14 +233,8 @@ interface CharacterCardDao {
     )
     suspend fun changesOfCard(bookKey: String, internalCardId: String): List<RaCardChangeEntity>
 
-    @Query("select * from ra_card_change where bookKey = :bookKey order by createdAt desc limit :limit")
-    suspend fun changesOfBook(bookKey: String, limit: Int): List<RaCardChangeEntity>
-
     @Query("select * from ra_card_change where bookKey = :bookKey order by createdAt")
     suspend fun allChangesOfBook(bookKey: String): List<RaCardChangeEntity>
-
-    @Query("select * from ra_card_change where bookKey = :bookKey and requestKey = :requestKey order by createdAt desc")
-    suspend fun changesByRequest(bookKey: String, requestKey: String): List<RaCardChangeEntity>
 
     @Query("delete from ra_card_change where bookKey = :bookKey and chapterIndex >= :fromChapter")
     suspend fun deleteChangesFrom(bookKey: String, fromChapter: Int)

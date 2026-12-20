@@ -61,11 +61,11 @@ class RaVisualRepository(
     }
 
     suspend fun saveAiStyleUpdate(bookKey: String, chapterIndex: Int, styleCardId: String,
-        eraNote: String = "", customArtSuffix: String = "", reason: String = "") = database.withTransaction {
+        eraNote: String = "", reason: String = "") = database.withTransaction {
         require(chapterIndex >= 0)
         if (dao.userLockedStyle(bookKey)?.locked != true) {
             dao.saveStyle(RaBookVisualStyleEntity("vs_${bookKey}_ai_$chapterIndex", bookKey, chapterIndex,
-                styleCardId, eraNote, customArtSuffix, reason = reason))
+                styleCardId, eraNote, reason = reason))
         }
     }
 
@@ -110,7 +110,6 @@ class RaVisualRepository(
     suspend fun resetGeneratedAsset(id:String,prompt:String)=dao.resetGeneratedAsset(id,"PENDING",prompt,System.currentTimeMillis())
     suspend fun markAssetUser(id:String,path:String,width:Int,height:Int)=dao.updateUserAsset(id,path,width,height,System.currentTimeMillis())
     suspend fun removeAsset(id:String):RaVisualAssetEntity? = database.withTransaction { dao.asset(id)?.also { dao.deleteAsset(id) } }
-    suspend fun removeShot(id:String):RaStoryboardShotEntity? = database.withTransaction { dao.shot(id)?.also { dao.deleteShot(id) } }
     suspend fun setPortraitPathIfEmpty(id:String,path:String):Boolean = database.withTransaction {
         val card=database.characterCardDao.cardByInternalId(id)?:return@withTransaction false
         if(card.portraitPath.isNotBlank()) return@withTransaction false
@@ -118,7 +117,6 @@ class RaVisualRepository(
     }
     suspend fun setPortraitPathIfSame(id:String,oldPath:String,newPath:String):Boolean=
         database.characterCardDao.replacePortraitIfSame(id,oldPath,newPath,System.currentTimeMillis())==1
-    suspend fun setPortraitPath(id:String,path:String)=database.characterCardDao.updatePortrait(id,path,System.currentTimeMillis())
     suspend fun clearPortraitPathIfSame(id:String,path:String)=database.characterCardDao.replacePortraitIfSame(id,displayImagePath(path),"",System.currentTimeMillis())
     suspend fun updateShot(id:String,status:String,path:String,modelId:String,reason:String)=
         dao.updateShotGenerated(id,status,path,modelId,reason,System.currentTimeMillis())
@@ -291,7 +289,8 @@ class RaVisualRepository(
         check((!old.exists() || old.deleteRecursively()) && removed) { "部分图片文件清理失败，请重试" }
     }
 
-    suspend fun clearAiImageFiles(bookKey:String):List<String> = database.withTransaction {
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun clearAiImageFiles(bookKey:String):List<String> = database.withTransaction {
         val paths=dao.assetsOfBook(bookKey).filter{it.source!="user"&&it.filePath.isNotBlank()}.map{it.filePath}+
             dao.shotsOfBook(bookKey).filter{it.modelId!="user"&&it.imagePath.isNotBlank()}.map{it.imagePath}
         val now=System.currentTimeMillis()

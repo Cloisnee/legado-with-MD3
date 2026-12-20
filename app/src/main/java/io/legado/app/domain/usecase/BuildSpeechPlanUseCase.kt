@@ -26,7 +26,17 @@ class BuildSpeechPlanUseCase(
     ): List<SpeechPlanItem> {
         if (segments.isEmpty()) return emptyList()
         val narrator = voices.narrator()
-        val defaultVoice = narrator
+        if (!useMultiSpeaker) {
+            // Book-stable choice, even across pre-synthesis and chapter changes. No card lookup.
+            val dialog = if (segments.any { it.roleType == SpeechRoleType.Character }) {
+                voices.defaultDialog("男", bookKey.hashCode())
+            } else null
+            return segments.map { segment ->
+                val speech = segment.roleType == SpeechRoleType.Character
+                val primary = if (speech) dialog ?: narrator else narrator
+                SpeechPlanItem(segment, primary, listOfNotNull(narrator?.takeIf { speech && it.id != primary?.id }))
+            }
+        }
         val cardMap = cards.cards(bookKey).associateBy { it.internalId }
         val voiceMap = cards.voicesOfBook(bookKey).associateBy { it.internalCardId }
         val resolvedIds = segments.mapNotNull { it.characterId }.distinct().associateWith { id ->
@@ -52,23 +62,10 @@ class BuildSpeechPlanUseCase(
             val voiceTag = internalId?.let { voiceMap[it]?.voiceTag }.orEmpty()
             val characterVoice = voiceOfTag(voiceTag)
             val gender = card?.gender ?: "男"
-            val fallbackDialog = if (useMultiSpeaker) dialogVoice(gender) else null
-            val primary = when {
-                !useMultiSpeaker -> defaultVoice
-                role == SpeechRoleType.Narrator -> narrator ?: defaultVoice
-                else -> characterVoice ?: fallbackDialog ?: narrator ?: defaultVoice
-            }
-            val fallbackVoices = if (!useMultiSpeaker) {
-                emptyList()
-            } else {
-                buildList {
-                    if (role != SpeechRoleType.Narrator) {
-                        add(fallbackDialog)
-                        add(narrator)
-                        add(defaultVoice)
-                    }
-                }.filterNotNull().distinctBy(ReadAloudVoice::id).filterNot { it.id == primary?.id }
-            }
+            val fallbackDialog = if (role == SpeechRoleType.Narrator) null else dialogVoice(gender)
+            val primary = if (role == SpeechRoleType.Narrator) narrator else characterVoice ?: fallbackDialog ?: narrator
+            val fallbackVoices = listOfNotNull(fallbackDialog, narrator)
+                .distinctBy(ReadAloudVoice::id).filterNot { it.id == primary?.id }
             SpeechPlanItem(
                 segment = segment,
                 voice = primary,

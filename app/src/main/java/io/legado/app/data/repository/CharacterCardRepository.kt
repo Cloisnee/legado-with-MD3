@@ -20,7 +20,6 @@ import org.json.JSONArray
 import java.util.UUID
 import kotlinx.collections.immutable.toImmutableList
 
-
 @androidx.compose.runtime.Stable
 data class CardArchiveRow(
     val internalId: String,
@@ -205,24 +204,6 @@ class CharacterCardRepository(
         cursor.takeIf { cardDao.cardByInternalId(it) != null }
     }
 
-    /** 官方编号 ↔ 内部 UUID（含 redirect 后的存活卡；不含已合并入口）。 */
-    suspend fun officialMap(bookKey: String): OfficialMaps = withContext(Dispatchers.IO) {
-        val cards = cardDao.allCards(bookKey)
-        val redirects = cardDao.redirectsOfBook(bookKey).associate { it.fromCardId to it.toCardId }
-        val officialToInternal = LinkedHashMap<String, String>()
-        val internalToOfficial = LinkedHashMap<String, String>()
-        cards.forEach { card ->
-            officialToInternal[card.cardId] = resolveRedirect(card.internalId, redirects)
-            internalToOfficial[card.internalId] = card.cardId
-        }
-        OfficialMaps(officialToInternal, internalToOfficial)
-    }
-
-    data class OfficialMaps(
-        val officialToInternal: Map<String, String>,
-        val internalToOfficial: Map<String, String>,
-    )
-
     // ---------------- 历史窗语料 ----------------
 
     /**
@@ -376,11 +357,6 @@ class CharacterCardRepository(
         )
         return baseDoc.copy(base = base)
     }
-
-    suspend fun historyView(bookKey: String, internalId: String, chapterIndex: Int): CardHistoryView? =
-        withContext(Dispatchers.IO) {
-            historyCorpus(bookKey, chapterIndex).firstOrNull { it.internalId == internalId }
-        }
 
     suspend fun linksOfBook(bookKey: String) = withContext(Dispatchers.IO) {
         val redirects = cardDao.redirectsOfBook(bookKey).associate { it.fromCardId to it.toCardId }
@@ -815,6 +791,4 @@ class CharacterCardRepository(
         val array = JSONArray(json)
         buildList { for (i in 0 until array.length()) array.optString(i).takeIf { it.isNotBlank() }?.let(::add) }
     }.getOrDefault(emptyList())
-
-    fun newInternalId(): String = UUID.randomUUID().toString()
 }

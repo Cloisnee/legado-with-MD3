@@ -44,38 +44,21 @@ object HistoryMatchContract {
                 throw CardContractException("$path.tempId", "重复分组：${result.tempId}")
             }
             val target = result.targetId?.trim()?.takeIf { it.isNotEmpty() }
-            val decision = result.decision.trim().uppercase()
-            val normalized = when (decision) {
-                "A" -> {
-                    if (target != null) {
-                        throw CardContractException("$path.targetId", "A 分支 targetId 必须为 null")
-                    }
-                    result.copy(
-                        decision = "A", targetId = null, linkedLabel = "",
-                        voiceFrom = validateVoice(result.voiceFrom, "$path.voiceFrom", group, s1Ids, result.tempId),
-                    )
-                }
-                "B", "C" -> {
-                    if (target == null || target !in group.candidateIds) {
-                        throw CardContractException(
-                            "$path.targetId",
-                            "targetId 必须来自本组 candidates：${target ?: "null"}",
-                        )
-                    }
-                    val voiceFrom = validateVoice(
-                        result.voiceFrom, "$path.voiceFrom", group, s1Ids, result.tempId,
-                    )
-                    result.copy(
-                        decision = decision,
-                        targetId = target,
-                        linkedLabel = if (decision == "B") result.linkedLabel.trim() else "",
-                        voiceFrom = if (decision == "C") null else voiceFrom,
-                    )
-                }
-                else -> throw CardContractException("$path.decision", "非法分支：${result.decision}")
+            val decision = result.decision.trim().take(1).uppercase()
+            if (decision !in setOf("A", "B", "C")) {
+                throw CardContractException("$path.decision", "非法分支：${result.decision}")
             }
-            CardContractJson.requireNonBlank(result.reason, "$path.reason")
-            normalized.copy(reason = result.reason.trim())
+            if (decision != "A" && (target == null || target !in group.candidateIds)) {
+                throw CardContractException("$path.targetId", "targetId 必须来自本组 candidates：$target")
+            }
+            result.copy(
+                decision = decision, targetId = if (decision == "A") null else target,
+                linkedLabel = if (decision == "B") result.linkedLabel.trim() else "",
+                voiceFrom = result.voiceFrom?.trim()?.takeIf {
+                    decision != "C" && it != result.tempId && (it in s1Ids || it in group.candidateIds)
+                },
+                reason = result.reason.trim().ifBlank { "历史比对判定" },
+            )
         }
         groups.forEach { group ->
             if (group.tempId !in seen) {
@@ -86,19 +69,5 @@ object HistoryMatchContract {
             throw CardContractException("results", "结果数 ${results.size} 与分组数 ${groups.size} 不一致")
         }
         return ValidatedMatch(results)
-    }
-
-    private fun validateVoice(
-        voiceFrom: String?,
-        path: String,
-        group: S2GroupExpectation,
-        s1Ids: Set<String>,
-        selfId: String,
-    ): String? {
-        val id = voiceFrom?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        if (id == selfId) throw CardContractException(path, "voiceFrom 不能自指")
-        val allowed = s1Ids + group.candidateIds
-        if (id !in allowed) throw CardContractException(path, "voiceFrom 不在本次可用卡内：$id")
-        return id
     }
 }

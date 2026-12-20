@@ -1,6 +1,5 @@
 package io.legado.app.domain.usecase
 
-import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.readaloud.RaDirectionLineEntity
 import io.legado.app.data.entities.readaloud.RaSegmentEntity
 import io.legado.app.data.repository.ChapterCardRepository
@@ -14,7 +13,6 @@ import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.v4.RaSegment
 import io.legado.app.help.readaloud.analysis.AiPriority
 import io.legado.app.help.readaloud.analysis.AiSchedulerContext
-import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
 import io.legado.app.help.readaloud.audio.SoundscapeDirectorService
 import io.legado.app.help.readaloud.cardfirst.CardFirstPipeline
 import io.legado.app.help.readaloud.cardfirst.ChapterCardInput
@@ -23,7 +21,6 @@ import kotlinx.coroutines.CancellationException
 
 sealed interface PlanOutcome {
     data class Ready(val items: List<SpeechPlanItem>) : PlanOutcome
-    data class QuickFallback(val items: List<SpeechPlanItem>, val notice: String? = null) : PlanOutcome
     data class Blocked(val reason: BlockReason, val message: String) : PlanOutcome
 }
 
@@ -33,7 +30,7 @@ enum class BlockReason { NO_VERIFIED_MODEL, ANALYSIS_FAILED, TIMEOUT }
  * 开播计划：
  *  1) `SCRIPT_READY`（cards_v1.0）→ 读最终段 + 演绎行 → 一卡一行声线；
  *  2) 未就绪 → ensureScript（同章 owner 串行）并返回结果；
- *  3) 开「先用默认声线出声」时未就绪走本地快速链。
+ *  3) 关闭多角色时只切本地引号，不访问已发布的角色和视听轨道。
  *
  * `CARDS_READY` 永远不放行播放。
  */
@@ -41,7 +38,6 @@ class PrepareChapterSpeechPlanUseCase(
     private val buildSpeechPlan: BuildSpeechPlanUseCase,
     private val chapterCards: ChapterCardRepository,
     private val pipeline: CardFirstPipeline,
-    private val analysisConfig: AnalysisConfigStore,
     private val catalog: ReadAloudCatalogRepository,
     private val soundscape: SoundscapeDirectorService,
     private val raBuild: RaBuildGateway,
@@ -55,7 +51,7 @@ class PrepareChapterSpeechPlanUseCase(
         paragraphs: List<CanonicalSpeechParagraph>,
         useMultiSpeaker: Boolean = true,
         bookName: String = "",
-        attemptStartedAt: Long = 0L,
+        readyOnly: Boolean = false,
         onBlocked: (String) -> Unit = {},
         analysisContext: AiSchedulerContext? = null,
         prevChapterText: String = "",
@@ -70,11 +66,7 @@ class PrepareChapterSpeechPlanUseCase(
         val label = runCatching { catalog.chapterShortLabel(bookUrl, chapterIndex) }
             .getOrDefault("第${chapterIndex + 1}章")
         val contentHash = SpeechIdentity.chapterContentHash(paragraphs)
-        val cfg = runCatching { analysisConfig.load() }.getOrElse {
-            if (it is CancellationException) throw it
-            AnalysisConfigStore.Config()
-        }
-        if (bookKey.isEmpty() && !cfg.fallbackDefaultVoice) {
+        if (useMultiSpeaker && bookKey.isEmpty()) {
             return blocked(
                 BlockReason.ANALYSIS_FAILED,
                 "【朗读准备·$label】缺少书籍分析记录（bookKey 为空），已暂停朗读",
@@ -95,69 +87,59 @@ class PrepareChapterSpeechPlanUseCase(
             fence = analysisContext?.fence,
             canDispatch = analysisContext?.canDispatch ?: { true },
         )
-        chapterCards.reusePublishedSource(bookKey, sourceKey, chapterIndex, contentHash, input.generation) {
+        if (!useMultiSpeaker) {
+            val local = pipeline.quickLocalSegments(input).map { it.toDomain() }
+            return PlanOutcome.Ready(buildSpeechPlan(bookKey, local, useMultiSpeaker = false))
+        }
+        if (!readyOnly) chapterCards.reusePublishedSource(bookKey, sourceKey, chapterIndex, contentHash, input.generation) {
             SpeechIdentity.chapterContentHash(paragraphs) == contentHash
         }
         val build = chapterCards.build(bookKey, sourceKey, chapterIndex)
         val ready = build?.takeIf { it.state == "SCRIPT_READY" && it.contentHash == contentHash }
         if (ready != null) {
-            readyItems(bookUrl, bookKey, sourceKey, chapterIndex, contentHash, ready.analysisId.orEmpty(), useMultiSpeaker, analysisContext)
+            readyItems(bookUrl, bookKey, sourceKey, chapterIndex, contentHash, ready.analysisId.orEmpty(), analysisContext)
                 ?.let { return it }
         }
-        if (!useMultiSpeaker) {
-            val local = pipeline.quickLocalSegments(input).map { it.toDomain() }
-            return PlanOutcome.Ready(buildSpeechPlan(bookKey, local, useMultiSpeaker = false))
+        if (readyOnly) return blocked(BlockReason.ANALYSIS_FAILED, "本章剧本尚未就绪")
+        val missing = pipeline.missingCardModelReason(bookKey, sourceKey, chapterIndex, contentHash)
+        if (missing != null && build?.state != "SCRIPT_READY") {
+            return blocked(BlockReason.NO_VERIFIED_MODEL, "【朗读准备·$label】$missing，已暂停朗读")
         }
-
-        if (!cfg.fallbackDefaultVoice) {
-            val missing = pipeline.missingCardModelReason(bookKey, sourceKey, chapterIndex, contentHash)
-            if (missing != null && build?.state != "SCRIPT_READY") {
-                return blocked(BlockReason.NO_VERIFIED_MODEL, "【朗读准备·$label】$missing，已暂停朗读")
+        if (build?.state == "FAILED" && build.contentHash == contentHash) {
+            return blocked(
+                BlockReason.ANALYSIS_FAILED,
+                "【朗读准备·$label】分析失败（${build.failReason}），已暂停朗读",
+            )
+        }
+        blockedMessage()?.let { return blocked(BlockReason.ANALYSIS_FAILED, it) }
+        when (val outcome = pipeline.ensureScript(input, AiPriority.P0_CURRENT)) {
+            is ScriptOutcome.Ready -> {
+                val current = chapterCards.build(bookKey, sourceKey, chapterIndex)
+                if (current?.state == "SCRIPT_READY" && current.contentHash == contentHash) {
+                    readyItems(
+                        bookUrl, bookKey, sourceKey, chapterIndex, contentHash,
+                        current.analysisId.orEmpty(), analysisContext,
+                    )?.let { return it }
+                }
+                return blocked(BlockReason.ANALYSIS_FAILED, "【朗读准备·$label】剧本结果为空，已暂停朗读")
             }
-            if (build?.state == "FAILED" && build.contentHash == contentHash) {
+            is ScriptOutcome.WaitingForModel -> {
+                val missingNow = pipeline.missingCardModelReason(bookKey, sourceKey, chapterIndex, contentHash)
                 return blocked(
-                    BlockReason.ANALYSIS_FAILED,
-                    "【朗读准备·$label】分析失败（${build.failReason}），已暂停朗读",
-                )
-            }
-            blockedMessage()?.let { return blocked(BlockReason.ANALYSIS_FAILED, it) }
-            when (val outcome = pipeline.ensureScript(input, AiPriority.P0_CURRENT)) {
-                is ScriptOutcome.Ready -> {
-                    val current = chapterCards.build(bookKey, sourceKey, chapterIndex)
-                    if (current?.state == "SCRIPT_READY") {
-                        readyItems(
-                            bookUrl, bookKey, sourceKey, chapterIndex, contentHash,
-                            current.analysisId.orEmpty(), useMultiSpeaker, analysisContext,
-                        )?.let { return it }
-                    }
-                    return blocked(BlockReason.ANALYSIS_FAILED, "【朗读准备·$label】剧本结果为空，已暂停朗读")
-                }
-                is ScriptOutcome.WaitingForModel -> {
-                    val missingNow = pipeline.missingCardModelReason(bookKey, sourceKey, chapterIndex, contentHash)
-                    return blocked(
-                        if (missingNow != null) BlockReason.NO_VERIFIED_MODEL else BlockReason.ANALYSIS_FAILED,
-                        "【朗读准备·$label】${outcome.reason}，已暂停朗读",
-                    )
-                }
-                is ScriptOutcome.Failed -> return blocked(
-                    BlockReason.ANALYSIS_FAILED,
+                    if (missingNow != null) BlockReason.NO_VERIFIED_MODEL else BlockReason.ANALYSIS_FAILED,
                     "【朗读准备·$label】${outcome.reason}，已暂停朗读",
                 )
-                ScriptOutcome.Cancelled -> throw CancellationException("prepare cancelled")
-                ScriptOutcome.Stale -> return blocked(
-                    BlockReason.TIMEOUT,
-                    "【朗读准备·$label】正文已变化，请重试",
-                )
             }
+            is ScriptOutcome.Failed -> return blocked(
+                BlockReason.ANALYSIS_FAILED,
+                "【朗读准备·$label】${outcome.reason}，已暂停朗读",
+            )
+            ScriptOutcome.Cancelled -> throw CancellationException("prepare cancelled")
+            ScriptOutcome.Stale -> return blocked(
+                BlockReason.TIMEOUT,
+                "【朗读准备·$label】正文已变化，请重试",
+            )
         }
-
-        AppLog.putAudio("【朗读准备·$label】剧本未就绪 → 本地快速链（默认对话声线）")
-        val local = pipeline.quickLocalSegments(input).map { it.toDomain() }
-        return PlanOutcome.QuickFallback(
-            buildSpeechPlan(bookKey, local, useMultiSpeaker),
-            pipeline.missingCardModelReason(bookKey, sourceKey, chapterIndex, contentHash)
-                ?: "本章剧本尚未就绪，先用默认声线出声",
-        )
     }
 
     private suspend fun readyItems(
@@ -167,7 +149,6 @@ class PrepareChapterSpeechPlanUseCase(
         chapterIndex: Int,
         contentHash: String,
         analysisId: String,
-        useMultiSpeaker: Boolean,
         analysisContext: AiSchedulerContext?,
     ): PlanOutcome.Ready? {
         if (analysisId.isBlank()) return null
@@ -187,7 +168,6 @@ class PrepareChapterSpeechPlanUseCase(
             buildSpeechPlan(
                 bookKey = bookKey,
                 segments = segments,
-                useMultiSpeaker = useMultiSpeaker,
                 emotionBySegment = emotion,
                 instructionBySegment = instruction,
             ),

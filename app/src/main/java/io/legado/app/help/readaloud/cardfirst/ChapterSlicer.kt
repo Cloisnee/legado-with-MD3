@@ -15,6 +15,7 @@ data class ChapterSlice(
     val start: Int,
     val end: Int,
     val text: String,
+    val dialogue: Boolean = false,
 )
 
 object ChapterSlicer {
@@ -39,6 +40,7 @@ object ChapterSlicer {
                         start = start,
                         end = end,
                         text = text,
+                        dialogue = unit.dialogue,
                     ),
                 )
             }

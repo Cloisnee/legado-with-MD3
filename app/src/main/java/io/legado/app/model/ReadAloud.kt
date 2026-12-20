@@ -6,12 +6,13 @@ import android.os.Bundle
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.IntentAction
-import io.legado.app.data.appDb
+import io.legado.app.data.repository.ReadAloudVoicePoolRepository
 import io.legado.app.data.repository.sourceKeyOf
 import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.domain.model.PlaybackTimer
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
+import io.legado.app.domain.model.readaloud.VoiceBankRoleType
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.HttpReadAloudService
@@ -23,7 +24,6 @@ import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.startForegroundServiceCompat
 import io.legado.app.utils.toastOnUi
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -86,27 +86,10 @@ object ReadAloud {
         coordinatorDefaultSpeakerId = ""
     }
 
-    /**
-     * 多角色朗读要不要升级到文件合成那条服务（HttpReadAloudService）。
-     *
-     * 升级条件（任一）：
-     * 1) 本书绑定了内置引擎（tts_server）音色——系统直读会把它们过滤成旁白；
-     * 2) 本书绑定了 ≥2 路系统音色（engineId+speakerId 不同）——直读换音色要 setVoice，
-     *    这类引擎的 onDone 比耳朵提前（缓冲尾没放完就报完成），长句会被冲掉尾巴；
-     *    文件合成 + 自己的播放器按真实播放结束翻页，句界不再听引擎的回调。
-     * 「多角色分配」只是正文胶囊与手动分配的入口，不改变引擎；开关关闭时一律回默认引擎。
-     */
-    private fun needsFileSynthesisUpgrade(): Boolean = runCatching {
-        aloudSettingsGateway.currentSettings.useMultiSpeaker
-    }.getOrDefault(false)
+    private fun needsFileSynthesisUpgrade(): Boolean = aloudSettingsGateway.currentSettings.useMultiSpeaker
 
     fun upReadAloudClass() {
         stop(appCtx)
-        aloudClass = getReadAloudClass()
-    }
-
-    /** Re-evaluates the configured engine after the current service has stopped. */
-    fun refreshReadAloudClass() {
         aloudClass = getReadAloudClass()
     }
 
@@ -133,6 +116,7 @@ object ReadAloud {
         startPos: Int = 0,
         chapterPosition: Int? = null,
         continueAnalysisSession: Boolean = false,
+        resumePrepared: Boolean = false,
     ) {
         val requestedBook = request.book ?: return
         val analysisGeneration = if (continueAnalysisSession) {
@@ -157,15 +141,25 @@ object ReadAloud {
             }
             if (id != requestId) return@launch
             bookSession.adopt(request.copy(analysisGeneration = analysisGeneration))
-            startPlayback(application, play, pageIndex, startPos, chapterPosition)
+            if (!BaseReadAloudService.isRun) {
+                val configured = getReadAloudClass()
+                // 只有直读引擎需要查池；仓库在 IO 上读取已启用的非空分组。
+                val localBank = configured == TTSReadAloudService::class.java &&
+                    GlobalContext.get().get<ReadAloudVoicePoolRepository>().loadActiveVoiceGroups().any {
+                        when (it.effectiveRoleType()) {
+                            VoiceBankRoleType.NARRATOR, VoiceBankRoleType.DEFAULT_DIALOG -> true
+                            else -> false
+                        }
+                    }
+                if (id != requestId) return@launch
+                aloudClass = if (localBank || needsFileSynthesisUpgrade()) HttpReadAloudService::class.java else configured
+            }
+            startPlayback(application, play, pageIndex, startPos, chapterPosition, resumePrepared)
         }
     }
 
     private fun startPlayback(context: Context, play: Boolean, pageIndex: Int, startPos: Int,
-        chapterPosition: Int?) {
-        if (!BaseReadAloudService.isRun) {
-            aloudClass = getReadAloudClass()
-        }
+        chapterPosition: Int?, resumePrepared: Boolean) {
         // 角色音听不见的第一个分岔口就在这里：系统直读那条服务只认自己这类音色。
         run {
             val settings = aloudSettingsGateway.currentSettings
@@ -179,6 +173,7 @@ object ReadAloud {
         intent.putExtra("pageIndex", pageIndex)
         intent.putExtra("startPos", startPos)
         intent.putExtra("sessionGeneration", bookSession.state.value.generation)
+        if (resumePrepared) intent.putExtra("resumePrepared", true)
         chapterPosition?.let { intent.putExtra("chapterPosition", it) }
         LogUtils.d("ReadAloud", intent.toString())
         try {
