@@ -15,15 +15,9 @@ data class ValidatedExtraction(
 object CardExtractionContract {
 
     private val absentChapterPhrases = listOf(
-        "未在对话中被提及", "未被提及", "无相关剧情", "无直接戏份", "未实际参与剧情",
-        "没有发生任何变化", "没有新变化", "没有变化", "无任何变化",
-        "未独立活动", "本章未出场", "本章未出现", "本章未登场", "本章无戏份", "本章无变化",
-        "本章无新变化", "本章无相关", "本章无直接戏份", "本章未独立活动", "未出场",
-        "未出现", "未登场", "无戏份", "无新变化", "无变化", "处于静默状态",
-    )
-    private val absentMainClauses = listOf(
-        "本章未出场", "本章未出现", "本章未被提及", "本章未登场", "本章无相关剧情",
-        "本章无直接戏份", "本章无戏份", "本章无新变化", "本章未独立活动", "处于静默状态",
+        "未出场", "未出现", "未登场", "未被提及", "未提及", "未在对话中被提及", "未独立活动", "未实际参与剧情",
+        "没出场", "没有出场", "没有出现", "没有被提及", "无出场", "无提及", "无相关剧情", "无直接戏份", "无戏份",
+        "无新变化", "无变化", "无任何变化", "没有发生任何变化", "没有新变化", "没有变化", "处于静默状态",
     )
     private val substantiveEventPhrases = listOf(
         "提到", "提及", "提起", "谈及", "谈论", "议论", "描述", "讲述", "说起", "回忆", "想起",
@@ -31,35 +25,25 @@ object CardExtractionContract {
         "救下", "救出", "救人", "营救", "救治", "说", "问", "答", "行动", "送",
         "写信", "联系", "打电话", "开口", "发声",
     )
-    private val negatedEventTail = Regex("(?:并未|从未|未曾|不曾|没有|没|未)(?:在[^，。；;]{0,8})?(?:被|实际|独立)?$")
+    private val negatedEventTail = Regex("(?:未曾|不曾|没有|没|未|无)(?:在[^，。；;]{0,8})?(?:被|实际|独立|直接|任何)?$")
 
     internal fun isAbsentChapterText(text: String): Boolean {
-        val compact = text.filterNot(Char::isWhitespace).trim('，', '。', '；', ';', '、', '：', ':')
-        if (compact.isEmpty()) return false
-        val hasAbsent = absentChapterPhrases.any(compact::contains)
-        val hasSubstantiveEvent = substantiveEventPhrases.any { phrase ->
-            var offset = 0
-            var positiveOccurrence = false
-            while (true) {
-                val index = compact.indexOf(phrase, offset)
-                if (index < 0) break
-                if (!negatedEventTail.containsMatchIn(compact.substring(0, index))) {
-                    positiveOccurrence = true
-                    break
-                }
-                offset = index + phrase.length
+        val compact = text.filterNot(Char::isWhitespace)
+        if (absentChapterPhrases.none(compact::contains)) return false
+        // “未被提及”不是提及；有真实事件的混合句不能按缺席整条删除。
+        for (phrase in substantiveEventPhrases) {
+            var index = compact.indexOf(phrase)
+            while (index >= 0) {
+                val prefix = compact.substring(maxOf(0, index - 16), index)
+                if (!negatedEventTail.containsMatchIn(prefix)) return false
+                index = compact.indexOf(phrase, index + phrase.length)
             }
-            positiveOccurrence
         }
-        val hasAbsentMainClause = absentMainClauses.any(compact::contains)
-        return (hasAbsentMainClause || hasAbsent) && !hasSubstantiveEvent
+        return true
     }
 
     private fun isAbsentOnlyRevision(revision: CardRevision): Boolean {
-        val base = revision.baseUpdates
-        val baseEmpty = base == null || listOf(base.name, base.roleType, base.gender, base.age, base.bodyForm)
-            .all { it == null } && base.addAliases.isEmpty() && base.removeAliases.isEmpty()
-        if (!baseEmpty || revision.detailUpdates.totalCount != 0 || revision.relationAdds.isNotEmpty() ||
+        if (revision.baseUpdates != null || revision.detailUpdates.totalCount != 0 || revision.relationAdds.isNotEmpty() ||
             revision.relationRemoves.isNotEmpty() || revision.doubtUpdates.isNotEmpty() ||
             revision.linkedCardAdds.isNotEmpty() || revision.linkedCardRemoves.isNotEmpty() ||
             revision.voiceFrom != null || revision.mergeInto != null
@@ -109,7 +93,7 @@ object CardExtractionContract {
                 throw CardContractException(path, "重复修订：${revision.id}")
             }
             sanitizer.revision(revision, path.removeSuffix(".id"), historyNames[revision.id])
-                ?.takeUnless(::isAbsentOnlyRevision)
+                .takeUnless(::isAbsentOnlyRevision)
         }
 
         verifyMergeCycles(revisions)
@@ -203,21 +187,21 @@ object CardExtractionContract {
             }
             return card.copy(
                 base = ExtractionBase(name, role, base.gender.gender(), base.age.age(), alias,
-                    base.bodyForm?.bodyForm() ?: ExtractionFact("人形", "默认人形")), details = details,
+                    base.bodyForm?.takeIf { it.value.present() }?.bodyForm() ?: ExtractionFact("人形", "默认人形")), details = details,
                 relations = relations(card.relations), doubts = facts(card.doubts), event = card.event.clean(),
                 summary = card.summary.clean(), linkedCards = links(card.linkedCards, card.tempId),
                 voiceFrom = card.voiceFrom.reference(card.tempId),
             )
         }
 
-        fun revision(item: CardRevision, path: String, oldName: String?): CardRevision? {
+        fun revision(item: CardRevision, path: String, oldName: String?): CardRevision {
             val base = item.baseUpdates?.let { raw ->
                 val name = raw.name?.takeIf { it.value.present() }?.clean()
                 val aliases = facts(raw.addAliases).filterNot { it.value == item.id || it.value == (name?.value ?: oldName) }
                 aliasDropped += raw.addAliases.size - aliases.size
                 BaseUpdates(name, raw.roleType.revisionEnum { role() }, raw.gender.revisionEnum { gender() },
                     raw.age.revisionEnum { age() }, aliases, facts(raw.removeAliases),
-                    raw.bodyForm.revisionEnum { bodyForm() })
+                    raw.bodyForm.revisionEnum { bodyForm() }).takeUnless { it == BaseUpdates() }
             }
             val details = with(item.detailUpdates) {
                 DetailUpdates(updates(identity), updates(faction), updates(ability), updates(appearance),
@@ -241,13 +225,7 @@ object CardExtractionContract {
                 summary = item.summary?.takeIf { it.text.isNotBlank() }?.clean(),
                 linkedCardAdds = links(item.linkedCardAdds, item.id), linkedCardRemoves = links(item.linkedCardRemoves, item.id),
                 voiceFrom = voice, mergeInto = merge,
-            ).let { cleaned ->
-                val cleanedBase = cleaned.baseUpdates?.takeIf { base ->
-                    base.name != null || base.roleType != null || base.gender != null || base.age != null ||
-                        base.bodyForm != null || base.addAliases.isNotEmpty() || base.removeAliases.isNotEmpty()
-                }
-                cleaned.copy(baseUpdates = cleanedBase)
-            }
+            )
         }
     }
 

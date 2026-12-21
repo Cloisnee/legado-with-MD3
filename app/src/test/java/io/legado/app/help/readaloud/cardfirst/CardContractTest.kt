@@ -223,7 +223,20 @@ class CardContractTest {
             """{"results":[{"tempId":"临时编号_1","decision":"B","targetId":"正式编号_1","linkedLabel":"林砚(魔化)","reason":"同体异态","voiceFrom":"正式编号_2"}]}""",
             groups,
         ).results.single()
+        val five = HistoryMatchContract.decode(
+            """{"results":[{"tempId":"临时编号_1","decision":"B","targetId":"正式编号_1","linkedLabel":"林砚(魔化)","reason":"同体异态"}]}""",
+            groups,
+        ).results.single()
+        assertEquals(five, decoded)
         assertEquals(MatchDecision("临时编号_1", "B", "正式编号_1", "林砚(魔化)", "同体异态"), decoded)
+        for (branch in listOf("A", "C")) {
+            val result = HistoryMatchContract.decode(
+                """{"results":[{"tempId":"临时编号_1","decision":"$branch","targetId":"正式编号_1","linkedLabel":"","reason":"判定","voiceFrom":"正式编号_2"}]}""",
+                groups,
+            ).results.single()
+            assertEquals(MatchDecision("临时编号_1", branch, if (branch == "A") null else "正式编号_1", reason = "判定"), result)
+            assertFalse(CardJson.encodeToString(MatchDecision.serializer(), result).contains("voiceFrom"))
+        }
         assertFalse(CardJson.encodeToString(MatchDecision.serializer(), decoded).contains("voiceFrom"))
     }
 
@@ -238,6 +251,11 @@ class CardContractTest {
             listOf("正式编号_1", "正式编号_2", "正式编号_3", "正式编号_4"))
         assertEquals(listOf("正式编号_2", "正式编号_3"), result.extraction.revisions.map { it.id })
         assertNull(result.extraction.revisions[0].baseUpdates)
+        listOf("未出场", "未出现", "未被提及", "未在对话中被提及", "无相关剧情", "无直接戏份", "无戏份",
+            "未独立活动", "未实际参与剧情", "无新变化", "未登场", "无出场", "无提及", "处于静默状态").forEach {
+            assertTrue(it, CardExtractionContract.isAbsentChapterText("裘青枫。 本 章 $it，未被提及。"))
+            assertTrue(it, CardExtractionContract.isAbsentChapterText("本章 $it。"))
+        }
         assertFalse(CardExtractionContract.isAbsentChapterText("许奶奶提到院长未出场"))
         assertTrue(CardExtractionContract.isAbsentChapterText("裘青枫。本章未出场，未被提及。"))
         assertTrue(CardExtractionContract.isAbsentChapterText("裘青枫未在对话中被提及"))
@@ -251,7 +269,11 @@ class CardContractTest {
 
     @Test fun bodyFormNormalizesAliasesAndDefaultsMissingOrUnknownValuesToHuman() {
         fun decode(form: String?) = CardExtractionContract.decode(s1(bodyForm = form), 1, emptyList()).extraction.newCards.single()
+        assertEquals("非人形", decode("非人形").base.bodyForm?.value)
         assertEquals("非人形", decode("灵兽").base.bodyForm?.value)
+        assertEquals("非人形", decode("机械造物").base.bodyForm?.value)
+        assertEquals("人形", decode("未知").base.bodyForm?.value)
+        assertEquals(ExtractionFact("人形", "默认人形"), decode("").base.bodyForm)
         assertEquals("非人形", decode("nonhuman").base.bodyForm?.value)
         assertEquals("人形", decode("人类").base.bodyForm?.value)
         assertEquals("人形", decode(null).base.bodyForm?.value)
@@ -259,6 +281,31 @@ class CardContractTest {
         val planned = CardPublicationPlanner("book", "source", 0, "hash", "第一章")
             .plan(CardExtraction(newCards = listOf(omitted)), emptyMap(), emptyMap(), emptyMap(), 1, "request")
         assertEquals("人形", planned.cards.single().document.base.bodyForm.value)
+    }
+
+    @Test fun bodyFormProjectsToBothStagesAndLockedValueDefeatsConflictingRevision() {
+        val wolf = CardExtractionContract.decode(s1(bodyForm = "非人形"), 1, emptyList()).extraction.newCards.single()
+        val planner = CardPublicationPlanner("book", "source", 1, "hash", "第二章")
+        val doc = planner.plan(CardExtraction(newCards = listOf(wolf)), emptyMap(), emptyMap(), emptyMap(), 1, "r")
+            .cards.single().document
+        val original = history(doc = doc)
+        val prompt = PromptCard(original.cardId, doc)
+        listOf(CardPromptProjector.tempCard(wolf), CardPromptProjector.candidate(prompt, 2, { null }),
+            CardPromptProjector.historyCard(prompt, 2, { null })).forEach {
+            assertEquals(JsonPrimitive("非人形"), (it.getValue("base") as JsonObject)["bodyForm"])
+        }
+        val revision = CardExtractionContract.decode(
+            """{"revisions":[{"id":"正式编号_1","baseUpdates":{"bodyForm":{"value":"人类"},"age":{"value":"老年"}}}]}""",
+            1, listOf(original.cardId),
+        ).extraction
+        val lock = CardUserConstraint(original.internalId, original.cardId, 0L, emptyList(), null, null, false,
+            mapOf("bodyForm" to "非人形"), emptySet())
+        fun planned(locks: List<CardUserConstraint>) = planner.plan(revision, emptyMap(), mapOf(original.cardId to original),
+            mapOf(original.internalId to original), 2, "r", userConstraints = locks).cards.single().document.base
+        assertEquals("人形", planned(emptyList()).bodyForm.value)
+        val protected = planned(listOf(lock))
+        assertEquals("非人形", protected.bodyForm.value)
+        assertEquals("老年", protected.age.value)
     }
 
     @Test fun historyMatchRejectsMissingGroupAndCrossGroupTarget() {
@@ -291,6 +338,20 @@ class CardContractTest {
         assertEquals(original.internalId, plan("林砚(分身)").voiceFrom)
         assertNull(plan("林砚(少年)").voiceFrom)
         assertNull(plan("小美(林砚伪装)").voiceFrom)
+        listOf("异化", "妖化", "兽化", "化形", "人形", "化身", "傀儡", "前世", "毁声").forEach {
+            assertEquals(it, original.internalId, plan("林砚（$it）").voiceFrom)
+        }
+        listOf("幼年", "女身", "附身", "人格").forEach { assertNull(it, plan("林砚($it)").voiceFrom) }
+        assertNull(plan("魔化林砚(少年)").voiceFrom)
+        val other = history("正式编号_2", "internal-2", document("其他人"))
+        val explicit = newCard().copy(voiceFrom = other.cardId)
+        val decision = MatchDecision(explicit.tempId, "B", original.cardId, "林砚(魔化)", "异态")
+        val both = listOf(original, other)
+        val explicitPlan = CardPublicationPlanner("book", "source", 1, "hash", "第二章").plan(
+            CardExtraction(newCards = listOf(explicit)), mapOf(explicit.tempId to decision),
+            both.associateBy { it.cardId }, both.associateBy { it.internalId }, 3, "request",
+        )
+        assertEquals(other.internalId, explicitPlan.cards.single { it.isNew }.document.voiceFrom)
     }
 
     @Test fun cMergeKeepsHistoryWhenCompleteAndReplacesOnlyClearlyShortHistory() {
@@ -306,7 +367,31 @@ class CardContractTest {
                 .cards.single().document.summary.text
         }
         assertEquals(longSummary, merged(longSummary, "林砚本章返回旧城。"))
+        val complete = "甲".repeat(29) + "𠮷"
+        val short = "乙".repeat(28) + "𠮷"
+        assertEquals(complete, merged(complete, "丙".repeat(60)))
+        assertEquals("丙".repeat(30), merged(short, "丙".repeat(30)))
+        assertEquals(complete + "补充", merged(complete, complete + "补充"))
+        assertEquals(complete, merged(complete, " 本章无相关剧情。 "))
+        assertEquals(complete, merged("本章未被提及", complete))
         assertEquals("林砚长期在旧城调查失踪案，并与秦音维持稳定合作关系。", merged("神秘人。", "林砚长期在旧城调查失踪案，并与秦音维持稳定合作关系。"))
+    }
+
+    @Test fun cMergeMergesOnlyValidReferencesAndDeduplicatesEvidence() {
+        val older = CardRef("book", "source", 0, "before", 1)
+        val newer = CardRef("book", "source", 1, "hash", 1)
+        fun merge(old: String, fresh: String): CardText {
+            val original = history(doc = document().copy(summary = CardText(old, listOf(older))))
+            val card = newCard().copy(summary = ExtractionText(fresh, listOf(1, 1)))
+            val decision = MatchDecision(card.tempId, "C", original.cardId, reason = "同一人")
+            return CardPublicationPlanner("book", "source", 1, "hash", "第二章").plan(
+                CardExtraction(newCards = listOf(card)), mapOf(card.tempId to decision), mapOf(original.cardId to original),
+                mapOf(original.internalId to original), 2, "r",
+            ).cards.single().document.summary
+        }
+        assertEquals(CardText("身份揭露", listOf(older, newer)), merge("身份", "身份揭露"))
+        assertEquals(CardText("院长", listOf(older)), merge("院长", "本章无相关剧情"))
+        assertEquals(CardText("院长", listOf(newer)), merge("本章无相关剧情", "院长"))
     }
 
     @Test fun decisionLetterDoesNotRelaxCandidateBoundary() {

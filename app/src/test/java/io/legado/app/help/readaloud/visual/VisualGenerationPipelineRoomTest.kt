@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import io.legado.app.data.entities.readaloud.RaCardVersionEntity
 import io.legado.app.data.entities.readaloud.RaChapterBuildEntity
 import io.legado.app.data.entities.readaloud.RaDirectionPlanEntity
 import io.legado.app.data.entities.readaloud.RaStoryboardShotEntity
@@ -27,7 +28,6 @@ import io.legado.app.data.repository.AiStageAssignments
 import io.legado.app.data.repository.RaJsonCodec
 import io.legado.app.domain.model.readaloud.cards.CardDocument
 import io.legado.app.domain.model.readaloud.cards.CardFact
-import io.legado.app.domain.model.readaloud.cards.CardText
 import io.legado.app.help.readaloud.audio.SoundscapeDirectorService
 import io.legado.app.support.CardFirstIntegrationFixture
 import kotlinx.coroutines.delay
@@ -79,7 +79,7 @@ class VisualGenerationPipelineRoomTest {
     private suspend fun awaitAssets(f:CardFirstIntegrationFixture,predicate:(List<RaVisualAssetEntity>)->Boolean) {
         try { withTimeout(8_000) { while(!predicate(f.visual.assetsOfBook(f.bookKey))) delay(20) } }
         catch (e:kotlinx.coroutines.TimeoutCancellationException) {
-            throw AssertionError("visual assets timed out: ${f.visual.assetsOfBook(f.bookKey).map { listOf(it.kind,it.emotionBucket,it.status,it.failReason) }}; requests=${(f.imageClients as? ImageFixtureClient)?.requests?.map { it.prompt }}",e)
+            throw AssertionError("visual assets timed out: ${f.visual.assetsOfBook(f.bookKey).map { listOf(it.kind,it.emotionBucket,it.status,it.failReason,it.changeSummary) }}; requests=${(f.imageClients as? ImageFixtureClient)?.requests?.map { it.prompt }}",e)
         }
     }
 
@@ -156,15 +156,22 @@ class VisualGenerationPipelineRoomTest {
             listOf("小五","天火狼","幼年态","绿眼睛","尾巴最大").forEach{assertTrue(it,base.prompt.contains(it))}
             listOf("单人主体","年幼男孩","面部特写肖像").forEach{assertFalse(it,base.prompt.contains(it))}
             val baseAsset = f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_base" }
+            assertTrue(base.prompt.contains("绿眼睛、尾巴最大")) // 画面文本保留档案顺序，摘要按字典序归一。
+            assertEquals("尾巴最大、绿眼睛", baseAsset.changeSummary)
+            assertEquals(baseAsset.changeSummary, appearanceSummary(initial.copy(
+                details = initial.details.copy(appearance = initial.details.appearance.reversed()),
+            )))
             f.db.openHelper.writableDatabase.execSQL(
                 "UPDATE ra_visual_asset SET changeSummary = '' WHERE id = ?", arrayOf(baseAsset.id),
             )
             f.portraitVisual.regenerateAsset(baseAsset.id)
             awaitAssets(f) {
-                it.any { asset -> asset.id == baseAsset.id && asset.changeSummary == "绿眼睛、尾巴最大" }
+                it.any { asset -> asset.id == baseAsset.id && asset.status == "READY" && asset.filePath != baseAsset.filePath &&
+                    asset.changeSummary == "尾巴最大、绿眼睛" }
             }
             val regenerated = requireNotNull(f.visual.asset(baseAsset.id))
-            assertEquals("绿眼睛、尾巴最大", regenerated.changeSummary)
+            assertEquals("READY", regenerated.status)
+            assertEquals("尾巴最大、绿眼睛", regenerated.changeSummary)
             val emotion=client.requests.single{it.referenceImages.isNotEmpty()}
             assertTrue(emotion.prompt.contains("同一主体、品种形态与外观材质特征"))
 
@@ -174,6 +181,22 @@ class VisualGenerationPipelineRoomTest {
             val shot=client.requests.last()
             assertTrue(shot.prompt.contains("天火狼"));assertTrue(shot.prompt.contains("幼年态"))
             assertFalse(shot.prompt.contains("年幼男孩"))
+            assertEquals(1, shot.referenceImages.size)
+            assertTrue(shot.prompt.contains("主体形态与外观材质严格保持对应参考图一致"))
+            assertFalse(shot.prompt.contains("人物五官"))
+
+            val evolved = initial.copy(details = initial.details.copy(
+                appearance = initial.details.appearance + CardFact("银甲外壳", "进化"),
+            ))
+            f.db.characterCardDao.upsertVersion(RaCardVersionEntity(
+                "wolf-v1", f.bookKey, card.internalId, card.cardId, 1, "wolf-build", card.displayName,
+                card.roleType, card.gender, card.ageBand, cardDocumentJson = f.room.cards.encode(evolved),
+            ))
+            f.portraitVisual.onPublished(f.bookKey, f.sourceKey, 1, false)
+            awaitAssets(f) { rows -> rows.any { it.kind == "portrait_appearance" && it.status == "READY" } }
+            val evolution = f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_appearance" }
+            assertTrue(evolution.promptText.startsWith("保持参考图中的同一主体身份，仅调整外观变化：尾巴最大、绿眼睛、银甲外壳。"))
+            assertFalse(evolution.promptText.contains("人脸身份"))
         }
     }
 
@@ -192,10 +215,42 @@ class VisualGenerationPipelineRoomTest {
                 row.hasOpenDoubts,f.room.cards.encode(initial),row.lastChapter,row.currentChapter,row.appearanceCount,System.currentTimeMillis())
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(card.internalId),mapOf(card.internalId to listOf("愤怒","温柔")))
             awaitAssets(f){it.any{asset->asset.internalCardId==card.internalId&&asset.kind=="portrait_base"&&asset.status=="READY"}}
-            delay(150)
+            withTimeout(8_000) { while (f.imageScheduler.taskCount(f.bookKey) > 0) delay(20) }
             val rows=f.visual.assetsOfBook(f.bookKey).filter{it.internalCardId==card.internalId}
             assertEquals(listOf("portrait_base"),rows.map{it.kind})
             assertTrue(client.requests.single().prompt.contains("悬浮公交智能系统"))
+        }
+    }
+
+    @Test fun changedFormBorrowsVoiceButNotThePortraitAndLockedCorrectionAppliesToSnapshot() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val wolf = f.room.cards.createCard(f.bookKey, "小五", "核心", "男", "幼年", 0, emptyList())
+            val human = f.room.cards.createCard(f.bookKey, "小五(人形)", "核心", "男", "青年", 0, emptyList())
+            val original = requireNotNull(f.room.cards.document(wolf))
+            f.db.characterCardDao.upsertVersion(RaCardVersionEntity(
+                "wolf-v0", f.bookKey, wolf.internalId, wolf.cardId, 0, "wolf-build", wolf.displayName,
+                wolf.roleType, wolf.gender, wolf.ageBand, cardDocumentJson = wolf.cardDocumentJson,
+            ))
+            f.planA.applyUserOverride(f.bookKey, wolf.internalId, "bodyForm", "非人形", false, true) {
+                f.room.cards.updateBase(f.bookKey, wolf.internalId, bodyForm = "非人形")
+            }
+            val alternate = requireNotNull(f.room.cards.document(human)).copy(voiceFrom = wolf.internalId)
+            f.db.characterCardDao.updateHead(human.internalId, human.displayName, human.roleType, human.gender,
+                human.ageBand, human.aliasesJson, human.hasOpenDoubts, f.room.cards.encode(alternate),
+                human.lastChapter, human.currentChapter, human.appearanceCount, System.currentTimeMillis())
+            f.room.cards.addLink(f.bookKey, wolf.internalId, human.internalId, "同体")
+            assertEquals(human.internalId, f.portraitVisual.resolvePortraitOwnerCardId(f.bookKey, human.internalId, 0))
+            f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(wolf.internalId, human.internalId))
+            awaitAssets(f) { rows -> rows.size == 2 && rows.all { it.kind == "portrait_base" && it.status == "READY" } }
+            val bases = f.visual.assetsOfBook(f.bookKey).associateBy { it.internalCardId }
+            assertTrue(bases.getValue(wolf.internalId).promptText.contains("单一主体，画面仅此一个主体：小五"))
+            val prompt = bases.getValue(human.internalId).promptText
+            assertTrue(prompt.contains("单人主体，画面仅此一人，年轻男子"))
+            assertFalse(prompt.contains("小五"))
+            assertEquals(wolf.internalId, f.room.cards.decode(requireNotNull(f.room.cards.card(human.internalId)).cardDocumentJson)?.voiceFrom)
+            assertEquals(original, f.room.cards.decode(requireNotNull(f.visual.cardVersion(f.bookKey, wolf.internalId, 0)).cardDocumentJson))
         }
     }
 

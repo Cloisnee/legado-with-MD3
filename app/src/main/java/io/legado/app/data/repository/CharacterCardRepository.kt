@@ -314,7 +314,7 @@ class CharacterCardRepository(
             listOf(override.fieldKey.removePrefix("alias:"), CardAliasProjection.normalize(override.value))
         }.filter(String::isNotEmpty).toSet()
         overrides.forEach { override ->
-            if (override.fieldKey in setOf("name", "roleType", "gender", "age") &&
+            if (override.fieldKey in setOf("name", "roleType", "gender", "age", "bodyForm") &&
                 !override.deleted && override.value.isNotBlank() &&
                 (override.locked || override.updatedAt > snapshotCreatedAt)
             ) {
@@ -322,6 +322,7 @@ class CharacterCardRepository(
                     "name" -> base.name
                     "roleType" -> base.roleType
                     "gender" -> base.gender
+                    "bodyForm" -> base.bodyForm
                     else -> base.age
                 }
                 val fact = old.copy(value = override.value.trim(), reason = "用户手动修改")
@@ -329,6 +330,7 @@ class CharacterCardRepository(
                     "name" -> base.copy(name = fact)
                     "roleType" -> base.copy(roleType = fact)
                     "gender" -> base.copy(gender = fact)
+                    "bodyForm" -> base.copy(bodyForm = fact)
                     else -> base.copy(age = fact)
                 }
             }
@@ -355,11 +357,6 @@ class CharacterCardRepository(
                 CardAliasProjection.normalize(it.value) == CardAliasProjection.normalize(base.name.value)
             },
         )
-        overrides.filter { it.fieldKey == "bodyForm" && !it.deleted && it.value.isNotBlank() &&
-            (it.locked || it.updatedAt > snapshotCreatedAt)
-        }.forEach { override ->
-            base = base.copy(bodyForm = base.bodyForm.copy(value = override.value.trim(), reason = "用户手动修改"))
-        }
         return baseDoc.copy(base = base)
     }
 
@@ -480,7 +477,7 @@ class CharacterCardRepository(
                 roleType = roleType?.let { fact(it, base.roleType) } ?: base.roleType,
                 gender = gender?.let { fact(it, base.gender) } ?: base.gender,
                 age = ageBand?.let { fact(it, base.age) } ?: base.age,
-                bodyForm = bodyForm?.let { fact(it, base.bodyForm) } ?: base.bodyForm,
+                bodyForm = bodyForm?.let { base.bodyForm.copy(value = it, reason = "用户手动修改") } ?: base.bodyForm,
             ))
             val displayName = updated.base.name.value
             cardDao.updateHead(

@@ -61,8 +61,8 @@ internal fun AudioVisualPlanTab(state: AudioVisualUiState, preview: StylePreview
             onClick = {},
         )
     } else {
-        if (state.sounds.isNotEmpty()) PlanSection("声音设计", state.sounds)
-        if (state.shots.isNotEmpty()) PlanSection("分镜头脚本", state.shots)
+        PlanSection("声音设计", state.sounds)
+        PlanSection("分镜头脚本", state.shots)
         if (state.updates.isNotEmpty()) PlanSection("外观演进", state.updates)
     }
     if (choosing) VisualStyleSheet(state, preview, send) { choosing = false }

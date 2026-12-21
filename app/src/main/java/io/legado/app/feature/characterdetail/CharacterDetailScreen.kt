@@ -269,7 +269,8 @@ class CharacterDetailViewModel(
                     "roleType" -> actor.roleType
                     "gender" -> actor.gender
                     "bodyForm" -> state.document?.base?.bodyForm?.value?.ifBlank { "人形" } ?: "人形"
-                    else -> actor.ageBand
+                    "age" -> actor.ageBand
+                    else -> error("未知基础信息字段：$key")
                 }
                 planA.applyUserOverride(
                     state.bookKey, actor.id, key, intent.value, deleted = false, locked = intent.locked,
@@ -277,11 +278,10 @@ class CharacterDetailViewModel(
                 ) {
                     when (key) {
                         "name" -> characters.updateDisplayName(actor.id, intent.value)
-                        "roleType" -> characters.updateAttributes(actor.id, intent.value, actor.gender, actor.ageBand)
-                        "gender" -> characters.updateAttributes(actor.id, actor.roleType, intent.value, actor.ageBand)
-                        "age" -> characters.updateAttributes(actor.id, actor.roleType, actor.gender, intent.value)
-                        "bodyForm" -> characters.updateAttributes(actor.id, actor.roleType, actor.gender, actor.ageBand, intent.value)
-                        else -> characters.updateAttributes(actor.id, actor.roleType, actor.gender, intent.value)
+                        "roleType" -> characters.updateAttributes(actor.id, roleType = intent.value)
+                        "gender" -> characters.updateAttributes(actor.id, gender = intent.value)
+                        "age" -> characters.updateAttributes(actor.id, ageBand = intent.value)
+                        "bodyForm" -> characters.updateAttributes(actor.id, bodyForm = intent.value)
                     }
                     cards.recordChange(state.bookKey, actor.id, actor.lastChapter, "FIELD", "用户修改$key: $oldValue → ${intent.value}")
                 }

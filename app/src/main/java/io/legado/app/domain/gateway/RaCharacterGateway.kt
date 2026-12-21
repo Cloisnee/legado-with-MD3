@@ -47,9 +47,9 @@ interface RaCharacterGateway {
 
     suspend fun updateAttributes(
         characterId: String,
-        roleType: String,
-        gender: String,
-        ageBand: String,
+        roleType: String = "",
+        gender: String = "",
+        ageBand: String = "",
         bodyForm: String? = null,
     )
 

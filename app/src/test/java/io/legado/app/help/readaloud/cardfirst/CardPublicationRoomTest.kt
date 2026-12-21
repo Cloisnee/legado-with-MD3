@@ -147,6 +147,7 @@ class CardPublicationRoomTest {
         assertEquals("中年", updated.base.age.value)
         assertEquals("林砚：初次登场", updated.summary.text)
         assertTrue(updated.events.none { it.chapterIndex == 1 })
+        assertFalse(cards.changesOfCard(BOOK, history.internalId).any { it.reason.contains("本章未出场") })
     }
 
     @Test fun cMergeKeepsOneCompleteSummaryAndBBodyStatesInheritOnlyFromCanonicalCard() = runBlocking {

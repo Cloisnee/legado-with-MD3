@@ -277,24 +277,7 @@ class CardFirstPipelineRoomTest {
         }
     }
 
-    @Test fun schemaFifteenResetsS1S2AndDirectorButPreservesStageThree() = runBlocking {
-        CardFirstIntegrationFixture().use { f ->
-            val file = java.io.File(f.base, "_store/analysis_config.json")
-            val saved = JSONObject(file.readText()).put("promptSchemaVersion", 15).put("unknown", true)
-                .put("stage1Prompt", "甲").put("stage2Prompt", "乙").put("stage3Prompt", "丙")
-                .put("timeoutSec", 83).put("audioDirectorPrompt", "旧视听")
-            file.writeText(saved.toString())
-            val cfg = f.config.load()
-            assertEquals(21, cfg.promptSchemaVersion)
-            assertEquals(listOf("", "", "丙", ""), listOf(cfg.stage1Prompt, cfg.stage2Prompt, cfg.stage3Prompt, cfg.audioDirectorPrompt))
-            val upgraded = JSONObject(file.readText())
-            assertEquals(21, upgraded.getInt("promptSchemaVersion"))
-            assertEquals("丙", upgraded.getString("stage3Prompt"))
-            assertEquals("", upgraded.getString("audioDirectorPrompt"))
-            assertFalse(upgraded.has("timeoutSec"))
-            assertTrue(upgraded.getBoolean("unknown"))
-        }
-    }
+    @Test fun schemaFifteenResetsS1S2AndDirectorButPreservesStageThree() = checkV21Upgrade(15)
 
     @Test fun schemaSixteenResetsS1S2AndDirectorButPreservesStageThreeAndOtherSettings() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
@@ -309,6 +292,7 @@ class CardFirstPipelineRoomTest {
             assertFalse(disk.has("timeoutSec")); assertEquals(321,config.prevLimit)
             assertEquals("",disk.getString("audioDirectorPrompt")); assertEquals(21,disk.getInt("promptSchemaVersion"))
             assertEquals("S3",disk.getString("stage3Prompt")); assertEquals("kept",disk.getString("unknown"))
+            assertEquals("", disk.getString("stage1Prompt")); assertEquals("", disk.getString("stage2Prompt"))
         }
     }
 
@@ -327,32 +311,18 @@ class CardFirstPipelineRoomTest {
         }
     }
 
-    @Test fun schemaSeventeenResetsS1S2AndDirectorButPreservesStageThree() = runBlocking {
-        CardFirstIntegrationFixture().use { f ->
-            val file = java.io.File(f.base, "_store/analysis_config.json")
-            val saved = JSONObject(file.readText()).put("promptSchemaVersion", 17).put("unknown", true)
-                .put("stage1Prompt", "甲").put("stage2Prompt", "乙").put("stage3Prompt", "丙")
-                .put("timeoutSec", 83).put("audioDirectorPrompt", "旧视听")
-            file.writeText(saved.toString())
-            val cfg = f.config.load()
-            assertEquals(21, AnalysisConfigStore.PROMPT_SCHEMA_VERSION)
-            assertEquals(21, cfg.promptSchemaVersion)
-            assertEquals(listOf("", "", "丙", ""), listOf(cfg.stage1Prompt, cfg.stage2Prompt, cfg.stage3Prompt, cfg.audioDirectorPrompt))
-            val upgraded = JSONObject(file.readText())
-            assertEquals("丙", upgraded.getString("stage3Prompt")); assertEquals("", upgraded.getString("audioDirectorPrompt"))
-            assertEquals(21, upgraded.getInt("promptSchemaVersion"))
-            assertTrue(upgraded.getBoolean("unknown")); assertFalse(upgraded.has("timeoutSec"))
-        }
-    }
+    @Test fun schemaSeventeenResetsS1S2AndDirectorButPreservesStageThree() = checkV21Upgrade(17)
 
-    @Test fun v21PromptSchemaUpgrade20ResetsOnlyStageOneAndTwoAndPreservesOtherSettings() = checkV21Upgrade(20)
+    @Test fun v21PromptSchemaUpgrade18ResetsStageOneTwoAndDirectorButPreservesStageThree() = checkV21Upgrade(18)
 
     @Test fun v21PromptSchemaUpgrade19ResetsStageOneTwoAndDirectorButPreservesStageThree() = checkV21Upgrade(19)
+
+    @Test fun v21PromptSchemaUpgrade20ResetsOnlyStageOneAndTwoAndPreservesOtherSettings() = checkV21Upgrade(20)
 
     private fun checkV21Upgrade(fromVersion: Int) = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val bytes = requireNotNull(javaClass.getResourceAsStream("/cardfirst/prompts/4_视听规划.txt")).use { it.readBytes() }
-            assertTrue(bytes.isNotEmpty())
+            assertEquals(14361, bytes.size)
             assertArrayEquals(bytes, io.legado.app.help.readaloud.audio.AudioDirectorPrompt.DEFAULT.encodeToByteArray())
             val file = java.io.File(f.base, "_store/analysis_config.json")
             val saved = JSONObject(file.readText()).put("promptSchemaVersion", fromVersion).put("unknown", true)
@@ -366,12 +336,18 @@ class CardFirstPipelineRoomTest {
                 listOf(cfg.stage1Prompt, cfg.stage2Prompt, cfg.stage3Prompt, cfg.audioDirectorPrompt))
             assertFalse(JSONObject(file.readText()).has("timeoutSec"))
             val upgraded = JSONObject(file.readText())
+            assertEquals("", upgraded.getString("stage1Prompt"))
+            assertEquals("", upgraded.getString("stage2Prompt"))
+            assertEquals("丙", upgraded.getString("stage3Prompt"))
             assertEquals(if (fromVersion == 20) "视听自定义" else "", upgraded.getString("audioDirectorPrompt"))
             assertEquals(21, upgraded.getInt("promptSchemaVersion"))
             saved.keys().forEach { key -> if (key !in setOf("audioDirectorPrompt", "stage1Prompt", "stage2Prompt", "promptSchemaVersion", "timeoutSec"))
                 assertEquals(key, saved.get(key), upgraded.get(key)) }
-            assertTrue(f.config.save(cfg.copy(audioDirectorPrompt = "自定义")))
-            assertEquals("自定义", f.config.load().audioDirectorPrompt)
+            val custom = cfg.copy(stage1Prompt = "自定甲", stage2Prompt = "自定乙", audioDirectorPrompt = "自定义")
+            assertTrue(f.config.save(custom))
+            val reloaded = f.config.load()
+            assertEquals("自定义", reloaded.audioDirectorPrompt)
+            assertEquals(custom, reloaded)
         }
     }
 }

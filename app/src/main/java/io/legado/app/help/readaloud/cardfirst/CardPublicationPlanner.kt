@@ -178,7 +178,14 @@ class CardPublicationPlanner(
         }
 
         // 2) 历史修订落到文档（未合并前）
-        extraction.revisions.forEach { revision ->
+        extraction.revisions.forEach { raw ->
+            // 文档和变更记录共用过滤结果，避免被拦的缺席文案或证据从审计旁路写回。
+            val revision = raw.copy(
+                event = raw.event?.takeUnless {
+                    it.text.isBlank() || it.ev.isEmpty() && CardExtractionContract.isAbsentChapterText(it.text)
+                },
+                summary = raw.summary?.takeUnless { it.text.isBlank() || CardExtractionContract.isAbsentChapterText(it.text) },
+            )
             val history = historyByOfficial[revision.id]
                 ?: throw CardContractException("revisions.${revision.id}", "历史卡不存在")
             val updated = applyRevision(history.document, revision, ::resolveId)
@@ -194,7 +201,7 @@ class CardPublicationPlanner(
                     isNew = false,
                     changeOp = "UPDATE",
                     changeReason = revision.event?.text ?: revision.summary?.text.orEmpty(),
-                    changeRefs = refs((revision.event?.ev ?: emptyList()) + (revision.summary?.ev ?: emptyList())),
+                    changeRefs = refs(revision.event?.ev.orEmpty() + revision.summary?.ev.orEmpty()),
                 ),
             )
         }
@@ -298,11 +305,7 @@ class CardPublicationPlanner(
                 ?: throw CardContractException("revisions.${revision.id}.mergeInto", "合并目标卡不存在")
             val explicitDifferent = merge.id in sourceConstraint?.cannotMergeWith.orEmpty() ||
                 revision.id in targetConstraint?.cannotMergeWith.orEmpty()
-            val lockedFieldConflict = setOf("name", "roleType", "gender", "age", "bodyForm").any { field ->
-                val sourceLocked = sourceConstraint?.lockedValues?.containsKey(field) == true
-                val targetLocked = targetConstraint?.lockedValues?.containsKey(field) == true
-                sourceLocked || targetLocked
-            } && listOf("name", "roleType", "gender", "age", "bodyForm").any { field ->
+            val lockedFieldConflict = listOf("name", "roleType", "gender", "age", "bodyForm").any { field ->
                 val sourceValue = sourceConstraint?.lockedValues?.get(field)
                     ?: sourceView.document.base.valueFor(field)
                 val targetValue = targetConstraint?.lockedValues?.get(field)
@@ -513,19 +516,17 @@ class CardPublicationPlanner(
         val newText = incoming.text.trim()
         val oldValid = oldText.isNotEmpty() && !CardExtractionContract.isAbsentChapterText(oldText)
         val newValid = newText.isNotEmpty() && !CardExtractionContract.isAbsentChapterText(newText)
-        if (!oldValid && !newValid) return original
-        val refs = (if (oldValid) original.refs else emptyList()) +
-            (if (newValid) incoming.refs else emptyList())
+        if (!newValid) return original
+        if (!oldValid) return incoming.copy(refs = incoming.refs.distinct())
+        val oldLength = oldText.unicodeLength()
+        // 包含关系优先；否则仅用更长的文本替换不足 30 码点的短档案。
         val selected = when {
-            oldValid && !newValid -> original
-            newValid && !oldValid -> incoming
             oldText.contains(newText) -> original
             newText.contains(oldText) -> incoming
-            oldText.unicodeLength() >= newText.unicodeLength() ||
-                oldText.unicodeLength() >= 30 && newText.unicodeLength() - oldText.unicodeLength() <= maxOf(8, oldText.unicodeLength() / 4) -> original
-            else -> incoming
+            oldLength < 30 && oldLength < newText.unicodeLength() -> incoming
+            else -> original
         }
-        return selected.copy(refs = refs.distinct())
+        return selected.copy(refs = (original.refs + incoming.refs).distinct())
     }
 
     // ---------------- 新卡 ----------------
@@ -619,12 +620,11 @@ class CardPublicationPlanner(
             relations = relations.filterNot { sameRelation(it, target, remove.targetName, remove.relation) }
         }
         doubts = applyFactUpdates(doubts, revision.doubtUpdates)
-        revision.event?.takeUnless { it.ev.isEmpty() && CardExtractionContract.isAbsentChapterText(it.text) }?.let { event ->
+        revision.event?.let { event ->
             events = events.filterNot { it.chapterIndex == chapterIndex } +
                 CardEvent(chapterIndex, event.text, refs(event.ev))
         }
-        revision.summary?.takeUnless { it.text.isBlank() || CardExtractionContract.isAbsentChapterText(it.text) }
-            ?.let { summary = CardText(it.text, refs(it.ev)) }
+        revision.summary?.let { summary = CardText(it.text, refs(it.ev)) }
         val voiceElement = revision.voiceFrom
         if (voiceElement != null) {
             voiceFrom = when {

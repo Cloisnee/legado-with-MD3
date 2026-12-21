@@ -187,6 +187,9 @@ class CharacterArchiveRefactorUiTest {
                 it.fieldKey == "bodyForm" && it.value == "非人形" && it.locked && !it.deleted
             })
         } }
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasTestTag("base-bodyForm") and hasText("非人形")).fetchSemanticsNodes().size == 1
+        }
         compose.onNodeWithTag("base-bodyForm").assert(hasText("非人形"))
     }
 

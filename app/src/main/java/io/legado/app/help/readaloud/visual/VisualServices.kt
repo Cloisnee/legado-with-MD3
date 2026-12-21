@@ -44,12 +44,6 @@ private fun List<RaVisualAssetEntity>.anchors(owner: String, chapter: Int) = fil
 
 private fun RaCardEntity.baseChapter(chapter: Int) = minOf(chapter, firstChapter.coerceAtLeast(0))
 
-private suspend fun RaVisualRepository.atChapter(card: RaCardEntity, chapter: Int): RaCardEntity {
-    val version = cardVersion(card.bookKey, card.internalId, chapter) ?: return card
-    return card.copy(displayName = version.displayName, gender = version.gender, ageBand = version.ageBand,
-        roleType = version.roleType, cardDocumentJson = version.cardDocumentJson)
-}
-
 internal fun singleSubjectPhrase(gender: String, ageBand: String): String {
     val age = ageBand.trim()
     val index = listOf("幼年", "少年", "青年", "中年", "老年").indexOf(age)
@@ -73,20 +67,24 @@ internal fun broadStagePhrase(ageBand: String): String = when (ageBand.trim()) {
     else -> "成熟态"
 }
 
-private fun List<CardFact>.appearanceValues(): List<String> = map { it.value.trim().replace(Regex("\\s+"), " ") }
+private fun List<CardFact>.visualValues(): List<String> = map { it.value.trim().replace(Regex("\\s+"), " ") }
     .filter { it.isNotBlank() && it != "无" }.distinct()
 
 internal fun appearanceSummary(doc: CardDocument?): String = doc?.details?.appearance.orEmpty()
-    .appearanceValues().sorted().joinToString("、")
+    .visualValues().sorted().joinToString("、")
+
+private fun CardDocument?.identities() = this?.details?.identity.orEmpty().visualValues().take(2)
+
+private fun RaCardEntity.visualSummary(doc: CardDocument?) =
+    if (isNonHuman(this, doc)) appearanceSummary(doc) else faceSummary(doc)
 
 private fun RaCardEntity.features(doc: CardDocument?, separator: String = "、"): String {
     if (isNonHuman(this, doc)) {
-        val identities = doc?.details?.identity.orEmpty().map { it.value.trim() }
-            .filter { it.isNotBlank() && it != "无" }.distinct().take(2)
-        val looks = doc?.details?.appearance.orEmpty().appearanceValues()
+        val identities = doc.identities()
+        val looks = doc?.details?.appearance.orEmpty().visualValues()
         return (identities + broadStagePhrase(doc?.base?.age?.value ?: ageBand) + looks).joinToString(separator)
     }
-    val traits = doc?.details?.appearance.orEmpty().joinToString(separator) { it.value }
+    val traits = doc?.details?.appearance.orEmpty().joinToString("、") { it.value }
     val profile = singleSubjectPhrase(doc?.base?.gender?.value ?: gender, doc?.base?.age?.value ?: ageBand)
     return listOf(profile, traits).filter { it.isNotBlank() }.joinToString(separator)
 }
@@ -107,11 +105,9 @@ private fun headPrompt(card: RaCardEntity, doc: CardDocument?, style: RaVisualRe
     emotion: String? = null): String = buildString {
     if (isNonHuman(card, doc)) {
         val cleanName = ChapterLabels.stripPasserbySuffix(card.displayName).trim()
-        val identities = doc?.details?.identity.orEmpty().map { it.value.trim() }
-            .filter { it.isNotBlank() && it != "无" }.distinct().take(2).joinToString("、")
-        val looks = doc?.details?.appearance.orEmpty().appearanceValues().joinToString("、")
-        val nature = doc?.details?.personality.orEmpty().map { it.value.trim() }
-            .filter { it.isNotBlank() && it != "无" }.distinct().joinToString("、")
+        val identities = doc.identities().joinToString("、")
+        val looks = doc?.details?.appearance.orEmpty().visualValues().joinToString("、")
+        val nature = doc?.details?.personality.orEmpty().visualValues().joinToString("、")
         append("单一主体，画面仅此一个主体：$cleanName")
         if (identities.isNotEmpty()) append("（$identities）")
         append("，${broadStagePhrase(doc?.base?.age?.value ?: card.ageBand)}")
@@ -140,7 +136,7 @@ class PortraitVisualService(
 ) {
     /** Resolve a displayable frame without scheduling generation or changing the character card. */
     suspend fun theaterPortrait(book: String, chapter: Int, character: String, bucket: EmotionBucket): String {
-        val owner = resolvePortraitOwnerCardId(book, character)
+        val owner = resolvePortraitOwnerCardId(book, character, chapter)
         val assets = visual.assetsOfBook(book).filter { it.internalCardId == owner }
         fun readable(path: String) = path.takeIf(String::isNotBlank)?.let(visual::displayImagePath)
             ?.takeIf { File(it).isFile }
@@ -165,22 +161,33 @@ class PortraitVisualService(
     private fun fileKey(id:String)=id.replace(Regex("[^A-Za-z0-9_-]"),"_").take(180)
     private fun emotionKey(bucket:String)=MessageDigest.getInstance("SHA-256").digest(bucket.toByteArray()).take(8).joinToString(""){"%02x".format(it)}
 
-    /** Follow merges first, then voiceFrom, then only explicit linked earlier cards with parenthesized aliases. */
-    suspend fun resolvePortraitOwnerCardId(bookKey:String,internalCardId:String):String {
-        val resolved=cards.resolveInternal(bookKey,internalCardId)?:return internalCardId
-        val rows=cards.allCards(bookKey);val card=rows.firstOrNull{it.internalId==resolved}?:return resolved
-        val all=visual.assetsOfBook(bookKey)
-        if(all.any{it.internalCardId==resolved&&it.kind=="portrait_base"&&it.source=="user"})return resolved
-        if(card.userEdited&&card.portraitPath.isNotBlank()&&java.io.File(visual.displayImagePath(card.portraitPath)).isFile)return resolved
-        val voice=database.characterCardDao.voice(resolved)?.voiceFromCardId
-        if(!voice.isNullOrBlank()) cards.resolveInternal(bookKey,voice)?.takeIf{it!=resolved}?.let{return it}
-        val doc=cards.decode(card.cardDocumentJson)
-        doc?.voiceFrom?.let{voiceId->cards.resolveInternal(bookKey,voiceId)?.takeIf{owner->owner!=resolved}?.let{return it}}
-        if(card.displayName.contains('(')||card.displayName.contains('（')) {
-            val links=cards.linksOfCard(bookKey,resolved)
-            links.flatMap{listOf(it.lowCardId,it.highCardId)}.filter{it!=resolved}
-                .mapNotNull{cards.resolveInternal(bookKey,it)}.mapNotNull{id->rows.firstOrNull{it.internalId==id}}
-                .filter{it.cardNumber<card.cardNumber}.minByOrNull{it.cardNumber}?.let{return it.internalId}
+    /** 同形态继续共享本体头像；人形和非人形可以共用声音，不能共用参考图。 */
+    suspend fun resolvePortraitOwnerCardId(bookKey: String, internalCardId: String, chapter: Int? = null): String {
+        val resolved = cards.resolveInternal(bookKey, internalCardId) ?: return internalCardId
+        val rows = cards.allCards(bookKey)
+        val head = rows.firstOrNull { it.internalId == resolved } ?: return resolved
+        if (visual.assetsOfBook(bookKey).any { it.internalCardId == resolved && it.kind == "portrait_base" && it.source == "user" }) return resolved
+        if (head.userEdited && head.portraitPath.isNotBlank() && File(visual.displayImagePath(head.portraitPath)).isFile) return resolved
+        val card = if (chapter == null) head else visual.atChapter(head, chapter)
+        val doc = cards.decode(card.cardDocumentJson)
+        suspend fun compatibleOwner(candidate: RaCardEntity): String {
+            val other = if (chapter == null) candidate else visual.atChapter(candidate, chapter)
+            if ((card.roleType == "特殊") != (other.roleType == "特殊")) return resolved
+            return if (isNonHuman(card, doc) == isNonHuman(other, cards.decode(other.cardDocumentJson))) {
+                other.internalId
+            } else resolved
+        }
+        for (id in listOfNotNull(database.characterCardDao.voice(resolved)?.voiceFromCardId, doc?.voiceFrom).distinct()) {
+            if (id.isBlank()) continue
+            val owner = cards.resolveInternal(bookKey, id)?.takeIf { it != resolved } ?: continue
+            rows.firstOrNull { it.internalId == owner }?.let { return compatibleOwner(it) }
+        }
+        if ('(' in card.displayName || '（' in card.displayName) {
+            cards.linksOfCard(bookKey, resolved).flatMap { listOf(it.lowCardId, it.highCardId) }
+                .filter { it != resolved }.mapNotNull { cards.resolveInternal(bookKey, it) }
+                .mapNotNull { id -> rows.firstOrNull { it.internalId == id } }
+                .filter { it.cardNumber < card.cardNumber }.minByOrNull { it.cardNumber }
+                ?.let { return compatibleOwner(it) }
         }
         return resolved
     }
@@ -189,19 +196,15 @@ class PortraitVisualService(
     internal suspend fun onPublished(book: String, source: String, chapter: Int, scriptReady: Boolean) {
         val config = styles.load()
         val style = visual.effectiveStyleForChapter(book, chapter, config)
-        val snapshots = cards.currentVersionsAt(book, chapter)
-        val nonHumanIds = ArrayList<String>()
-        val specialIds = ArrayList<String>()
         val owners = database.withTransaction {
             val assets = visual.assetsOfBook(book).groupBy { it.internalCardId }
-            val changed = mutableSetOf<String>()
-            for (snapshot in snapshots) {
+            val scheduled = mutableSetOf<String>()
+            for (snapshot in cards.currentVersionsAt(book, chapter)) {
                 val owner = snapshot.internalCardId
                 val frozen = cards.card(owner)?.let { visual.atChapter(it, chapter) } ?: continue
-                val doc = cards.decode(snapshot.cardDocumentJson)
+                val doc = cards.decode(frozen.cardDocumentJson)
                 val nonHuman = isNonHuman(frozen, doc)
-                if (nonHuman) nonHumanIds += owner
-                if (frozen.roleType == "特殊") specialIds += owner
+                if (nonHuman || frozen.roleType == "特殊") scheduled.add(owner)
                 val rows = assets[owner].orEmpty()
                 val base = rows.firstOrNull { it.kind == "portrait_base" && it.appearanceVersion == 0 } ?: continue
                 val previous = rows.filter { it.effectiveChapter <= chapter && it.kind == "portrait_appearance" }
@@ -217,14 +220,14 @@ class PortraitVisualService(
                     val version = rows.maxOf { it.appearanceVersion } + 1
                     val row = RaVisualAssetEntity(stable(book, owner, "appearance_v$version"), book, "portrait_appearance",
                         owner, version, chapter, styleCardId = style.card.id, changeSummary = next, referenceAssetId = base.id)
-                    if (visual.insertAsset(row)) changed.add(owner)
-                } else if (previous.kind == "portrait_appearance" && previous.effectiveChapter == chapter) changed.add(owner)
+                    if (visual.insertAsset(row)) scheduled.add(owner)
+                } else if (previous.kind == "portrait_appearance" && previous.effectiveChapter == chapter) scheduled.add(owner)
             }
-            changed
+            scheduled
         }
         if (!config.autoPortraitGenEnabled || models.queueRefs("synthPortrait").isEmpty()) return
         val cast = if (scriptReady) visual.chapterVisualContext(book, source, chapter) else null
-        val ids = (cast?.characters.orEmpty() + owners + nonHumanIds + specialIds).distinct()
+        val ids = (cast?.characters.orEmpty() + owners).distinct()
         if (ids.isNotEmpty()) scheduleChapter(book, chapter, ids, cast?.emotions.orEmpty())
     }
 
@@ -238,7 +241,7 @@ class PortraitVisualService(
         for(character in characterIds.distinct()) cardLoop@{
             val original=heads[character]?:continue
             if(priority != ImageTaskPriority.P0_MANUAL && original.roleType=="路人"&&config.passerbyPortraitMode=="off")continue
-            val owner=resolvePortraitOwnerCardId(book,character)
+            val owner=resolvePortraitOwnerCardId(book,character,chapter)
             val card=visual.atChapter(heads[owner] ?: original, chapter)
             val existing=visual.assetsOfBook(book).filter{it.internalCardId==owner&&it.status=="READY"}
             val legacyPath=card.portraitPath.takeIf { it.isNotBlank() }?.let(visual::displayImagePath)
@@ -311,21 +314,22 @@ class PortraitVisualService(
         val id=stable(book,card.internalId,"base")
         val existing = visual.asset(id)
         if (existing?.status == "READY") return existing
+        val summary = card.visualSummary(doc)
         val prompt = headPrompt(card, doc, style, oneShotEmotion)
         val request = ImageGenRequest(prompt, style.card.negativePrompt, "1:1")
         if(existing!=null) {
             if(existing.source!="user"&&existing.status in setOf("PENDING","GENERATING","FAILED")) {
-                enqueue(existing.copy(promptText=request.prompt, changeSummary=if (isNonHuman(card, doc)) appearanceSummary(doc) else faceSummary(doc), styleCardId=style.card.id),request,priority)
+                enqueue(existing.copy(promptText=request.prompt, changeSummary=summary, styleCardId=style.card.id),request,priority)
                 scheduler.afterReady("$book|${existing.effectiveChapter}|portrait|$id",afterReady)
             }
             return null
         }
         val row=RaVisualAssetEntity(id,book,"portrait_base",card.internalId,0,card.baseChapter(chapter),oneShotEmotion?:"平静",style.card.id,
-            promptText=request.prompt, changeSummary=if (isNonHuman(card, doc)) appearanceSummary(doc) else faceSummary(doc))
+            promptText=request.prompt, changeSummary=summary)
         if(!visual.insertAsset(row)) {
             visual.asset(id)?.let { current ->
                 if(current.source!="user"&&current.status in setOf("PENDING","GENERATING","FAILED")) {
-                    enqueue(current.copy(promptText=request.prompt, changeSummary=if (isNonHuman(card, doc)) appearanceSummary(doc) else faceSummary(doc), styleCardId=style.card.id),request,priority)
+                    enqueue(current.copy(promptText=request.prompt, changeSummary=summary, styleCardId=style.card.id),request,priority)
                     scheduler.afterReady("$book|${current.effectiveChapter}|portrait|$id",afterReady)
                 }
             }
@@ -341,7 +345,7 @@ class PortraitVisualService(
         val frozen = visual.atChapter(card, chapter)
         val doc = cards.decode(frozen.cardDocumentJson)
         return if (isNonHuman(frozen, doc)) {
-            "保持参考图中的同一主体身份，仅调整外观变化：${change.traits().joinToString("、")}。" +
+            "保持参考图中的同一主体身份，仅调整外观变化：${change.trim()}。" +
                 headPrompt(frozen, doc, style)
         } else "保持参考图人脸身份，仅调整面部特征：${change.traits().joinToString("、")}。" +
             headPrompt(frozen, doc, style)
@@ -349,7 +353,7 @@ class PortraitVisualService(
 
     suspend fun evolveAppearance(book:String,cardId:String,changeSummary:String,chapter:Int):String {
         require(changeSummary.isNotBlank())
-        val owner=resolvePortraitOwnerCardId(book,cardId)
+        val owner=resolvePortraitOwnerCardId(book,cardId,chapter)
         val style = visual.effectiveStyleForChapter(book, chapter)
         val anchor = visual.assetsOfBook(book).anchors(owner, chapter).firstOrNull { it.kind == "portrait_base" } ?: error("人物基准图尚未就绪")
         val version=(visual.assetsOfBook(book).filter{it.internalCardId==owner&&it.kind=="portrait_appearance"}.maxOfOrNull{it.appearanceVersion}?:0)+1
@@ -388,7 +392,7 @@ class PortraitVisualService(
         }
         val row = old.copy(status = "PENDING", promptText = nextPrompt, failReason = "", referenceAssetId = ref?.id,
             styleCardId = style.card.id, changeSummary = if (old.kind == "portrait_base") {
-                if (frozen != null && isNonHuman(frozen, doc)) appearanceSummary(doc) else faceSummary(doc)
+                frozen?.visualSummary(doc) ?: old.changeSummary
             } else old.changeSummary)
         val bytes=ref?.filePath?.let{storage.readAsReferenceJpeg(it)}
         require(old.kind == "portrait_base" || bytes != null) { "参考大头照尚未就绪" }
@@ -513,7 +517,7 @@ class StoryboardVisualService(
             // consume ready references directly and can only ask for missing on-screen anchors.
             val requested = if (manual && onlyShotId == null) characterIds + present else present
             val portraitIds = requested.distinct().filter { id ->
-                val owner = portraits.resolvePortraitOwnerCardId(book, id)
+                val owner = portraits.resolvePortraitOwnerCardId(book, id, chapter)
                 manual || (bases[owner]?.status != "FAILED" && (available.anchors(owner, chapter).isEmpty() ||
                     available.any { it.internalCardId == owner && it.kind == "portrait_appearance" &&
                         it.effectiveChapter <= chapter && it.status == "PENDING" }))
@@ -539,7 +543,7 @@ class StoryboardVisualService(
             val waiting = mutableListOf<RaVisualAssetEntity>()
             val assets = visual.assetsOfBook(book)
             for (id in ids) {
-                val owner = portraits.resolvePortraitOwnerCardId(book, id)
+                val owner = portraits.resolvePortraitOwnerCardId(book, id, chapter)
                 val card = visual.atChapter(heads[owner] ?: heads[id] ?: continue, chapter)
                 val name = if (id == owner) card.displayName else visual.cardVersion(book, id, chapter)?.displayName
                     ?: heads[id]?.displayName ?: card.displayName

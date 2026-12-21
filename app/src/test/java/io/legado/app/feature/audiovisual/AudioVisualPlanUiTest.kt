@@ -62,6 +62,13 @@ class AudioVisualPlanUiTest {
             compose.onNodeWithText("暂无视听规划").assertIsDisplayed()
             compose.onNodeWithText("朗读分析产出后自动出现，或点右上角重析生成").assertIsDisplayed()
             compose.onNodeWithText("本章暂无记录").assertDoesNotExist()
+            compose.onNodeWithTag("plan-style").assertIsDisplayed()
+            compose.onNodeWithTag("plan-aspect").assertIsDisplayed()
+            compose.runOnIdle { state.value = state.value.copy(sounds = listOf(PlanRow("雨声", "窗外")).toImmutableList()) }
+            compose.onNodeWithText("暂无视听规划").assertDoesNotExist()
+            compose.onNodeWithText("声音设计").assertIsDisplayed()
+            compose.onNodeWithText("分镜头脚本").assertIsDisplayed()
+            compose.onNodeWithText("雨声").assertIsDisplayed()
             compose.runOnIdle { route.value = true }
             compose.onNodeWithText("暂无视听规划").assertIsDisplayed()
             compose.onNodeWithText("朗读分析产出后自动出现").assertIsDisplayed()
