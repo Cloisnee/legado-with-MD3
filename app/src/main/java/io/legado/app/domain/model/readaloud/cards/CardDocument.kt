@@ -27,6 +27,7 @@ data class CardBase(
     @SerialName("gender") val gender: CardFact,
     @SerialName("age") val age: CardFact,
     @SerialName("aliases") val aliases: List<CardFact> = emptyList(),
+    @SerialName("bodyForm") val bodyForm: CardFact = CardFact("人形", "默认人形"),
 )
 
 @Serializable

@@ -113,6 +113,72 @@ class CardPublicationRoomTest {
         assertEquals(listOf(0, 1, 2), db.characterCardDao.versionsOfCard(BOOK, firstInternal).map { it.chapterIndex })
     }
 
+    @Test fun absentOnlyRevisionDoesNotEnterChapterRosterOrOverwriteSummary() = runBlocking {
+        assertTrue(publish(planNew(0, "hash-0", event = "林砚救下行人"), 0, "hash-0"))
+        val original = cards.cards(BOOK).single()
+        val history = cards.historyCorpus(BOOK, 1).single()
+        val absent = CardExtractionContract.decode(
+            """{"revisions":[{"id":"${history.cardId}","event":{"text":"裘青枫。本章未出场，未被提及。","ev":[]},"summary":{"text":"裘青枫。本章未出场，未被提及。","ev":[]}}]}""",
+            1, listOf(history.cardId),
+        ).extraction
+        assertTrue(absent.revisions.isEmpty())
+        val plan = CardPublicationPlanner(BOOK, SOURCE, 1, "hash-1", "第二章")
+            .plan(absent, emptyMap(), mapOf(history.cardId to history), mapOf(history.internalId to history), 2, "request-1")
+        assertTrue(plan.cards.isEmpty())
+        assertTrue(plan.chapterInternalIds.isEmpty())
+        assertTrue(publish(plan, 1, "hash-1"))
+        assertEquals(1, db.characterCardDao.versionsOfCard(BOOK, original.internalId).size)
+        val persisted = requireNotNull(cards.document(requireNotNull(cards.card(original.internalId))))
+        assertEquals("林砚：林砚救下行人", persisted.summary.text)
+        assertEquals(listOf(0), persisted.events.map { it.chapterIndex })
+    }
+
+    @Test fun realFieldRevisionAppliesWhileAbsentSummaryAndEventAreBlocked() = runBlocking {
+        assertTrue(publish(planNew(0, "hash-0"), 0, "hash-0"))
+        val history = cards.historyCorpus(BOOK, 1).single()
+        val revision = CardExtractionContract.decode(
+            """{"revisions":[{"id":"${history.cardId}","baseUpdates":{"age":{"value":"中年","reason":"正文明确","ev":[1]}},"event":{"text":"本章未出场","ev":[]},"summary":{"text":"本章无相关剧情","ev":[]}}]}""",
+            1, listOf(history.cardId),
+        ).extraction
+        val plan = CardPublicationPlanner(BOOK, SOURCE, 1, "hash-1", "第二章")
+            .plan(revision, emptyMap(), mapOf(history.cardId to history), mapOf(history.internalId to history), 2, "request-1")
+        assertTrue(publish(plan, 1, "hash-1"))
+        val updated = requireNotNull(cards.document(requireNotNull(cards.card(history.internalId))))
+        assertEquals("中年", updated.base.age.value)
+        assertEquals("林砚：初次登场", updated.summary.text)
+        assertTrue(updated.events.none { it.chapterIndex == 1 })
+    }
+
+    @Test fun cMergeKeepsOneCompleteSummaryAndBBodyStatesInheritOnlyFromCanonicalCard() = runBlocking {
+        assertTrue(publish(planNew(0, "hash-0", event = "林砚救下行人"), 0, "hash-0"))
+        val original = cards.cards(BOOK).single()
+        val history = cards.historyCorpus(BOOK, 1).single()
+        val long = "林砚长期调查旧城失踪案，并与秦音保持稳定合作关系。"
+        val target = history.copy(document = history.document.copy(summary = CardText(long)))
+        val fresh = newPerson(1).copy(summary = ExtractionText("林砚本章返回旧城。", listOf(1)))
+        val c = MatchDecision("临时编号_1", "C", history.cardId, reason = "同一人物")
+        val cPlan = CardPublicationPlanner(BOOK, SOURCE, 1, "hash-1", "第二章")
+            .plan(CardExtraction(newCards = listOf(fresh)), mapOf(c.tempId to c), mapOf(target.cardId to target),
+                mapOf(target.internalId to target), 2, "request-1")
+        assertEquals(long, cPlan.cards.single().document.summary.text)
+        assertFalse(cPlan.cards.single().document.summary.text.contains("\n"))
+
+        val body = newPerson(1, name = "林砚(魔化)").copy(summary = ExtractionText("异态", listOf(1)))
+        val b = MatchDecision("临时编号_1", "B", original.cardId, "林砚(魔化)", "同体异态")
+        val bPlan = CardPublicationPlanner(BOOK, SOURCE, 1, "hash-1", "第二章")
+            .plan(CardExtraction(newCards = listOf(body)), mapOf(b.tempId to b), mapOf(history.cardId to history),
+                mapOf(history.internalId to history), 2, "request-1")
+        val borrowed = bPlan.cards.single { it.isNew }
+        assertEquals(original.internalId, borrowed.document.voiceFrom)
+
+        val unrelated = newPerson(1, name = "林砚(少年)")
+        val bYoung = b.copy(linkedLabel = "林砚(少年)")
+        val youngPlan = CardPublicationPlanner(BOOK, SOURCE, 1, "hash-2", "第二章")
+            .plan(CardExtraction(newCards = listOf(unrelated)), mapOf(bYoung.tempId to bYoung), mapOf(history.cardId to history),
+                mapOf(history.internalId to history), 2, "request-2")
+        assertNull(youngPlan.cards.single { it.isNew }.document.voiceFrom)
+    }
+
     @Test fun repeatedCardPublicationIsIdempotent() = runBlocking {
         val plan = planNew(0, "hash-0")
         assertTrue(publish(plan, 0, "hash-0"))

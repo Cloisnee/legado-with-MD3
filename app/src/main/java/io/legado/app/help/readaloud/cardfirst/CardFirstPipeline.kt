@@ -363,7 +363,6 @@ class CardFirstPipeline(
                                 ValidateOutcome(
                                     HistoryMatchContract.decode(
                                         raw, groupExpectations,
-                                        historyIds.toSet() + extraction.newCards.map { it.tempId },
                                     ),
                                     "",
                                 )
@@ -397,7 +396,7 @@ class CardFirstPipeline(
                     listOf(
                         s1Fingerprint, "S2-local", cfg.compareCandidateCount,
                         decisions.values.sortedBy { it.tempId }.joinToString(";") {
-                            "${it.tempId}:${it.decision}:${it.targetId}:${it.voiceFrom}"
+                            "${it.tempId}:${it.decision}:${it.targetId}"
                         },
                     ).joinToString("|"),
                 )
@@ -832,7 +831,7 @@ class CardFirstPipeline(
         val lockedRows = rows.filter { it.locked && !it.deleted }
         val lockedValues = lockedRows.mapNotNull { row ->
             when (row.fieldKey) {
-                "name", "roleType", "gender", "age" -> row.fieldKey to row.value
+                "name", "roleType", "gender", "age", "bodyForm" -> row.fieldKey to row.value
                 else -> null
             }
         }.toMap()
@@ -870,7 +869,6 @@ class CardFirstPipeline(
         decision = "A",
         targetId = null,
         linkedLabel = "",
-        voiceFrom = null,
         reason = reason,
     )
 
@@ -985,7 +983,6 @@ class CardFirstPipeline(
                 put("decision", decision.decision)
                 put("targetId", decision.targetId ?: JSONObject.NULL)
                 put("linkedLabel", decision.linkedLabel)
-                put("voiceFrom", decision.voiceFrom ?: JSONObject.NULL)
                 put("reason", decision.reason)
             })
         }
@@ -1003,7 +1000,6 @@ class CardFirstPipeline(
                 decision = row.optString("decision"),
                 targetId = row.opt("targetId")?.takeIf { it != JSONObject.NULL }?.toString(),
                 linkedLabel = row.optString("linkedLabel"),
-                voiceFrom = row.opt("voiceFrom")?.takeIf { it != JSONObject.NULL }?.toString(),
                 reason = row.optString("reason"),
             )
             decisions[decision.tempId] = decision

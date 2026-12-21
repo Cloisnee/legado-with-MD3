@@ -18,16 +18,11 @@ data class ValidatedMatch(
  * S2 校验：
  * - 每组恰好一项、不丢组不重复；A/B/C 严格三选一；
  * - A=targetId null；B/C=targetId 必须在本组 candidates；
- * - voiceFrom 可引用 S1 已可用卡或本组候选，不得自指；
- * - `ev` 等多余字段静默忽略。
+ * - `ev` 与遗留的 `voiceFrom` 等未知字段静默忽略。
  */
 object HistoryMatchContract {
 
-    fun decode(
-        raw: String,
-        groups: List<S2GroupExpectation>,
-        s1Ids: Set<String>,
-    ): ValidatedMatch {
+    fun decode(raw: String, groups: List<S2GroupExpectation>): ValidatedMatch {
         val json = CardContractJson.decodeStrict(raw)
         val parsed = try {
             CardJson.decodeFromString<HistoryMatch>(json)
@@ -54,9 +49,6 @@ object HistoryMatchContract {
             result.copy(
                 decision = decision, targetId = if (decision == "A") null else target,
                 linkedLabel = if (decision == "B") result.linkedLabel.trim() else "",
-                voiceFrom = result.voiceFrom?.trim()?.takeIf {
-                    decision != "C" && it != result.tempId && (it in s1Ids || it in group.candidateIds)
-                },
                 reason = result.reason.trim().ifBlank { "历史比对判定" },
             )
         }

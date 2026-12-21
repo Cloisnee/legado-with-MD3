@@ -25,7 +25,11 @@ import java.util.UUID
 @Composable
 internal fun AudioVisualRoute(book: String, url: String, source: String, chapter: Int?, vm: AudioVisualPlanViewModel) {
     if (book.isBlank()) {
-        AppText("暂无书籍，朗读分析后可查看", modifier = Modifier.padding(16.dp))
+        TinyClickableSettingItem(
+            title = "暂无视听规划",
+            description = "朗读分析产出后自动出现",
+            onClick = {},
+        )
         return
     }
     val preview by vm.preview.collectAsStateWithLifecycle()
@@ -50,9 +54,17 @@ internal fun AudioVisualRoute(book: String, url: String, source: String, chapter
 internal fun AudioVisualPlanTab(state: AudioVisualUiState, preview: StylePreview, send: (PlanIntent) -> Unit) {
     var choosing by rememberSaveable { mutableStateOf(false) }
     PlanStyleCards(state, send) { choosing = true }
-    PlanSection("声音设计", state.sounds)
-    PlanSection("分镜头脚本", state.shots)
-    if (state.updates.isNotEmpty()) PlanSection("外观演进", state.updates)
+    if (state.sounds.isEmpty() && state.shots.isEmpty() && state.updates.isEmpty()) {
+        TinyClickableSettingItem(
+            title = "暂无视听规划",
+            description = "朗读分析产出后自动出现，或点右上角重析生成",
+            onClick = {},
+        )
+    } else {
+        if (state.sounds.isNotEmpty()) PlanSection("声音设计", state.sounds)
+        if (state.shots.isNotEmpty()) PlanSection("分镜头脚本", state.shots)
+        if (state.updates.isNotEmpty()) PlanSection("外观演进", state.updates)
+    }
     if (choosing) VisualStyleSheet(state, preview, send) { choosing = false }
 }
 

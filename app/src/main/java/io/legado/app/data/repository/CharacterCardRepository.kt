@@ -355,6 +355,11 @@ class CharacterCardRepository(
                 CardAliasProjection.normalize(it.value) == CardAliasProjection.normalize(base.name.value)
             },
         )
+        overrides.filter { it.fieldKey == "bodyForm" && !it.deleted && it.value.isNotBlank() &&
+            (it.locked || it.updatedAt > snapshotCreatedAt)
+        }.forEach { override ->
+            base = base.copy(bodyForm = base.bodyForm.copy(value = override.value.trim(), reason = "用户手动修改"))
+        }
         return baseDoc.copy(base = base)
     }
 
@@ -462,6 +467,7 @@ class CharacterCardRepository(
         roleType: String? = null,
         gender: String? = null,
         ageBand: String? = null,
+        bodyForm: String? = null,
     ) = withContext(Dispatchers.IO) {
         database.withTransaction {
             val card = cardDao.cardByInternalId(internalId) ?: return@withTransaction
@@ -474,6 +480,7 @@ class CharacterCardRepository(
                 roleType = roleType?.let { fact(it, base.roleType) } ?: base.roleType,
                 gender = gender?.let { fact(it, base.gender) } ?: base.gender,
                 age = ageBand?.let { fact(it, base.age) } ?: base.age,
+                bodyForm = bodyForm?.let { fact(it, base.bodyForm) } ?: base.bodyForm,
             ))
             val displayName = updated.base.name.value
             cardDao.updateHead(

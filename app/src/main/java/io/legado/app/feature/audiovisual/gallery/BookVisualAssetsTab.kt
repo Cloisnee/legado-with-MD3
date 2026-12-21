@@ -3,7 +3,6 @@ package io.legado.app.feature.audiovisual.gallery
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,15 +19,27 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
 import io.legado.app.ui.widget.components.card.GlassCard
+import io.legado.app.ui.widget.components.lazylist.FastScrollLazyColumn
+import io.legado.app.ui.widget.components.text.AppText
+import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.theme.adaptiveContentPadding
 import kotlinx.collections.immutable.ImmutableList
 
 @Composable
 internal fun BookVisualAssetsTab(albums: ImmutableList<BookAlbum>, padding: PaddingValues,
     open: (String, Boolean) -> Unit, send: (AssetsIntent) -> Unit) {
     var pending by remember { mutableStateOf<BookAlbum?>(null) }
-    LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (albums.isEmpty()) item { Text("暂无图集，完成视听规划后可在这里管理图片") }
+    FastScrollLazyColumn(Modifier.fillMaxSize(),
+        contentPadding = adaptiveContentPadding(
+            top = padding.calculateTopPadding(),
+            bottom = padding.calculateBottomPadding() + 24.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (albums.isEmpty()) item(key = "gallery-empty") {
+            AppText("暂无图集缓存", Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                color = LegadoTheme.colorScheme.onSurfaceVariant)
+        }
         items(albums, key = { it.key }) { album ->
             GlassCard(Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                 Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -227,7 +227,11 @@ class CardPublicationPlanner(
             if (decision?.decision == "C" && decision.targetId != null) return@forEach
             val internal = tempInternal[card.tempId] ?: return@forEach
             val cardId = tempCardId[card.tempId] ?: return@forEach
-            val voiceFromId = decision?.voiceFrom ?: card.voiceFrom
+            val finalName = decision?.linkedLabel.orEmpty().ifBlank { card.base.name.value }
+            val inheritedVoice = if (decision?.decision == "B" && decision.targetId != null && card.voiceFrom == null &&
+                carriesBodyVoice(finalName)
+            ) decision.targetId else null
+            val voiceFromId = card.voiceFrom?.takeIf { it.isNotBlank() } ?: inheritedVoice
             val document = newDocument(
                 card = card,
                 labelOverride = decision?.linkedLabel.orEmpty(),
@@ -262,15 +266,13 @@ class CardPublicationPlanner(
                 val combined = mergeFactLists(mergedDetails.fields()[field].orEmpty(), facts)
                 mergedDetails = withField(mergedDetails, field, combined)
             }
-            val summaryTexts = listOf(original.summary.text, incoming.summary.text)
-                .filter { it.isNotBlank() }.distinct()
+            val mergedSummary = mergeSummary(original.summary, incoming.summary)
             val mergedUnprotected = original.copy(
                 details = mergedDetails,
                 relations = (original.relations + incoming.relations)
                     .distinctBy { Triple(it.targetId, it.targetName, it.relation) },
                 events = (original.events + incoming.events).distinctBy { it.chapterIndex to it.text },
-                summary = CardText(summaryTexts.joinToString("\n"),
-                    (original.summary.refs + incoming.summary.refs).distinct()),
+                summary = mergedSummary,
             )
             val merged = userConstraints.firstOrNull { it.internalId == internal }
                 ?.let { preserveUserLocks(original, mergedUnprotected, it) } ?: mergedUnprotected
@@ -296,11 +298,11 @@ class CardPublicationPlanner(
                 ?: throw CardContractException("revisions.${revision.id}.mergeInto", "合并目标卡不存在")
             val explicitDifferent = merge.id in sourceConstraint?.cannotMergeWith.orEmpty() ||
                 revision.id in targetConstraint?.cannotMergeWith.orEmpty()
-            val lockedFieldConflict = setOf("name", "roleType", "gender", "age").any { field ->
+            val lockedFieldConflict = setOf("name", "roleType", "gender", "age", "bodyForm").any { field ->
                 val sourceLocked = sourceConstraint?.lockedValues?.containsKey(field) == true
                 val targetLocked = targetConstraint?.lockedValues?.containsKey(field) == true
                 sourceLocked || targetLocked
-            } && listOf("name", "roleType", "gender", "age").any { field ->
+            } && listOf("name", "roleType", "gender", "age", "bodyForm").any { field ->
                 val sourceValue = sourceConstraint?.lockedValues?.get(field)
                     ?: sourceView.document.base.valueFor(field)
                 val targetValue = targetConstraint?.lockedValues?.get(field)
@@ -497,6 +499,35 @@ class CardPublicationPlanner(
         )
     }
 
+    private val inheritedVoiceStates = setOf(
+        "魔化", "异化", "妖化", "兽化", "化形", "人形", "分身", "化身", "傀儡", "前世", "毁声",
+    )
+
+    private fun carriesBodyVoice(name: String): Boolean = Regex("[（(]([^）)]*)[）)]")
+        .findAll(name).any { match -> inheritedVoiceStates.any { it in match.groupValues[1] } }
+
+    private fun String.unicodeLength() = codePointCount(0, length)
+
+    private fun mergeSummary(original: CardText, incoming: CardText): CardText {
+        val oldText = original.text.trim()
+        val newText = incoming.text.trim()
+        val oldValid = oldText.isNotEmpty() && !CardExtractionContract.isAbsentChapterText(oldText)
+        val newValid = newText.isNotEmpty() && !CardExtractionContract.isAbsentChapterText(newText)
+        if (!oldValid && !newValid) return original
+        val refs = (if (oldValid) original.refs else emptyList()) +
+            (if (newValid) incoming.refs else emptyList())
+        val selected = when {
+            oldValid && !newValid -> original
+            newValid && !oldValid -> incoming
+            oldText.contains(newText) -> original
+            newText.contains(oldText) -> incoming
+            oldText.unicodeLength() >= newText.unicodeLength() ||
+                oldText.unicodeLength() >= 30 && newText.unicodeLength() - oldText.unicodeLength() <= maxOf(8, oldText.unicodeLength() / 4) -> original
+            else -> incoming
+        }
+        return selected.copy(refs = refs.distinct())
+    }
+
     // ---------------- 新卡 ----------------
 
     private fun newDocument(
@@ -522,6 +553,7 @@ class CardPublicationPlanner(
                 gender = fact(card.base.gender),
                 age = fact(card.base.age),
                 aliases = aliasFacts,
+                bodyForm = card.base.bodyForm?.let(::fact) ?: CardFact("人形", "默认人形"),
             ),
             details = details(card.details),
             relations = card.relations.map { relation ->
@@ -587,11 +619,12 @@ class CardPublicationPlanner(
             relations = relations.filterNot { sameRelation(it, target, remove.targetName, remove.relation) }
         }
         doubts = applyFactUpdates(doubts, revision.doubtUpdates)
-        revision.event?.let { event ->
+        revision.event?.takeUnless { it.ev.isEmpty() && CardExtractionContract.isAbsentChapterText(it.text) }?.let { event ->
             events = events.filterNot { it.chapterIndex == chapterIndex } +
                 CardEvent(chapterIndex, event.text, refs(event.ev))
         }
-        revision.summary?.let { summary = CardText(it.text, refs(it.ev)) }
+        revision.summary?.takeUnless { it.text.isBlank() || CardExtractionContract.isAbsentChapterText(it.text) }
+            ?.let { summary = CardText(it.text, refs(it.ev)) }
         val voiceElement = revision.voiceFrom
         if (voiceElement != null) {
             voiceFrom = when {
@@ -635,6 +668,7 @@ class CardPublicationPlanner(
             roleType = lockedFact("roleType", updated.base.roleType),
             gender = lockedFact("gender", updated.base.gender),
             age = lockedFact("age", updated.base.age),
+            bodyForm = lockedFact("bodyForm", updated.base.bodyForm),
         )
         val mainKey = CardAliasProjection.normalize(base.name.value)
         var aliases = base.aliases.filterNot {
@@ -663,6 +697,7 @@ class CardPublicationPlanner(
         "roleType" -> roleType.value
         "gender" -> gender.value
         "age" -> age.value
+        "bodyForm" -> bodyForm.value
         else -> ""
     }
 
@@ -672,17 +707,19 @@ class CardPublicationPlanner(
         var roleType = base.roleType
         var gender = base.gender
         var age = base.age
+        var bodyForm = base.bodyForm
         val aliases = base.aliases.toMutableList()
         updates.name?.let { name = fact(it) }
         updates.roleType?.let { roleType = fact(it) }
         updates.gender?.let { gender = fact(it) }
         updates.age?.let { age = fact(it) }
+        updates.bodyForm?.let { bodyForm = fact(it) }
         updates.addAliases.forEach { raw ->
             if (aliases.none { it.value == raw.value } && raw.value != name.value) aliases.add(fact(raw))
         }
         updates.removeAliases.forEach { raw -> aliases.removeAll { it.value == raw.value } }
         if (roleType.value == "路人") aliases.clear()
-        return base.copy(name = name, roleType = roleType, gender = gender, age = age, aliases = aliases)
+        return base.copy(name = name, roleType = roleType, gender = gender, age = age, aliases = aliases, bodyForm = bodyForm)
     }
 
     private fun factNormKey(raw: String): String = CardTextUtils.normalize(raw).ifEmpty { raw.trim() }

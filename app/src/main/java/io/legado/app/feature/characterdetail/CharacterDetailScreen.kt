@@ -268,6 +268,7 @@ class CharacterDetailViewModel(
                     "name" -> actor.displayName
                     "roleType" -> actor.roleType
                     "gender" -> actor.gender
+                    "bodyForm" -> state.document?.base?.bodyForm?.value?.ifBlank { "人形" } ?: "人形"
                     else -> actor.ageBand
                 }
                 planA.applyUserOverride(
@@ -278,6 +279,8 @@ class CharacterDetailViewModel(
                         "name" -> characters.updateDisplayName(actor.id, intent.value)
                         "roleType" -> characters.updateAttributes(actor.id, intent.value, actor.gender, actor.ageBand)
                         "gender" -> characters.updateAttributes(actor.id, actor.roleType, intent.value, actor.ageBand)
+                        "age" -> characters.updateAttributes(actor.id, actor.roleType, actor.gender, intent.value)
+                        "bodyForm" -> characters.updateAttributes(actor.id, actor.roleType, actor.gender, actor.ageBand, intent.value)
                         else -> characters.updateAttributes(actor.id, actor.roleType, actor.gender, intent.value)
                     }
                     cards.recordChange(state.bookKey, actor.id, actor.lastChapter, "FIELD", "用户修改$key: $oldValue → ${intent.value}")
@@ -514,6 +517,7 @@ fun CharacterDetailRouteScreen(
                                         Triple("roleType", "类型", actor.roleType),
                                         Triple("gender", "性别", actor.gender),
                                         Triple("age", "年龄", actor.ageBand),
+                                        Triple("bodyForm", "形态", document.base.bodyForm.value.ifBlank { "人形" }),
                                     )
                                     baseFields.forEachIndexed { index, (key, label, value) ->
                                         BaseInfoRow(
@@ -691,7 +695,7 @@ fun CharacterDetailRouteScreen(
         show = field != null,
         modifier = Modifier.testTag("base-sheet"),
         onDismissRequest = { editField = null },
-        title = when (field) { "name" -> "编辑主名"; "roleType" -> "编辑类型"; "gender" -> "编辑性别"; else -> "编辑年龄" },
+        title = when (field) { "name" -> "编辑主名"; "roleType" -> "编辑类型"; "gender" -> "编辑性别"; "bodyForm" -> "编辑形态"; else -> "编辑年龄" },
     ) {
         if (field != null) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -704,6 +708,7 @@ fun CharacterDetailRouteScreen(
                     val choices = when (field) {
                         "roleType" -> listOf("核心", "路人", "特殊")
                         "gender" -> listOf("男", "女", "其他")
+                        "bodyForm" -> listOf("人形", "非人形")
                         else -> listOf("幼年", "少年", "青年", "中年", "老年")
                     }
                     FlowRow(Modifier.fillMaxWidth().testTag("choice-chips"), horizontalArrangement = Arrangement.spacedBy(8.dp),

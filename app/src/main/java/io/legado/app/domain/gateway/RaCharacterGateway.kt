@@ -50,6 +50,7 @@ interface RaCharacterGateway {
         roleType: String,
         gender: String,
         ageBand: String,
+        bodyForm: String? = null,
     )
 
     suspend fun setPortraitPath(characterId: String, path: String)

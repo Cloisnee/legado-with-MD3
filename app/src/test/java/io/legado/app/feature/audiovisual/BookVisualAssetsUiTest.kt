@@ -69,6 +69,25 @@ class BookVisualAssetsUiTest {
         compose.onNodeWithText("暂无文本缓存").assertIsDisplayed()
     }
 
+    @Test fun emptyGalleryMatchesTextAndAudioCacheEmptyRows() {
+        compose.setContent {
+            AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
+                BookCacheManageScreen(
+                    assets = AssetsUiState(), send = {}, onAlbum = { _, _ -> },
+                    state = BookCacheManageUiState(isLoading = false), onBackClick = {}, onIntent = {},
+                    audioState = TtsCacheUiState(loading = false),
+                )
+            }
+        }
+        fun tab(title: String) = compose.onNode(hasText(title) and isSelectable())
+        tab("书籍文本").assertIsSelected()
+        compose.onNodeWithText("暂无文本缓存").assertIsDisplayed()
+        tab("书籍音频").performClick()
+        compose.onNodeWithText("暂无音频缓存").assertIsDisplayed()
+        tab("书籍图集").performClick()
+        compose.onNodeWithText("暂无图集缓存").assertIsDisplayed()
+    }
+
     @Test fun bookAlbumKeepsTwoIndependentPhotoContainersAndClearKeepsIntentScoped() {
         val opened = mutableListOf<Pair<String, Boolean>>()
         val intents = mutableListOf<AssetsIntent>()

@@ -73,6 +73,7 @@ object CardPromptProjector {
             put("roleType", JsonPrimitive(card.base.roleType.value))
             put("gender", JsonPrimitive(card.base.gender.value))
             put("age", JsonPrimitive(card.base.age.value))
+            put("bodyForm", JsonPrimitive(card.base.bodyForm?.value?.ifBlank { "人形" } ?: "人形"))
             put("aliases", buildJsonArray {
                 card.base.alias?.value?.takeIf { it.isNotBlank() }?.let { add(JsonPrimitive(it)) }
             })
@@ -142,6 +143,7 @@ object CardPromptProjector {
         put("roleType", JsonPrimitive(document.base.roleType.value))
         put("gender", JsonPrimitive(document.base.gender.value))
         put("age", JsonPrimitive(document.base.age.value))
+        put("bodyForm", JsonPrimitive(document.base.bodyForm.value.ifBlank { "人形" }))
         put("aliases", buildJsonArray {
             document.base.aliases.forEach { alias ->
                 alias.value.trim().takeIf { it.isNotEmpty() }?.let { add(JsonPrimitive(it)) }

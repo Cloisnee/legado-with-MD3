@@ -2,7 +2,9 @@ package io.legado.app.feature.audiovisual
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import androidx.lifecycle.ViewModelStore
 import io.legado.app.help.config.AppConfigStore
+import io.legado.app.support.CardFirstIntegrationFixture
 import splitties.init.injectAsAppCtx
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +45,30 @@ class AudioVisualPlanUiTest {
             } }
         } }
     }
+    @Test fun emptyPlanUsesUnifiedSettingRowAndNoBookRouteShowsTheSameState() {
+        CardFirstIntegrationFixture().use { f ->
+            val route = mutableStateOf(false)
+            val viewModels = ViewModelStore()
+            val noBookVm = AudioVisualPlanViewModel(f.visual, f.styles, f.soundscape, f.models,
+                f.imageScheduler, f.portraitVisual, f.storyboardVisual)
+            viewModels.put("no-book", noBookVm)
+            compose.setContent { AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
+                if (route.value) AudioVisualRoute("", "", "", null, noBookVm)
+                else Column(Modifier.fillMaxSize()) { AudioVisualPlanTab(state.value, StylePreview()) {
+                    events += it
+                    if (it is PlanIntent.Lock) state.value = state.value.copy(locked = it.id != null, style = it.id ?: state.value.style)
+                } }
+            } }
+            compose.onNodeWithText("暂无视听规划").assertIsDisplayed()
+            compose.onNodeWithText("朗读分析产出后自动出现，或点右上角重析生成").assertIsDisplayed()
+            compose.onNodeWithText("本章暂无记录").assertDoesNotExist()
+            compose.runOnIdle { route.value = true }
+            compose.onNodeWithText("暂无视听规划").assertIsDisplayed()
+            compose.onNodeWithText("朗读分析产出后自动出现").assertIsDisplayed()
+            viewModels.clear()
+        }
+    }
+
     @Test fun equalHeightDualCardsAndTwoColumnPickerStayInSyncWithExternalLock() {
         show()
         val left = compose.onNodeWithTag("plan-style").fetchSemanticsNode().boundsInRoot

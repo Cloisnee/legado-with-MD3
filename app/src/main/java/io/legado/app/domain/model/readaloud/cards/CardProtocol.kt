@@ -25,6 +25,7 @@ data class ExtractionBase(
     @SerialName("gender") val gender: ExtractionFact = ExtractionFact(),
     @SerialName("age") val age: ExtractionFact = ExtractionFact(),
     @SerialName("alias") val alias: ExtractionFact? = null,
+    @SerialName("bodyForm") val bodyForm: ExtractionFact? = null,
 )
 
 @Serializable
@@ -85,6 +86,7 @@ data class BaseUpdates(
     @SerialName("age") val age: ExtractionFact? = null,
     @SerialName("addAliases") val addAliases: List<ExtractionFact> = emptyList(),
     @SerialName("removeAliases") val removeAliases: List<ExtractionFact> = emptyList(),
+    @SerialName("bodyForm") val bodyForm: ExtractionFact? = null,
 )
 
 @Serializable
@@ -150,7 +152,6 @@ data class MatchDecision(
     @SerialName("decision") val decision: String,
     @SerialName("targetId") val targetId: String? = null,
     @SerialName("linkedLabel") val linkedLabel: String = "",
-    @SerialName("voiceFrom") val voiceFrom: String? = null,
     @SerialName("reason") val reason: String = "",
 )
 

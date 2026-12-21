@@ -27,6 +27,7 @@ import io.legado.app.data.repository.AiStageAssignments
 import io.legado.app.data.repository.RaJsonCodec
 import io.legado.app.domain.model.readaloud.cards.CardDocument
 import io.legado.app.domain.model.readaloud.cards.CardFact
+import io.legado.app.domain.model.readaloud.cards.CardText
 import io.legado.app.help.readaloud.audio.SoundscapeDirectorService
 import io.legado.app.support.CardFirstIntegrationFixture
 import kotlinx.coroutines.delay
@@ -130,6 +131,71 @@ class VisualGenerationPipelineRoomTest {
             assertEquals(base.id,appearance.referenceAssetId)
             assertEquals("READY",f.visual.asset(base.id)?.status)
             assertTrue(client.requests.last().referenceImages.isNotEmpty())
+        }
+    }
+
+    @Test fun nonHumanCoreGetsNamedBaseEmotionAndStoryboardBindingsWithoutHumanFaceTerms() = runBlocking {
+        val client=ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val card=f.room.cards.createCard(f.bookKey,"小五","核心","男","幼年",0,emptyList())
+            val initial=requireNotNull(f.room.cards.document(card)).copy(
+                base=requireNotNull(f.room.cards.document(card)).base.copy(bodyForm=CardFact("非人形","原文说明")),
+                details=io.legado.app.domain.model.readaloud.cards.CardDetails(
+                    identity=listOf(CardFact("天火狼","物种")),
+                    appearance=listOf(CardFact("绿眼睛","外观"),CardFact("尾巴最大","外观")),
+                ),
+            )
+            val row=requireNotNull(f.room.cards.card(card.internalId))
+            f.db.characterCardDao.updateHead(row.internalId,row.displayName,row.roleType,row.gender,row.ageBand,row.aliasesJson,
+                row.hasOpenDoubts,f.room.cards.encode(initial),row.lastChapter,row.currentChapter,row.appearanceCount,System.currentTimeMillis())
+            f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(card.internalId),mapOf(card.internalId to listOf("愤怒")))
+            awaitAssets(f){it.any{asset->asset.internalCardId==card.internalId&&asset.kind=="portrait_base"&&asset.status=="READY"} &&
+                it.any{asset->asset.internalCardId==card.internalId&&asset.kind=="portrait_emotion"&&asset.status=="READY"}}
+            val base=client.requests.first{it.referenceImages.isEmpty()}
+            listOf("小五","天火狼","幼年态","绿眼睛","尾巴最大").forEach{assertTrue(it,base.prompt.contains(it))}
+            listOf("单人主体","年幼男孩","面部特写肖像").forEach{assertFalse(it,base.prompt.contains(it))}
+            val baseAsset = f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_base" }
+            f.db.openHelper.writableDatabase.execSQL(
+                "UPDATE ra_visual_asset SET changeSummary = '' WHERE id = ?", arrayOf(baseAsset.id),
+            )
+            f.portraitVisual.regenerateAsset(baseAsset.id)
+            withTimeout(3_000) {
+                while (f.visual.asset(baseAsset.id)?.changeSummary != "绿眼睛、尾巴最大") delay(10)
+            }
+            val regenerated = requireNotNull(f.visual.asset(baseAsset.id))
+            assertEquals("绿眼睛、尾巴最大", regenerated.changeSummary)
+            val emotion=client.requests.single{it.referenceImages.isNotEmpty()}
+            assertTrue(emotion.prompt.contains("同一主体、品种形态与外观材质特征"))
+
+            insertShotPlan(f,listOf(cg(f,listOf(card.internalId))))
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,listOf(card.internalId))
+            awaitShots(f){it.single().status=="READY"}
+            val shot=client.requests.last()
+            assertTrue(shot.prompt.contains("天火狼"));assertTrue(shot.prompt.contains("幼年态"))
+            assertFalse(shot.prompt.contains("年幼男孩"))
+        }
+    }
+
+    @Test fun nonHumanSpecialGetsOnlyOneAutomaticBasePortrait() = runBlocking {
+        val client=ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val card=f.room.cards.createCard(f.bookKey,"悬浮公交智能系统","特殊","其他","青年",0,emptyList())
+            val initial=requireNotNull(f.room.cards.document(card)).copy(
+                base=requireNotNull(f.room.cards.document(card)).base.copy(bodyForm=CardFact("非人形","智能系统")),
+                details=requireNotNull(f.room.cards.document(card)).details.copy(
+                    identity=listOf(CardFact("公交智能系统","身份")),appearance=listOf(CardFact("悬浮发光屏幕","外观"))),
+            )
+            val row=requireNotNull(f.room.cards.card(card.internalId))
+            f.db.characterCardDao.updateHead(row.internalId,row.displayName,row.roleType,row.gender,row.ageBand,row.aliasesJson,
+                row.hasOpenDoubts,f.room.cards.encode(initial),row.lastChapter,row.currentChapter,row.appearanceCount,System.currentTimeMillis())
+            f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(card.internalId),mapOf(card.internalId to listOf("愤怒","温柔")))
+            awaitAssets(f){it.any{asset->asset.internalCardId==card.internalId&&asset.kind=="portrait_base"&&asset.status=="READY"}}
+            delay(150)
+            val rows=f.visual.assetsOfBook(f.bookKey).filter{it.internalCardId==card.internalId}
+            assertEquals(listOf("portrait_base"),rows.map{it.kind})
+            assertTrue(client.requests.single().prompt.contains("悬浮公交智能系统"))
         }
     }
 

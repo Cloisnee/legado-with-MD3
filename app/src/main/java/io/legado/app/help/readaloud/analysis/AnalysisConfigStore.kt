@@ -15,7 +15,7 @@ import java.io.File
  * 分析配置（提示词/上下文/窗口参数）· `_store/analysis_config.json`。
  *
  * - stage1Prompt/stage2Prompt/stage3Prompt：留空 = 三阶段内置提示词正典；
- * - v20 只替换视听规划提示词。v15 之前的三阶段旧协议也必须清空。
+ * - v21 替换 S1/S2 人物卡提示词；v15 之前的三阶段旧协议也必须清空。
  * - prevLimit/nextLimit：S1/S3 前情/后续参考码点上限（0..3000，默认 600/600，0=关闭）；
  * - coreHistoryChapters/coreHistoryMaxCards/passerbyHistoryChapters/passerbyHistoryMaxCards：
  *   核心/特殊与路人双窗独立上限；
@@ -24,7 +24,7 @@ import java.io.File
  */
 class AnalysisConfigStore(private val app: Application) {
     companion object {
-        const val PROMPT_SCHEMA_VERSION = 20
+        const val PROMPT_SCHEMA_VERSION = 21
 
         private val _changes = MutableStateFlow(0L)
         internal val changes = _changes.asStateFlow()
@@ -58,13 +58,15 @@ class AnalysisConfigStore(private val app: Application) {
             if (!f.exists()) return@runCatching Config()
             val o = JSONObject(f.readText().removePrefix("\uFEFF"))
             val schema = o.optInt("promptSchemaVersion", 12)
-            val cleaned = schema < PROMPT_SCHEMA_VERSION
+            val resetS1S2 = schema < 21
+            val resetS3 = schema < 15
+            val resetDirector = schema < 20
+            val cleaned = resetS1S2 || resetS3 || resetDirector
             val cfg = Config(
-                // 旧协议（<15）提示词全部作废：手机里的旧 S1 逐号剧本提示词不能污染新人物建卡。
-                stage1Prompt = if (schema < 15) "" else o.optString("stage1Prompt"),
-                stage2Prompt = if (schema < 15) "" else o.optString("stage2Prompt"),
-                stage3Prompt = if (schema < 15) "" else (o.opt("stage3Prompt") as? String).orEmpty(),
-                audioDirectorPrompt = if (cleaned) "" else o.optString("audioDirectorPrompt"),
+                stage1Prompt = if (resetS1S2) "" else o.optString("stage1Prompt"),
+                stage2Prompt = if (resetS1S2) "" else o.optString("stage2Prompt"),
+                stage3Prompt = if (resetS3) "" else (o.opt("stage3Prompt") as? String).orEmpty(),
+                audioDirectorPrompt = if (resetDirector) "" else o.optString("audioDirectorPrompt"),
                 promptSchemaVersion = PROMPT_SCHEMA_VERSION,
                 prevLimit = o.optInt("prevLimit", 600).coerceIn(0, 3000),
                 nextLimit = o.optInt("nextLimit", 600).coerceIn(0, 3000),
@@ -77,8 +79,13 @@ class AnalysisConfigStore(private val app: Application) {
             )
             // 首次读到旧协议配置时立即回写，保证任何后续读取都不再看到旧提示词。
             if (cleaned) {
-                o.put("promptSchemaVersion", PROMPT_SCHEMA_VERSION).put("audioDirectorPrompt", "")
-                if (schema < 15) for (stage in 1..3) o.put("stage${stage}Prompt", "")
+                o.put("promptSchemaVersion", PROMPT_SCHEMA_VERSION)
+                if (resetS1S2) {
+                    o.put("stage1Prompt", "")
+                    o.put("stage2Prompt", "")
+                }
+                if (resetS3) o.put("stage3Prompt", "")
+                if (resetDirector) o.put("audioDirectorPrompt", "")
                 // Preserve unrelated extension keys when upgrading the prompt schema.
                 listOf("timeoutSec", "waitAnalysisSec", "fallbackDefaultVoice", "audioDirectorJoinTimeoutMs").forEach(o::remove)
                 f.writeText(o.toString())

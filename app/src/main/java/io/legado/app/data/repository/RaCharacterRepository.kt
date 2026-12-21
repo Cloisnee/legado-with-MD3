@@ -115,6 +115,7 @@ class RaCharacterRepository(
         roleType: String,
         gender: String,
         ageBand: String,
+        bodyForm: String?,
     ) = withContext(Dispatchers.IO) {
         val card = cards.card(characterId) ?: return@withContext
         cards.updateBase(
@@ -123,6 +124,7 @@ class RaCharacterRepository(
             roleType = roleType.takeIf { it.isNotBlank() },
             gender = gender.takeIf { it.isNotBlank() },
             ageBand = ageBand.takeIf { it.isNotBlank() },
+            bodyForm = bodyForm?.takeIf { it.isNotBlank() },
         )
     }
 

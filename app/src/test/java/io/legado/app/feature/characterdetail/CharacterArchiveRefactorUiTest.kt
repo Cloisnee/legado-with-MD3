@@ -99,7 +99,7 @@ class CharacterArchiveRefactorUiTest {
         val info = compose.onNodeWithTag("detail-info").fetchSemanticsNode().boundsInRoot
         assertTrue(abs(face.width * 2 - info.width) <= 2f)
         assertTrue(compose.onAllNodesWithTag("base-divider").fetchSemanticsNodes().size >= 3)
-        val divider = compose.onAllNodesWithTag("base-divider").assertCountEquals(3).onFirst().fetchSemanticsNode().boundsInRoot
+        val divider = compose.onAllNodesWithTag("base-divider").assertCountEquals(4).onFirst().fetchSemanticsNode().boundsInRoot
         assertTrue(divider.left - info.left >= with(compose.density) { 14.dp.toPx() } - 1f)
         assertTrue(info.right - divider.right >= with(compose.density) { 14.dp.toPx() } - 1f)
         compose.onNodeWithTag("section-人物综述").assertIsDisplayed()
@@ -164,6 +164,30 @@ class CharacterArchiveRefactorUiTest {
         } }
         compose.onNodeWithTag("archive-detail").performScrollToNode(hasTestTag("section-默认声线"))
         compose.onNodeWithTag("section-默认声线").assertIsDisplayed()
+    }
+
+    @Test fun bodyFormRowOffersHumanChoicesAndPersistsTheSelectedLock() {
+        detail()
+        compose.onNodeWithTag("base-bodyForm").assertExists().assertHasClickAction().performClick()
+        compose.onNodeWithText("形态").assertIsDisplayed()
+        compose.onNodeWithText("人形").assertIsDisplayed()
+        compose.onNodeWithTag("base-sheet").assertIsDisplayed()
+        compose.onNodeWithText("编辑形态").assertIsDisplayed()
+        compose.onNodeWithTag("choice-人形").assertIsSelected()
+        compose.onNodeWithTag("choice-非人形").performClick().assertIsSelected()
+        compose.onNodeWithText("锁定此字段，AI 后续不覆盖").assertIsDisplayed()
+        compose.onNodeWithText("保存").performClick()
+        compose.waitUntil(20_000) { runBlocking {
+            f.room.cards.card(id)?.let { f.room.cards.document(it)?.base?.bodyForm?.value == "非人形" } == true
+        } }
+        compose.runOnIdle { runBlocking {
+            val document = requireNotNull(f.room.cards.document(requireNotNull(f.room.cards.card(id))))
+            assertEquals("非人形", document.base.bodyForm.value)
+            assertTrue(f.planA.overrides(f.bookKey, id).any {
+                it.fieldKey == "bodyForm" && it.value == "非人形" && it.locked && !it.deleted
+            })
+        } }
+        compose.onNodeWithTag("base-bodyForm").assert(hasText("非人形"))
     }
 
     @Test fun retainedCardListsActiveMergesAndUndoesOnlyChosenSourceWithBilateralAudit() {
