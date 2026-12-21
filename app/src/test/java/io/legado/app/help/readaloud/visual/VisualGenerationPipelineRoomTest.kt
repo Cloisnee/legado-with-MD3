@@ -160,8 +160,8 @@ class VisualGenerationPipelineRoomTest {
                 "UPDATE ra_visual_asset SET changeSummary = '' WHERE id = ?", arrayOf(baseAsset.id),
             )
             f.portraitVisual.regenerateAsset(baseAsset.id)
-            withTimeout(3_000) {
-                while (f.visual.asset(baseAsset.id)?.changeSummary != "绿眼睛、尾巴最大") delay(10)
+            awaitAssets(f) {
+                it.any { asset -> asset.id == baseAsset.id && asset.changeSummary == "绿眼睛、尾巴最大" }
             }
             val regenerated = requireNotNull(f.visual.asset(baseAsset.id))
             assertEquals("绿眼睛、尾巴最大", regenerated.changeSummary)

@@ -170,7 +170,7 @@ class CharacterArchiveRefactorUiTest {
         detail()
         compose.onNodeWithTag("base-bodyForm").assertExists().assertHasClickAction().performClick()
         compose.onNodeWithText("形态").assertIsDisplayed()
-        compose.onNodeWithText("人形").assertIsDisplayed()
+        compose.onNodeWithTag("choice-人形").assertIsDisplayed()
         compose.onNodeWithTag("base-sheet").assertIsDisplayed()
         compose.onNodeWithText("编辑形态").assertIsDisplayed()
         compose.onNodeWithTag("choice-人形").assertIsSelected()
