@@ -1071,4 +1071,60 @@ class VisualGenerationPipelineRoomTest {
             assertEquals(360, restored.theaterDialogAnimMs)
         }
     }
+
+    @Test fun s2DrawsBeforeSpeechAndBaseOnlyNeverQueuesAutomaticEmotion() = runBlocking {
+        for (mode in listOf("base_only", "base_and_emotion")) {
+            val client = ImageFixtureClient()
+            CardFirstIntegrationFixture(client).use { f ->
+                f.configureModels()
+                val chat = f.models.load()
+                configure(f)
+                val images = f.models.load()
+                assertTrue(f.models.save(chat.copy(providers = (chat.providers + images.providers).distinctBy { it.id },
+                    models = chat.models + images.models, stages = chat.stages.copy(synthPortrait = listOf("img")))))
+                f.styles.update { it.copy(autoPortraitMode = mode) }
+                f.response = { request ->
+                    val text = f.defaultResponse(request)
+                    if (request.getString("model") != "stage1") text else org.json.JSONObject(text).apply {
+                        getJSONArray("newCards").getJSONObject(0).put("portraitDesign", "乌发银瞳，眉间红痣")
+                    }.toString()
+                }
+                val priority = io.legado.app.help.readaloud.analysis.AiPriority.P0_CURRENT
+                assertTrue(f.pipeline.ensureCards(f.input(), priority) is io.legado.app.help.readaloud.cardfirst.CardsOutcome.Ready)
+                awaitAssets(f) { it.singleOrNull()?.status == "READY" }
+                assertTrue(client.requests.single().prompt.contains("乌发银瞳"))
+                assertTrue(f.requests.none { it.optString("model") == "stage3" })
+                assertTrue(f.pipeline.ensureScript(f.input(), priority) is io.legado.app.help.readaloud.cardfirst.ScriptOutcome.Ready)
+                if (mode == "base_only") {
+                    assertEquals("portrait_base", f.visual.assetsOfBook(f.bookKey).single().kind)
+                    assertEquals(1, client.requests.size)
+                } else {
+                    awaitAssets(f) { it.size == 2 && it.all { a -> a.status == "READY" } }
+                    assertEquals(1, client.requests.last().referenceImages.size)
+                }
+            }
+        }
+    }
+
+    @Test fun manualBaseAndMissingExpressionsWorkWhenAutomaticGenerationIsOff() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            f.styles.update { it.copy(autoPortraitGenEnabled = false, autoPortraitMode = "base_only") }
+            val id = f.room.cards.createCard(f.bookKey,"手动画像","核心","女","青年",0,emptyList()).internalId
+            val service = f.portraitVisual
+            assertEquals("请先生成或上传基准大头照", service.generateEmotionPortraitsNow(f.bookKey, id).exceptionOrNull()?.message)
+            val asset = service.generateBasePortraitNow(f.bookKey, id).getOrThrow()
+            awaitAssets(f) { it.singleOrNull()?.status == "READY" }
+            val old = requireNotNull(f.visual.asset(asset))
+            assertEquals(1, f.visual.markAssetUser(asset, old.filePath, old.width, old.height))
+            assertEquals(asset, service.generateBasePortraitNow(f.bookKey, id).getOrThrow())
+            awaitAssets(f) { it.singleOrNull()?.let { a -> a.status == "READY" && a.source == "ai" && a.filePath != old.filePath } == true }
+            assertEquals(f.visual.displayImagePath(requireNotNull(f.visual.asset(asset)).filePath), f.room.cards.card(id)?.portraitPath)
+            assertEquals(4, service.generateEmotionPortraitsNow(f.bookKey, id).getOrThrow())
+            awaitAssets(f) { it.size == 5 && it.all { a -> a.status == "READY" } }
+            assertEquals(0, service.generateEmotionPortraitsNow(f.bookKey, id).getOrThrow())
+            assertEquals(4, client.requests.count { it.referenceImages.size == 1 })
+        }
+    }
 }

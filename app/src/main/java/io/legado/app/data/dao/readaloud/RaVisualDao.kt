@@ -10,6 +10,13 @@ import io.legado.app.data.entities.readaloud.RaVisualAssetEntity
 
 @Dao
 interface RaVisualDao {
+    @Query("""SELECT DISTINCT l.emotionTag FROM ra_direction_line l
+        JOIN ra_direction_plan p ON p.id=l.planId AND p.module='LINE_PERFORMANCE'
+        JOIN ra_segment s ON s.id=l.segmentId AND s.analysisId=p.analysisId
+        JOIN ra_chapter_build b ON b.analysisId=p.analysisId AND b.state='SCRIPT_READY'
+        WHERE b.bookKey=:book AND s.characterId=:card""")
+    suspend fun speakingEmotions(book: String, card: String): List<String>
+
     @Query("SELECT * FROM ra_book_visual_style WHERE bookKey=:book AND source='user' AND effectiveChapter=-1")
     suspend fun userLockedStyle(book: String): RaBookVisualStyleEntity?
 

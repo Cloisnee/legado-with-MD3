@@ -13,6 +13,7 @@ object ImageSynthPlatforms {
 
     val templates = listOf(
         Template("openai_image", "OpenAI 兼容", "https://api.openai.com/v1"),
+        Template("sensenova_image", "商汤 SenseNova", "https://token.sensenova.cn/v1", img2Img = true),
         Template("agnes_image", "Agnes AI（国际 / 国内站）", "https://api.agnes-ai.cn/v1"),
         Template("gemini_image", "Gemini 原生多模态生图", "https://generativelanguage.googleapis.com/v1beta", "google"),
         Template("volc_seedream", "火山即梦 Seedream", "https://ark.cn-beijing.volces.com/api/v3"),
@@ -25,6 +26,7 @@ object ImageSynthPlatforms {
         val host = url?.host.orEmpty().lowercase()
         fun domain(name: String) = host == name || host.endsWith(".$name")
         return when {
+            domain("sensenova.cn") -> "sensenova_image"
             domain("agnes-ai.cn") || domain("agnes-ai.com") -> "agnes_image"
             provider.protocol == "google" || domain("generativelanguage.googleapis.com") -> "gemini_image"
             domain("volces.com") -> "volc_seedream"

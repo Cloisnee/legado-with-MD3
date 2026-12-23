@@ -31,6 +31,7 @@ data class VisualStyleCard(
 @Serializable
 data class VisualStyleConfig(
     @SerialName("autoPortraitGenEnabled") val autoPortraitGenEnabled: Boolean = false,
+    @SerialName("autoPortraitMode") val autoPortraitMode: String = "base_and_emotion",
     @SerialName("autoStoryboardGenEnabled") val autoStoryboardGenEnabled: Boolean = false,
     @SerialName("defaultAspectMode") val defaultAspectMode: String = "auto",
     @SerialName("passerbyPortraitMode") val passerbyPortraitMode: String = "dialogue",
@@ -89,6 +90,7 @@ class VisualStyleStore(private val app: Application) {
                 saved.values.filter { card -> defaults.none { it.id == card.id } }.map { it.copy(builtin = false) }
             val next = change(previous.copy(cards = seeded))
             require(next.theaterDialogAnimStyle in animations && next.theaterDialogAnimMs in speeds)
+            require(next.autoPortraitMode in setOf("base_only", "base_and_emotion"))
             require(next.defaultAspectMode in aspects && next.passerbyPortraitMode in portraitModes)
             require(next.cards.distinctBy { it.id }.size == next.cards.size)
             require(next.cards.filter { it.builtin }.map { it.id } == defaults.map { it.id })

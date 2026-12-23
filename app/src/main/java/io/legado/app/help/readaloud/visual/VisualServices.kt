@@ -76,7 +76,7 @@ internal fun appearanceSummary(doc: CardDocument?): String = doc?.details?.appea
 private fun CardDocument?.identities() = this?.details?.identity.orEmpty().visualValues().take(2)
 
 private fun RaCardEntity.visualSummary(doc: CardDocument?) =
-    if (isNonHuman(this, doc)) appearanceSummary(doc) else faceSummary(doc)
+    doc?.portraitDesign.orEmpty().ifBlank { if (isNonHuman(this, doc)) appearanceSummary(doc) else faceSummary(doc) }
 
 private fun RaCardEntity.features(doc: CardDocument?, separator: String = "、"): String {
     if (isNonHuman(this, doc)) {
@@ -106,7 +106,7 @@ private fun headPrompt(card: RaCardEntity, doc: CardDocument?, style: RaVisualRe
     if (isNonHuman(card, doc)) {
         val cleanName = ChapterLabels.stripPasserbySuffix(card.displayName).trim()
         val identities = doc.identities().joinToString("、")
-        val looks = doc?.details?.appearance.orEmpty().visualValues().joinToString("、")
+        val looks = doc?.portraitDesign.orEmpty().ifBlank { doc?.details?.appearance.orEmpty().visualValues().joinToString("、") }
         val nature = doc?.details?.personality.orEmpty().visualValues().joinToString("、")
         append("单一主体，画面仅此一个主体：$cleanName")
         if (identities.isNotEmpty()) append("（$identities）")
@@ -120,7 +120,7 @@ private fun headPrompt(card: RaCardEntity, doc: CardDocument?, style: RaVisualRe
     } else {
         append("单人主体，画面仅此一人，")
         append(singleSubjectPhrase(doc?.base?.gender?.value ?: card.gender, doc?.base?.age?.value ?: card.ageBand))
-        faceSummary(doc).takeIf { it.isNotBlank() }?.let { append("，$it") }
+        card.visualSummary(doc).takeIf { it.isNotBlank() }?.let { append("，$it") }
         val nature = doc?.details?.personality.orEmpty().flatMap { it.value.traits() }.joinToString("、")
         if (nature.isNotEmpty()) append("，气质：$nature")
         emotion?.let { append("，表情：$it") }
@@ -209,11 +209,11 @@ class PortraitVisualService(
                 val base = rows.firstOrNull { it.kind == "portrait_base" && it.appearanceVersion == 0 } ?: continue
                 val previous = rows.filter { it.effectiveChapter <= chapter && it.kind == "portrait_appearance" }
                     .maxWithOrNull(compareBy<RaVisualAssetEntity> { it.effectiveChapter }.thenBy { it.appearanceVersion }) ?: base
-                val next = if (nonHuman) appearanceSummary(doc) else faceSummary(doc)
+                val next = frozen.visualSummary(doc)
                 val prior = previous.changeSummary.ifBlank {
                     visual.cardVersion(book, owner, previous.effectiveChapter)?.let { version ->
                         val oldDoc = cards.decode(version.cardDocumentJson)
-                        if (nonHuman) appearanceSummary(oldDoc) else faceSummary(oldDoc)
+                        frozen.visualSummary(oldDoc)
                     }.orEmpty()
                 }
                 if (next.isNotBlank() && next != prior) {
@@ -227,12 +227,16 @@ class PortraitVisualService(
         }
         if (!config.autoPortraitGenEnabled || models.queueRefs("synthPortrait").isEmpty()) return
         val cast = if (scriptReady) visual.chapterVisualContext(book, source, chapter) else null
-        val ids = (cast?.characters.orEmpty() + owners).distinct()
-        if (ids.isNotEmpty()) scheduleChapter(book, chapter, ids, cast?.emotions.orEmpty())
+        val roster = if (scriptReady) cast?.characters.orEmpty() else {
+            database.chapterCardDao.atChapter(book, chapter).firstOrNull { it.sourceKey == source }
+                ?.let { RaJsonCodec.decode<List<String>>(it.cardIdsJson) }.orEmpty()
+        }
+        val ids = (roster + owners).distinct()
+        if (ids.isNotEmpty()) scheduleChapter(book, chapter, ids, cast?.emotions.orEmpty(), baseOnlyOverride = !scriptReady)
     }
 
     suspend fun scheduleChapter(book:String,chapter:Int,characterIds:List<String>,emotionTags:Map<String,List<String>> = emptyMap(),
-        priority:ImageTaskPriority=ImageTaskPriority.P2_CHAPTER,afterBaseReady:suspend ()->Unit={}) {
+        priority:ImageTaskPriority=ImageTaskPriority.P2_CHAPTER, baseOnlyOverride: Boolean = false, afterBaseReady:suspend ()->Unit={}) {
         val config = styles.load()
         if (priority != ImageTaskPriority.P0_MANUAL && !config.autoPortraitGenEnabled) return
         if(models.queueRefs("synthPortrait").isEmpty())return
@@ -249,11 +253,12 @@ class PortraitVisualService(
             val legacyUserPath=legacyPath.takeIf { card.userEdited }
             val base=existing.anchors(owner, chapter).firstOrNull()
             val doc=cards.decode(card.cardDocumentJson)
-            val buckets=emotionTags[character].orEmpty().map{EmotionBucket.classify(it).name}.distinct()
+            val baseOnly = baseOnlyOverride || (priority != ImageTaskPriority.P0_MANUAL && config.autoPortraitMode == "base_only")
+            val buckets = if (baseOnly) emptyList() else emotionTags[character].orEmpty().map{EmotionBucket.classify(it).name}.distinct()
             val oneShotPasserby=card.roleType=="路人"&&config.passerbyPortraitMode=="dialogue"&&buckets.size==1
             val baseRow=base?:legacyUserPath?.let{ensureUserBase(book,chapter,card,style,it)}?:ensureBase(book,chapter,card,doc,style,priority,
                 if(oneShotPasserby) buckets.singleOrNull() else null) {
-                    if(!oneShotPasserby) scheduleChapter(book,chapter,listOf(character),emotionTags,priority,afterBaseReady)
+                    if(!oneShotPasserby) scheduleChapter(book,chapter,listOf(character),emotionTags,priority,baseOnlyOverride,afterBaseReady)
                     afterBaseReady()
                 }
             if(baseRow==null)continue
@@ -275,38 +280,94 @@ class PortraitVisualService(
                         ImageGenRequest(prompt, updated.card.negativePrompt, "1:1", listOf(bytes)), priority)
                 }
                 if (buckets.isNotEmpty()) scheduler.afterReady(taskKey) {
-                    scheduleChapter(book, chapter, listOf(character), emotionTags, priority, afterBaseReady)
+                    scheduleChapter(book, chapter, listOf(character), emotionTags, priority, baseOnlyOverride, afterBaseReady)
                 }
                 continue
             }
+            if (baseOnly) continue
             if (card.roleType == "特殊" || oneShotPasserby || card.roleType == "路人" && config.passerbyPortraitMode == "single") continue
-            for(bucket in buckets.filter{it!="平静"}) {
-                if(existing.any{it.kind=="portrait_emotion"&&it.appearanceVersion==baseRow.appearanceVersion&&it.emotionBucket==bucket&&it.status=="READY"})continue
-                val anchor=baseRow
-                if(anchor.filePath.isBlank())continue
-                val assetId=stable(book,owner,"emotion_${emotionKey(bucket)}_v${anchor.appearanceVersion}")
-                val prompt = if (isNonHuman(card, doc)) {
-                    "保持参考图中的同一主体、品种形态与外观材质特征，只调整眼神、神态与情绪氛围：$bucket。" +
-                        "构图规范：1K 方形主体特写，主体清晰居中，干净柔焦纯色背景，无边框无文字无多余物体。"
-                } else "保持参考图中的同一人物、五官与发型，只调整面部表情与眼神氛围：$bucket。$HEADSHOT"
-                val prior=visual.asset(assetId)
-                if(prior?.source=="user")continue
-                val row=if(prior==null) {
-                    val fresh=RaVisualAssetEntity(assetId,book,"portrait_emotion",owner,anchor.appearanceVersion,chapter,bucket,
-                        style.card.id,promptText=prompt,referenceAssetId=anchor.id)
-                    if(!visual.insertAsset(fresh))visual.asset(assetId)?:continue else fresh
-                } else prior.copy(status="PENDING",filePath="",failReason="",promptText=prompt,referenceAssetId=anchor.id)
-                if(prior?.status=="GENERATING")continue
-                if(prior?.status=="FAILED"&&visual.resetGeneratedAsset(assetId,prompt)!=1)continue
-                val bytes=storage.readAsReferenceJpeg(anchor.filePath)
-                if(bytes==null) {
-                    visual.updateAsset(row.id,"FAILED","",0,0,"","参考立绘读取失败")
-                    continue
-                }
-                enqueue(row,ImageGenRequest(row.promptText,style.card.negativePrompt,"1:1",listOf(bytes)),priority)
-            }
+            queueExpressions(card, doc, baseRow, chapter, style, buckets, priority)
         }
     }
+
+    private suspend fun queueExpressions(
+        card: RaCardEntity, doc: CardDocument?, baseRow: RaVisualAssetEntity, chapter: Int,
+        style: RaVisualRepository.EffectiveStyle, buckets: List<String>, priority: ImageTaskPriority,
+    ): Int {
+        val book = card.bookKey
+        val owner = card.internalId
+        val existing = visual.assetsOfBook(book).filter { it.internalCardId == owner }
+        var queued = 0
+        for(bucket in buckets.filter{it!="平静"}) {
+            if(existing.any{it.kind=="portrait_emotion"&&it.appearanceVersion==baseRow.appearanceVersion&&it.emotionBucket==bucket&&it.status=="READY"})continue
+            val anchor=baseRow
+            if(anchor.filePath.isBlank())continue
+            val assetId=stable(book,owner,"emotion_${emotionKey(bucket)}_v${anchor.appearanceVersion}")
+            val prompt = if (isNonHuman(card, doc)) {
+                "保持参考图中的同一主体、品种形态与外观材质特征，只调整眼神、神态与情绪氛围：$bucket。" +
+                    "构图规范：1K 方形主体特写，主体清晰居中，干净柔焦纯色背景，无边框无文字无多余物体。"
+            } else "保持参考图中的同一人物、五官与发型，只调整面部表情与眼神氛围：$bucket。$HEADSHOT"
+            val prior=visual.asset(assetId)
+            if(prior?.source=="user")continue
+            val row=if(prior==null) {
+                val fresh=RaVisualAssetEntity(assetId,book,"portrait_emotion",owner,anchor.appearanceVersion,chapter,bucket,
+                    style.card.id,promptText=prompt,referenceAssetId=anchor.id)
+                if(!visual.insertAsset(fresh))visual.asset(assetId)?:continue else fresh
+            } else prior.copy(status="PENDING",filePath="",failReason="",promptText=prompt,referenceAssetId=anchor.id)
+            if(prior?.status=="GENERATING")continue
+            if(prior?.status=="FAILED"&&visual.resetGeneratedAsset(assetId,prompt)!=1)continue
+            val bytes=storage.readAsReferenceJpeg(anchor.filePath)
+            if(bytes==null) {
+                visual.updateAsset(row.id,"FAILED","",0,0,"","参考立绘读取失败")
+                continue
+            }
+            if (enqueue(row, ImageGenRequest(row.promptText, style.card.negativePrompt, "1:1", listOf(bytes)), priority)) queued++
+        }
+        return queued
+    }
+
+    private suspend fun requirePortraitModel() {
+        require(models.queueRefs("synthPortrait").isNotEmpty()) { "请先在「AI 模型管理 → 模型分配」配置人物立绘模型" }
+    }
+
+    /** 手动重画保留现有文件直到新图真正落盘；失败不抹掉用户上传的照片。 */
+    suspend fun generateBasePortraitNow(bookKey: String, internalCardId: String): Result<String> = runCatching {
+        requirePortraitModel()
+        val card = requireNotNull(cards.card(internalCardId)?.takeIf { it.bookKey == bookKey }) { "人物不存在" }
+        val doc = cards.decode(card.cardDocumentJson)
+        val style = visual.effectiveStyleForChapter(bookKey, Int.MAX_VALUE)
+        val old = visual.assetsOfBook(bookKey).firstOrNull { it.internalCardId == internalCardId && it.kind == "portrait_base" }
+        val id = old?.id ?: stable(bookKey, internalCardId, "base")
+        val chapter = old?.effectiveChapter ?: card.firstChapter.coerceAtLeast(0)
+        scheduler.cancelTask("$bookKey|$chapter|portrait|$id")
+        val row = RaVisualAssetEntity(id, bookKey, "portrait_base", internalCardId, effectiveChapter = chapter,
+            styleCardId = style.card.id, changeSummary = card.visualSummary(doc), promptText = headPrompt(card, doc, style))
+        val previous = database.withTransaction {
+            val current = visual.asset(id)
+            if (current?.status != "READY") database.raVisualDao.saveAssets(listOf(row))
+            current?.takeIf { it.status == "READY" }
+        }
+        check(enqueue(row, ImageGenRequest(row.promptText, style.card.negativePrompt, "1:1"),
+            ImageTaskPriority.P0_MANUAL, replaceBase = previous, replacePath = card.portraitPath)) { "未能提交大头照任务" }
+        id
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+
+    suspend fun generateEmotionPortraitsNow(bookKey: String, internalCardId: String): Result<Int> = runCatching {
+        requirePortraitModel()
+        val card = requireNotNull(cards.card(internalCardId)?.takeIf { it.bookKey == bookKey }) { "人物不存在" }
+        val style = visual.effectiveStyleForChapter(bookKey, Int.MAX_VALUE)
+        val row = visual.assetsOfBook(bookKey).firstOrNull {
+            it.internalCardId == internalCardId && it.kind == "portrait_base" && it.status == "READY"
+        } ?: card.portraitPath.takeIf { it.isNotBlank() && File(visual.displayImagePath(it)).isFile }
+            ?.let { ensureUserBase(bookKey, card.firstChapter, card, style, visual.displayImagePath(it)) }
+        val base = requireNotNull(row?.takeIf { it.filePath.isNotEmpty() && File(storage.displayPath(it.filePath)).isFile }) {
+            "请先生成或上传基准大头照"
+        }
+        val buckets = database.raVisualDao.speakingEmotions(bookKey, internalCardId).map { EmotionBucket.classify(it).name }
+            .distinct().filterNot { it == "平静" }.ifEmpty { listOf("开心", "愤怒", "难过", "惊讶") }
+        queueExpressions(card, cards.decode(card.cardDocumentJson), base, base.effectiveChapter,
+            style, buckets, ImageTaskPriority.P0_MANUAL)
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
 
     private suspend fun ensureBase(book:String,chapter:Int,card:io.legado.app.data.entities.readaloud.RaCardEntity,doc:CardDocument?,
         style:RaVisualRepository.EffectiveStyle,priority:ImageTaskPriority,oneShotEmotion:String?=null,
@@ -433,30 +494,42 @@ class PortraitVisualService(
         require(visual.markAssetUser(id,stored.relativePath,stored.width,stored.height)==1)
         return requireNotNull(visual.asset(id))
     }
-    private suspend fun enqueue(row:RaVisualAssetEntity,request:ImageGenRequest,priority:ImageTaskPriority,afterReady:suspend ()->Unit={}) {
+    private suspend fun enqueue(row:RaVisualAssetEntity,request:ImageGenRequest,priority:ImageTaskPriority,afterReady:suspend ()->Unit={},
+        replaceBase: RaVisualAssetEntity? = null, replacePath: String? = null): Boolean {
         val task="${row.bookKey}|${row.effectiveChapter}|portrait|${row.id}"
-        scheduler.submit(task,row.bookKey,row.effectiveChapter,priority,"synthPortrait",request,{result,ref->
+        return scheduler.submit(task,row.bookKey,row.effectiveChapter,priority,"synthPortrait",request,{result,ref->
             val current=visual.asset(row.id)?:return@submit
-            if(current.source=="user")return@submit
+            if (replaceBase != null && current != replaceBase || replaceBase == null && current.source == "user") return@submit
             val stored=storage.saveImage(row.bookKey,"portraits",fileKey(row.id)+"_"+UUID.randomUUID().toString().take(8),result.bytes,768)
-            if(visual.updateAsset(row.id,"READY",stored.relativePath,stored.width,stored.height,ref.model.modelId,"")==0) {
-                storage.delete(stored.relativePath);return@submit
-            }
-            if(current.filePath.isNotBlank()&&current.filePath!=stored.relativePath)storage.delete(current.filePath)
-            try {
-                if (row.kind == "portrait_base") {
-                    val path = storage.displayPath(stored.relativePath)
-                    if (!visual.setPortraitPathIfEmpty(row.internalCardId, path) && current.filePath.isNotBlank()) {
-                        visual.setPortraitPathIfSame(row.internalCardId, storage.displayPath(current.filePath), path)
+            val committed = try {
+                database.withTransaction {
+                    if (replaceBase != null) {
+                        if (visual.asset(row.id) != replaceBase) return@withTransaction false
+                        database.raVisualDao.saveAssets(listOf(row))
                     }
+                    if (visual.updateAsset(row.id,"READY",stored.relativePath,stored.width,stored.height,ref.model.modelId,"")==0)
+                        return@withTransaction false
+                    if (row.kind == "portrait_base") {
+                        val path = storage.displayPath(stored.relativePath)
+                        if (replacePath != null) visual.setPortraitPathIfSame(row.internalCardId, replacePath, path)
+                        else if (!visual.setPortraitPathIfEmpty(row.internalCardId, path) && current.filePath.isNotBlank()) {
+                            visual.setPortraitPathIfSame(row.internalCardId, storage.displayPath(current.filePath), path)
+                        }
+                    }
+                    true
                 }
-            } catch(e:kotlinx.coroutines.CancellationException) { throw e }
-            catch(_:Exception) { }
+            } catch (e: Exception) { storage.delete(stored.relativePath); throw e }
+            if (!committed) { storage.delete(stored.relativePath); return@submit }
+            if(current.filePath.isNotBlank()&&current.filePath!=stored.relativePath)storage.delete(current.filePath)
             try { afterReady() }
             catch(e:kotlinx.coroutines.CancellationException) { throw e }
             catch(_:Exception) { }
         },{error->visual.failAsset(row.id,error)},{
             val current=visual.asset(row.id)?:error("资产记录已删除")
+            if (replaceBase != null) {
+                check(current == replaceBase) { "资产已更新" }
+                return@submit
+            }
             if(current.source=="user")error("资产已被用户图片替换")
             if(current.status!="GENERATING"&&!visual.claimAsset(row))error("资产状态已变更")
         }, chapterLabel = visual.chapterLabel(row.bookKey, row.effectiveChapter))

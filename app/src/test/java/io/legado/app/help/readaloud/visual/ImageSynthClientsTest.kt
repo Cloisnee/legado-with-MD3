@@ -1,5 +1,8 @@
 package io.legado.app.help.readaloud.visual
 
+import mockwebserver3.MockWebServer
+import mockwebserver3.MockResponse
+
 import com.sun.net.httpserver.HttpServer
 import io.legado.app.data.repository.AiModelEntry
 import io.legado.app.data.repository.AiProvider
@@ -93,7 +96,8 @@ class ImageSynthClientsTest {
     @Test fun openAiEdits404LearnsExtraBodyRouteForNextRequest()=runBlocking {
         Fixture({ hit -> when {
             hit.path.endsWith("/images/edits")->404 to """{"error":{"message":"not supported"}}"""
-            hit.path.endsWith("/images/generations")->200 to imgJson()
+            hit.path.endsWith("/images/generations") && "extra_body" in json(hit) -> 200 to imgJson()
+            hit.path.endsWith("/images/generations") -> 422 to "{}"
             else->404 to "{}"
         } }).use { f ->
             val client=ImageSynthClients();val provider=f.provider()
@@ -151,6 +155,57 @@ class ImageSynthClientsTest {
             for (i in refs.indices) {
                 assertEquals(labels[i], parts[2*i].jsonObject.getValue("text").jsonPrimitive.content)
                 assertEquals(b64(refs[i]), parts[2*i+1].jsonObject.getValue("inlineData").jsonObject.getValue("data").jsonPrimitive.content)
+            }
+        }
+    }
+
+    @Test fun senseNovaTextAndReferenceNeverNeedMultipart() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val provider = AiProvider("sense", "商汤", server.url("/v1").toString(), "fixture",
+                platform = "sensenova_image", kind = "image", supportsImg2Img = true)
+            val client = ImageSynthClients()
+            for (edit in listOf(false, true)) {
+                server.enqueue(MockResponse.Builder().body(imgJson()).build())
+                val input = ImageGenRequest("基准图", referenceImages = if (edit) listOf(png) else emptyList())
+                val result = client.synthesize(provider, AiModelEntry("m", "sense", "U1.5", "image"), input)
+                val request = server.takeRequest()
+                assertEquals(if (edit) "/v1/images/edits" else "/v1/images/generations", request.target)
+                val obj = Json.parseToJsonElement(request.body!!.utf8()).jsonObject
+                assertEquals(false, obj.getValue("watermark").jsonPrimitive.boolean)
+                assertEquals("url", obj.getValue("response_format").jsonPrimitive.content)
+                if (edit) {
+                    assertEquals("openai_edits_json_objs", result.routeUsed)
+                    assertEquals("data:image/jpeg;base64,${b64(png)}",
+                        obj.getValue("images").jsonArray.single().jsonObject.getValue("image_url").jsonPrimitive.content)
+                }
+            }
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test fun learnsEachOfEightReferenceRoutesAndSkipsFurtherProbes() = runBlocking {
+        val routes = listOf("openai_edits_json_objs", "openai_edits", "openai_edits_array", "openai_edits_json_strs",
+            "openai_top", "openai_extra", "openai_init_image", "openai_chat_ref")
+        for ((i, route) in routes.withIndex()) {
+            MockWebServer().use { server ->
+                server.start()
+                val provider = AiProvider("p", "兼容", server.url("/v1").toString(), "fixture", kind = "image", supportsImg2Img = true)
+                val client = ImageSynthClients()
+                repeat(i) { server.enqueue(MockResponse.Builder().code(if (it % 2 == 0) 400 else 415).body("{}").build()) }
+                repeat(2) {
+                    server.enqueue(MockResponse.Builder().body(imgJson()).build())
+                    assertEquals(route, client.synthesize(provider, AiModelEntry("m", "p", "编辑", "image"),
+                        ImageGenRequest("同一人物", referenceImages = listOf(png))).routeUsed)
+                }
+                assertEquals(i + 2, server.requestCount)
+                repeat(i) { server.takeRequest() }
+                repeat(2) {
+                    val body = server.takeRequest().body!!.utf8()
+                    val field = listOf("\"images\"", "name=\"image\"", "name=\"image[]\"", "\"image\":[", "\"image\":[",
+                        "extra_body", "init_image", "messages")[i]
+                    assertTrue("$route requires $field", field in body)
+                }
             }
         }
     }

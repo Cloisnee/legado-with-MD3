@@ -74,7 +74,7 @@ class ImageSynthClients : ImageSynthClient {
     private inner class Session(val provider: AiProvider, val model: String, val input: ImageGenRequest) {
         val base = provider.baseUrl.trim().trimEnd('/')
         val platform = ImageSynthPlatforms.effectivePlatform(provider)
-        val refs = input.referenceImages.take(2).filter { (provider.supportsImg2Img||platform=="volc_seedream") && platform != "dashscope_wanx" }
+        val refs = input.referenceImages.take(2).filter { (provider.supportsImg2Img || platform == "volc_seedream" || platform == "sensenova_image") && platform != "dashscope_wanx" }
         val encoded by lazy { refs.map { Base64.getEncoder().encodeToString(it) } }
         val images by lazy { JsonArray(encoded.map { JsonPrimitive("data:image/jpeg;base64,$it") }) }
         val aspect = input.aspect
@@ -130,7 +130,10 @@ class ImageSynthClients : ImageSynthClient {
             }
             learned[key]?.let { test(it)?.let { result -> return result } }
             if (refs.isNotEmpty()) {
-                for (route in listOf("openai_edits", "openai_extra", "openai_top", "openai_chat_ref")) {
+                for (route in listOf(
+                    "openai_edits_json_objs", "openai_edits", "openai_edits_array", "openai_edits_json_strs",
+                    "openai_top", "openai_extra", "openai_init_image", "openai_chat_ref",
+                )) {
                     test(route)?.let { return it }
                 }
             }
@@ -141,10 +144,18 @@ class ImageSynthClients : ImageSynthClient {
             val usesRef = refs.isNotEmpty() && route !in setOf("openai_gen", "openai_size", "openai_chat")
             val prompt = prompt(usesRef)
             val result = when (route) {
-                "openai_edits" -> {
+                "openai_edits_json_objs", "openai_edits_json_strs" -> request(builder("images/edits"), buildJsonObject {
+                    put("model", model); put("prompt", prompt); put("size", size)
+                    if (route == "openai_edits_json_objs") {
+                        put("n", 1); put("watermark", false); put("response_format", "url")
+                        putJsonArray("images") { images.forEach { uri -> addJsonObject { put("image_url", uri) } } }
+                    } else put("image", images)
+                })
+                "openai_edits", "openai_edits_array" -> {
+                    val field = if (route == "openai_edits_array") "image[]" else "image"
                     val form = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("model", model)
                         .addFormDataPart("prompt", prompt).addFormDataPart("size", size)
-                    refs.forEachIndexed { i, bytes -> form.addFormDataPart("image", "ref$i.jpg", bytes.toRequestBody(jpeg)) }
+                    refs.forEachIndexed { i, bytes -> form.addFormDataPart(field, "ref$i.jpg", bytes.toRequestBody(jpeg)) }
                     request(builder("images/edits").post(form.build()))
                 }
                 "openai_chat", "openai_chat_ref" -> request(builder("chat/completions"), buildJsonObject {
@@ -173,9 +184,15 @@ class ImageSynthClients : ImageSynthClient {
                             put("image_size", imageSize); put("negative_prompt", input.negativePrompt)
                             if (usesRef) put("image", images.first())
                         }
+                        "openai_init_image" -> {
+                            put("size", size); put("image_url", images.first()); put("init_image", images.first())
+                        }
                         "openai_size" -> put("image_size", imageSize)
                         else -> {
                             put("size", size)
+                            if (platform == "sensenova_image") {
+                                put("watermark", false); put("response_format", "url")
+                            }
                             if (usesRef && route == "openai_extra") putJsonObject("extra_body") { put("image", images) }
                             else if (usesRef || route=="volc_seedream"&&refs.isNotEmpty()) put("image", images)
                         }
@@ -184,7 +201,7 @@ class ImageSynthClients : ImageSynthClient {
             }
             val count = when {
                 !usesRef -> 0
-                route == "siliconflow_image" -> 1
+                route == "siliconflow_image" || route == "openai_init_image" -> 1
                 else -> refs.size
             }
             return extract(result, route).copy(refsUsed = count)
