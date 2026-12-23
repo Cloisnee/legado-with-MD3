@@ -9,14 +9,15 @@ import org.junit.Test
 class ReadAloudSettingsMappingTest {
 
     @Test
-    fun `朗读设置 41 键写映射逐字段对应`() {
+    fun `朗读设置 42 键写映射逐字段对应`() {
         readAloudMappingSamples().forEach { settings ->
+            assertEquals(42, settings.expectedPrefMap().size)
             assertEquals(settings.expectedPrefMap(), settings.toPrefMap())
         }
     }
 
     @Test
-    fun `朗读设置 41 键读映射逐字段对应`() {
+    fun `朗读设置 42 键读映射逐字段对应`() {
         readAloudMappingSamples().forEach { expected ->
             assertEquals(expected, expected.expectedPrefMap().toTestPreferences().toReadAloudSettings())
         }
@@ -45,6 +46,19 @@ class ReadAloudSettingsMappingTest {
             ),
             values,
         )
+    }
+
+    @Test
+    fun `声音设计默认关闭且启用仅写入独立键`() {
+        val initial = emptyMap<String, Any?>().toTestPreferences().toReadAloudSettings()
+        assertEquals(false, initial.enableCoreVoiceDesign)
+        val values = captureAtomicUpdateValues(
+            current = initial,
+            read = { it.toReadAloudSettings() },
+            toPrefMap = ReadAloudSettings::toPrefMap,
+            transform = { it.copy(enableCoreVoiceDesign = true) },
+        )
+        assertEquals(mapOf("enableCoreVoiceDesign" to true), values)
     }
 
     @Test
@@ -122,6 +136,7 @@ private fun readAloudMappingSamples(): List<ReadAloudSettings> {
         base.copy(finishCurrentChapterAfterTimer = true),
         base.copy(ttsFollowSys = false),
         base.copy(useMultiSpeaker = false),
+        base.copy(enableCoreVoiceDesign = true),
         base.copy(alEnabled = true),
         base.copy(alSfxMinGapS = 0, alChapterSynthCap = 0),
         base.copy(standbyStart = false),
@@ -153,6 +168,7 @@ private fun ReadAloudSettings.expectedPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.ttsFollowSys to ttsFollowSys,
     PreferKey.ttsSpeechRate to ttsSpeechRate,
     PreferKey.useMultiSpeaker to useMultiSpeaker,
+    PreferKey.enableCoreVoiceDesign to enableCoreVoiceDesign,
     PreferKey.defaultReadAloudInterface to defaultInterface,
     PreferKey.contentSelectSpeakMod to contentSelectSpeakMode,
     PreferKey.audioPreDownloadNum to audioPreDownloadNum,
