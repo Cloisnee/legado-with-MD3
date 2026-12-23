@@ -24,7 +24,7 @@ import java.io.File
  */
 class AnalysisConfigStore(private val app: Application) {
     companion object {
-        const val PROMPT_SCHEMA_VERSION = 21
+        const val PROMPT_SCHEMA_VERSION = 22
 
         private val _changes = MutableStateFlow(0L)
         internal val changes = _changes.asStateFlow()
@@ -58,13 +58,14 @@ class AnalysisConfigStore(private val app: Application) {
             if (!f.exists()) return@runCatching Config()
             val o = JSONObject(f.readText().removePrefix("\uFEFF"))
             val schema = o.optInt("promptSchemaVersion", 12)
-            val resetS1S2 = schema < 21
+            val resetS1 = schema < 22
+            val resetS2 = schema < 21
             val resetS3 = schema < 15
             val resetDirector = schema < 20
-            val cleaned = resetS1S2 || resetS3 || resetDirector
+            val cleaned = resetS1 || resetS2 || resetS3 || resetDirector
             val cfg = Config(
-                stage1Prompt = if (resetS1S2) "" else o.optString("stage1Prompt"),
-                stage2Prompt = if (resetS1S2) "" else o.optString("stage2Prompt"),
+                stage1Prompt = if (resetS1) "" else o.optString("stage1Prompt"),
+                stage2Prompt = if (resetS2) "" else o.optString("stage2Prompt"),
                 stage3Prompt = if (resetS3) "" else (o.opt("stage3Prompt") as? String).orEmpty(),
                 audioDirectorPrompt = if (resetDirector) "" else o.optString("audioDirectorPrompt"),
                 promptSchemaVersion = PROMPT_SCHEMA_VERSION,
@@ -80,10 +81,8 @@ class AnalysisConfigStore(private val app: Application) {
             // 首次读到旧协议配置时立即回写，保证任何后续读取都不再看到旧提示词。
             if (cleaned) {
                 o.put("promptSchemaVersion", PROMPT_SCHEMA_VERSION)
-                if (resetS1S2) {
-                    o.put("stage1Prompt", "")
-                    o.put("stage2Prompt", "")
-                }
+                if (resetS1) o.put("stage1Prompt", "")
+                if (resetS2) o.put("stage2Prompt", "")
                 if (resetS3) o.put("stage3Prompt", "")
                 if (resetDirector) o.put("audioDirectorPrompt", "")
                 // Preserve unrelated extension keys when upgrading the prompt schema.

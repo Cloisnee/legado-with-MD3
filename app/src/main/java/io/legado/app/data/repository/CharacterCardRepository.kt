@@ -357,7 +357,11 @@ class CharacterCardRepository(
                 CardAliasProjection.normalize(it.value) == CardAliasProjection.normalize(base.name.value)
             },
         )
-        return baseDoc.copy(base = base)
+        fun design(field: String, current: String) = overrides.firstOrNull {
+            it.fieldKey == field && !it.deleted && (it.locked || it.updatedAt > snapshotCreatedAt)
+        }?.value ?: current
+        return baseDoc.copy(base = base, voiceDesign = design("voiceDesign", baseDoc.voiceDesign),
+            portraitDesign = design("portraitDesign", baseDoc.portraitDesign))
     }
 
     suspend fun linksOfBook(bookKey: String) = withContext(Dispatchers.IO) {

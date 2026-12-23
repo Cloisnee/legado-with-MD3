@@ -130,6 +130,11 @@ data class RaVoiceProfile(
     val voiceRevision: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    val voiceMode: String = "pool",
+    val localRefPath: String = "",
+    val cloudVoiceId: String = "",
+    val designModelId: String = "",
+    val designPromptSnapshot: String = "",
 )
 
 data class RaCharacterView(
@@ -144,6 +149,7 @@ data class RaCharacterView(
     val appearanceCount: Int = 0,
     val appearanceChapters: List<Int> = emptyList(),
     val status: String = RaCharacterStatus.ACTIVE.storageValue,
+    val voiceMode: String = "pool",
 )
 
 data class RaScriptLineRow(

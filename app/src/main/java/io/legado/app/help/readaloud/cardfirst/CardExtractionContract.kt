@@ -46,7 +46,7 @@ object CardExtractionContract {
         if (revision.baseUpdates != null || revision.detailUpdates.totalCount != 0 || revision.relationAdds.isNotEmpty() ||
             revision.relationRemoves.isNotEmpty() || revision.doubtUpdates.isNotEmpty() ||
             revision.linkedCardAdds.isNotEmpty() || revision.linkedCardRemoves.isNotEmpty() ||
-            revision.voiceFrom != null || revision.mergeInto != null
+            revision.voiceFrom != null || revision.mergeInto != null || !revision.portraitDesign.isNullOrBlank()
         ) return false
         val event = revision.event
         val summary = revision.summary
@@ -172,6 +172,9 @@ object CardExtractionContract {
                 ev = CardContractJson.ev(it.ev, count))
         }.distinctBy { it.id }
 
+        private fun cleanDesign(raw: String?) = raw?.trim()
+            ?.takeUnless { it == "无" || it.equals("null", true) }.orEmpty().take(240)
+
         fun newCard(index: Int, card: NewCard): NewCard {
             val base = card.base
             val name = base.name.clean()
@@ -185,12 +188,15 @@ object CardExtractionContract {
                 ExtractionDetails(facts(identity), facts(faction), facts(ability), facts(appearance),
                     facts(personality), facts(speech), facts(behavior))
             }
+            val voice = card.voiceFrom.reference(card.tempId)
             return card.copy(
                 base = ExtractionBase(name, role, base.gender.gender(), base.age.age(), alias,
                     base.bodyForm?.takeIf { it.value.present() }?.bodyForm() ?: ExtractionFact("人形", "默认人形")), details = details,
                 relations = relations(card.relations), doubts = facts(card.doubts), event = card.event.clean(),
                 summary = card.summary.clean(), linkedCards = links(card.linkedCards, card.tempId),
-                voiceFrom = card.voiceFrom.reference(card.tempId),
+                voiceFrom = voice,
+                voiceDesign = if (role.value == "核心" && voice == null) cleanDesign(card.voiceDesign) else "",
+                portraitDesign = cleanDesign(card.portraitDesign),
             )
         }
 
@@ -224,6 +230,7 @@ object CardExtractionContract {
                 event = item.event?.takeIf { it.text.isNotBlank() }?.clean(),
                 summary = item.summary?.takeIf { it.text.isNotBlank() }?.clean(),
                 linkedCardAdds = links(item.linkedCardAdds, item.id), linkedCardRemoves = links(item.linkedCardRemoves, item.id),
+                portraitDesign = cleanDesign(item.portraitDesign).ifBlank { null },
                 voiceFrom = voice, mergeInto = merge,
             )
         }

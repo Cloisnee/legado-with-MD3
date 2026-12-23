@@ -207,12 +207,12 @@ class CardPublicationRoomTest {
         val dbFile = File(app.cacheDir, "card-first-115-116-${System.nanoTime()}.db")
         File("src/test/resources/fourstage-v12/full-room114.db").copyTo(dbFile)
         val migrated = Room.databaseBuilder(app, AppDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117, DatabaseMigrations.MIGRATION_117_118)
+            .addMigrations(DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117, DatabaseMigrations.MIGRATION_117_118, DatabaseMigrations.MIGRATION_118_119)
             .allowMainThreadQueries()
             .build()
         try {
             val sql = migrated.openHelper.writableDatabase
-            assertEquals(118, sql.version)
+            assertEquals(119, sql.version)
             assertEquals(3, sql.query("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('ra_visual_asset','ra_storyboard_shot','ra_book_visual_style')").use { it.moveToFirst(); it.getInt(0) })
             val tables = buildSet {
                 sql.query("select name from sqlite_master where type='table'").use { cursor ->
@@ -239,5 +239,24 @@ class CardPublicationRoomTest {
     companion object {
         private const val BOOK = "book-card-first"
         private const val SOURCE = "source-card-first"
+    }
+
+    @Test fun designsSurviveRevisionAndUserLocks() = runBlocking {
+        val card = newPerson(0).copy(voiceDesign = "温和", portraitDesign = "黑发")
+        val first = CardPublicationPlanner(BOOK, SOURCE, 0, "hash-0", "第一章").plan(
+            CardExtraction(newCards = listOf(card)), mapOf(card.tempId to MatchDecision(card.tempId, "A", reason = "新")),
+            emptyMap(), emptyMap(), 1, "request-0")
+        assertTrue(publish(first, 0, "hash-0"))
+        val h = cards.historyCorpus(BOOK, 1).single()
+        val delta = CardExtractionContract.decode(
+            """{"revisions":[{"id":"${h.cardId}","voiceDesign":"刺耳","portraitDesign":"白发"}]}""",
+            1, listOf(h.cardId)).extraction
+        fun plan(locks: Map<String, String>) = CardPublicationPlanner(BOOK, SOURCE, 1, "hash-1", "第二章").plan(
+            delta, emptyMap(), mapOf(h.cardId to h), mapOf(h.internalId to h), 2, "request-1",
+            listOf(CardUserConstraint(h.internalId, h.cardId, 1, emptyList(), null, null, false, locks, emptySet())))
+            .cards.single().document
+        assertEquals("温和", plan(emptyMap()).voiceDesign)
+        assertEquals("白发", plan(emptyMap()).portraitDesign)
+        assertEquals("黑发", plan(mapOf("portraitDesign" to "黑发")).portraitDesign)
     }
 }

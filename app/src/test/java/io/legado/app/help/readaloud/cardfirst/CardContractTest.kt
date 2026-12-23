@@ -62,8 +62,8 @@ class CardContractTest {
         }
         val s2Bytes = requireNotNull(javaClass.classLoader?.getResourceAsStream("cardfirst/prompts/2_S2历史人物卡比对.txt")).use { it.readBytes() }
         assertArrayEquals(s2Bytes, CardPrompts.DEFAULT_S2.toByteArray(Charsets.UTF_8))
-        assertEquals(21, CardPrompts.SCHEMA_VERSION)
-        assertEquals(21, io.legado.app.help.readaloud.analysis.AnalysisConfigStore.PROMPT_SCHEMA_VERSION)
+        assertEquals(22, CardPrompts.SCHEMA_VERSION)
+        assertEquals(22, io.legado.app.help.readaloud.analysis.AnalysisConfigStore.PROMPT_SCHEMA_VERSION)
         resources.forEach { (path, prompt) ->
             listOf("阶段1", "阶段2", "阶段3", "阶段一", "阶段二", "阶段三", "detailAdds", "detailRemoves", "\"resolve\"")
                 .forEach { forbidden -> assertFalse("$path contains forbidden token $forbidden", prompt.contains(forbidden)) }
@@ -554,4 +554,23 @@ class CardContractTest {
         assertEquals("侍卫【第3章】", twice.cards.single().document.base.name.value)
     }
 
+
+    @Test fun designsAreSoftCleanedAndBorrowingExampleIsExecutable() {
+        val sample = CardPrompts.DEFAULT_S1.substringAfter("【完整 JSON 输出示例】")
+            .substringAfter("```json").substringBefore("```")
+        val cards = CardExtractionContract.decode(sample, 14, listOf(1, 5, 10, 12).map { "正式编号_$it" })
+            .extraction.newCards
+        assertEquals(6, cards.size)
+        assertEquals("正式编号_10", cards.single { it.base.name.value == "王五(魔化)" }.voiceFrom)
+        assertTrue(cards.all { it.portraitDesign.isNotBlank() })
+        assertEquals(4, cards.count { it.voiceDesign.isNotBlank() })
+        for (role in listOf("核心", "特殊", "路人")) for (borrow in listOf(false, true)) {
+            val extra = """, "voiceDesign":"  清亮 ", "portraitDesign":"${"甲".repeat(260)}"""" +
+                if (borrow) """, "voiceFrom":"正式编号_1"""" else ""
+            val c = CardExtractionContract.decode(s1(role = role, optional = extra), 1, listOf("正式编号_1"))
+                .extraction.newCards.single()
+            assertEquals(if (role == "核心" && !borrow) "清亮" else "", c.voiceDesign)
+            assertEquals("甲".repeat(240), c.portraitDesign)
+        }
+    }
 }

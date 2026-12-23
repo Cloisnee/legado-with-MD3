@@ -25,7 +25,7 @@ object DatabaseMigrations {
             migration_108_109, migration_109_110, migration_110_111, migration_111_112, migration_112_113,
             migration_113_114,
             migration_114_115,
-            migration_115_116, migration_116_117, MIGRATION_117_118,
+            migration_115_116, migration_116_117, MIGRATION_117_118, MIGRATION_118_119,
         )
     }
 
@@ -1496,6 +1496,18 @@ object DatabaseMigrations {
             db.execSQL("CREATE UNIQUE INDEX `index_ra_visual_asset_bookKey_internalCardId_appearanceVersion_emotionBucket` ON `ra_visual_asset` (`bookKey`, `internalCardId`, `appearanceVersion`, `emotionBucket`)")
             db.execSQL("CREATE INDEX `index_ra_visual_asset_bookKey_internalCardId` ON `ra_visual_asset` (`bookKey`, `internalCardId`)")
             db.execSQL("CREATE INDEX `index_ra_visual_asset_bookKey_status` ON `ra_visual_asset` (`bookKey`, `status`)")
+        }
+    }
+
+    val MIGRATION_118_119 = object : Migration(118, 119) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `ra_card_voice` ADD COLUMN `voiceMode` TEXT NOT NULL DEFAULT 'pool'")
+            db.execSQL("ALTER TABLE `ra_card_voice` ADD COLUMN `localRefPath` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `ra_card_voice` ADD COLUMN `refTranscript` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `ra_card_voice` ADD COLUMN `cloudVoiceId` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `ra_card_voice` ADD COLUMN `designProviderId` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `ra_card_voice` ADD COLUMN `designModelId` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `ra_card_voice` ADD COLUMN `designPromptSnapshot` TEXT NOT NULL DEFAULT ''")
         }
     }
 

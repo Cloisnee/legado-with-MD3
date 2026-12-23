@@ -280,6 +280,9 @@ class CardPublicationPlanner(
                     .distinctBy { Triple(it.targetId, it.targetName, it.relation) },
                 events = (original.events + incoming.events).distinctBy { it.chapterIndex to it.text },
                 summary = mergedSummary,
+                voiceDesign = original.voiceDesign.ifBlank { incoming.voiceDesign },
+                portraitDesign = incoming.portraitDesign.takeIf { it.length > original.portraitDesign.length }
+                    ?: original.portraitDesign,
             )
             val merged = userConstraints.firstOrNull { it.internalId == internal }
                 ?.let { preserveUserLocks(original, mergedUnprotected, it) } ?: mergedUnprotected
@@ -570,6 +573,8 @@ class CardPublicationPlanner(
             doubts = card.doubts.map { fact(it) },
             summary = CardText(card.summary.text, refs(card.summary.ev)),
             voiceFrom = voiceFromInternal,
+            voiceDesign = if (card.base.roleType.value == "核心" && voiceFromInternal == null) card.voiceDesign else "",
+            portraitDesign = card.portraitDesign,
         )
     }
 
@@ -651,6 +656,7 @@ class CardPublicationPlanner(
             events = events.sortedBy { it.chapterIndex },
             summary = summary,
             voiceFrom = voiceFrom,
+            portraitDesign = revision.portraitDesign?.takeIf { it.isNotBlank() } ?: document.portraitDesign,
         )
     }
 
@@ -688,6 +694,8 @@ class CardPublicationPlanner(
         base = base.copy(aliases = aliases)
         return updated.copy(
             base = base,
+            voiceDesign = constraint.lockedValues["voiceDesign"] ?: updated.voiceDesign,
+            portraitDesign = constraint.lockedValues["portraitDesign"] ?: updated.portraitDesign,
             voiceFrom = if (constraint.voiceLocked) original.voiceFrom else updated.voiceFrom,
         )
     }

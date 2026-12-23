@@ -204,6 +204,20 @@ data class RaCardVoiceEntity(
     @SerialName("source") val source: String = "auto",
     @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
     @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "pool")
+    @SerialName("voiceMode") val voiceMode: String = "pool",
+    @ColumnInfo(defaultValue = "")
+    @SerialName("localRefPath") val localRefPath: String = "",
+    @ColumnInfo(defaultValue = "")
+    @SerialName("refTranscript") val refTranscript: String = "",
+    @ColumnInfo(defaultValue = "")
+    @SerialName("cloudVoiceId") val cloudVoiceId: String = "",
+    @ColumnInfo(defaultValue = "")
+    @SerialName("designProviderId") val designProviderId: String = "",
+    @ColumnInfo(defaultValue = "")
+    @SerialName("designModelId") val designModelId: String = "",
+    @ColumnInfo(defaultValue = "")
+    @SerialName("designPromptSnapshot") val designPromptSnapshot: String = "",
 )
 
 /** 真实改卡/合并/拆分的最小差异审计；查询不写大快照。 */

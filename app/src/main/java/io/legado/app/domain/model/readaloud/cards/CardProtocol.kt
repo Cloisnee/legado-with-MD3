@@ -76,6 +76,8 @@ data class NewCard(
     @SerialName("summary") val summary: ExtractionText = ExtractionText(),
     @SerialName("linkedCards") val linkedCards: List<ExtractionLink> = emptyList(),
     @SerialName("voiceFrom") val voiceFrom: String? = null,
+    @SerialName("voiceDesign") val voiceDesign: String = "",
+    @SerialName("portraitDesign") val portraitDesign: String = "",
 )
 
 @Serializable
@@ -138,6 +140,7 @@ data class CardRevision(
     /** null reference = absent; JsonNull = explicit clear. */
     @SerialName("voiceFrom") val voiceFrom: JsonElement? = null,
     @SerialName("mergeInto") val mergeInto: CardMerge? = null,
+    @SerialName("portraitDesign") val portraitDesign: String? = null,
 )
 
 @Serializable

@@ -20,10 +20,10 @@ class V12MigrationTest {
         val copy = File(app.cacheDir, "v12-migration-${System.nanoTime()}.db")
         File("src/test/resources/fourstage-v12/full-room114.db").copyTo(copy)
         val db = Room.databaseBuilder(app, AppDatabase::class.java, copy.absolutePath)
-            .addMigrations(DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117, DatabaseMigrations.MIGRATION_117_118).allowMainThreadQueries().build()
+            .addMigrations(DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117, DatabaseMigrations.MIGRATION_117_118, DatabaseMigrations.MIGRATION_118_119).allowMainThreadQueries().build()
         try {
             val sql = db.openHelper.writableDatabase
-            assertEquals(118, sql.version)
+            assertEquals(119, sql.version)
             assertEquals(3, sql.query("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('ra_visual_asset','ra_storyboard_shot','ra_book_visual_style')").use { it.moveToFirst(); it.getInt(0) })
             for (table in listOf("ra_card", "ra_card_version")) {
                 sql.query("select count(*) from $table").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
@@ -38,10 +38,10 @@ class V12MigrationTest {
         val copy = File(app.cacheDir, "v12-migration-${System.nanoTime()}.db")
         File("src/test/resources/fourstage-v12/full-room113.db").copyTo(copy)
         val db = Room.databaseBuilder(app, AppDatabase::class.java, copy.absolutePath)
-            .addMigrations(DatabaseMigrations.migration_113_114, DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117, DatabaseMigrations.MIGRATION_117_118).allowMainThreadQueries().build()
+            .addMigrations(DatabaseMigrations.migration_113_114, DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117, DatabaseMigrations.MIGRATION_117_118, DatabaseMigrations.MIGRATION_118_119).allowMainThreadQueries().build()
         try {
             val sql = db.openHelper.writableDatabase
-            assertEquals(118, sql.version)
+            assertEquals(119, sql.version)
             assertEquals(3, sql.query("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('ra_visual_asset','ra_storyboard_shot','ra_book_visual_style')").use { it.moveToFirst(); it.getInt(0) })
             for (table in listOf("ra_card", "ra_card_version")) {
                 sql.query("select count(*) from $table").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
@@ -85,7 +85,7 @@ class V12MigrationTest {
             .addMigrations(*DatabaseMigrations.migrations).allowMainThreadQueries().build()
         try {
             val sql = db.openHelper.writableDatabase
-            assertEquals(118, sql.version)
+            assertEquals(119, sql.version)
             sql.query("select name from sqlite_master where name in ('ra_scene','ra_direction_scene')").use { assertEquals(0, it.count) }
             sql.query("select * from ra_book_visual_style").use { cursor ->
                 assertEquals(expected, cursor.columnNames.toList())
@@ -108,5 +108,38 @@ class V12MigrationTest {
                 assertEquals(name.removePrefix("index_ra_book_visual_style_").split('_'), columns)
             }
         } finally { db.close(); file.delete() }
+    }
+
+    @Test fun room118VoiceMigrationPreservesRowAndSchemaHistory() {
+        val dir = File("schemas/io.legado.app.data.AppDatabase")
+        mapOf(
+            116 to "7afadf5e8f1dab0e59fdeb9afb830904636fda7fa8db3e09155601b4fdf6cddb",
+            117 to "da2c1d7f84ba86f8063b233ceacc18422c24ad9a9306a19c0ad3c417cf8d2741",
+            118 to "c86a48dad972616853d7857a5ddc6ae61e2313f904681b8afbb2ec9c419161ba",
+        ).forEach { (v, hash) ->
+            assertEquals(hash, java.security.MessageDigest.getInstance("SHA-256")
+                .digest(File(dir, "$v.json").readBytes()).joinToString("") { "%02x".format(it) })
+        }
+        assertTrue(File(dir, "119.json").isFile)
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).allowMainThreadQueries().build()
+        try {
+            val sql = db.openHelper.writableDatabase
+            val tables = org.json.JSONObject(File(dir, "118.json").readText()).getJSONObject("database").getJSONArray("entities")
+            val table = (0 until tables.length()).map { tables.getJSONObject(it) }.single { it.getString("tableName") == "ra_card_voice" }
+            sql.execSQL("DROP TABLE ra_card_voice")
+            sql.execSQL(table.getString("createSql").replace("\${TABLE_NAME}", "ra_card_voice"))
+            sql.execSQL("INSERT INTO ra_card_voice (internalCardId,bookKey,voiceTag,createdAt,updatedAt) VALUES ('c','b','tag',1,2)")
+            DatabaseMigrations.MIGRATION_118_119.migrate(sql)
+            sql.query("SELECT * FROM ra_card_voice").use { c ->
+                assertEquals(1, c.count)
+                assertTrue(c.moveToFirst())
+                fun get(name: String) = c.getString(c.getColumnIndexOrThrow(name))
+                assertEquals("tag", get("voiceTag"))
+                assertEquals("pool", get("voiceMode"))
+                listOf("localRefPath", "refTranscript", "cloudVoiceId", "designProviderId", "designModelId", "designPromptSnapshot")
+                    .forEach { assertEquals(it, "", get(it)) }
+            }
+        } finally { db.close() }
     }
 }

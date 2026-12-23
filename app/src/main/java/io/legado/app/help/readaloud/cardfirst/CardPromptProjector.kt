@@ -46,6 +46,7 @@ object CardPromptProjector {
         put("relations", relations(card.document, officialOf))
         put("events", events(card.document, beforeChapter))
         put("doubts", doubts(card.document, compactReason = false))
+        card.document.portraitDesign.takeIf { it.isNotBlank() }?.let { put("portraitDesign", JsonPrimitive(it)) }
         put("summary", JsonPrimitive(card.document.summary.text))
         put("linkedCards", linkedCards(card.linkedCards, inWindowOfficialIds))
     }

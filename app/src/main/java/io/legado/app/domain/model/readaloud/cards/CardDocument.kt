@@ -83,6 +83,8 @@ data class CardDocument(
     @SerialName("doubts") val doubts: List<CardFact> = emptyList(),
     @SerialName("summary") val summary: CardText,
     @SerialName("voiceFrom") val voiceFrom: String? = null,
+    @SerialName("voiceDesign") val voiceDesign: String = "",
+    @SerialName("portraitDesign") val portraitDesign: String = "",
 )
 
 /** 展示读最新 head，模型读冻结 snapshot，二者不得混用。 */

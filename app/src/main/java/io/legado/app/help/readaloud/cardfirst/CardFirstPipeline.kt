@@ -831,7 +831,7 @@ class CardFirstPipeline(
         val lockedRows = rows.filter { it.locked && !it.deleted }
         val lockedValues = lockedRows.mapNotNull { row ->
             when (row.fieldKey) {
-                "name", "roleType", "gender", "age", "bodyForm" -> row.fieldKey to row.value
+                "name", "roleType", "gender", "age", "bodyForm", "voiceDesign", "portraitDesign" -> row.fieldKey to row.value
                 else -> null
             }
         }.toMap()
