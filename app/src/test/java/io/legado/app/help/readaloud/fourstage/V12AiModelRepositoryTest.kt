@@ -217,8 +217,23 @@ class V12AiModelRepositoryTest {
     }
 
     @Test fun imageProbeUsesOnlyModelsGetAndClassifiesFailure() {
-        assertEquals(7, ImageSynthPlatforms.templates.map { it.id }.distinct().size)
+        val templates = ImageSynthPlatforms.templates
+        val ids = templates.map { it.id }
+        assertEquals(8, ids.size)
+        assertEquals(8, ids.distinct().size)
+        assertEquals(
+            setOf(
+                "openai_image", "agnes_image", "gemini_image", "volc_seedream",
+                "siliconflow_image", "dashscope_wanx", "custom", "sensenova_image",
+            ),
+            ids.toSet(),
+        )
         fun platform(url:String,protocol:String="openai")=AiProvider("p","p",url,"key",protocol=protocol,kind="image",platform="openai_image")
+        val senseNova = templates.single { it.id == "sensenova_image" }
+        assertEquals("https://token.sensenova.cn/v1", senseNova.baseUrl)
+        assertTrue(senseNova.img2Img)
+        assertEquals("sensenova_image", ImageSynthPlatforms.effectivePlatform(platform(senseNova.baseUrl)))
+        assertEquals("openai_image", ImageSynthPlatforms.effectivePlatform(platform("https://not-sensenova.cn/v1")))
         assertEquals("agnes_image",ImageSynthPlatforms.effectivePlatform(platform("https://api.agnes-ai.cn/v1")))
         assertEquals("agnes_image",ImageSynthPlatforms.effectivePlatform(platform("https://api.agnes-ai.com/v1")))
         assertEquals("gemini_image",ImageSynthPlatforms.effectivePlatform(platform("https://generativelanguage.googleapis.com/v1beta")))
