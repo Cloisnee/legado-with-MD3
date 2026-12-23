@@ -176,6 +176,6 @@ internal fun installArchiveViews(f: CardFirstIntegrationFixture) {
         single { BookCharacterArchiveViewModel(f.room.cards, f.visual) }
         single { CharacterDetailViewModel(RaCharacterRepository(f.room.cards),f.catalog,f.identities,f.planA,
             f.room.chapters,f.room.cards,f.textProvider,ReadAloudVoicePoolRepository(f.app),RaPortraitRepository(f.app),f.visual,
-            RaVoiceAuditionRepository(f.app,ReadAloudVoicePoolRepository(f.app)),WordLibraryRepository(f.app)) }
+            RaVoiceAuditionRepository(f.app,ReadAloudVoicePoolRepository(f.app),f.room.cards,f.aiVoice),WordLibraryRepository(f.app)) }
     })
 }

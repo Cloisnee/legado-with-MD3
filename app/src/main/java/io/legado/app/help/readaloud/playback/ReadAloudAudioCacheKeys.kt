@@ -30,6 +30,9 @@ object ReadAloudAudioCacheKeys {
         ReadAloudVoice.ENGINE_SYSTEM ->
             "system:${voice.id}:${voice.revision}:${voice.engineId}:${voice.speakerId}"
 
+        ReadAloudVoice.ENGINE_AI_VOICE ->
+            "ai_voice:${voice.id}:${voice.revision}:${voice.engineId}:${traitsHash(voice.traitsJson)}:$emotion:${instructionHash(instruction)}"
+
         ReadAloudVoice.ENGINE_TTS_SERVER ->
             "tts_server:${voice.id}:${voice.revision}:${voice.engineId}:${voice.speakerId}:" +
                 "${traitsHash(voice.traitsJson)}:$emotion:${instructionHash(instruction)}"

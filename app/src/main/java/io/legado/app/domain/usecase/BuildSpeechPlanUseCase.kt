@@ -1,5 +1,7 @@
 package io.legado.app.domain.usecase
 
+import io.legado.app.help.readaloud.voice.AiVoiceLineSynthesizer
+
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.data.repository.CharacterCardRepository
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
@@ -15,6 +17,7 @@ import io.legado.app.help.readaloud.playback.SpeechVoiceSource
 class BuildSpeechPlanUseCase(
     private val cards: CharacterCardRepository,
     private val voices: SpeechVoiceSource,
+    private val ai: AiVoiceLineSynthesizer? = null,
 ) {
 
     suspend operator fun invoke(
@@ -42,6 +45,10 @@ class BuildSpeechPlanUseCase(
         val resolvedIds = segments.mapNotNull { it.characterId }.distinct().associateWith { id ->
             cards.resolveInternal(bookKey, id)
         }
+        val route = ai?.route()
+        val exclusive = if (route == null) emptyMap() else voiceMap.mapNotNull { (id, row) ->
+            if (cardMap[id]?.roleType != "核心") null else ai.voice(row, route)?.let { id to it }
+        }.toMap()
         val chapterIndex = segments.first().chapterIndex
         val chapterSeed = bookKey.hashCode() * 31 + chapterIndex
         val voiceCache = HashMap<String, ReadAloudVoice?>()
@@ -60,18 +67,19 @@ class BuildSpeechPlanUseCase(
             val internalId = segment.characterId?.let { resolvedIds[it] }
             val card = internalId?.let(cardMap::get)
             val voiceTag = internalId?.let { voiceMap[it]?.voiceTag }.orEmpty()
-            val characterVoice = voiceOfTag(voiceTag)
+            val pool = voiceOfTag(voiceTag)
+            val characterVoice = exclusive[internalId] ?: pool
             val gender = card?.gender ?: "男"
             val fallbackDialog = if (role == SpeechRoleType.Narrator) null else dialogVoice(gender)
             val primary = if (role == SpeechRoleType.Narrator) narrator else characterVoice ?: fallbackDialog ?: narrator
-            val fallbackVoices = listOfNotNull(fallbackDialog, narrator)
+            val fallbackVoices = listOfNotNull(pool.takeIf { role != SpeechRoleType.Narrator }, fallbackDialog, narrator)
                 .distinctBy(ReadAloudVoice::id).filterNot { it.id == primary?.id }
             SpeechPlanItem(
                 segment = segment,
                 voice = primary,
                 fallbackVoices = fallbackVoices,
-                emotionTag = emotionBySegment[segment.id].orEmpty(),
-                instruction = instructionBySegment[segment.id].orEmpty(),
+                emotionTag = if (role == SpeechRoleType.Narrator) "" else emotionBySegment[segment.id].orEmpty(),
+                instruction = if (role == SpeechRoleType.Narrator) "" else instructionBySegment[segment.id].orEmpty(),
                 characterDisplayName = if (role == SpeechRoleType.Narrator) {
                     ""
                 } else {

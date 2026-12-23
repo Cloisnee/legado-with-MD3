@@ -120,7 +120,8 @@ class ReadAloudPlaybackQueue private constructor(
          */
         fun narratorVoiceOf(plan: List<SpeechPlanItem>): ReadAloudVoice? =
             plan.firstOrNull { it.segment.roleType == SpeechRoleType.Narrator }?.voice
-                ?: plan.firstOrNull()?.voice
+                ?: plan.firstOrNull()?.voice?.takeUnless { it.engineType == ReadAloudVoice.ENGINE_AI_VOICE }
+                ?: plan.firstOrNull()?.fallbackVoices?.lastOrNull { it.engineType != ReadAloudVoice.ENGINE_AI_VOICE }
 
         fun from(plan: List<SpeechPlanItem>): ReadAloudPlaybackQueue {
             if (plan.isEmpty()) return Empty

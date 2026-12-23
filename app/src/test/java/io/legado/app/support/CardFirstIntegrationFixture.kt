@@ -1,5 +1,7 @@
 package io.legado.app.support
 
+import io.legado.app.help.readaloud.voice.*
+
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.github.jing332.compat.fs.TtsDirProvider
@@ -40,7 +42,7 @@ import java.util.concurrent.Executors
 class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.help.readaloud.visual.ImageSynthClient?=null) : AutoCloseable {
     val app: Application = ApplicationProvider.getApplicationContext()
     val base: File = TtsDirProvider.baseDir(app)
-    private val storeNames = listOf("visual_styles.json", "ai_models.json", "analysis_config.json", "readaloud_ext.json", "voices.json", "plugins.json")
+    private val storeNames = listOf("pending_cloud_voice_deletes.json", "visual_styles.json", "ai_models.json", "analysis_config.json", "readaloud_ext.json", "voices.json", "plugins.json")
     private val saved = storeNames.associateWith { File(base,"_store/$it").takeIf(File::isFile)?.readBytes() }
     private val savedBareWords = File(base, "data/${WordLibraryRepository.BARE_WORDS_FILE}").takeIf(File::isFile)?.readBytes()
     private val memory = InMemoryAppDatabaseFixture(app)
@@ -52,7 +54,14 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     val ai = AiSpeechClient(models,scheduler)
     val identities = RaBookIdentityRepository(db,db.raBuildDao,db.bookDao,room.builds)
     val catalog = ReadAloudCatalogRepository(db.bookDao,db.bookChapterDao,db.raBuildDao,room.builds)
-    val casting = CardVoiceCasting(ReadAloudVoicePoolRepository(app),room.cards,db,room.gate)
+    val aloud = AloudSettings()
+    val routes = VoiceDesignRouteResolver(aloud, models)
+    val refs = VoiceRefAudioProcessor(app)
+    val designClients = VoiceDesignClients()
+    val cloud = CloudVoiceDeletes(app, models, designClients)
+    val designs = VoiceDesignService(db, room.cards, room.gate, routes, designClients, refs, cloud, VoiceDesignScheduler())
+    val aiVoice = AiVoiceLineSynthesizer(routes, room.cards, refs, VoiceSynthClients())
+    val casting = CardVoiceCasting(ReadAloudVoicePoolRepository(app),room.cards,db,room.gate,designs)
     val planA = RaPlanARepository(db,db.raPlanADao)
     val styles = io.legado.app.help.readaloud.visual.VisualStyleStore(app)
     val visual = RaVisualRepository(db, styles, app, catalog)
@@ -62,7 +71,6 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     val portraitVisual=io.legado.app.help.readaloud.visual.PortraitVisualService(app,db,room.cards,visual,visualStorage,styles,models,imageScheduler)
     val storyboardVisual=io.legado.app.help.readaloud.visual.StoryboardVisualService(app,db,visual,visualStorage,models,imageScheduler,portraitVisual,styles)
     val soundscape = SoundscapeDirectorService(db.raDirectionDao,models,ai,config,catalog,room.builds,db,room.gate,visual,styles,storyboardVisual)
-    val aloud = AloudSettings()
     val reading = ReadingSettings()
     val wordLibrary = WordLibraryRepository(app)
     val genericClassifier: io.legado.app.domain.gateway.GenericNameClassifier get() = wordLibrary
@@ -125,6 +133,17 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
                 if (director) listOf(AiModelEntry("director","fixture","director","director",requestAttempts=1,validateRetries=0,timeoutMs=10_000)) else emptyList(),
             stages=AiStageAssignments(stage1=if(s1) listOf("stage1") else emptyList(),stage2=if(s2) listOf("stage2") else emptyList(),stage3=if(s3) listOf("stage3") else emptyList(),audioDirector=if(director) listOf("director") else emptyList())))
     }
+    suspend fun enableDesign(url: String, cloudMode: Boolean = false) {
+        val cfg = models.load()
+        val provider = AiProvider("vd", "设计", url, java.util.UUID.randomUUID().toString(), kind = "voice_design",
+            platform = if (cloudMode) "dashscope_vd" else "mimo_vd", maxConcurrency = 2)
+        val clone = provider.copy(id = "vc", name = "克隆", kind = "voice_clone", platform = "mimo_vc")
+        val design = AiModelEntry("vd", "vd", "设计", "vd-tts", timeoutMs = 5000)
+        check(models.save(cfg.copy(providers = cfg.providers + listOf(provider, clone),
+            models = cfg.models + listOf(design, design.copy(id = "vc", providerId = "vc", modelId = "vc-tts")),
+            stages = cfg.stages.copy(synthVoiceDesign = listOf("vd"), synthVoiceClone = if (cloudMode) emptyList() else listOf("vc")))))
+        aloud.update { it.copy(enableCoreVoiceDesign = true) }
+    }
     fun user(request:JSONObject): JSONObject = JSONObject(request.getJSONArray("messages").getJSONObject(1).getString("content").substringBefore("\n\n【上次结构错误】"))
     fun system(request:JSONObject):String = request.getJSONArray("messages").getJSONObject(0).getString("content")
     fun visualResponse(request: JSONObject, allLines: Boolean = false): String {
@@ -184,6 +203,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
         }
     }
     override fun close() {
+        designs.scheduler.close(); cloud.close()
         runBlocking { coordinator.stopSession().forEach { it.join() } }
         soundscape.cancelBook(bookKey)
         storyboardVisual.close()

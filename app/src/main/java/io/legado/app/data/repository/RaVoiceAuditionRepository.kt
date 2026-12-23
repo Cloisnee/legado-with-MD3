@@ -1,5 +1,7 @@
 package io.legado.app.data.repository
 
+import io.legado.app.help.readaloud.voice.AiVoiceLineSynthesizer
+
 import android.app.Application
 import android.media.MediaPlayer
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +14,8 @@ import kotlinx.coroutines.withContext
 class RaVoiceAuditionRepository(
     private val app: Application,
     private val voicePool: ReadAloudVoicePoolRepository,
+    private val cards: CharacterCardRepository,
+    private val ai: AiVoiceLineSynthesizer,
 ) {
 
     sealed interface Outcome {
@@ -22,6 +26,25 @@ class RaVoiceAuditionRepository(
     private val centerRepo by lazy { TtsServerCenterRepository(app) }
     private val playerLock = Any()
     private var player: MediaPlayer? = null
+
+    suspend fun auditionCard(bookKey: String, internalCardId: String,
+        defaultText: String = "你好，这是一段角色试听语音。",
+    ): Outcome = withContext(Dispatchers.IO) {
+        val row = cards.voice(internalCardId)?.takeIf { it.bookKey == bookKey }
+            ?: return@withContext Outcome.Failed("未配音")
+        if (row.voiceMode != "pool") {
+            ai.preview(row)?.let { return@withContext play(it.absolutePath) }
+            if (row.voiceMode == "design_cloud") {
+                val voice = ai.route()?.let { ai.voice(row, it) } ?: return@withContext Outcome.Failed("请先配置原声音设计平台")
+                val target = java.io.File.createTempFile("voice_audition_", ".mp3", app.cacheDir)
+                try {
+                    val out = ai.synthesize(voice, defaultText, "", "", target, 30000)
+                    return@withContext if (out.ok) play(target.absolutePath) else Outcome.Failed(out.reason ?: "合成失败")
+                } finally { target.delete() }
+            }
+        }
+        audition(row.voiceTag, defaultText)
+    }
 
     suspend fun audition(voiceTag: String, text: String): Outcome {
         if (voiceTag.isBlank()) return Outcome.Failed("该方案未设置声线")
@@ -39,6 +62,10 @@ class RaVoiceAuditionRepository(
         if (out?.ok != true || path.isNullOrBlank()) {
             return Outcome.Failed("试听失败：${out?.message?.ifBlank { "合成失败" } ?: "合成失败"}")
         }
+        return play(path)
+    }
+
+    private suspend fun play(path: String): Outcome {
         return try {
             withContext(Dispatchers.IO) {
                 synchronized(playerLock) {

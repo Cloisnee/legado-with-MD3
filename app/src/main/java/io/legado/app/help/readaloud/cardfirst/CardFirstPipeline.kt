@@ -460,6 +460,7 @@ class CardFirstPipeline(
                 },
             )
             if (!ok) return@withContext CardsOutcome.Stale
+            voiceCasting.preheat(input.bookKey, publication.chapterInternalIds, input.generation)
             notifyPortraits(input, scriptReady = false)
             val row = chapterCards.chapterCards(
                 input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash,
@@ -856,7 +857,7 @@ class CardFirstPipeline(
             },
             voiceTag = voice?.voiceTag,
             voiceRevision = voice?.voiceRevision,
-            voiceLocked = voice?.locked == true || lockedRows.any { it.fieldKey.startsWith("voice") },
+            voiceLocked = voice?.locked == true || lockedRows.any { it.fieldKey == "voice" },
             lockedValues = lockedValues,
             cannotMergeWith = cannot,
             lockedAliases = lockedAliases,

@@ -1,5 +1,7 @@
 package io.legado.app.domain.usecase
 
+import io.legado.app.help.readaloud.voice.AiVoiceLineSynthesizer
+
 import io.legado.app.constant.AppLog
 import io.legado.app.data.repository.ReadAloudAudioCacheRepository
 import io.legado.app.data.repository.ReadAloudCatalogRepository
@@ -25,7 +27,7 @@ import java.io.File
  * 批量合成一章的朗读音频（音频管理页「缓存缺失条目」/「整本缓存」）。
  *
  * 与播放侧共用同一 V4 播放计划（characterId → voiceProfile → voiceId）、同一缓存命名契约。
- * 只合成 tts_server 引擎声线；系统声线句先跳过。
+ * 合成插件与专属声线；系统声线句先跳过。
  */
 class SynthesizeChapterAudioUseCase(
     private val audioCache: ReadAloudAudioCacheRepository,
@@ -36,6 +38,7 @@ class SynthesizeChapterAudioUseCase(
     private val buildSpeechPlan: BuildSpeechPlanUseCase,
     private val settingsGateway: ReadAloudSettingsGateway,
     private val loudness: LoudnessNormalizer,
+    private val aiVoice: AiVoiceLineSynthesizer,
 ) {
 
     data class Result(
@@ -128,7 +131,7 @@ class SynthesizeChapterAudioUseCase(
                 onProgress(done + failed + skipped, total)
                 return@forEachIndexed
             }
-            if (voice.engineType != ReadAloudVoice.ENGINE_TTS_SERVER) {
+            if (voice.engineType !in setOf(ReadAloudVoice.ENGINE_TTS_SERVER, ReadAloudVoice.ENGINE_AI_VOICE)) {
                 skipped++
                 skippedOtherEngine++
                 onProgress(done + failed + skipped, total)
@@ -161,30 +164,20 @@ class SynthesizeChapterAudioUseCase(
             } else {
                 ReadAloudEmotion.forPlugin(item.emotionTag)
             }
-            var outcome = synthesizer.synthesize(
-                voice.traitsJson,
-                text,
-                temp,
-                timeoutMs = timeoutMs,
-                emotion = emotion,
-                instruction = if (item.segment.roleType == SpeechRoleType.Narrator) "" else item.instruction,
-                maxWatermarkRetry = settings.watermarkRetry,
-            )
+            suspend fun synthesizeLine(): TtsServerSynthesizer.Outcome {
+                val directive = if (item.segment.roleType == SpeechRoleType.Narrator) "" else item.instruction
+                return if (voice.engineType == ReadAloudVoice.ENGINE_AI_VOICE) {
+                    aiVoice.synthesize(voice, text, emotion, directive, temp, timeoutMs)
+                } else synthesizer.synthesize(voice.traitsJson, text, temp, timeoutMs, emotion, directive, settings.watermarkRetry)
+            }
+            var outcome = synthesizeLine()
             val maxRetry = settings.ttsMaxRetry.coerceIn(0, 10)
             var retried = 0
             while (!outcome.ok && retried < maxRetry) {
                 retried++
                 AppLog.putAudio("【音频缓存·$chLabel】批量合成失败，第 $retried/$maxRetry 次重试 #$index")
                 delay(500)
-                outcome = synthesizer.synthesize(
-                    voice.traitsJson,
-                    text,
-                    temp,
-                    timeoutMs = timeoutMs,
-                    emotion = emotion,
-                    instruction = if (item.segment.roleType == SpeechRoleType.Narrator) "" else item.instruction,
-                    maxWatermarkRetry = settings.watermarkRetry,
-                )
+                outcome = synthesizeLine()
             }
             if (outcome.ok) {
                 if (!raBuild.canUseGeneration(summary.bookKey, chapterIndex, generation)) {

@@ -414,7 +414,7 @@ val appModule = module {
     singleOf(::AppStartupMaintenanceUseCase)
     singleOf(::BackupRestoreUseCase)
     singleOf(::BatchCacheDownloadUseCase)
-    singleOf(::BuildSpeechPlanUseCase)
+    single { BuildSpeechPlanUseCase(get(), get(), get<AiVoiceLineSynthesizer>()) }
     singleOf(::SpeechVoiceResolver)
     single<SpeechVoiceSource> { get<SpeechVoiceResolver>() }
     singleOf(::AiModelRepository)
@@ -448,7 +448,7 @@ val appModule = module {
     singleOf(::RaVoiceAuditionRepository)
     singleOf(::RaDirectionRepository)
     single<GenericNameClassifier> { get<WordLibraryRepository>() }
-    singleOf(::CardVoiceCasting)
+    single { CardVoiceCasting(get(), get(), get(), get(), get<VoiceDesignService>()) }
     singleOf(::ReadAloudAudioCacheRepository)
     singleOf(::LoudnessNormalizer)
     singleOf(::SynthesizeChapterAudioUseCase)

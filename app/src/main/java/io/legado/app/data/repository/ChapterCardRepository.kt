@@ -231,11 +231,13 @@ class ChapterCardRepository(
                 if (currentOverrides != constraint.overrides) return@withTransaction false
                 val currentVoice = cardDao.voice(constraint.internalId)
                 val currentVoiceLocked = currentVoice?.locked == true || currentOverrides.any {
-                    it.fieldKey.startsWith("voice") && it.locked && !it.deleted
+                    it.fieldKey == "voice" && it.locked && !it.deleted
                 }
-                if (currentVoice?.voiceTag != constraint.voiceTag ||
-                    currentVoice?.voiceRevision != constraint.voiceRevision ||
-                    currentVoiceLocked != constraint.voiceLocked
+                // 上章 S2 在途的自动设计完成不改变用户约束；用户改声线仍须拒绝过期发布。
+                val completedDesign = currentVoice?.source == "design" && !currentVoiceLocked &&
+                    (constraint.voiceRevision ?: 0L) + 1 == currentVoice.voiceRevision
+                if (currentVoiceLocked != constraint.voiceLocked || (!completedDesign &&
+                        (currentVoice?.voiceTag != constraint.voiceTag || currentVoice?.voiceRevision != constraint.voiceRevision))
                 ) return@withTransaction false
             }
             val nextNumber = characterCards.nextCardNumber(bookKey)

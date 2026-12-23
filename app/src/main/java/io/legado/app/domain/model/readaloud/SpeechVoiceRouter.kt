@@ -25,6 +25,7 @@ object SpeechVoiceRouter {
         }.filterNotNull()
             .filter {
                 it.enabled && it.available && !it.excluded &&
+                    (it.engineType != ReadAloudVoice.ENGINE_AI_VOICE || (!cue.isChapterTitle && cue.roleType != SpeechRoleType.Narrator)) &&
                     it.engineType in supportedEngineTypes
             }
             .distinctBy(ReadAloudVoice::id)

@@ -1,5 +1,7 @@
 package io.legado.app.service
 
+import io.legado.app.help.readaloud.voice.AiVoiceLineSynthesizer
+
 import android.annotation.SuppressLint
 import android.app.Application
 import android.app.PendingIntent
@@ -151,6 +153,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     /** 批215：最近一次请求的声线增益（mB；会话就绪/重建后回放用；绝不落到 session=0 全局会话） */
     private var loudnessGainMb: Int = 0
     // [TTS-Server 移植] 内嵌引擎合成器（engineType = tts_server）
+    private val aiVoice by lazy { GlobalContext.get().get<AiVoiceLineSynthesizer>() }
     private val ttsServerSynthesizer by lazy {
         com.github.jing332.tts.readaloud.TtsServerSynthesizer(this)
     }
@@ -742,6 +745,10 @@ class HttpReadAloudService : BaseReadAloudService(),
                                         ) null else "系统TTS合成失败"
                                     }
 
+                                    ReadAloudVoice.ENGINE_AI_VOICE -> synthesizeWithRetry(cueLabel, speakText) {
+                                        aiVoice.synthesize(routedVoice, speakText, cueEmotion, cue?.instruction.orEmpty(),
+                                            partFile, ttsSynthTimeoutMs).reason
+                                    }
                                     ReadAloudVoice.ENGINE_TTS_SERVER -> synthesizeWithRetry(cueLabel, speakText) {
                                         // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
                                         // 情绪按冻结计划下发（角色“平静”原样保留）；插件经 ttsrv.tts.emotion 读取
@@ -1072,6 +1079,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                 raBuild, prepared.bookKey, prepared.chapterIndex, prepared.generation, cacheFile,
             ) { partFile ->
                 when (routedVoice.engineType) {
+                    ReadAloudVoice.ENGINE_AI_VOICE -> aiVoice.synthesize(routedVoice, speakText, cue?.emotion.orEmpty(),
+                        cue?.instruction.orEmpty(), partFile, ttsSynthTimeoutMs).reason
                     ReadAloudVoice.ENGINE_TTS_SERVER -> {
                         // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
                         val outcome = ttsServerSynthesizer.synthesize(
@@ -1198,6 +1207,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             supportedEngineTypes = setOf(
                 ReadAloudVoice.ENGINE_SYSTEM,
                 ReadAloudVoice.ENGINE_TTS_SERVER,
+                ReadAloudVoice.ENGINE_AI_VOICE,
             ),
             defaultRoute = SpeechEngineRoute(
                 engineType = ReadAloud.coordinatorDefaultEngineType,

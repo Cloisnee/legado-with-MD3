@@ -1,5 +1,8 @@
 package io.legado.app.help.readaloud.cardfirst
 
+import io.legado.app.domain.model.readaloud.*
+import io.legado.app.help.readaloud.playback.ReadAloudAudioCacheKeys
+
 import android.app.Application
 import com.github.jing332.tts.store.TtsConfigStore
 import io.legado.app.data.entities.readaloud.RaCardVoiceEntity
@@ -180,5 +183,19 @@ class CardVoiceBindingTest {
             assertEquals(ensure(f,realLi.internalId).voiceTag,ensure(f,disguise.internalId).voiceTag)
             assertTrue(f.db.characterCardDao.redirectsOfBook(f.bookKey).isEmpty())
         }
+    }
+
+    @Test fun aiCacheIdentityAndTitleRouting() {
+        val v = ReadAloudVoice("ai_voice:actor", ReadAloudVoice.ENGINE_AI_VOICE, "design_local", "actor", "专属声线", "model1", revision = 2)
+        fun key(voice: ReadAloudVoice = v, emotion: String = "温柔", direction: String = "低声") =
+            ReadAloudAudioCacheKeys.voiceKey(voice, emotion, direction, SpeechRoleType.Character)
+        assertTrue(key().startsWith("ai_voice:ai_voice:actor:2:design_local:"))
+        assertTrue(":温柔:" in key())
+        assertEquals(5, setOf(key(), key(v.copy(revision = 3)), key(v.copy(traitsJson = "model2")),
+            key(emotion = "开心"), key(direction = "高声")).size)
+        val narrator = v.copy(id = "n", engineType = ReadAloudVoice.ENGINE_TTS_SERVER)
+        val cue = ReadAloudPlaybackCue("标题", 0, 0, -1, v, listOf(narrator), SpeechRoleType.Narrator, null, isChapterTitle = true)
+        assertEquals(narrator, SpeechVoiceRouter.route(cue, setOf(v.engineType, narrator.engineType),
+            SpeechEngineRoute(narrator.engineType, "default")).voice)
     }
 }

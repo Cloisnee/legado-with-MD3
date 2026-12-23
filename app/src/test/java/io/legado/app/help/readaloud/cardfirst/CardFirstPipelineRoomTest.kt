@@ -364,4 +364,57 @@ class CardFirstPipelineRoomTest {
             assertEquals(cfg, f.config.load())
         }
     }
+
+    @Test fun humanWarmupAndSpeakingOnlyNonhumanAndBorrowerUseRealDesignRequests() = runBlocking {
+        mockwebserver3.MockWebServer().use { server ->
+            server.start()
+            CardFirstIntegrationFixture().use { f ->
+                f.enableDesign(server.url("/v1").toString())
+                repeat(2) { server.enqueue(mockwebserver3.MockResponse.Builder()
+                    .body("""{"choices":[{"message":{"audio":{"data":"SUQzeA=="}}}]}""").build()) }
+                val names = listOf("沈渊", "白灵", "小五", "老汉", "播报器", "沈渊(魔化)")
+                val newCards = names.mapIndexed { i, name ->
+                    val row = JSONObject(f.newCardResponse(name)).getJSONArray("newCards").getJSONObject(0)
+                    row.put("tempId", "临时编号_${i + 1}").put("voiceDesign", "声线$name")
+                    val base = row.getJSONObject("base")
+                    if (i == 1 || i == 2) base.put("bodyForm", JSONObject().put("value", "非人形"))
+                    if (i == 3 || i == 4) base.getJSONObject("roleType").put("value", if (i == 3) "路人" else "特殊")
+                    if (i == 5) row.put("voiceFrom", "临时编号_1")
+                    row
+                }
+                f.response = { req -> when (req.getString("model")) {
+                    "stage1" -> JSONObject().put("newCards", JSONArray(newCards)).toString()
+                    "stage3" -> JSONObject().put("lines", JSONObject().apply {
+                        for (i in 1..f.user(req).getInt("sliceCount")) put(i.toString(),
+                            JSONArray().put(if (i == 1) "正式编号_2" else "正式编号_6").put("平静").put("语调平稳"))
+                    }).toString()
+                    else -> f.defaultResponse(req)
+                } }
+                val input = f.input(text = "白灵问：“你好？”沈渊(魔化)答：“好。”")
+                assertTrue(f.pipeline.ensureCards(input, AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
+                fun prompt() = JSONObject(requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body!!.utf8())
+                    .getJSONArray("messages").getJSONObject(0).getString("content")
+                assertEquals("声线沈渊", prompt())
+                withTimeout(8000) { while (f.room.cards.voicesOfBook(f.bookKey).isEmpty()) delay(20) }
+                assertEquals(1, server.requestCount)
+                val result = f.pipeline.ensureScript(input, AiPriority.P0_CURRENT)
+                assertTrue(result.toString(), result is ScriptOutcome.Ready)
+                assertEquals("声线白灵", prompt())
+                val rows = f.room.cards.voicesOfBook(f.bookKey).associateBy { it.internalCardId }
+                assertEquals(3, rows.size)
+                val ids = f.room.cards.cards(f.bookKey).associate { it.displayName to it.internalId }
+                val owner = rows.getValue(ids.getValue("沈渊"))
+                val copy = rows.getValue(ids.getValue("沈渊(魔化)"))
+                assertEquals("design_local", owner.voiceMode)
+                assertTrue(f.aiVoice.preview(owner)!!.isFile)
+                assertEquals(owner.localRefPath, copy.localRefPath)
+                assertEquals(owner.voiceMode, copy.voiceMode)
+                assertEquals(owner.cloudVoiceId, copy.cloudVoiceId)
+                assertEquals(owner.internalCardId, copy.voiceFromCardId)
+                assertEquals("design_local", rows.getValue(ids.getValue("白灵")).voiceMode)
+                f.designs.ensureDesigned(f.bookKey, rows.keys.toList(), input.generation)
+                assertEquals(2, server.requestCount)
+            }
+        }
+    }
 }

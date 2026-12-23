@@ -1,5 +1,7 @@
 package io.legado.app.help.readaloud.cardfirst
 
+import io.legado.app.help.readaloud.voice.VoiceDesignService
+
 import androidx.room.withTransaction
 import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDatabase
@@ -24,7 +26,12 @@ class CardVoiceCasting(
     private val cards: CharacterCardRepository,
     private val database: AppDatabase,
     private val generationGate: RaBuildGenerationGate,
+    private val designs: VoiceDesignService? = null,
 ) {
+
+    fun preheat(book: String, ids: List<String>, generation: Long) {
+        designs?.preheat(book, ids, generation)
+    }
 
     data class UsedCard(
         val internalId: String,
@@ -45,6 +52,8 @@ class CardVoiceCasting(
         forceGenderRefresh: Boolean = true,
     ): Map<String, RaCardVoiceEntity>? = bookLocks.getOrPut(bookKey) { Mutex() }.withLock {
         if (usedCards.isEmpty()) return@withLock emptyMap()
+        if (!generationGate.isCurrent(bookKey, generation)) return@withLock null
+        designs?.ensureDesigned(bookKey, usedCards.map { it.internalId }, generation)
         val groups = runCatching { voicePool.loadActiveVoiceGroups() }.getOrDefault(emptyList())
         val tagEntries = runCatching { voicePool.loadActivePoolTagEntries() }.getOrDefault(emptyMap())
         val existing = cards.voicesOfBook(bookKey).associateBy { it.internalCardId }.toMutableMap()
@@ -105,6 +114,7 @@ class CardVoiceCasting(
                 val current = existing[internalId]
                 val gender = document.base.gender.value
                 if (current != null && current.locked) return current
+                if (current != null && current.voiceMode != "pool") return current
                 if (current != null && current.voiceTag.isNotBlank()) {
                     // AI 修正真实性别：严格一卡一行原地换声；改名/类型变化不变声。
                     val ageBands = mapOf("幼年" to 0, "少年" to 1, "青年" to 2, "中年" to 3, "老年" to 4)
@@ -141,7 +151,7 @@ class CardVoiceCasting(
                         bindingOf(sourceCard.internalId, sourceCard.document)
                     } else {
                         val saved = existing[voiceFrom]
-                        if (saved != null && saved.voiceTag.isNotBlank()) saved else {
+                        if (saved != null && (saved.voiceTag.isNotBlank() || saved.voiceMode != "pool")) saved else {
                             val sourceEntity = cards.card(voiceFrom)
                             if (sourceEntity != null && sourceEntity.bookKey != bookKey) {
                                 error("借声来源跨书：$voiceFrom")
@@ -188,7 +198,7 @@ class CardVoiceCasting(
                 dirty.forEach { internalId ->
                     val binding = existing[internalId] ?: return@forEach
                     val current = cards.voice(internalId)
-                    val effective = if (current?.locked == true) current else binding
+                    val effective = if (current != null && (current.locked || current.voiceMode != "pool")) current else binding
                     cards.bindVoice(effective)
                     if (internalId in result) result[internalId] = effective
                 }
