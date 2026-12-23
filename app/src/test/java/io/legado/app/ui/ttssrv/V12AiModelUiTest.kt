@@ -50,7 +50,8 @@ class V12AiModelUiTest {
                 AiModelEntry("i", "p", "图像模型", "agnes-image-2.1-flash"),
             )))
         }
-        startKoin { modules(module { single<Context> { app }; single { app }; single { repo } }) }
+        startKoin { modules(module { single<Context> { app }; single { app }; single { repo }
+            single { io.legado.app.help.readaloud.voice.VoiceDesignRouteResolver(io.legado.app.data.repository.ReadAloudSettingsRepository(), repo) } }) }
     }
 
     @After fun cleanup() { stopKoin() }

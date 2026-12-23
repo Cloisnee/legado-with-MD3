@@ -39,18 +39,20 @@ class RaVisualRepository(
         database.characterCardDao.versionAt(book, owner, chapter)
             ?: database.characterCardDao.latestVersionBefore(book, owner, chapter)
 
-    /** 只叠加用户对形态的显式纠错，不从最新头表借用未来章节的外观。 */
+    /** 只叠加用户对形态、画像设计的显式纠错，不从最新头表借用未来章节的外观。 */
     suspend fun atChapter(card: RaCardEntity, chapter: Int): RaCardEntity {
         val version = cardVersion(card.bookKey, card.internalId, chapter) ?: return card
         val frozen = card.copy(displayName = version.displayName, gender = version.gender, ageBand = version.ageBand,
             roleType = version.roleType, cardDocumentJson = version.cardDocumentJson)
         if (!card.userEdited) return frozen
-        val edit = database.raPlanADao.override(card.bookKey, card.internalId, "bodyForm")
-            ?.takeIf { !it.deleted && it.value.isNotBlank() && (it.locked || it.updatedAt > version.createdAt) }
-            ?: return frozen
+        val edits = database.raPlanADao.overrides(card.bookKey, card.internalId)
+            .filter { !it.deleted && (it.locked || it.updatedAt > version.createdAt) }.associateBy { it.fieldKey }
         val doc = runCatching { RaJsonCodec.decode<CardDocument>(version.cardDocumentJson) }.getOrNull() ?: return frozen
-        val form = doc.base.bodyForm.copy(value = edit.value.trim(), reason = "用户手动修改")
-        return frozen.copy(cardDocumentJson = RaJsonCodec.encode(doc.copy(base = doc.base.copy(bodyForm = form))))
+        val form = edits["bodyForm"]?.value?.takeIf { it.isNotBlank() }?.let {
+            doc.base.bodyForm.copy(value = it.trim(), reason = "用户手动修改")
+        } ?: doc.base.bodyForm
+        return frozen.copy(cardDocumentJson = RaJsonCodec.encode(doc.copy(base = doc.base.copy(bodyForm = form),
+            portraitDesign = edits["portraitDesign"]?.value ?: doc.portraitDesign)))
     }
 
     data class EffectiveStyle(

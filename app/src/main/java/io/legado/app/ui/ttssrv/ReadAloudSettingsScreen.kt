@@ -1,5 +1,9 @@
 package io.legado.app.ui.ttssrv
 
+import io.legado.app.help.readaloud.voice.VoiceDesignRouteResolver
+import io.legado.app.help.readaloud.voice.VoiceDesignRouteState
+import androidx.compose.material3.RadioButton
+
 import android.app.Application
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.feature.audiovisual.theater.TheaterMotion
@@ -71,18 +75,21 @@ import org.koin.core.context.GlobalContext
  * 朗读设置独立页（从阅读内提取到「我的 → 朗读」，阅读内仅保留播放界面）。
  */
 @Composable
-fun ReadAloudSettingsRouteScreen(onBackClick: () -> Unit) {
-    ReadAloudSettingsScreen(onBack = onBackClick)
+fun ReadAloudSettingsRouteScreen(onBackClick: () -> Unit, onNavigateToAiModelManage: () -> Unit) {
+    ReadAloudSettingsScreen(onBack = onBackClick, onNavigateToAiModelManage = onNavigateToAiModelManage)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReadAloudSettingsScreen(
     onBack: () -> Unit,
+    onNavigateToAiModelManage: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val styles = org.koin.compose.koinInject<VisualStyleStore>()
+    val resolver = org.koin.compose.koinInject<VoiceDesignRouteResolver>()
+    val route by resolver.states.collectAsStateWithLifecycle(VoiceDesignRouteState.Disabled)
     val visual by styles.config.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(styles) { styles.load() }
     var showMotion by remember { mutableStateOf(false) }
@@ -226,6 +233,16 @@ fun ReadAloudSettingsScreen(
                         checked = st.useMultiSpeaker,
                         onCheckedChange = { enabled -> update { it.copy(useMultiSpeaker = enabled) } },
                     )
+                    androidx.compose.animation.AnimatedVisibility(visible = st.useMultiSpeaker) {
+                        Column(Modifier.fillMaxWidth().padding(start = 16.dp)) {
+                            TinySwitchSettingItem(title = "核心角色启用 AI 声音设计", checked = st.enableCoreVoiceDesign,
+                                description = "核心人形建卡后并发设计，非人形分配到台词时再设计。模型未配齐时回落核心音色池。",
+                                onCheckedChange = { enabled -> update { it.copy(enableCoreVoiceDesign = enabled) } })
+                            androidx.compose.animation.AnimatedVisibility(visible = st.enableCoreVoiceDesign) {
+                                VoiceRouteHint(route, true, onNavigateToAiModelManage)
+                            }
+                        }
+                    }
                     TinySwitchSettingItem(
                         title = stringResource(R.string.ignore_audio_focus_title),
                         description = stringResource(R.string.ignore_audio_focus_summary),
@@ -355,10 +372,21 @@ fun ReadAloudSettingsScreen(
             item {
                 SplicedColumnGroup(title = "视听与画面") {
                     TinySwitchSettingItem(
-                        title = "允许自动生成大头照", checked = visual.autoPortraitGenEnabled,
-                        description = "关闭时仅手动生成立绘；开启后阶段 3 剧本就绪及外貌变化时自动生成人物大头照与表情差分，不依赖视听规划。手动操作不受影响。",
+                        title = "自动生成人物大头照", checked = visual.autoPortraitGenEnabled,
+                        description = "开启后按下方策略自动生成；关闭后仅手动生成，档案页手动操作不受影响。",
                         onCheckedChange = { enabled -> scope.launch { styles.update { it.copy(autoPortraitGenEnabled = enabled) } } },
                     )
+                    androidx.compose.animation.AnimatedVisibility(visible = visual.autoPortraitGenEnabled) {
+                        Column(Modifier.fillMaxWidth().padding(start = 16.dp)) {
+                            listOf("base_only" to "仅生成基准大头照", "base_and_emotion" to "生成大头照及情绪差分图").forEach { (mode, label) ->
+                                TinyClickableSettingItem(title = label,
+                                    description = if (mode == "base_only") "S2 建卡后并发生成基准大头照，不生情绪差分。"
+                                        else "S2 建卡后画基准图；S3 剧本就绪后基于基准图生成情绪差分。",
+                                    trailingContent = { RadioButton(selected = visual.autoPortraitMode == mode, onClick = null) },
+                                    onClick = { scope.launch { styles.update { it.copy(autoPortraitMode = mode) } } })
+                            }
+                        }
+                    }
                     TinySwitchSettingItem(
                         title = "允许自动生成分镜", checked = visual.autoStoryboardGenEnabled,
                         description = "关闭时仅生成视听规划与分镜脚本；开启后视听规划完成时自动生成分镜画面。手动补图、重绘与生成样图不受影响。",

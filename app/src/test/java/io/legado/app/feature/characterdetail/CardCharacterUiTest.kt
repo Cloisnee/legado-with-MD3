@@ -73,9 +73,12 @@ class CardCharacterUiTest {
         compose.onNode(hasText("已配人物") and hasText("正式编号_1")).assertHasClickAction()
         compose.onNode(hasText("未配人物") and hasText("正式编号_2")).assertHasClickAction()
         compose.onNodeWithText("已配人物").performClick()
-        compose.waitUntil(20_000) { compose.onAllNodesWithText("默认声线").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("detail-photo").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("archive-detail").performScrollToNode(hasTestTag("section-默认声线"))
+        compose.onNodeWithText("默认声线").assertExists()
         compose.onNodeWithText("男青年01").assertExists()
         compose.onNodeWithContentDescription("编辑人物信息").assertDoesNotExist()
+        compose.onNodeWithTag("archive-detail").performScrollToNode(hasTestTag("base-name"))
         compose.onNodeWithTag("base-name").performClick()
         compose.onNodeWithText("编辑主名").assertExists()
         compose.onNode(hasSetTextAction()).performTextReplacement("改后主名")
@@ -89,7 +92,10 @@ class CardCharacterUiTest {
         compose.onNodeWithText("锁定").assertDoesNotExist()
         compose.onNodeWithTag("archive-detail").performScrollToNode(hasTestTag("section-默认声线"))
         compose.onNodeWithContentDescription("试听人物声线").assertHasClickAction()
-        compose.onNodeWithText("点击更换声线").performClick()
+        compose.onNodeWithText("音色池声线").performClick()
+        compose.onNodeWithText("AI 设计专属音色").assertExists()
+        compose.onNodeWithText("试听当前声线").assertDoesNotExist()
+        compose.onNodeWithText("改用音色池声线").performClick()
         compose.waitUntil(20_000) { compose.onAllNodesWithText("男青年02").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("男青年02").performClick()
         compose.waitUntil(20_000) { compose.onAllNodesWithText("男青年02").fetchSemanticsNodes().size == 1 }
@@ -161,6 +167,33 @@ class CardCharacterUiTest {
         compose.onNodeWithContentDescription("搜索").assertIsDisplayed()
         listOf("演员", "剧本", "视听规划").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
     }
+    @Test fun actorChipAndDetailSheetsHaveExactlyThreeTwoAndFourActions() {
+        runBlocking { f.room.cards.bindVoice(RaCardVoiceEntity(id, f.bookKey, voiceMode = "design_local", designModelId = "mimo-test")) }
+        var detail by mutableStateOf(false)
+        compose.setContent { AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
+            if (detail) CharacterDetailRouteScreen(f.bookKey, id, {}, { _,_,_ -> }, {}) else CharacterManageScreen(f.app, {})
+        } }
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("专属声线").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("人形").assertDoesNotExist()
+        compose.onNodeWithText("核心 · 人形").assertDoesNotExist()
+        compose.onNodeWithText("专属声线").performClick()
+        listOf("试听当前声线", "AI 设计专属音色", "改用音色池声线").forEach { compose.onNodeWithText(it).assertHasClickAction() }
+        compose.onNodeWithText("试听文本").assertDoesNotExist()
+        compose.onNodeWithText("角色：已配人物").assertDoesNotExist()
+        compose.runOnIdle { detail = true }
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("detail-photo").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("archive-detail").performScrollToNode(hasTestTag("section-默认声线"))
+        compose.onNodeWithContentDescription("试听人物声线").assertHasClickAction()
+        compose.onNodeWithText("专属声线").performClick()
+        compose.onNodeWithText("AI 重新设计专属音色").assertHasClickAction()
+        compose.onNodeWithText("改用音色池声线").assertHasClickAction()
+        compose.onNodeWithText("试听当前声线").assertDoesNotExist()
+        compose.onNodeWithText("AI 重新设计专属音色").performClick()
+        compose.onNodeWithTag("archive-detail").performScrollToNode(hasTestTag("detail-photo"))
+        compose.onNodeWithTag("detail-photo").performClick()
+        listOf("AI 生成基准大头照", "补全情绪差分图", "从相册换图", "清除寸照").forEach { compose.onNodeWithText(it).assertHasClickAction() }
+    }
+
     @Test fun lockedBaseFieldsAndLegalEnumsMd3() = lockedBaseFieldsAndLegalEnums("md3")
     @Test fun lockedBaseFieldsAndLegalEnumsMiuix() = lockedBaseFieldsAndLegalEnums("miuix")
     @Test fun archiveDetailMd3()=archiveAndDetail("md3")
@@ -172,10 +205,11 @@ class CardCharacterUiTest {
 internal fun installArchiveViews(f: CardFirstIntegrationFixture) {
     loadKoinModules(module {
         single<Context> { f.app };single { f.app };single { f.catalog };single<RaCharacterGateway> { RaCharacterRepository(f.room.cards) }
-        single { ReadAloudVoicePoolRepository(f.app) };single { CharacterManageViewModel(f.room.builds) }
+        single { ReadAloudVoicePoolRepository(f.app) };single { RaVoiceAuditionRepository(f.app, get(), f.room.cards, f.aiVoice) }
+        single { CharacterManageViewModel(f.room.builds, f.catalog, get(), get(), f.designs, get()) }
         single { BookCharacterArchiveViewModel(f.room.cards, f.visual) }
         single { CharacterDetailViewModel(RaCharacterRepository(f.room.cards),f.catalog,f.identities,f.planA,
             f.room.chapters,f.room.cards,f.textProvider,ReadAloudVoicePoolRepository(f.app),RaPortraitRepository(f.app),f.visual,
-            RaVoiceAuditionRepository(f.app,ReadAloudVoicePoolRepository(f.app),f.room.cards,f.aiVoice),WordLibraryRepository(f.app)) }
+            get(), WordLibraryRepository(f.app), f.portraitVisual, f.imageScheduler, f.designs) }
     })
 }

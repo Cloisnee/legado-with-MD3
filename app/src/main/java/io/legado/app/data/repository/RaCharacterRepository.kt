@@ -174,7 +174,7 @@ class RaCharacterRepository(
                     castingRoleType = existing?.castingRoleType ?: card.roleType,
                     voiceFromCardId = existing?.voiceFromCardId,
                     voiceRevision = (existing?.voiceRevision ?: 0L) + 1,
-                    locked = existing?.locked ?: false,
+                    locked = true,
                     source = "user",
                     createdAt = existing?.createdAt ?: now,
                     updatedAt = now,

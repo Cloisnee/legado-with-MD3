@@ -103,6 +103,8 @@ class CharacterArchiveRefactorUiTest {
         assertTrue(divider.left - info.left >= with(compose.density) { 14.dp.toPx() } - 1f)
         assertTrue(info.right - divider.right >= with(compose.density) { 14.dp.toPx() } - 1f)
         compose.onNodeWithTag("section-人物综述").assertIsDisplayed()
+        compose.onNodeWithTag("section-声音与画像设计").assertExists()
+        compose.onNodeWithTag("archive-detail").performScrollToNode(hasTestTag("section-默认声线"))
         compose.onNodeWithTag("section-默认声线").assertExists()
         val list = compose.onNodeWithTag("archive-detail")
         list.performScrollToNode(hasTestTag("section-事件轨迹"))

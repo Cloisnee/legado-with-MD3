@@ -1374,12 +1374,21 @@ fun MainActivity.mainEntryProvider(
 
     entry<MainRouteReadAloudSettings> {
         io.legado.app.ui.ttssrv.ReadAloudSettingsRouteScreen(
+            onNavigateToAiModelManage = {
+                if (backStack.getOrNull(backStack.lastIndex - 1) == MainRouteAiModelManage) onNavigateBack()
+                else onNavigateToRoute(MainRouteAiModelManage)
+            },
             onBackClick = { onNavigateBack() },
         )
     }
 
     entry<MainRouteAiModelManage> {
         io.legado.app.ui.ttssrv.AiModelManageRouteScreen(
+            openAllocation = backStack.getOrNull(backStack.lastIndex - 1) == MainRouteReadAloudSettings,
+            onNavigateToReadAloudSettings = {
+                if (backStack.getOrNull(backStack.lastIndex - 1) == MainRouteReadAloudSettings) onNavigateBack()
+                else onNavigateToRoute(MainRouteReadAloudSettings)
+            },
             onBackClick = { onNavigateBack() },
         )
     }

@@ -469,6 +469,8 @@ class CharacterCardRepository(
         gender: String? = null,
         ageBand: String? = null,
         bodyForm: String? = null,
+        voiceDesign: String? = null,
+        portraitDesign: String? = null,
     ) = withContext(Dispatchers.IO) {
         database.withTransaction {
             val card = cardDao.cardByInternalId(internalId) ?: return@withTransaction
@@ -476,7 +478,9 @@ class CharacterCardRepository(
             fun fact(value: String, old: CardFact) =
                 if (value == old.value) old else old.copy(value = value, reason = "用户手动修改")
             val base = document.base
-            val updated = document.copy(base = base.copy(
+            require(card.bookKey == bookKey)
+            val updated = document.copy(voiceDesign = voiceDesign ?: document.voiceDesign,
+                portraitDesign = portraitDesign ?: document.portraitDesign, base = base.copy(
                 name = name?.let { fact(it.trim(), base.name) } ?: base.name,
                 roleType = roleType?.let { fact(it, base.roleType) } ?: base.roleType,
                 gender = gender?.let { fact(it, base.gender) } ?: base.gender,

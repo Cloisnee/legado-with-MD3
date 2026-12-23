@@ -1,5 +1,12 @@
 package io.legado.app.ui.ttssrv
 
+import io.legado.app.data.repository.VoiceSynthPlatforms
+import io.legado.app.data.repository.FetchedModel
+import io.legado.app.help.readaloud.voice.VoiceDesignRouteState
+import io.legado.app.help.readaloud.voice.VoiceDesignRouteResolver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.saveable.rememberSaveable
+
 import android.app.Application
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -117,11 +124,12 @@ import kotlinx.coroutines.withContext
  *  - 测试标签与延迟数据持久化；添加模型默认关闭
  */
 @Composable
-fun AiModelManageRouteScreen(onBackClick: () -> Unit) {
+fun AiModelManageRouteScreen(onBackClick: () -> Unit, onNavigateToReadAloudSettings: () -> Unit, openAllocation: Boolean) {
     val context = LocalContext.current
     AiModelManageScreen(
         app = context.applicationContext as Application,
         onBack = onBackClick,
+        onNavigateToReadAloudSettings = onNavigateToReadAloudSettings, openAllocation = openAllocation,
     )
 }
 
@@ -134,11 +142,18 @@ internal sealed interface TestUi {
     data class Fail(val message: String) : TestUi
 }
 
+private val providerKinds = linkedMapOf(
+    "chat" to "文本分析厂商", "voice_design" to "声音设计平台", "voice_clone" to "声音克隆平台",
+    "audio" to "音频合成平台", "image" to "图像合成平台",
+)
+
 private val STAGE_CARDS = listOf(
     "stage1" to "1 · 人物建卡与修订",
     "stage2" to "2 · 历史人物卡比对",
     "stage3" to "3 · 闭集话语归属",
     "audioDirector" to "4 · 视听规划（声音设计 + 分镜头）",
+    "synthVoiceDesign" to "合成 · 声音设计（VoiceDesign）",
+    "synthVoiceClone" to "合成 · 声音克隆（VoiceClone）",
     "synthSfx" to "合成 · 音效",
     "synthBgm" to "合成 · BGM",
     "synthAmb" to "合成 · 环境声",
@@ -157,13 +172,17 @@ private fun stageTitle(key: String?): String =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
+fun AiModelManageScreen(app: Application, onBack: () -> Unit,
+    onNavigateToReadAloudSettings: () -> Unit = {}, openAllocation: Boolean = false,
+) {
+    val resolver = koinInject<VoiceDesignRouteResolver>()
+    val route by resolver.states.collectAsStateWithLifecycle(VoiceDesignRouteState.Disabled)
     val context = LocalContext.current
     val repo = koinInject<AiModelRepository>()
     val scope = rememberCoroutineScope()
 
     var cfg by remember { mutableStateOf<AiModelsConfig?>(null) }
-    var tab by remember { mutableStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(if (openAllocation) 1 else 0) }
 
     // 模型库：选择上下文（vendor / model）
     var libCtx by remember { mutableStateOf<String?>(null) }
@@ -190,7 +209,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
     var veKind by remember { mutableStateOf("chat") }
     var vePlatform by remember { mutableStateOf("custom") }
     var veImg2Img by remember { mutableStateOf(true) }
-    var veImageModel by remember { mutableStateOf("") }
+    var veManualModel by remember { mutableStateOf("") }
     var veMaxConcurrency by remember { mutableStateOf(1) }
 
     // 模型分配：阶段队列选择上下文
@@ -361,7 +380,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
         veKey = p?.apiKey.orEmpty()
         veProtocol = p?.protocol ?: "openai"
         veImg2Img = p?.supportsImg2Img ?: true
-        veImageModel = ""
+        veManualModel = ""
         veKind = p?.kind ?: "chat"
         vePlatform = p?.platform.orEmpty().ifBlank { "custom" }
         veMaxConcurrency = p?.maxConcurrency?.coerceIn(1, 8) ?: 1
@@ -374,7 +393,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
             return
         }
         val isNew = veId.isBlank()
-        val manualModel = veImageModel.trim()
+        val manualModel = veManualModel.trim()
         val draft = AiProvider(
             id = veId,
             name = veName.trim(),
@@ -391,6 +410,14 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
             val id = repo.upsertProvider(draft)
             if (id == null) {
                 context.toastOnUi("保存失败")
+                return@launch
+            }
+            if (VoiceSynthPlatforms.isVoice(draft.kind)) {
+                val builtIn = VoiceSynthPlatforms.templates(draft.kind).find { it.id == draft.platform }?.models.orEmpty()
+                val names = (builtIn + manualModel).filter { it.isNotBlank() }.distinct().map { FetchedModel(it, "audio") }
+                val added = repo.addModelsFromProvider(id, names)
+                reload()
+                context.toastOnUi(if (added > 0) "已添加 $added 个模型，请先测试通过" else "已保存")
                 return@launch
             }
             if (draft.kind == "image" && manualModel.isNotBlank()) {
@@ -658,6 +685,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                 )
 
                 1 -> AllocationPage(
+                    route = route, onSettings = onNavigateToReadAloudSettings,
                     config = cfg,
                     expandedStages = expandedStages,
                     queueCtx = queueCtx,
@@ -880,15 +908,33 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 if (veId.isNotBlank()) {
-                    val kind = when (veKind) { "image" -> "图像合成平台"; "audio" -> "音频合成平台"; else -> "文本分析模型" }
+                    val kind = providerKinds[veKind].orEmpty()
                     AppText("类型 · $kind（已锁定）", modifier = Modifier.padding(12.dp))
                 } else TinyDropdownSettingItem(
                     title = "类型",
                     selectedValue = veKind,
-                    displayEntries = arrayOf("文本分析模型", "音频合成平台", "图像合成平台"),
-                    entryValues = arrayOf("chat", "audio", "image"),
-                    onValueChange = { veKind = it; vePlatform = "custom" },
+                    displayEntries = providerKinds.values.toTypedArray(),
+                    entryValues = providerKinds.keys.toTypedArray(),
+                    onValueChange = { next ->
+                        if (next != veKind) {
+                            veKind = next; vePlatform = "custom"; veManualModel = ""; veProtocol = "openai"
+                            veKey = ""; veBase = ""; veName = ""
+                        }
+                    },
                 )
+                if (VoiceSynthPlatforms.isVoice(veKind)) {
+                    val templates = VoiceSynthPlatforms.templates(veKind)
+                    TinyDropdownSettingItem(
+                        title = "${providerKinds[veKind]}模板", selectedValue = vePlatform,
+                        displayEntries = templates.map { it.name }.toTypedArray(), entryValues = templates.map { it.id }.toTypedArray(),
+                        description = templates.find { it.id == vePlatform }?.models?.joinToString(" · "),
+                        onValueChange = { id ->
+                            val template = templates.first { it.id == id }
+                            if (veBase != template.baseUrl) veKey = ""
+                            vePlatform = id; veBase = template.baseUrl; veName = template.name; veManualModel = ""
+                        },
+                    )
+                }
                 if (veKind == "image") {
                     val templates = ImageSynthPlatforms.templates
                     TinyDropdownSettingItem(
@@ -909,11 +955,13 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit) {
                         },
                     )
                     TinySwitchSettingItem(title = "支持图生图", checked = veImg2Img, onCheckedChange = { veImg2Img = it })
-                    AppTextField(value = veImageModel, onValueChange = { veImageModel = it },
+                }
+                if (veKind == "image" || VoiceSynthPlatforms.isVoice(veKind)) {
+                    AppTextField(value = veManualModel, onValueChange = { veManualModel = it },
                         modifier = Modifier.fillMaxWidth(), backgroundColor = LegadoTheme.colorScheme.surface,
                         label = "手动添加模型 ID（可选）", singleLine = true)
                 }
-                TinyDropdownSettingItem(
+                if (!VoiceSynthPlatforms.isVoice(veKind)) TinyDropdownSettingItem(
                     title = "协议",
                     selectedValue = veProtocol,
                     displayEntries = arrayOf("OpenAI 兼容", "Google", "Claude"),
@@ -1239,10 +1287,10 @@ internal fun ModelLibraryPage(
                 )
             }
         }
-        // 分组标题按固定栏目输出：分析模型 → 音频合成平台。
+        // 分组按分配顺序固定展示。
         // 原实现依赖「同 kind 相邻」推断分组，一旦 providers 顺序交错（新增服务商追加到末尾、
         // 或删除中间条目）就会重复产出同一个 LazyColumn key，触发 IllegalArgumentException 崩溃。
-        listOf("chat" to "文本分析厂商", "audio" to "音频合成平台", "image" to "图像合成平台").forEach { (vKind, vTitle) ->
+        providerKinds.forEach { (vKind, vTitle) ->
             val kindProviders = config.providers.filter {
                 it.kind == vKind
             }
@@ -1494,6 +1542,7 @@ internal fun TestChip(state: TestUi, onClick: () -> Unit) {
 
 @Composable
 private fun AllocationPage(
+    route: VoiceDesignRouteState, onSettings: () -> Unit,
     config: AiModelsConfig?,
     expandedStages: Set<String>,
     queueCtx: String?,
@@ -1525,11 +1574,13 @@ private fun AllocationPage(
         STAGE_CARDS.forEach { (key, title) ->
             val section = when (key) {
                 "stage1" -> "剧本生成中枢"
+                "synthVoiceDesign" -> "核心角色 · 声音设计与合成（可选）"
                 "synthSfx" -> "音频合成（可选）"
                 "synthPortrait" -> "图像合成（可选）"
                 else -> null
             }
             if (section != null) item(key = "section_$key") { SectionTitle(section) }
+            if (key == "synthVoiceDesign") item(key = "voice-route") { VoiceRouteHint(route, false, onSettings) }
             val queue = config.stages.queue(key)
             item(key = "stage_$key") {
                 val expanded = key in expandedStages
@@ -1681,4 +1732,25 @@ internal fun ModelTestErrorDialog(message: String?, onDismiss: () -> Unit, onCop
         dismissText = "关闭",
         onDismiss = onDismiss,
     )
+}
+
+/** 两页共用运行时路由状态，不另推断用户选择或写死厂商组合。 */
+@Composable
+internal fun VoiceRouteHint(state: VoiceDesignRouteState, inSettings: Boolean, navigate: () -> Unit) {
+    val (title, description, tint) = when (state) {
+        VoiceDesignRouteState.Disabled -> Triple("朗读设置中尚未开启 AI 声音设计", "当前使用核心音色池", Color.Gray)
+        VoiceDesignRouteState.MissingDesignModel -> Triple("尚未配置声音设计模型", "将回落核心音色池", Color(0xFFE9AC29))
+        is VoiceDesignRouteState.MissingCloneModel -> Triple("${state.designName} 仅产出本地参考音",
+            "请为「声音克隆」配一个克隆模型；未配齐前自动回落核心音色池", Color(0xFFE9AC29))
+        is VoiceDesignRouteState.LocalRefAndClone -> Triple("已就绪 · 本地参考音 + 克隆模式",
+            "${state.designName} 设计参考音，${state.cloneName} 克隆出声。核心人形建卡后设计，非人形有台词时才设计。", Color(0xFF348AF7))
+        is VoiceDesignRouteState.CloudIdDirect -> Triple("已就绪 · 云端 ID 直出",
+            "${state.designName} 设计并合成台词，无需另配克隆模型。删书时自动释放云端声线。", Color(0xFF9562E5))
+    }
+    val link = when {
+        !inSettings -> "前往朗读设置${if (state == VoiceDesignRouteState.Disabled) "开启" else ""} →"
+        state is VoiceDesignRouteState.LocalRefAndClone || state is VoiceDesignRouteState.CloudIdDirect -> "调整模型搭配 →"
+        else -> "前往模型分配配置 →"
+    }
+    TinyClickableSettingItem(title = title, description = "$description\n$link", color = tint.copy(alpha = .18f), onClick = navigate)
 }

@@ -65,7 +65,6 @@ import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.theme.adaptiveHorizontalPadding
 import io.legado.app.ui.widget.components.ActionItem
 import io.legado.app.ui.widget.components.AppScaffold
-import io.legado.app.ui.widget.components.AppTextField
 import io.legado.app.ui.widget.components.DraggableSelectionHandler
 import io.legado.app.ui.widget.components.SearchBar
 import io.legado.app.ui.widget.components.SelectionBottomBar
@@ -83,6 +82,9 @@ import io.legado.app.ui.widget.components.topbar.TopBarActionButton
 import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
 import io.legado.app.utils.toastOnUi
 import org.koin.androidx.compose.koinViewModel
+
+private val RaCharacterView.voiceLabel: String
+    get() = if (voiceMode == "design_local" || voiceMode == "design_cloud") "专属声线" else voice
 
 private val ROLES = listOf("全部", "路人", "核心", "特殊")
 
@@ -120,9 +122,6 @@ fun CharacterManageScreen(
     // 快捷声线选择 / 试听（保留列表直接点音色标签入口）
     var picker by remember { mutableStateOf<VoiceTagPickRequest?>(null) }
     var auditionCharId by remember { mutableStateOf<String?>(null) }
-    var auditionText by remember { mutableStateOf("你好，这是一段试听语音。") }
-    var auditionTextInput by remember { mutableStateOf("") }
-    var auditionTextDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         vm.effects.collect { context.toastOnUi(it) }
@@ -149,13 +148,9 @@ fun CharacterManageScreen(
         sel = emptySet()
     }
 
-    fun doAudition(tag: String) {
-        vm.audition(tag, auditionText)
-    }
-
     val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
     val listState = rememberLazyListState()
-    val visibleRecords = if (embedded) state.records else state.records.filter { it.voice.isNotBlank() }
+    val visibleRecords = if (embedded) state.records else state.records.filter { it.voiceLabel.isNotBlank() }
     val filtered = visibleRecords.filter { r ->
         (state.roleFilter == "全部" || r.roletype == state.roleFilter) && run {
             if (query.isBlank()) {
@@ -166,7 +161,7 @@ fun CharacterManageScreen(
                     r.aliases.lowercase().contains(q) ||
                     r.gender.lowercase().contains(q) ||
                     r.age.lowercase().contains(q) ||
-                    r.voice.lowercase().contains(q)
+                    r.voiceLabel.lowercase().contains(q)
             }
         }
     }.sortedByDescending { it.appearanceCount }
@@ -468,70 +463,18 @@ fun CharacterManageScreen(
         onDismiss = { picker = null },
     )
 
-    // ---------------- 发音人（试听 / 更换声线） ----------------
-    AppModalBottomSheet(
-        animateContentSize = false,
-        show = auditionCharId != null,
-        onDismissRequest = { auditionCharId = null },
-        title = "发音人",
-    ) {
-        val r = auditionCharId?.let(::recordById)
-        if (r != null) {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                TinyClickableSettingItem(
-                    title = "角色：${r.name}",
-                    description = "当前声线：${r.voice.ifBlank { "未设置" }}",
-                    onClick = {},
-                )
-                TinyClickableSettingItem(
-                    title = "试听文本",
-                    description = auditionText,
-                    onClick = {
-                        auditionTextInput = auditionText
-                        auditionTextDialog = true
-                    },
-                )
-                TinyClickableSettingItem(
-                    title = "试听",
-                    description = "用当前声线合成并播放",
-                    onClick = { doAudition(r.voice) },
-                )
-                TinyClickableSettingItem(
-                    title = "更换声线",
-                    description = "按 类型/性别/年龄 筛选标签",
-                    onClick = {
-                        val ageStore = if (r.roletype == "特殊") "系统" else r.age
-                        picker = VoiceTagPickRequest(r.roletype, r.gender, ageStore, "更换声线") { v ->
-                            vm.setVoice(r.id, v)
-                        }
-                    },
-                )
+    AppModalBottomSheet(show = auditionCharId != null, onDismissRequest = { auditionCharId = null }, title = "角色声线") {
+        auditionCharId?.let(::recordById)?.let { r ->
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                TinyClickableSettingItem(title = "试听当前声线", onClick = { auditionCharId = null; vm.auditionCard(r.id) })
+                TinyClickableSettingItem(title = "AI 设计专属音色", onClick = { auditionCharId = null; vm.redesign(r.id) })
+                TinyClickableSettingItem(title = "改用音色池声线", onClick = {
+                    auditionCharId = null
+                    picker = VoiceTagPickRequest(r.roletype, r.gender, r.age.removePrefix(r.gender), "更换声线") { vm.setVoice(r.id, it) }
+                })
             }
         }
     }
-
-    // ---------------- 试听文本编辑 ----------------
-    AppAlertDialog(
-        show = auditionTextDialog,
-        onDismissRequest = { auditionTextDialog = false },
-        title = "试听文本",
-        content = {
-            AppTextField(
-                value = auditionTextInput,
-                onValueChange = { auditionTextInput = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "文本",
-            )
-        },
-        confirmText = "保存",
-        onConfirm = {
-            auditionTextDialog = false
-            val t = auditionTextInput.trim()
-            if (t.isNotEmpty()) auditionText = t
-        },
-        dismissText = "取消",
-        onDismiss = { auditionTextDialog = false },
-    )
 
     // ---------------- 删除确认 ----------------
     AppAlertDialog(
@@ -609,7 +552,7 @@ private fun CharacterCardRow(
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
-            VoiceChip(record.voice, onClick = onVoiceClick)
+            VoiceChip(record.voiceLabel, onClick = onVoiceClick)
         }
     }
 }

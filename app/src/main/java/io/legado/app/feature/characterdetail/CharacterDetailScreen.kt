@@ -1,5 +1,9 @@
 package io.legado.app.feature.characterdetail
 
+import io.legado.app.help.readaloud.voice.VoiceDesignService
+import io.legado.app.help.readaloud.visual.PortraitVisualService
+import io.legado.app.help.readaloud.visual.ImageSynthScheduler
+
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -151,7 +155,10 @@ internal sealed interface ArchiveIntent {
     data class UndoMergeSource(val id: String) : ArchiveIntent
     data class AddWord(val word: String, val special: Boolean) : ArchiveIntent
     data class ChooseVoice(val tag: String) : ArchiveIntent
-    data class Audition(val tag: String) : ArchiveIntent
+    data object Audition : ArchiveIntent
+    data object Redesign : ArchiveIntent
+    data object GenerateBase : ArchiveIntent
+    data object GenerateEmotions : ArchiveIntent
     data class SetPortrait(val uri: Uri) : ArchiveIntent
     data object ClearPortrait : ArchiveIntent
     data class OpenReference(val ref: CardRef) : ArchiveIntent
@@ -171,11 +178,36 @@ class CharacterDetailViewModel(
     private val visual: RaVisualRepository,
     private val auditions: RaVoiceAuditionRepository,
     private val words: WordLibraryRepository,
+    private val images: PortraitVisualService,
+    private val imageTasks: ImageSynthScheduler,
+    private val designs: VoiceDesignService,
 ) : ViewModel() {
     private val _state = MutableStateFlow(CharacterDetailUiState())
     internal val state = _state.asStateFlow()
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 16)
     internal val notices = _notices.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            imageTasks.events.collect { event ->
+                val state = _state.value
+                val actor = state.actor ?: return@collect
+                if (event.bookKey == state.bookKey && "|portrait|" in event.taskKey &&
+                    event.state in setOf("READY", "FAILED") && visual.asset(event.taskKey.substringAfterLast('|'))?.internalCardId == actor.id) {
+                    if (event.state == "FAILED") _notices.emit(event.message.ifBlank { "画像生成失败" })
+                    load(state.bookKey, actor.id)
+                }
+            }
+        }
+        viewModelScope.launch {
+            designs.scheduler.events.collect { event ->
+                val state = _state.value
+                if (event.book == state.bookKey && event.id == state.actor?.id) load(event.book, event.id)
+            }
+        }
+    }
+
+    override fun onCleared() { auditions.release() }
 
     internal fun onIntent(intent: ArchiveIntent) {
         when (intent) {
@@ -197,7 +229,23 @@ class CharacterDetailViewModel(
             }
             is ArchiveIntent.AddWord -> addWord(intent)
             is ArchiveIntent.ChooseVoice -> chooseVoice(intent.tag)
-            is ArchiveIntent.Audition -> audition(intent.tag)
+            ArchiveIntent.Audition, ArchiveIntent.Redesign, ArchiveIntent.GenerateBase, ArchiveIntent.GenerateEmotions -> {
+                val state = _state.value
+                val id = state.actor?.id ?: return
+                val book = state.bookKey
+                viewModelScope.launch {
+                    val message = when (intent) {
+                        ArchiveIntent.Audition -> when (val result = auditions.auditionCard(book, id)) {
+                            RaVoiceAuditionRepository.Outcome.Playing -> "开始试听"
+                            is RaVoiceAuditionRepository.Outcome.Failed -> result.message
+                        }
+                        ArchiveIntent.Redesign -> designs.redesign(book, id).fold({ "专属音色已生成" }, { it.message ?: "设计失败，已保留原声线" })
+                        ArchiveIntent.GenerateBase -> images.generateBasePortraitNow(book, id).fold({ "已提交基准大头照" }, { it.message ?: "生图失败" })
+                        else -> images.generateEmotionPortraitsNow(book, id).fold({ if (it == 0) "情绪差分图已齐全" else "已提交 $it 张情绪差分图" }, { it.message ?: "生图失败" })
+                    }
+                    _notices.emit(message)
+                }
+            }
             is ArchiveIntent.SetPortrait -> setPortrait(intent.uri)
             ArchiveIntent.ClearPortrait -> clearPortrait()
             is ArchiveIntent.OpenReference -> openReference(intent.ref)
@@ -251,7 +299,7 @@ class CharacterDetailViewModel(
                 changes = cards.changesOfCard(bookKey, id).toImmutableList(),
                 speechChapters = chapterRows.map { it.chapterIndex }.distinct().sorted().toImmutableList(),
                 chapterLabels = labels.toImmutableMap(),
-                portraitPath = galleryPortrait.ifBlank { actor.portraitPath },
+                portraitPath = galleryPortrait,
                 loading = false,
             )
         }
@@ -263,8 +311,10 @@ class CharacterDetailViewModel(
         viewModelScope.launch {
             runCatching {
                 val key = intent.key
-                require(intent.value.isNotBlank()) { "基础信息不能为空" }
+                if (key != "voiceDesign" && key != "portraitDesign") require(intent.value.isNotBlank()) { "基础信息不能为空" }
                 val oldValue = when (key) {
+                    "voiceDesign" -> state.document?.voiceDesign.orEmpty()
+                    "portraitDesign" -> state.document?.portraitDesign.orEmpty()
                     "name" -> actor.displayName
                     "roleType" -> actor.roleType
                     "gender" -> actor.gender
@@ -277,6 +327,8 @@ class CharacterDetailViewModel(
                     reason = "人物档案手动编辑",
                 ) {
                     when (key) {
+                        "voiceDesign" -> cards.updateBase(state.bookKey, actor.id, voiceDesign = intent.value)
+                        "portraitDesign" -> cards.updateBase(state.bookKey, actor.id, portraitDesign = intent.value)
                         "name" -> characters.updateDisplayName(actor.id, intent.value)
                         "roleType" -> characters.updateAttributes(actor.id, roleType = intent.value)
                         "gender" -> characters.updateAttributes(actor.id, gender = intent.value)
@@ -354,23 +406,10 @@ class CharacterDetailViewModel(
         viewModelScope.launch {
             runCatching {
                 val (entryId, _) = voiceEntry(tag)
-                planA.applyUserOverride(state.bookKey, actor.id, "voice", tag, false, true) {
-                    characters.setDefaultVoice(actor.id, tag, entryId)
-                    characters.setVoiceProfileLocked(actor.id, true)
-                    cards.recordChange(state.bookKey, actor.id, actor.lastChapter, "VOICE", "手动设置声线：$tag")
-                }
+                designs.usePool(state.bookKey, actor.id, tag, entryId)
                 _notices.emit("已设置声线：$tag")
             }.onFailure { _notices.emit("设置声线失败：${it.localizedMessage ?: it.javaClass.simpleName}") }
             load(state.bookKey, actor.id)
-        }
-    }
-
-    private fun audition(tag: String) {
-        viewModelScope.launch {
-            when (val result = auditions.audition(tag, "你好，这是一段人物档案试听。")) {
-                RaVoiceAuditionRepository.Outcome.Playing -> _notices.emit("开始试听：$tag")
-                is RaVoiceAuditionRepository.Outcome.Failed -> _notices.emit(result.message)
-            }
         }
     }
 
@@ -379,8 +418,13 @@ class CharacterDetailViewModel(
         val actor = state.actor ?: return
         viewModelScope.launch {
             runCatching {
-                val path = portraits.save(state.bookKey, actor.id, uri)
-                characters.setPortraitPath(actor.id, path)
+                val base = visual.assetsOfBook(state.bookKey).firstOrNull { it.kind == "portrait_base" && it.internalCardId == actor.id }
+                if (base != null) {
+                    images.replaceAssetFromUri(base.id, uri)
+                    val path = visual.displayImagePath(requireNotNull(visual.asset(base.id)).filePath)
+                    characters.setPortraitPath(actor.id, path)
+                    portraits.delete(state.bookKey, actor.id)
+                } else characters.setPortraitPath(actor.id, portraits.save(state.bookKey, actor.id, uri))
                 cards.recordChange(state.bookKey, actor.id, actor.lastChapter, "PORTRAIT", "更新人物寸照")
             }.onFailure { _notices.emit("寸照保存失败：${it.localizedMessage ?: it.javaClass.simpleName}") }
             load(state.bookKey, actor.id)
@@ -391,6 +435,8 @@ class CharacterDetailViewModel(
         val state = _state.value
         val actor = state.actor ?: return
         viewModelScope.launch {
+            visual.assetsOfBook(state.bookKey).filter { it.kind == "portrait_base" && it.internalCardId == actor.id }
+                .forEach { images.deleteAssetFile(it.id) }
             portraits.delete(state.bookKey, actor.id)
             characters.setPortraitPath(actor.id, "")
             cards.recordChange(state.bookKey, actor.id, actor.lastChapter, "PORTRAIT", "清除人物寸照")
@@ -433,6 +479,7 @@ fun CharacterDetailRouteScreen(
     var selectedAlias by rememberSaveable(bookKey, characterId) { mutableStateOf<String?>(null) }
     var aliasEditDraft by rememberSaveable(bookKey, characterId) { mutableStateOf("") }
     var portraitSheet by rememberSaveable(bookKey, characterId) { mutableStateOf(false) }
+    var voiceSheet by rememberSaveable(bookKey, characterId) { mutableStateOf(false) }
     var voiceRequest by remember { mutableStateOf<VoiceTagPickRequest?>(null) }
     var evidenceRefs by remember { mutableStateOf<List<CardRef>>(emptyList()) }
     var evidenceSheet by remember { mutableStateOf(false) }
@@ -445,6 +492,7 @@ fun CharacterDetailRouteScreen(
     val actor = state.actor
     val document = state.document
     val voice = state.voice
+    val dedicated = voice?.voiceMode == "design_local" || voice?.voiceMode == "design_cloud"
     val voicePool = vm.voicePool
 
     fun openEdit(key: String, value: String) {
@@ -490,7 +538,7 @@ fun CharacterDetailRouteScreen(
                         Row(
                             Modifier.fillMaxWidth().padding(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.Top,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -539,24 +587,37 @@ fun CharacterDetailRouteScreen(
                         EvidenceText(document.summary.text.ifBlank { "暂无综述" }, document.summary.refs, ::openEvidence)
                     }
                 }
+                item("design") {
+                    FactSection("声音与画像设计") {
+                        DesignLine("声音设计提示词", document.voiceDesign) { openEdit("voiceDesign", document.voiceDesign) }
+                        DesignLine("画像设计提示词", document.portraitDesign) { openEdit("portraitDesign", document.portraitDesign) }
+                    }
+                }
                 item("voice") {
                     FactSection("默认声线") {
                         EntryCard {
                             Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
-                                    voiceRequest = VoiceTagPickRequest(actor.roleType, actor.gender, actor.ageBand, "选择人物声线") { tag ->
-                                        vm.onIntent(ArchiveIntent.ChooseVoice(tag))
-                                    }
-                                },
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { voiceSheet = true },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    AppText(voice?.voiceTag?.ifBlank { "未配音" } ?: "未配音", style = LegadoTheme.typography.titleSmall)
-                                    AppText("点击更换声线", style = LegadoTheme.typography.bodySmall, color = LegadoTheme.colorScheme.onSurfaceVariant)
+                                    AppText(if (dedicated) "专属声线" else voice?.voiceTag?.ifBlank { "未配音" } ?: "未配音",
+                                        style = LegadoTheme.typography.titleSmall)
+                                    val source = when (voice?.voiceMode) {
+                                        "design_cloud" -> "百炼云端声线"
+                                        "design_local" -> when {
+                                            voice.designModelId.startsWith("mimo", true) -> "MiMo 设计 · 9s 基准音"
+                                            voice.designModelId.startsWith("qwen", true) -> "百炼设计 · 本地参考音"
+                                            voice.designModelId.startsWith("voice-design", true) -> "Fish Audio 设计 · 本地参考音"
+                                            else -> "AI 设计 · 本地参考音"
+                                        }
+                                        else -> "音色池声线"
+                                    }
+                                    AppText(source, style = LegadoTheme.typography.bodySmall, color = LegadoTheme.colorScheme.onSurfaceVariant)
                                 }
-                                if (!voice?.voiceTag.isNullOrBlank()) {
+                                if (dedicated || !voice?.voiceTag.isNullOrBlank()) {
                                     SmallPlainButton(
-                                        onClick = { vm.onIntent(ArchiveIntent.Audition(voice.voiceTag)) },
+                                        onClick = { vm.onIntent(ArchiveIntent.Audition) },
                                         icon = Icons.Default.PlayArrow,
                                         contentDescription = "试听人物声线",
                                     )
@@ -695,11 +756,15 @@ fun CharacterDetailRouteScreen(
         show = field != null,
         modifier = Modifier.testTag("base-sheet"),
         onDismissRequest = { editField = null },
-        title = when (field) { "name" -> "编辑主名"; "roleType" -> "编辑类型"; "gender" -> "编辑性别"; "bodyForm" -> "编辑形态"; else -> "编辑年龄" },
+        title = when (field) { "voiceDesign" -> "声音设计提示词"; "portraitDesign" -> "画像设计提示词"; "name" -> "编辑主名"; "roleType" -> "编辑类型"; "gender" -> "编辑性别"; "bodyForm" -> "编辑形态"; else -> "编辑年龄" },
     ) {
         if (field != null) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                if (field == "name") {
+                if (field == "voiceDesign" || field == "portraitDesign") {
+                    AppTextField(value = editValue, onValueChange = { editValue = it.take(240) },
+                        label = if (field == "voiceDesign") "声音设计提示词" else "画像设计提示词",
+                        modifier = Modifier.fillMaxWidth(), singleLine = false)
+                } else if (field == "name") {
                     AppTextField(value = editValue, onValueChange = { editValue = it }, modifier = Modifier.fillMaxWidth(),
                         label = "主名", singleLine = true)
                     SheetAction("加入裸属类词库") { actor?.let { vm.onIntent(ArchiveIntent.AddWord(it.displayName, false)) } }
@@ -726,7 +791,7 @@ fun CharacterDetailRouteScreen(
                     AppText("锁定此字段，AI 后续不覆盖")
                 }
                 SheetAction("保存") {
-                    vm.onIntent(ArchiveIntent.EditBase(field, editValue, editLocked))
+                    vm.onIntent(ArchiveIntent.EditBase(field, editValue.trim(), editLocked))
                     editField = null
                 }
             }
@@ -759,7 +824,24 @@ fun CharacterDetailRouteScreen(
         }
     }
 
+    AppModalBottomSheet(show = voiceSheet, onDismissRequest = { voiceSheet = false }, title = "默认声线") {
+        SheetAction(if (dedicated) "AI 重新设计专属音色" else "AI 设计专属音色") {
+            voiceSheet = false
+            vm.onIntent(ArchiveIntent.Redesign)
+        }
+        SheetAction("改用音色池声线") {
+            voiceSheet = false
+            if (actor != null) voiceRequest = VoiceTagPickRequest(actor.roleType, actor.gender, actor.ageBand, "选择人物声线") {
+                vm.onIntent(ArchiveIntent.ChooseVoice(it))
+            }
+        }
+    }
+
     AppModalBottomSheet(show = portraitSheet, onDismissRequest = { portraitSheet = false }, title = "人物大头照") {
+        SheetAction(if (state.portraitPath.isBlank()) "AI 生成基准大头照" else "AI 重新生成基准大头照") {
+            portraitSheet = false; vm.onIntent(ArchiveIntent.GenerateBase)
+        }
+        SheetAction("补全情绪差分图") { portraitSheet = false; vm.onIntent(ArchiveIntent.GenerateEmotions) }
         SheetAction("从相册换图") {
             portraitSheet = false
             picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -910,6 +992,15 @@ private fun EvidenceText(
                 style = LegadoTheme.typography.bodyMedium)
         }
     }
+}
+
+@Composable
+private fun DesignLine(label: String, value: String, edit: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        AppText(label, Modifier.weight(1f), style = LegadoTheme.typography.titleSmall)
+        SmallPlainButton(onClick = edit, text = "编辑")
+    }
+    AppText(value.ifBlank { "未填写" }, style = LegadoTheme.typography.bodyMedium)
 }
 
 @Composable

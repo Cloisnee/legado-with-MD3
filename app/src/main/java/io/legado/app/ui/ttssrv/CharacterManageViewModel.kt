@@ -1,13 +1,12 @@
 package io.legado.app.ui.ttssrv
 
-import android.app.Application
-import android.content.Context
-import android.media.MediaPlayer
+import io.legado.app.data.repository.RaVoiceAuditionRepository
+import io.legado.app.help.readaloud.voice.VoiceDesignService
+
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.data.repository.ReadAloudVoicePoolRepository
-import io.legado.app.data.repository.TtsServerCenterRepository
 import io.legado.app.domain.gateway.RaCharacterGateway
 import io.legado.app.domain.gateway.RaBuildGateway
 import io.legado.app.domain.model.readaloud.v4.RaBookSummary
@@ -19,7 +18,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.koin.core.context.GlobalContext
 
 data class CharacterManageUiState(
     val books: List<RaBookSummary> = emptyList(),
@@ -33,7 +31,11 @@ data class CharacterManageUiState(
         get() = books.firstOrNull { it.bookKey == currentBookKey }?.name ?: "默认"
 }
 
-class CharacterManageViewModel(private val builds: RaBuildGateway) : ViewModel() {
+class CharacterManageViewModel(
+    private val builds: RaBuildGateway, private val catalog: ReadAloudCatalogRepository,
+    private val characters: RaCharacterGateway, private val voicePool: ReadAloudVoicePoolRepository,
+    private val designs: VoiceDesignService, private val auditions: RaVoiceAuditionRepository,
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CharacterManageUiState())
     val uiState = _uiState.asStateFlow()
@@ -41,12 +43,11 @@ class CharacterManageViewModel(private val builds: RaBuildGateway) : ViewModel()
     private val _effects = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val effects = _effects.asSharedFlow()
 
-    private val catalog by lazy { GlobalContext.get().get<ReadAloudCatalogRepository>() }
-    private val characters by lazy { GlobalContext.get().get<RaCharacterGateway>() }
-    private val voicePool by lazy { GlobalContext.get().get<ReadAloudVoicePoolRepository>() }
-    private val app by lazy { GlobalContext.get().get<Context>() as Application }
-    private val centerRepo by lazy { TtsServerCenterRepository(app) }
-    private val player by lazy { MediaPlayer() }
+    init {
+        viewModelScope.launch {
+            designs.scheduler.events.collect { if (it.book == _uiState.value.currentBookKey) load() }
+        }
+    }
 
     val pickerRepo: ReadAloudVoicePoolRepository
         get() = voicePool
@@ -134,7 +135,7 @@ class CharacterManageViewModel(private val builds: RaBuildGateway) : ViewModel()
                 val entryId = runCatching {
                     voicePool.loadActivePoolTagEntries()[voice]?.first.orEmpty()
                 }.getOrDefault("")
-                characters.setDefaultVoice(characterId, voice, entryId)
+                designs.usePool(_uiState.value.currentBookKey, characterId, voice, entryId)
             }.onSuccess {
                 _effects.tryEmit("声线已更新：$voice")
                 load()
@@ -142,57 +143,25 @@ class CharacterManageViewModel(private val builds: RaBuildGateway) : ViewModel()
         }
     }
 
-    fun audition(voiceTag: String, text: String) {
-        if (voiceTag.isBlank()) {
-            _effects.tryEmit("该角色未设置声线")
-            return
-        }
+    fun auditionCard(id: String) {
         viewModelScope.launch {
-            val active = runCatching { voicePool.loadActiveVoiceBanks().toSet() }.getOrDefault(emptySet())
-            val groups = runCatching { centerRepo.loadGroups() }.getOrDefault(emptyList())
-            val entry = groups
-                .filter { it.name in active }
-                .flatMap { it.entries }
-                .firstOrNull { it.tag == voiceTag }
-            if (entry == null) {
-                _effects.tryEmit(
-                    if (active.isEmpty()) {
-                        "未选择声线池：请到 我的→朗读→引擎与音色→配置列表 选中声线池后再试听"
-                    } else {
-                        "当前已选声线池中没有标签「$voiceTag」"
-                    },
-                )
-                return@launch
-            }
-            val out = runCatching {
-                if (entry.id != 0L) {
-                    centerRepo.auditionByEntry(entry.groupId, entry.id, text)
-                } else {
-                    centerRepo.auditionDetailed(entry.tagRuleId, voiceTag, text)
-                }
-            }.getOrNull()
-            val path = out?.path
-            if (out?.ok == true && !path.isNullOrBlank()) {
-                runCatching {
-                    player.reset()
-                    player.setDataSource(path)
-                    player.prepare()
-                    player.start()
-                }.onSuccess {
-                    _effects.tryEmit("播放中")
-                }.onFailure {
-                    _effects.tryEmit("播放失败：${it.localizedMessage}")
-                }
-            } else {
-                _effects.tryEmit("试听失败：${out?.message?.ifBlank { "合成失败" } ?: "合成失败"}")
+            when (val result = auditions.auditionCard(_uiState.value.currentBookKey, id)) {
+                RaVoiceAuditionRepository.Outcome.Playing -> _effects.emit("开始试听")
+                is RaVoiceAuditionRepository.Outcome.Failed -> _effects.emit(result.message)
             }
         }
     }
 
-    override fun onCleared() {
-        runCatching { player.release() }
-        super.onCleared()
+    fun redesign(id: String) {
+        viewModelScope.launch {
+            designs.redesign(_uiState.value.currentBookKey, id)
+                .onSuccess { _effects.emit("专属音色已生成") }
+                .onFailure { _effects.emit(it.message ?: "设计失败，已保留原声线") }
+        }
     }
+
+    override fun onCleared() { auditions.release() }
+
 }
 
 internal fun chapterActors(all: List<RaCharacterView>, cards: Set<String>, spoken: List<String>): List<RaCharacterView> {

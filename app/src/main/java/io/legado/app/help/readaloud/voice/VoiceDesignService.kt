@@ -13,6 +13,7 @@ class VoiceDesignService(
     private val db: AppDatabase, private val cards: CharacterCardRepository, private val gate: RaBuildGenerationGate,
     private val routes: VoiceDesignRouteResolver, private val clients: VoiceDesignClients,
     private val refs: VoiceRefAudioProcessor, private val deletes: CloudVoiceDeletes, val scheduler: VoiceDesignScheduler,
+    private val planA: RaPlanARepository, private val characters: io.legado.app.domain.gateway.RaCharacterGateway,
 ) {
     fun preheat(book: String, ids: List<String>, generation: Long) {
         scheduler.launch {
@@ -44,6 +45,24 @@ class VoiceDesignService(
         val failed = jobs.map { it.await() }.filter { it.isFailure }
         if (failed.isNotEmpty()) AppLog.putAnalysis("【${if (preheat) "S2" else "S3"}·声音设计】${failed.size}/${jobs.size} 失败，回落音色池：${failed.first().exceptionOrNull()?.javaClass?.simpleName}")
     }
+    /** 两个人物入口共用一个事务，先提交池绑定和跟随者，再释放没有使用者的旧音色。 */
+    suspend fun usePool(book: String, id: String, tag: String, entry: String) = withContext(Dispatchers.IO) {
+        require(tag.isNotBlank()) { "未选择声线" }
+        val generation = gate.generation()
+        check(gate.withPublication(book, generation) {
+            var previous: RaCardVoiceEntity? = null
+            planA.applyUserOverride(book, id, "voice", tag, false, true) {
+                val card = requireNotNull(cards.card(id)?.takeIf { it.bookKey == book }) { "角色已不存在" }
+                previous = cards.voice(id)
+                characters.setDefaultVoice(id, tag, entry)
+                if (previous?.voiceMode != "pool") updateBorrowers(requireNotNull(cards.voice(id)))
+                cards.recordChange(book, id, card.lastChapter, "VOICE", "手动设置声线：$tag")
+            }
+            previous?.let { releaseUnused(it) }
+            true
+        } == true) { "书籍已变更" }
+    }
+
     suspend fun redesign(book: String, id: String): Result<Unit> = withContext(Dispatchers.IO) {
         val route = routes.current() ?: return@withContext Result.failure(IllegalStateException("请先开启 AI 声音设计并配齐模型"))
         deletes.replay()
@@ -91,6 +110,9 @@ class VoiceDesignService(
                                     source = if (manual) "user-design" else "design", voiceFromCardId = null,
                                     locked = manual, updatedAt = System.currentTimeMillis())
                                 dao.upsertVoice(binding)
+                                if (manual && planA.override(book, id, "voice") != null) {
+                                    planA.setOverride(book, id, "voice", "", deleted = true, locked = false)
+                                }
                                 updateBorrowers(binding)
                             }
                             published = true
@@ -109,7 +131,7 @@ class VoiceDesignService(
             }
         }
 
-    // 仅跟随专属源的重抽；普通池复制仍遵循原「一次复制，不跟随后续换池」契约。
+    // 专属源重抽或转池时同步跟随者；纯池之间仍遵循一次复制契约。
     internal suspend fun updateBorrowers(binding: RaCardVoiceEntity) {
         val dao = db.characterCardDao
         val rows = dao.voicesOfBook(binding.bookKey).groupBy { it.voiceFromCardId }

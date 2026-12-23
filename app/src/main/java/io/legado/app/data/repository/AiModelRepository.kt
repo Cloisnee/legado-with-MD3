@@ -508,6 +508,8 @@ class AiModelRepository(private val app: Application) {
             runCatching {
                 val base = p.baseUrl.trim().trimEnd('/')
                 require(base.isNotBlank()) { "BaseUrl 为空" }
+                val template = VoiceSynthPlatforms.templates(p.kind).find { it.id == p.platform }
+                if (template != null && template.models.isNotEmpty()) return@runCatching template.models.map { FetchedModel(it, "audio") }
                 val client = http()
                 val request = when (p.protocol.lowercase()) {
                     "google" -> Request.Builder()
@@ -529,7 +531,7 @@ class AiModelRepository(private val app: Application) {
                         .build()
                 }
                 client.newCall(request).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
+                    val body = resp.body.string()
                     require(resp.isSuccessful) { AiModelTestCategory.response(resp.code, body, 0).message }
                     val root = JSONObject(body)
                     val arr = when {
