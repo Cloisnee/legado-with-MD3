@@ -123,5 +123,9 @@ object AiModelModalityClassifier {
     }
 
     fun matches(model: AiModelEntry, provider: AiProvider): Boolean =
-        classify(model.modelId, model.modality, provider.kind) == provider.kind
+        if (VoiceSynthPlatforms.isVoice(provider.kind)) {
+            classify(model.modelId, model.modality, provider.kind) == "audio" ||
+                VoiceSynthPlatforms.templates(provider.kind).any { it.id == provider.platform && model.modelId in it.models } ||
+                model.modelId.contains("voice", ignoreCase = true)
+        } else classify(model.modelId, model.modality, provider.kind) == provider.kind
 }

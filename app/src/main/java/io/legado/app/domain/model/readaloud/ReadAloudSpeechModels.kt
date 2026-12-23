@@ -22,6 +22,7 @@ data class ReadAloudVoice(
     companion object {
         const val ENGINE_SYSTEM = "system"
         const val ENGINE_TTS_SERVER = "tts_server"
+        const val ENGINE_AI_VOICE = "ai_voice"
         const val MANAGED_BY_USER = "user"
         const val MANAGED_BY_CONFIGURED_TTS = "configured_tts"
     }

@@ -33,9 +33,9 @@ data class AiProvider(
     val apiKey: String,
     val protocol: String = "openai",
     val enabled: Boolean = true,
-    /** 类型：chat=分析模型（文本/音频分析）；audio=音频合成平台；image=图像合成平台 */
+    /** 模型分区见 VoiceSynthPlatforms.kinds */
     val kind: String = "chat",
-    /** 音频平台类型：stepfun / senseaudio / elevenlabs / custom（kind=audio 时有值） */
+    /** 各合成分区的协议模板 ID */
     val platform: String = "",
     /** 该服务商的最大并发请求数（1..8；AiRequestScheduler 按此控制许可池） */
     val maxConcurrency: Int = 1,
@@ -91,6 +91,8 @@ data class AiStageAssignments(
     // ---- B33 背景音乐与音效（2026-09-30）----
     /** 视听规划分析模型队列（chat 模型，可多选轮换） */
     val audioDirector: List<String> = emptyList(),
+    val synthVoiceDesign: List<String> = emptyList(),
+    val synthVoiceClone: List<String> = emptyList(),
     /** 合成 · 音效 模型队列（audio 平台模型，可多选轮换） */
     val synthSfx: List<String> = emptyList(),
     /** 合成 · BGM 模型队列 */
@@ -105,6 +107,8 @@ data class AiStageAssignments(
         "stage2" -> stage2
         "stage3" -> stage3
         "audioDirector" -> audioDirector
+        "synthVoiceDesign" -> synthVoiceDesign
+        "synthVoiceClone" -> synthVoiceClone
         "synthSfx" -> synthSfx
         "synthBgm" -> synthBgm
         "synthAmb" -> synthAmb
@@ -115,6 +119,8 @@ data class AiStageAssignments(
 
     companion object {
         fun kindFor(key: String) = when (key) {
+            "synthVoiceDesign" -> "voice_design"
+            "synthVoiceClone" -> "voice_clone"
             "synthSfx", "synthBgm", "synthAmb" -> "audio"
             "synthPortrait", "synthStoryboard" -> "image"
             else -> "chat"
@@ -295,6 +301,8 @@ class AiModelRepository(private val app: Application) {
                 stage2 = ids("stage2"),
                 stage3 = ids("stage3"),
                 audioDirector = ids("audioDirector"),
+                synthVoiceDesign = ids("synthVoiceDesign"),
+                synthVoiceClone = ids("synthVoiceClone"),
                 synthSfx = ids("synthSfx"),
                 synthBgm = ids("synthBgm"),
                 synthAmb = ids("synthAmb"),
@@ -346,6 +354,8 @@ class AiModelRepository(private val app: Application) {
                 put("stage2", JSONArray(cfg.stages.stage2))
                 put("stage3", JSONArray(cfg.stages.stage3))
                 put("audioDirector", JSONArray(cfg.stages.audioDirector))
+                put("synthVoiceDesign", JSONArray(cfg.stages.synthVoiceDesign))
+                put("synthVoiceClone", JSONArray(cfg.stages.synthVoiceClone))
                 put("synthSfx", JSONArray(cfg.stages.synthSfx))
                 put("synthBgm", JSONArray(cfg.stages.synthBgm))
                 put("synthAmb", JSONArray(cfg.stages.synthAmb))
@@ -383,7 +393,7 @@ class AiModelRepository(private val app: Application) {
      * 这里用稳定排序保持同栏目内的相对顺序（用户调整过的次序不被破坏）。
      */
     private fun normalizeProviderOrder(list: List<AiProvider>): List<AiProvider> =
-        list.sortedBy { when (it.kind) { "image" -> 2; "audio" -> 1; else -> 0 } }
+        list.sortedBy { VoiceSynthPlatforms.kinds.indexOf(it.kind).coerceAtLeast(0) }
 
     // ---------------- provider / model 增删改 ----------------
 
@@ -414,6 +424,8 @@ class AiModelRepository(private val app: Application) {
                     stage2 = cfg.stages.stage2.filterNot { it in modelIds },
                     stage3 = cfg.stages.stage3.filterNot { it in modelIds },
                     audioDirector = cfg.stages.audioDirector.filterNot { it in modelIds },
+                    synthVoiceDesign = cfg.stages.synthVoiceDesign.filterNot { it in modelIds },
+                    synthVoiceClone = cfg.stages.synthVoiceClone.filterNot { it in modelIds },
                     synthSfx = cfg.stages.synthSfx.filterNot { it in modelIds },
                     synthBgm = cfg.stages.synthBgm.filterNot { it in modelIds },
                     synthAmb = cfg.stages.synthAmb.filterNot { it in modelIds },
@@ -448,6 +460,8 @@ class AiModelRepository(private val app: Application) {
                     stage2 = cfg.stages.stage2.filterNot { it == id },
                     stage3 = cfg.stages.stage3.filterNot { it == id },
                     audioDirector = cfg.stages.audioDirector.filterNot { it == id },
+                    synthVoiceDesign = cfg.stages.synthVoiceDesign.filterNot { it == id },
+                    synthVoiceClone = cfg.stages.synthVoiceClone.filterNot { it == id },
                     synthSfx = cfg.stages.synthSfx.filterNot { it == id },
                     synthBgm = cfg.stages.synthBgm.filterNot { it == id },
                     synthAmb = cfg.stages.synthAmb.filterNot { it == id },
@@ -474,6 +488,8 @@ class AiModelRepository(private val app: Application) {
             "stage2" -> s.copy(stage2 = ids)
             "stage3" -> s.copy(stage3 = ids)
             "audioDirector" -> s.copy(audioDirector = ids)
+            "synthVoiceDesign" -> s.copy(synthVoiceDesign = ids)
+            "synthVoiceClone" -> s.copy(synthVoiceClone = ids)
             "synthSfx" -> s.copy(synthSfx = ids)
             "synthBgm" -> s.copy(synthBgm = ids)
             "synthAmb" -> s.copy(synthAmb = ids)
@@ -554,6 +570,7 @@ class AiModelRepository(private val app: Application) {
     }
 
     suspend fun testModel(m: AiModelEntry, p: AiProvider): TestResult = withContext(Dispatchers.IO) {
+        if (VoiceSynthPlatforms.isVoice(p.kind)) return@withContext VoiceSynthPlatforms.probeProvider(p)
         if (p.kind == "image") return@withContext ImageSynthPlatforms.probeProvider(p)
         val start = System.currentTimeMillis()
         try {

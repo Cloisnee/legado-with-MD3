@@ -51,6 +51,7 @@ data class ReadAloudSettings(
     val ttsFollowSys: Boolean = true,
     val ttsSpeechRate: Int = 5,
     val useMultiSpeaker: Boolean = true,
+    val enableCoreVoiceDesign: Boolean = false,
     val defaultInterface: String = "classic",
     val contentSelectSpeakMode: Int = 0,
     val audioPreDownloadNum: Int = 2,

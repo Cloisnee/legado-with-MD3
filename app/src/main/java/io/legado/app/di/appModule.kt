@@ -1,5 +1,7 @@
 package io.legado.app.di
 
+import io.legado.app.help.readaloud.voice.*
+
 import io.legado.app.feature.readaloud.settings.AiAnalysisStatusViewModel
 
 import android.os.Build
@@ -417,6 +419,14 @@ val appModule = module {
     single<SpeechVoiceSource> { get<SpeechVoiceResolver>() }
     singleOf(::AiModelRepository)
     single<ImageSynthClient> { ImageSynthClients() }
+    singleOf(::VoiceDesignRouteResolver)
+    singleOf(::VoiceRefAudioProcessor)
+    singleOf(::VoiceDesignClients)
+    singleOf(::VoiceSynthClients)
+    singleOf(::CloudVoiceDeletes)
+    singleOf(::VoiceDesignScheduler)
+    singleOf(::VoiceDesignService)
+    singleOf(::AiVoiceLineSynthesizer)
     singleOf(::ImageSynthScheduler)
     singleOf(::VisualAssetStorage)
     singleOf(::WordLibraryRepository)

@@ -285,6 +285,7 @@ object PreferKey {
     const val readBarStyleFollowPage = "readBarStyleFollowPage"
     const val contentSelectSpeakMod = "contentReadAloudMod"
     const val useMultiSpeaker = "useMultiSpeaker"
+    const val enableCoreVoiceDesign = "enableCoreVoiceDesign"
     const val themePref = "themePref"
     const val bookshelfSortOrder = "bookshelfSortOrder"
     const val showBottomView = "showBottomView"

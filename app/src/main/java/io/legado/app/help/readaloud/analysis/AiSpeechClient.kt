@@ -537,7 +537,11 @@ class ValidateOutcome<T>(val data: T?, val failReason: String = "")
 
 /** 阶段队列 → 模型引用（队列顺序，过滤禁用模型/服务商） */
 suspend fun AiModelRepository.queueRefs(key: String): List<AiSpeechClient.ModelRef> {
-    val cfg = load()
+    return load().queueRefs(key)
+}
+
+fun io.legado.app.data.repository.AiModelsConfig.queueRefs(key: String): List<AiSpeechClient.ModelRef> {
+    val cfg = this
     val ids = cfg.stages.queue(key)
     val kind = io.legado.app.data.repository.AiStageAssignments.kindFor(key)
     return ids.mapNotNull { id -> cfg.models.firstOrNull { it.id == id && (it.enabled || it.testOk == true) && it.testOk != false } }

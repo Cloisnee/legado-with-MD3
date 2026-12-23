@@ -88,6 +88,7 @@ internal fun Preferences.toReadAloudSettings(): ReadAloudSettings = ReadAloudSet
     ttsFollowSys = compatDsValue(ReadAloudKeys.TtsFollowSys, true),
     ttsSpeechRate = compatDsValue(ReadAloudKeys.TtsSpeechRate, 5),
     useMultiSpeaker = compatDsValue(ReadAloudKeys.UseMultiSpeaker, true),
+    enableCoreVoiceDesign = compatDsValue(ReadAloudKeys.EnableCoreVoiceDesign, false),
     defaultInterface = compatDsValue(
         ReadAloudKeys.DefaultInterface,
         ReadAloudSettingsRepository.DEFAULT_INTERFACE_CLASSIC,
@@ -135,6 +136,7 @@ internal fun ReadAloudSettings.toPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.ttsFollowSys to ttsFollowSys,
     PreferKey.ttsSpeechRate to ttsSpeechRate,
     PreferKey.useMultiSpeaker to useMultiSpeaker,
+    PreferKey.enableCoreVoiceDesign to enableCoreVoiceDesign,
     PreferKey.defaultReadAloudInterface to defaultInterface,
     PreferKey.contentSelectSpeakMod to contentSelectSpeakMode,
     PreferKey.audioPreDownloadNum to audioPreDownloadNum,
@@ -182,6 +184,7 @@ private object ReadAloudKeys {
     val TtsFollowSys = booleanPreferencesKey(PreferKey.ttsFollowSys)
     val TtsSpeechRate = intPreferencesKey(PreferKey.ttsSpeechRate)
     val UseMultiSpeaker = booleanPreferencesKey(PreferKey.useMultiSpeaker)
+    val EnableCoreVoiceDesign = booleanPreferencesKey(PreferKey.enableCoreVoiceDesign)
     val DefaultInterface = stringPreferencesKey(PreferKey.defaultReadAloudInterface)
     val ContentSelectSpeakMode = intPreferencesKey(PreferKey.contentSelectSpeakMod)
     val AudioPreDownloadNum = intPreferencesKey(PreferKey.audioPreDownloadNum)
