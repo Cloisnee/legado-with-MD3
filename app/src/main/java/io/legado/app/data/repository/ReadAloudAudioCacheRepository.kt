@@ -75,7 +75,8 @@ class ReadAloudAudioCacheRepository(private val app: Application) {
     /** 扫描缓存根下的 bookKey 列表 */
     fun listBooks(): List<String> =
         rootDir().listFiles()
-            ?.filter { it.isDirectory && SAFE_KEY.matches(it.name) }
+            ?.filter { dir -> dir.isDirectory && SAFE_KEY.matches(dir.name) &&
+                dir.listFiles()?.any { it.isDirectory && (it.name.toIntOrNull() ?: 0) > 0 } == true }
             ?.map { it.name }
             ?.sorted()
             ?: emptyList()
@@ -138,6 +139,23 @@ class ReadAloudAudioCacheRepository(private val app: Application) {
             if (dir.exists()) dir.deleteRecursively() else false
         }
 
+    /** 清朗读缓存只删数字章节目录；voices 属于人物卡资产，不能随缓存清掉。 */
+    suspend fun clearChapterAudio(bookKey: String): Boolean = withContext(Dispatchers.IO) {
+        val dir = bookDir(bookKey)
+        if (!dir.exists()) return@withContext true
+        val children = dir.listFiles() ?: return@withContext false
+        var cleared = true
+        for (child in children) {
+            if (child.isDirectory && (child.name.toIntOrNull() ?: 0) > 0 && !child.deleteRecursively()) cleared = false
+        }
+        if (cleared) {
+            metaFile(bookKey).delete()
+            dir.delete() // 仅删除空目录；不递归，避免误删并发新建的 voices。
+        }
+        cleared
+    }
+
+    /** 仅完整删除书籍资产时使用，含参考音。 */
     suspend fun deleteBook(bookKey: String): Boolean = withContext(Dispatchers.IO) {
         val dir = bookDir(bookKey)
         // 目录不存在视为已清理；只有真实删除失败才是 false（可重试）。

@@ -106,7 +106,7 @@ fun BookCharacterArchiveRouteScreen(
     var search by rememberSaveable(bookKey) { mutableStateOf(false) }
     val filtered = state.rows.filter { row ->
         query.isBlank() || listOf(row.displayName, row.officialId, row.roleType, row.gender, row.ageBand,
-            row.voiceTag, row.aliases.joinToString(" "), row.summary).any { it.contains(query, ignoreCase = true) }
+            row.voiceLabel, row.aliases.joinToString(" "), row.summary).any { it.contains(query, ignoreCase = true) }
     }
     AppScaffold(
         topBar = {
@@ -167,7 +167,7 @@ fun BookCharacterArchiveRouteScreen(
                             Column(Modifier.weight(2f).testTag("archive-info"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 AppText(row.displayName, style = LegadoTheme.typography.titleMediumEmphasized)
                                 AppText("${row.roleType} · ${row.gender} · ${row.ageBand}", style = LegadoTheme.typography.bodySmall)
-                                AppText("声线：${row.voiceTag.ifBlank { "未配音" }}", style = LegadoTheme.typography.bodySmall)
+                                AppText("声线：${row.voiceLabel.ifBlank { "未配音" }}", style = LegadoTheme.typography.bodySmall)
                                 val aliases = row.aliases.filter { it.isNotBlank() && it != row.displayName }.distinct()
                                 if (aliases.isNotEmpty()) AppText("别名：${aliases.joinToString("、")}", style = LegadoTheme.typography.bodySmall)
                                 if (row.summary.isNotBlank()) {

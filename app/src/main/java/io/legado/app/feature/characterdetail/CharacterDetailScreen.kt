@@ -135,6 +135,7 @@ internal data class CharacterDetailUiState(
     val linkedCharacters: ImmutableList<RaCharacter> = persistentListOf(),
     val allCards: ImmutableList<CardArchiveRow> = persistentListOf(),
     val voice: RaVoiceProfile? = null,
+    val referenceSeconds: Int? = null,
     val mergedSources: ImmutableList<CharacterCardRepository.MergedSource> = persistentListOf(),
     val changes: ImmutableList<RaCardChangeEntity> = persistentListOf(),
     val speechChapters: ImmutableList<Int> = persistentListOf(),
@@ -277,6 +278,7 @@ class CharacterDetailViewModel(
             val chapterRows = chapterCards.chapterCardsOfBook(bookKey).filter { row ->
                 row.sourceKey == sourceKey && parseIds(row.cardIdsJson).contains(id)
             }
+            val voice = characters.voiceProfilesOf(id).firstOrNull()
             val galleryPortrait = runCatching {
                 visual.gallery(bookKey).portraits.firstOrNull { it.id == id }?.path.orEmpty()
             }.getOrDefault("")
@@ -294,7 +296,10 @@ class CharacterDetailViewModel(
                     .map { it.fieldKey }.toImmutableSet(),
                 linkedCharacters = characters.linkedCharacters(bookKey, id).toImmutableList(),
                 allCards = cards.archiveRows(bookKey).toImmutableList(),
-                voice = characters.voiceProfilesOf(id).firstOrNull(),
+                voice = voice,
+                referenceSeconds = voice?.takeIf { it.voiceMode == "design_local" }?.let {
+                    designs.referenceSeconds(bookKey, it.localRefPath)
+                },
                 mergedSources = cards.mergedSources(bookKey, id).toImmutableList(),
                 changes = cards.changesOfCard(bookKey, id).toImmutableList(),
                 speechChapters = chapterRows.map { it.chapterIndex }.distinct().sorted().toImmutableList(),
@@ -606,7 +611,8 @@ fun CharacterDetailRouteScreen(
                                     val source = when (voice?.voiceMode) {
                                         "design_cloud" -> "百炼云端声线"
                                         "design_local" -> when {
-                                            voice.designModelId.startsWith("mimo", true) -> "MiMo 设计 · 9s 基准音"
+                                            voice.designModelId.startsWith("mimo", true) -> state.referenceSeconds
+                                                ?.let { "MiMo 设计 · ${it}s 基准音" } ?: "MiMo 设计 · 本地参考音"
                                             voice.designModelId.startsWith("qwen", true) -> "百炼设计 · 本地参考音"
                                             voice.designModelId.startsWith("voice-design", true) -> "Fish Audio 设计 · 本地参考音"
                                             else -> "AI 设计 · 本地参考音"

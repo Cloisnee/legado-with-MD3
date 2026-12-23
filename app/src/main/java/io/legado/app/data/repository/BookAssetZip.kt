@@ -33,7 +33,7 @@ data class ExportSizeBreakdown(
 /** 相对路径只有这五种映射，既不信任压缩包路径，也不把清单里的任意路径交给文件 API。 */
 internal object BookMedia {
     private val key = Regex("[A-Za-z0-9_-]{1,160}")
-    private val media = Regex("""(voices/[A-Za-z0-9_-]+\.mp3|portraits/(legacy|visual)/[A-Za-z0-9_-]+\.(webp|png|jpg|jpeg)|shots/[A-Za-z0-9_-]+\.(webp|png|jpg|jpeg)|audio_cache/[1-9][0-9]*/[A-Za-z0-9_][A-Za-z0-9_.-]*)""")
+    private val media = Regex("""(voices/[A-Za-z0-9_-]+\.mp3|portraits/(legacy|visual)/[A-Za-z0-9_-]+\.(webp|png|jpg|jpeg)|shots/[A-Za-z0-9_-]+\.(webp|png|jpg|jpeg)|audio_cache/[1-9][0-9]*/(?:title|[0-9]+)_[A-Za-z0-9_-]+\.mp3)""")
     fun validBook(book: String) = key.matches(book) && !book.equals("_styles", true)
     fun path(book: String, name: String): String {
         require(validBook(book) && ".." !in name && media.matches(name)) { "非法媒体路径：$name" }

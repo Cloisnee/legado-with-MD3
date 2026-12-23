@@ -30,7 +30,7 @@ data class CardArchiveRow(
     val gender: String,
     val ageBand: String,
     val summary: String,
-    val voiceTag: String,
+    val voiceLabel: String,
     val portraitPath: String,
 )
 
@@ -64,7 +64,9 @@ class CharacterCardRepository(
                 gender = card.gender,
                 ageBand = card.ageBand,
                 summary = document.summary.text,
-                voiceTag = voices[card.internalId]?.voiceTag.orEmpty(),
+                voiceLabel = voices[card.internalId]?.let {
+                    if (it.voiceMode == "pool") it.voiceTag else "专属声线"
+                }.orEmpty(),
                 portraitPath = card.portraitPath,
             )
         }

@@ -134,6 +134,9 @@ data class RaVoiceProfile(
     val localRefPath: String = "",
     val cloudVoiceId: String = "",
     val designModelId: String = "",
+    val refTranscript: String = "",
+    val designProviderId: String = "",
+    val voiceFromCardId: String? = null,
     val designPromptSnapshot: String = "",
 )
 

@@ -15,6 +15,13 @@ class VoiceDesignService(
     private val refs: VoiceRefAudioProcessor, private val deletes: CloudVoiceDeletes, val scheduler: VoiceDesignScheduler,
     private val planA: RaPlanARepository, private val characters: io.legado.app.domain.gateway.RaCharacterGateway,
 ) {
+    /** 读取已经保存的参考音；短样本可能未经截断，不应一律标作 9 秒。 */
+    suspend fun referenceSeconds(book: String, relative: String): Int? = withContext(Dispatchers.IO) {
+        val file = refs.file(book, relative) ?: return@withContext null
+        runCatching { kotlin.math.round(VoiceRefAudioProcessor.normalize(file.readBytes()).seconds).toInt() }
+            .getOrNull()?.takeIf { it > 0 }
+    }
+
     fun preheat(book: String, ids: List<String>, generation: Long) {
         scheduler.launch {
             try { ensureDesigned(book, ids, generation, preheat = true) }

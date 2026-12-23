@@ -131,4 +131,27 @@ class VoiceDesignAndSynthTest {
         assertTrue(runCatching { VoiceRefAudioProcessor.normalize(mp3) }.isFailure)
         assertTrue(runCatching { VoiceRefAudioProcessor.normalize(frame.copyOf(191)) }.isFailure)
     }
+    @Test fun schedulerDeduplicatesLimitsAndCancelsOnlyTheDeletedBook() = runBlocking {
+        val scheduler = VoiceDesignScheduler()
+        val provider = AiProvider("vd", "设计", "http://localhost", "", kind = "voice_design", maxConcurrency = 1)
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val second = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val key = VoiceDesignScheduler.Key("A", "1")
+        try {
+            val first = scheduler.schedule(key, provider) {
+                entered.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+            kotlinx.coroutines.withTimeout(5000) { entered.await() }
+            assertSame(first, scheduler.schedule(key, provider) { error("重入") })
+            val other = scheduler.schedule(VoiceDesignScheduler.Key("B", "2"), provider) { second.complete(Unit) }
+            val independent = scheduler.schedule(VoiceDesignScheduler.Key("B", "3"), provider.copy(id = "vd2")) {}
+            assertTrue(kotlinx.coroutines.withTimeout(5000) { independent.await() }.isSuccess)
+            assertFalse(second.isCompleted)
+            scheduler.cancelBook("A")
+            kotlinx.coroutines.withTimeout(5000) { first.join(); second.await() }
+            assertTrue(first.isCancelled)
+            assertTrue(other.await().isSuccess)
+        } finally { scheduler.close() }
+    }
 }

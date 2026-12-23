@@ -150,7 +150,11 @@ class TtsCacheViewModel : ViewModel() {
                     ?: catalog.booksWithData().firstOrNull { it.bookKey == intent.book }?.name
                     ?: meta?.bookName?.takeIf { it.isNotBlank() }
                     ?: "已下架书籍"
-                audioCache.deleteBook(intent.book)
+                if (!audioCache.clearChapterAudio(intent.book)) {
+                    _effects.tryEmit(TtsCacheEffect.ShowToast("《$displayName》音频缓存清理不完整，请重试"))
+                    loadAudioCache()
+                    return@launch
+                }
                 urls.forEach { url ->
                     runCatching { ReadAloudAudioStore.deleteBookMarkers(url) }
                 }

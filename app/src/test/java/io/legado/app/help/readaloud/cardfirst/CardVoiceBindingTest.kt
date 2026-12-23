@@ -198,4 +198,20 @@ class CardVoiceBindingTest {
         assertEquals(narrator, SpeechVoiceRouter.route(cue, setOf(v.engineType, narrator.engineType),
             SpeechEngineRoute(narrator.engineType, "default")).voice)
     }
+    @Test fun dedicatedProfileRoundTripPreservesBorrowedVoiceAndArchiveLabel() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val repo = RaCharacterRepository(f.room.cards)
+            val owner = f.room.cards.createCard(f.bookKey, "张三", "核心", "男", "青年", 0, emptyList())
+            val id = f.room.cards.createCard(f.bookKey, "张三(分身)", "核心", "男", "青年", 0, emptyList()).internalId
+            val row = RaCardVoiceEntity(id, f.bookKey, voiceMode = "design_local", voiceFromCardId = owner.internalId,
+                designProviderId = "vd", designModelId = "mimo-test", designPromptSnapshot = "温柔明亮",
+                localRefPath = "data/audio/${f.bookKey}/voices/${owner.internalId}.mp3", refTranscript = "山雨欲来。",
+                cloudVoiceId = "fixture-id", castingGender = "男", castingAge = "青年", castingRoleType = "核心")
+            f.room.cards.bindVoice(row)
+            repo.saveVoiceProfile(repo.voiceProfilesOf(id).single())
+            val saved = requireNotNull(f.room.cards.voice(id))
+            assertEquals(row, saved.copy(createdAt = row.createdAt, updatedAt = row.updatedAt))
+            assertEquals("专属声线", f.room.cards.archiveRows(f.bookKey).single { it.internalId == id }.voiceLabel)
+        }
+    }
 }
