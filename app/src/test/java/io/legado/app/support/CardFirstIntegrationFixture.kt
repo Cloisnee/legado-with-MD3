@@ -79,7 +79,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     val coordinator = ReadAloudBuildCoordinator(pipeline,textProvider,room.builds,identities,db.bookDao,db.bookChapterDao,aloud,config,catalog,room.chapters,soundscape)
     val maintenance = RaBookMaintenanceRepository(db,room.chapters,db.characterCardDao,db.chapterCardDao,
         db.raBuildDao,db.raDirectionDao,db.raPlanADao,RaPortraitRepository(app),ReadAloudAudioCacheRepository(app),
-        db.readAloudAudioDownloadDao,room.gate,coordinator,soundscape,visual,imageScheduler)
+        db.readAloudAudioDownloadDao,room.gate,coordinator,soundscape,visual,imageScheduler,designs)
     val requests = CopyOnWriteArrayList<JSONObject>()
     private val executor = Executors.newCachedThreadPool { Thread(it,"card-first-http").apply { isDaemon=true } }
     val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1",0),0)

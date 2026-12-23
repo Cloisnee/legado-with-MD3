@@ -110,4 +110,21 @@ class BookVisualAssetsUiTest {
         compose.onNodeWithText("清空").performClick()
         compose.runOnIdle { assertTrue(intents.single() == AssetsIntent.Clear("book-key")) }
     }
+
+    @Test fun transferFailureIsPersistentCopyableDialogNotAToast() {
+        val intents = mutableListOf<AssetsIntent>()
+        compose.setContent {
+            AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
+                BookCacheManageScreen(assets = AssetsUiState(transferError = "导入书籍资产失败" to "文件损坏，请重新选择"),
+                    send = intents::add, onAlbum = { _, _ -> }, state = BookCacheManageUiState(isLoading = false),
+                    onBackClick = {}, onIntent = {}, audioState = TtsCacheUiState(loading = false))
+            }
+        }
+        compose.onNode(isDialog()).assertExists()
+        compose.onNodeWithText("导入书籍资产失败").assertIsDisplayed()
+        compose.onNodeWithText("文件损坏，请重新选择").assertIsDisplayed()
+        compose.onNodeWithText("复制原因").assertHasClickAction()
+        compose.onNodeWithText("我知道了").performClick()
+        compose.runOnIdle { assertTrue(intents.single() == AssetsIntent.DismissTransferError) }
+    }
 }

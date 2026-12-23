@@ -15,15 +15,14 @@ import io.legado.app.data.dao.readaloud.RaDirectionDao
 import io.legado.app.data.dao.readaloud.RaPlanADao
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import io.legado.app.help.readaloud.voice.VoiceDesignService
+import com.github.jing332.compat.fs.TtsDirProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import java.io.InputStream
 import java.io.OutputStream
-import java.util.Base64
 
-/**
- * 书资产维护：删章/删书、v6 导入导出。
- * v6 只读；旧 v5 明确拒绝并提示重建，不创建转换兼容层。
- */
+/** 书籍资产的删除、v7 ZIP 快照与整包事务恢复。 */
 class RaBookMaintenanceRepository(
     private val database: AppDatabase,
     private val chapterCards: ChapterCardRepository,
@@ -40,6 +39,7 @@ class RaBookMaintenanceRepository(
     private val soundscape: SoundscapeDirectorService,
     private val raVisual: RaVisualRepository,
     private val imageTasks: io.legado.app.help.readaloud.visual.ImageSynthScheduler,
+    private val designs: VoiceDesignService,
 ) {
 
     suspend fun deleteChapters(
@@ -85,11 +85,14 @@ class RaBookMaintenanceRepository(
     suspend fun deleteBook(bookKey: String, bookName: String): Boolean = withContext(Dispatchers.IO) {
         val urls = buildDao.identitiesOf(bookKey).mapTo(LinkedHashSet()) { it.bookUrl }
         generationGate.withDeletion(bookKey, urls) {
+        designs.cancelBook(bookKey)
+        val cloud = cloudSlots(bookKey)
         imageTasks.cancelBook(bookKey)
         coordinator.stopBook(bookKey)
         soundscape.cancelBook(bookKey)
         AudioSynthRegistry.cancelBook(bookKey)
         var failed = false
+        releaseCloud(cloud)
         runCatching { if (!raVisual.deleteBook(bookKey)) failed = true }.onFailure { failed = true }
         runCatching { chapterCards.deleteBook(bookKey) }.onFailure { failed = true }
         runCatching { if (!audioCache.deleteBook(bookKey)) failed = true }.onFailure { failed = true }
@@ -105,18 +108,21 @@ class RaBookMaintenanceRepository(
         }
     }
 
-    suspend fun exportBooksJson(books: List<String>, out: OutputStream): Int = withContext(Dispatchers.IO) {
-        val exported = books.distinct().map { bookKey ->
+    private suspend fun cloudSlots(book: String) = cardDao.voicesOfBook(book)
+        .filter { it.cloudVoiceId.isNotBlank() }.map { it.designProviderId to it.cloudVoiceId }.distinct()
+
+    private suspend fun releaseCloud(slots: List<Pair<String, String>>) {
+        for ((provider, id) in slots) runCatching { designs.deleteCloudVoiceBestEffort(provider, id) }
+            .onFailure { AppLog.putAnalysis("【云端清槽】待清理记录写入失败，请检查存储") }
+    }
+
+    private val app get() = audioCache.appContext()
+    private suspend fun snapshots(keys: List<String>, options: BookZipExportOptions): List<BookZipSnapshot> {
+        val root = TtsDirProvider.baseDir(app)
+        return keys.distinct().map { bookKey ->
+            val files = BookMedia.collect(root, bookKey, options)
             val cards = cardDao.allCards(bookKey)
-            val portraitRows = cards.mapNotNull { card ->
-                val file = portraits.fileOf(bookKey, card.internalId)
-                if (!file.isFile) null else ExportPortraitV6(
-                    cardId = card.internalId,
-                    sha256 = sha256(file.readBytes()),
-                    base64 = Base64.getEncoder().encodeToString(file.readBytes()),
-                )
-            }
-            ExportBookV6(
+            val data = ExportBookV7(
                 bookKey = bookKey,
                 cardNumberHighWaterMark = chapterCards.nextCardNumber(bookKey) - 1,
                 identities = buildDao.identitiesOf(bookKey),
@@ -139,60 +145,103 @@ class RaBookMaintenanceRepository(
                 directionAudio = directionDao.plansOfBook(bookKey).flatMap { directionDao.audio(it.id) },
                 segmentOverrides = buildDao.overridesOfBook(bookKey),
                 userOverrides = planADao.overridesOfBook(bookKey),
-                portraits = portraitRows,
             )
+            BookZipSnapshot(BookMedia.portable(data, files, options), files)
         }
-        val packageJson = ExportPackageV6(books = exported)
-        out.write(RaJsonCodec.encode(packageJson).toByteArray(Charsets.UTF_8))
-        out.flush()
-        exported.size
     }
 
-    suspend fun importBooksJson(input: InputStream): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val text = input.readBytes().toString(Charsets.UTF_8)
-            val version = runCatching { JSONObject(text).optInt("schemaVersion", 0) }.getOrDefault(0)
-            if (version != 6) {
-                return@runCatching false to "旧资产包不兼容当前人物卡协议，请重建（当前只读 schemaVersion=6）"
-            }
-            val pkg = runCatching { RaJsonCodec.decode<ExportPackageV6>(text) }.getOrElse {
-                return@runCatching false to "资产包解析失败：${it.localizedMessage ?: it.javaClass.simpleName}"
-            }
-            if (pkg.format != "ra-book-assets" || pkg.books.map { it.bookKey }.toSet().size != pkg.books.size) {
-                return@runCatching false to "资产格式非法或书键重复"
-            }
-            pkg.books.forEach { book ->
-                book.validateForImport()?.let { return@runCatching false to "资产包校验失败：$it" }
-            }
-            database.withTransaction {
-                val owners = HashMap<String, String>()
-                pkg.books.forEach { book ->
-                    book.cards.forEach { card ->
-                        check(owners.put(card.internalId, book.bookKey).let { it == null || it == book.bookKey }) { "内部ID跨书重复" }
-                        check(cardDao.cardByInternalId(card.internalId)?.bookKey.let { it == null || it == book.bookKey }) { "内部ID与其他书冲突" }
+    suspend fun estimateExportSizeBytes(bookKeys: List<String>, options: BookZipExportOptions) = withContext(Dispatchers.IO) {
+        if (bookKeys.isEmpty()) ExportSizeBreakdown() else snapshots(bookKeys, options).estimate()
+    }
+
+    suspend fun exportBooksZip(books: List<String>, out: OutputStream, options: BookZipExportOptions = BookZipExportOptions()): Int =
+        withContext(Dispatchers.IO) {
+            require(books.isNotEmpty()) { "请选择要导出的书籍" }
+            val data = database.withTransaction { snapshots(books, options) }
+            data.forEach { it.book.validateForImport()?.let { reason -> error("${it.book.bookKey}：$reason") } }
+            data.writeZip(out)
+            data.size
+        }
+
+    suspend fun importBooksZip(input: InputStream): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            BookZipImport(TtsDirProvider.baseDir(app), app.cacheDir).use { staged ->
+                val books = staged.prepare(input)
+                // 先检查再停任务；锁内重验一次，防止并行导入或新发布造成跨书覆盖。
+                database.withTransaction { validateOwners(books) }
+                withBookLocks(books, 0) {
+                    books.forEach { book ->
+                        val key = book.bookKey
+                        designs.cancelBook(key)
+                        imageTasks.cancelBook(key)
+                        coordinator.stopBook(key)
+                        soundscape.cancelBook(key)
+                        AudioSynthRegistry.cancelBook(key)
                     }
-                    book.identities.forEach { row ->
-                        check(buildDao.getIdentity(row.bookUrl)?.bookKey.let { it == null || it == book.bookKey }) { "书籍URL已属于其他书" }
-                    }
-                    val ids = book.cardVersions.map { "ra_card_version" to it.id } + book.chapterCards.map { "ra_chapter_cards" to it.id } +
-                        book.cardLinks.map { "ra_card_link" to it.id } + book.cardChanges.map { "ra_card_change" to it.id } +
-                        book.analyses.map { "ra_chapter_analysis" to it.id } + book.segments.map { "ra_segment" to it.id } +
-                        book.directionPlans.map { "ra_direction_plan" to it.id } +
-                        book.visualStyles.map { "ra_book_visual_style" to it.id } +
-                        book.storyboardShots.map { "ra_storyboard_shot" to it.id } +
-                        book.visualAssets.map { "ra_visual_asset" to it.id } +
-                        book.userOverrides.map { "ra_user_override" to it.id }
-                    ids.forEach { (table,id) ->
-                        check(owners.put("$table/$id", book.bookKey) == null) { "资产ID跨书重复" }
-                        database.openHelper.writableDatabase.query("SELECT bookKey FROM `$table` WHERE id = ?",arrayOf(id)).use { cursor ->
-                            check(!cursor.moveToFirst() || cursor.getString(0) == book.bookKey) { "资产ID与其他书冲突" }
+                    withContext(NonCancellable) {
+                        val discarded = books.flatMap { cloudSlots(it.bookKey) }.distinct()
+                        try {
+                            database.withTransaction {
+                                validateOwners(books)
+                                books.forEach { book ->
+                                    buildDao.identitiesOf(book.bookKey).forEach { audioDownloads.deleteForBook(it.bookUrl) }
+                                    clearBook(book.bookKey)
+                                    insertBook(book)
+                                }
+                                books.forEach { staged.swap(it.bookKey) }
+                            }
+                        } catch (e: Throwable) {
+                            staged.rollback()
+                            throw e
                         }
+                        releaseCloud(discarded)
                     }
                 }
-                pkg.books.forEach { book -> clearBook(book.bookKey); insertBook(book) }
+                true to "已导入 ${books.size} 本书资产"
             }
-            true to "已导入：书 ${pkg.books.size}"
-        }.getOrElse { false to "导入失败：${it.localizedMessage ?: it.javaClass.simpleName}" }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            false to "书籍资产包导入失败，请检查文件完整性、格式与可用空间。\n${e.localizedMessage ?: e.javaClass.simpleName}"
+        }
+    }
+
+    private suspend fun withBookLocks(books: List<ExportBookV7>, index: Int, block: suspend () -> Unit) {
+        val book = books.getOrNull(index) ?: return block()
+        val urls = (buildDao.identitiesOf(book.bookKey) + book.identities).mapTo(HashSet()) { it.bookUrl }
+        generationGate.withDeletion(book.bookKey, urls) { withBookLocks(books, index + 1, block) }
+    }
+
+    private suspend fun validateOwners(books: List<ExportBookV7>) {
+        val owners = HashMap<String, String>()
+        books.forEach { book ->
+            book.cards.forEach { card ->
+                check(owners.put(card.internalId, book.bookKey).let { it == null || it == book.bookKey }) { "内部ID跨书重复" }
+                check(cardDao.cardByInternalId(card.internalId)?.bookKey.let { it == null || it == book.bookKey }) { "内部ID与其他书冲突" }
+            }
+            book.identities.forEach { row ->
+                check(owners.put("url/${row.bookUrl}", book.bookKey) == null) { "书籍 URL 跨书重复" }
+                check(buildDao.getIdentity(row.bookUrl)?.bookKey.let { it == null || it == book.bookKey }) { "书籍URL已属于其他书" }
+            }
+            book.slices.map { it.analysisId }.distinct().forEach { id ->
+                check(owners.put("slice/$id", book.bookKey) == null) { "切片 ID 跨书重复" }
+                database.openHelper.writableDatabase.query("SELECT bookKey FROM ra_chapter_slice WHERE analysisId=? AND bookKey<>? LIMIT 1",
+                    arrayOf(id, book.bookKey)).use { check(!it.moveToFirst()) { "切片 ID 与其他书冲突" } }
+            }
+            val ids = book.cardVersions.map { "ra_card_version" to it.id } + book.chapterCards.map { "ra_chapter_cards" to it.id } +
+                book.cardLinks.map { "ra_card_link" to it.id } + book.cardChanges.map { "ra_card_change" to it.id } +
+                book.analyses.map { "ra_chapter_analysis" to it.id } + book.segments.map { "ra_segment" to it.id } +
+                book.directionPlans.map { "ra_direction_plan" to it.id } +
+                book.visualStyles.map { "ra_book_visual_style" to it.id } +
+                book.storyboardShots.map { "ra_storyboard_shot" to it.id } +
+                book.visualAssets.map { "ra_visual_asset" to it.id } +
+                book.userOverrides.map { "ra_user_override" to it.id }
+            ids.forEach { (table,id) ->
+                check(owners.put("$table/$id", book.bookKey) == null) { "资产ID跨书重复" }
+                database.openHelper.writableDatabase.query("SELECT bookKey FROM `$table` WHERE id = ?",arrayOf(id)).use { cursor ->
+                    check(!cursor.moveToFirst() || cursor.getString(0) == book.bookKey) { "资产ID与其他书冲突" }
+                }
+            }
+        }
     }
 
     private suspend fun clearBook(bookKey: String) {
@@ -221,7 +270,7 @@ class RaBookMaintenanceRepository(
         directionDao.deletePlansOfBook(bookKey)
     }
 
-    private suspend fun insertBook(book: ExportBookV6) {
+    private suspend fun insertBook(book: ExportBookV7) {
         book.identities.forEach { buildDao.upsertIdentity(it) }
         if (book.cards.isNotEmpty()) cardDao.insertCards(book.cards)
         val watermark = maxOf(book.cardNumberHighWaterMark, book.cards.maxOfOrNull { it.cardNumber } ?: 0)
@@ -248,17 +297,5 @@ class RaBookMaintenanceRepository(
         if (book.directionLines.isNotEmpty()) directionDao.upsertLines(book.directionLines)
         book.segmentOverrides.forEach { buildDao.upsertOverride(it) }
         book.userOverrides.forEach { planADao.upsertOverride(it) }
-        book.portraits.forEach { portrait ->
-            runCatching {
-                val dir = portraits.dir(book.bookKey).apply { mkdirs() }
-                java.io.File(dir, "${portrait.cardId}.webp")
-                    .writeBytes(Base64.getDecoder().decode(portrait.base64))
-            }
-        }
     }
-
-    private fun sha256(bytes: ByteArray): String =
-        java.security.MessageDigest.getInstance("SHA-256")
-            .digest(bytes)
-            .joinToString("") { "%02x".format(it) }
 }

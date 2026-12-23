@@ -2,7 +2,6 @@ package io.legado.app.help.readaloud.cardfirst
 
 import android.app.Application
 import io.legado.app.constant.AppLog
-import io.legado.app.data.repository.ExportPackageV6
 import io.legado.app.data.repository.RaJsonCodec
 import io.legado.app.domain.model.readaloud.visual.EmotionBucket
 import io.legado.app.help.readaloud.analysis.AiPriority
@@ -149,8 +148,8 @@ class RaVisualRoomTest {
             assertEquals("眉间新增红痣", f.visual.assetsOfBook(f.bookKey).single().changeSummary)
             assertEquals("guofeng_ink", f.visual.effectiveStyleForChapter(f.bookKey, 0).card.id)
             val out = ByteArrayOutputStream()
-            assertEquals(1, f.maintenance.exportBooksJson(listOf(f.bookKey), out))
-            val data = RaJsonCodec.decode<ExportPackageV6>(out.toString("UTF-8")).books.single()
+            assertEquals(1, f.maintenance.exportBooksZip(listOf(f.bookKey), out))
+            val data = out.manifest().books.single()
             assertNull(data.validateForImport())
             assertEquals(1, data.visualStyles.size)
             assertEquals(listOf(shot), data.storyboardShots)
@@ -163,7 +162,7 @@ class RaVisualRoomTest {
             assertTrue(f.db.raVisualDao.shotsOfBook(f.bookKey).isEmpty())
             assertTrue(f.visual.assetsOfBook(f.bookKey).isEmpty())
             assertTrue(f.db.raVisualDao.stylesOfBook(f.bookKey).isEmpty())
-            val imported = f.maintenance.importBooksJson(out.toByteArray().inputStream())
+            val imported = f.maintenance.importBooksZip(out.toByteArray().inputStream())
             assertTrue(imported.second, imported.first)
             assertEquals(data.visualStyles, f.db.raVisualDao.stylesOfBook(f.bookKey))
             assertEquals(data.visualAssets, f.visual.assetsOfBook(f.bookKey))

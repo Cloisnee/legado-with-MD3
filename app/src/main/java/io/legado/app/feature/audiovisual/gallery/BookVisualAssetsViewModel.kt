@@ -1,5 +1,8 @@
 package io.legado.app.feature.audiovisual.gallery
 
+import io.legado.app.data.repository.BookZipExportOptions
+import io.legado.app.data.repository.ExportSizeBreakdown
+
 import android.app.Application
 import android.net.Uri
 import androidx.compose.runtime.Stable
@@ -21,12 +24,17 @@ internal data class BookAlbum(val key: String, val name: String, val portraits: 
 internal data class AssetsUiState(
     val books: ImmutableList<RaBookSummary> = persistentListOf(),
     val albums: ImmutableList<BookAlbum> = persistentListOf(),
+    val estimate: ExportSizeBreakdown = ExportSizeBreakdown(),
+    val transferError: Pair<String, String>? = null,
+    val transferring: Boolean = false,
 )
 
 internal sealed interface AssetsIntent {
     data object Refresh : AssetsIntent
     data class Clear(val book: String) : AssetsIntent
-    data class Export(val keys: List<String>, val uri: Uri) : AssetsIntent
+    data class Export(val keys: List<String>, val uri: Uri, val options: BookZipExportOptions) : AssetsIntent
+    data class Estimate(val keys: List<String>, val options: BookZipExportOptions) : AssetsIntent
+    data object DismissTransferError : AssetsIntent
     data class Import(val uri: Uri) : AssetsIntent
 }
 
@@ -40,6 +48,7 @@ internal class BookVisualAssetsViewModel(
     private val messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val effects = messages.asSharedFlow()
     private var reading: Job? = null
+    private var estimating: Job? = null
 
     init {
         viewModelScope.launch { scheduler.events.filter { it.state == "READY" }.collect { refresh() } }
@@ -48,7 +57,18 @@ internal class BookVisualAssetsViewModel(
     fun onIntent(intent: AssetsIntent) {
         when (intent) {
             AssetsIntent.Refresh -> refresh()
-            is AssetsIntent.Export -> exportBooks(intent.keys, intent.uri)
+            is AssetsIntent.Export -> exportBooks(intent.keys, intent.uri, intent.options)
+            AssetsIntent.DismissTransferError -> state.update { it.copy(transferError = null) }
+            is AssetsIntent.Estimate -> {
+                estimating?.cancel()
+                estimating = viewModelScope.launch {
+                    try {
+                        val result = maintenance.estimateExportSizeBytes(intent.keys, intent.options)
+                        state.update { it.copy(estimate = result) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { state.update { it.copy(estimate = ExportSizeBreakdown()) } }
+                }
+            }
             is AssetsIntent.Import -> importBooks(intent.uri)
             is AssetsIntent.Clear -> viewModelScope.launch {
                 try {
@@ -72,45 +92,37 @@ internal class BookVisualAssetsViewModel(
                         BookAlbum(book.bookKey, book.name, it.portraits.toImmutableList(), it.shots.toImmutableList())
                     } }.toImmutableList()
                 }
-                state.value = AssetsUiState(books, albums)
+                state.update { it.copy(books = books, albums = albums) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { messages.emit(e.message ?: "读取书籍资产失败") }
         }
     }
 
-    private fun exportBooks(bookKeys: List<String>, uri: Uri) {
+    private fun transfer(title: String, work: suspend () -> String) {
+        if (state.value.transferring) return
+        state.update { it.copy(transferring = true, transferError = null) }
         viewModelScope.launch {
-            val count = doExportBooks(bookKeys, uri)
-            messages.tryEmit(
-                when {
-                    count < 0 -> "导出失败"
-                    count == 0 -> "没有可导出的数据"
-                    else -> "已导出 $count 本书资产"
-                },
-            )
+            try {
+                messages.emit(withContext(Dispatchers.IO) { work() })
+                refresh()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                state.update { it.copy(transferError = title to (e.localizedMessage ?: e.javaClass.simpleName)) }
+            } finally { state.update { it.copy(transferring = false) } }
         }
     }
 
-    private suspend fun doExportBooks(bookKeys: List<String>, uri: Uri): Int = withContext(Dispatchers.IO) {
-        runCatching {
-            app.contentResolver.openOutputStream(uri)?.use { out ->
-                maintenance.exportBooksJson(bookKeys, out)
-            } ?: -1
-        }.getOrDefault(-1)
+    private fun exportBooks(bookKeys: List<String>, uri: Uri, options: BookZipExportOptions) = transfer("导出书籍资产失败") {
+        val count = app.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+            maintenance.exportBooksZip(bookKeys, out, options)
+        } ?: error("无法写入所选位置，请检查文件权限与剩余空间")
+        "已导出 $count 本书资产包"
     }
 
-    private fun importBooks(uri: Uri) {
-        viewModelScope.launch {
-            val (ok, msg) = doImportBooks(uri)
-            messages.tryEmit(msg)
-            if (ok) refresh()
-        }
-    }
-
-    private suspend fun doImportBooks(uri: Uri): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        runCatching {
-            app.contentResolver.openInputStream(uri)?.use { maintenance.importBooksJson(it) }
-                ?: (false to "读取文件失败")
-        }.getOrElse { false to "导入失败：${it.localizedMessage ?: it.javaClass.simpleName}" }
+    private fun importBooks(uri: Uri) = transfer("导入书籍资产失败") {
+        val (ok, message) = app.contentResolver.openInputStream(uri)?.use { maintenance.importBooksZip(it) }
+            ?: error("无法读取所选文件，请检查文件权限")
+        check(ok) { message }
+        message
     }
 }

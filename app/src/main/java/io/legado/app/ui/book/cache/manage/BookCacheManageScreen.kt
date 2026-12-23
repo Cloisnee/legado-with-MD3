@@ -157,7 +157,7 @@ internal fun BookCacheManageScreen(
                         imageVector = Icons.Default.BugReport,
                         contentDescription = stringResource(R.string.tts_cache_manage)
                     )
-                    BookAssetTransfer(assets.books, send)
+                    BookAssetTransfer(assets, send)
                 },
                 scrollBehavior = scrollBehavior
             )
