@@ -370,8 +370,11 @@ class CardFirstPipelineRoomTest {
             server.start()
             CardFirstIntegrationFixture().use { f ->
                 f.enableDesign(server.url("/v1").toString())
+                val data = java.util.Base64.getEncoder().encodeToString(ByteArray(192).apply {
+                    this[0] = -1; this[1] = 0xf3.toByte(); this[2] = 0x84.toByte()
+                })
                 repeat(2) { server.enqueue(mockwebserver3.MockResponse.Builder()
-                    .body("""{"choices":[{"message":{"audio":{"data":"SUQzeA=="}}}]}""").build()) }
+                    .body("""{"choices":[{"message":{"audio":{"data":"$data"}}}]}""").build()) }
                 val names = listOf("沈渊", "白灵", "小五", "老汉", "播报器", "沈渊(魔化)")
                 val newCards = names.mapIndexed { i, name ->
                     val row = JSONObject(f.newCardResponse(name)).getJSONArray("newCards").getJSONObject(0)

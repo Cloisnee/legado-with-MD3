@@ -414,7 +414,7 @@ val appModule = module {
     singleOf(::AppStartupMaintenanceUseCase)
     singleOf(::BackupRestoreUseCase)
     singleOf(::BatchCacheDownloadUseCase)
-    single { BuildSpeechPlanUseCase(get(), get(), get<AiVoiceLineSynthesizer>()) }
+    single { BuildSpeechPlanUseCase(get(), get(), get<AiVoiceLineSynthesizer>(), get<VoiceDesignService>()) }
     singleOf(::SpeechVoiceResolver)
     single<SpeechVoiceSource> { get<SpeechVoiceResolver>() }
     singleOf(::AiModelRepository)

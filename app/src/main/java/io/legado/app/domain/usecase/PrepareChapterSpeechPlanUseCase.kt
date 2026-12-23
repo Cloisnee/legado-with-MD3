@@ -97,7 +97,7 @@ class PrepareChapterSpeechPlanUseCase(
         val build = chapterCards.build(bookKey, sourceKey, chapterIndex)
         val ready = build?.takeIf { it.state == "SCRIPT_READY" && it.contentHash == contentHash }
         if (ready != null) {
-            readyItems(bookUrl, bookKey, sourceKey, chapterIndex, contentHash, ready.analysisId.orEmpty(), analysisContext)
+            readyItems(bookUrl, bookKey, sourceKey, chapterIndex, contentHash, ready.analysisId.orEmpty(), analysisContext, input.generation)
                 ?.let { return it }
         }
         if (readyOnly) return blocked(BlockReason.ANALYSIS_FAILED, "本章剧本尚未就绪")
@@ -119,6 +119,7 @@ class PrepareChapterSpeechPlanUseCase(
                     readyItems(
                         bookUrl, bookKey, sourceKey, chapterIndex, contentHash,
                         current.analysisId.orEmpty(), analysisContext,
+                        input.generation.takeIf { outcome.fromCache },
                     )?.let { return it }
                 }
                 return blocked(BlockReason.ANALYSIS_FAILED, "【朗读准备·$label】剧本结果为空，已暂停朗读")
@@ -150,6 +151,7 @@ class PrepareChapterSpeechPlanUseCase(
         contentHash: String,
         analysisId: String,
         analysisContext: AiSchedulerContext?,
+        cachedGeneration: Long?,
     ): PlanOutcome.Ready? {
         if (analysisId.isBlank()) return null
         val entities = chapterCards.scripts(analysisId)
@@ -170,6 +172,9 @@ class PrepareChapterSpeechPlanUseCase(
                 segments = segments,
                 emotionBySegment = emotion,
                 instructionBySegment = instruction,
+                cachedScriptGeneration = cachedGeneration?.takeIf {
+                    analysisContext?.fence?.reason == null && analysisContext?.canDispatch?.invoke() != false
+                },
             ),
         )
     }

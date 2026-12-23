@@ -67,8 +67,8 @@ class VoiceRefAudioProcessor(private val app: Application) {
                 pos += size
                 seconds = end
             }
-            if (!trim) return Clip(bytes, seconds)
             require(pos > start) { "MP3 帧头或帧长度不合法" }
+            if (!trim) return Clip(bytes, seconds)
             return Clip(bytes.copyOfRange(start, pos), seconds)
         }
     }

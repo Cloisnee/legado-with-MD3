@@ -1,7 +1,7 @@
 package io.legado.app.domain.usecase
 
 import io.legado.app.help.readaloud.voice.AiVoiceLineSynthesizer
-
+import io.legado.app.help.readaloud.voice.VoiceDesignService
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.data.repository.CharacterCardRepository
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
@@ -18,6 +18,7 @@ class BuildSpeechPlanUseCase(
     private val cards: CharacterCardRepository,
     private val voices: SpeechVoiceSource,
     private val ai: AiVoiceLineSynthesizer? = null,
+    private val designs: VoiceDesignService? = null,
 ) {
 
     suspend operator fun invoke(
@@ -26,6 +27,7 @@ class BuildSpeechPlanUseCase(
         useMultiSpeaker: Boolean = true,
         emotionBySegment: Map<String, String> = emptyMap(),
         instructionBySegment: Map<String, String> = emptyMap(),
+        cachedScriptGeneration: Long? = null,
     ): List<SpeechPlanItem> {
         if (segments.isEmpty()) return emptyList()
         val narrator = voices.narrator()
@@ -41,13 +43,27 @@ class BuildSpeechPlanUseCase(
             }
         }
         val cardMap = cards.cards(bookKey).associateBy { it.internalId }
-        val voiceMap = cards.voicesOfBook(bookKey).associateBy { it.internalCardId }
         val resolvedIds = segments.mapNotNull { it.characterId }.distinct().associateWith { id ->
             cards.resolveInternal(bookKey, id)
         }
         val route = ai?.route()
-        val exclusive = if (route == null) emptyMap() else voiceMap.mapNotNull { (id, row) ->
-            if (cardMap[id]?.roleType != "核心") null else ai.voice(row, route)?.let { id to it }
+        val speakers = segments.asSequence().filter { it.roleType == SpeechRoleType.Character }
+            .mapNotNull { resolvedIds[it.characterId] }.distinct().filter { cardMap[it]?.roleType == "核心" }.toList()
+        var voiceMap = cards.voicesOfBook(bookKey).associateBy { it.internalCardId }
+        // 已发布剧本不会再经过 S3。补齐导入时被清空的专属声线，播放与批量缓存共用；
+        // 本次刚跑过 S3 的失败卡不立即二次请求，手动选池锁始终优先。
+        if (route != null && cachedScriptGeneration != null && designs != null) {
+            val missing = speakers.filter { id ->
+                val row = voiceMap[id]
+                row == null || (row.voiceMode == "pool" && !row.locked)
+            }
+            if (missing.isNotEmpty()) {
+                designs.ensureDesigned(bookKey, missing, cachedScriptGeneration)
+                voiceMap = cards.voicesOfBook(bookKey).associateBy { it.internalCardId }
+            }
+        }
+        val exclusive = if (route == null) emptyMap() else speakers.mapNotNull { id ->
+            voiceMap[id]?.let { ai.voice(it, route) }?.let { id to it }
         }.toMap()
         val chapterIndex = segments.first().chapterIndex
         val chapterSeed = bookKey.hashCode() * 31 + chapterIndex

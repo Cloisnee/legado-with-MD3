@@ -83,6 +83,7 @@ class SynthesizeChapterAudioUseCase(
         val speechPlan = buildSpeechPlan(
             bookKey = summary.bookKey,
             segments = segments,
+            cachedScriptGeneration = generation,
             useMultiSpeaker = true,
             emotionBySegment = lines.mapNotNull {
                 it.emotionTag.takeIf(String::isNotBlank)?.let { tag -> it.segmentId to tag }

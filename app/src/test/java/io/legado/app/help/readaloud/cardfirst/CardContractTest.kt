@@ -564,8 +564,9 @@ class CardContractTest {
         assertTrue(cards.all { it.portraitDesign.isNotBlank() })
         assertEquals(4, cards.count { it.voiceDesign.isNotBlank() })
         for (role in listOf("核心", "特殊", "路人")) for (borrow in listOf(false, true)) {
-            val extra = """, "voiceDesign":"  清亮 ", "portraitDesign":"${"甲".repeat(260)}"""" +
-                if (borrow) """, "voiceFrom":"正式编号_1"""" else ""
+            val portrait = "甲".repeat(260)
+            val extra = ", \"voiceDesign\":\"  清亮 \", \"portraitDesign\":\"$portrait\"" +
+                if (borrow) ", \"voiceFrom\":\"正式编号_1\"" else ""
             val c = CardExtractionContract.decode(s1(role = role, optional = extra), 1, listOf("正式编号_1"))
                 .extraction.newCards.single()
             assertEquals(if (role == "核心" && !borrow) "清亮" else "", c.voiceDesign)

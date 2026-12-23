@@ -25,7 +25,7 @@ class PrepareChapterSpeechPlanUseCaseFenceTest {
         override suspend fun defaultDialog(gender: String, seed: Int): ReadAloudVoice? = null
     }
     private fun useCase(f: CardFirstIntegrationFixture) = PrepareChapterSpeechPlanUseCase(
-        BuildSpeechPlanUseCase(f.room.cards, voices), f.room.chapters, f.pipeline, f.catalog, f.soundscape, f.room.builds,
+        BuildSpeechPlanUseCase(f.room.cards, voices, f.aiVoice, f.designs), f.room.chapters, f.pipeline, f.catalog, f.soundscape, f.room.builds,
     )
     private fun deferredJob(f: CardFirstIntegrationFixture, analysisId: String): Job {
         val field = f.soundscape.javaClass.getDeclaredField("deferredJobs").apply { isAccessible = true }
@@ -131,6 +131,48 @@ class PrepareChapterSpeechPlanUseCaseFenceTest {
             f.status = { 401 }
             assertEquals(BlockReason.ANALYSIS_FAILED, run(false).reason)
             assertEquals(1, f.requests.size)
+        }
+    }
+    @Test fun zipRestoredScriptRebuildsOnlyTheMissingVoiceWithoutReanalysisOrOverridingUserPool() = runBlocking {
+        mockwebserver3.MockWebServer().use { server ->
+            server.start()
+            CardFirstIntegrationFixture().use { f ->
+                val input = f.input()
+                assertTrue(f.pipeline.ensureScript(input, AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+                val id = f.room.cards.cards(f.bookKey).single().internalId
+                val row = requireNotNull(f.room.cards.voice(id))
+                f.room.cards.bindVoice(row.copy(voiceMode = "design_cloud", cloudVoiceId = "old-cloud",
+                    designProviderId = "old-provider", locked = true, source = "user-design"))
+                val out = java.io.ByteArrayOutputStream()
+                assertEquals(1, f.maintenance.exportBooksZip(listOf(f.bookKey), out))
+                val imported = f.maintenance.importBooksZip(out.toByteArray().inputStream())
+                assertTrue(imported.second, imported.first)
+                val reset = requireNotNull(f.room.cards.voice(id))
+                assertEquals("pool", reset.voiceMode)
+                assertFalse(reset.locked)
+                assertEquals("", reset.cloudVoiceId)
+                f.requests.clear()
+                f.enableDesign(server.url("/v1").toString())
+                val data = java.util.Base64.getEncoder().encodeToString(ByteArray(192).apply {
+                    this[0] = -1; this[1] = 0xf3.toByte(); this[2] = 0x84.toByte()
+                })
+                server.enqueue(mockwebserver3.MockResponse.Builder()
+                    .body("""{"choices":[{"message":{"audio":{"data":"$data"}}}]}""").build())
+                val prepare = useCase(f)
+                suspend fun play(preload: Boolean) = (prepare(f.book.bookUrl, f.bookKey, f.sourceKey, 0,
+                    input.paragraphs, readyOnly = preload) as PlanOutcome.Ready).items
+                for (preload in listOf(false, true)) {
+                    val items = play(preload)
+                    assertTrue(items.isNotEmpty())
+                    assertTrue(items.all { it.voice?.engineType == ReadAloudVoice.ENGINE_AI_VOICE })
+                    assertEquals(1, server.requestCount)
+                }
+                f.designs.usePool(f.bookKey, id, "男青年01", "pool-id")
+                assertTrue(play(false).none { it.voice?.engineType == ReadAloudVoice.ENGINE_AI_VOICE })
+                assertTrue(requireNotNull(f.room.cards.voice(id)).locked)
+                assertEquals(1, server.requestCount)
+                assertTrue(f.requests.isEmpty())
+            }
         }
     }
 }

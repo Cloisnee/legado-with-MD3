@@ -127,5 +127,8 @@ class VoiceDesignAndSynthTest {
         assertEquals(9.0, clip.seconds, 1e-9)
         assertArrayEquals(input.copyOf(192 * 375), clip.bytes)
         assertArrayEquals(frame, clip.bytes.takeLast(192).toByteArray())
+        assertArrayEquals(frame, VoiceRefAudioProcessor.normalize(frame).bytes)
+        assertTrue(runCatching { VoiceRefAudioProcessor.normalize(mp3) }.isFailure)
+        assertTrue(runCatching { VoiceRefAudioProcessor.normalize(frame.copyOf(191)) }.isFailure)
     }
 }
