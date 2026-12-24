@@ -8,6 +8,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.json.JSONObject
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(application = android.app.Application::class, sdk = [35])
 class PortraitPromptR2Test {
     private fun read(name: String) = JSONObject(javaClass.getResourceAsStream("/r2/$name.json")!!.bufferedReader().use { it.readText() })
     private fun render(value: String, form: String = "人形", age: String = "少年"): String {

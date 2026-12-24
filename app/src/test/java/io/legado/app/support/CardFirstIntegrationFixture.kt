@@ -3,6 +3,12 @@ package io.legado.app.support
 import io.legado.app.help.readaloud.voice.*
 
 import android.app.Application
+import io.legado.app.data.entities.readaloud.RaCardEntity
+import io.legado.app.data.entities.readaloud.RaCardVersionEntity
+import io.legado.app.data.entities.readaloud.RaChapterCardsEntity
+import io.legado.app.data.entities.readaloud.RaChapterSliceEntity
+import io.legado.app.domain.model.readaloud.cards.CardRef
+import io.legado.app.domain.model.readaloud.cards.ChapterPresence
 import androidx.test.core.app.ApplicationProvider
 import com.github.jing332.compat.fs.TtsDirProvider
 import com.sun.net.httpserver.HttpExchange
@@ -190,6 +196,23 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
             .put("event",JSONObject().put("text","本章出场").put("ev",JSONArray()))
             .put("summary",JSONObject().put("text","人物经历").put("ev",JSONArray()))
             .put("doubts",JSONArray().apply { if(doubt) put(fact("可能改名")) }))).toString()
+    }
+    /** Give a manually created history card an actual published version and a matching slice.
+     * Setting lastChapter alone must never make it into the next S1 window. */
+    suspend fun witnessed(chapter: Int, vararg people: RaCardEntity) {
+        val text = people.joinToString("与") { it.displayName } + "一同进门。"
+        val hash = input(chapter, text).contentHash
+        val batch = "prior-$chapter"
+        val refs = listOf(CardRef(bookKey, sourceKey, chapter, hash, 1))
+        db.chapterCardDao.upsert(RaChapterCardsEntity(batch,bookKey,sourceKey,chapter,hash,batch,
+            cardIdsJson = JSONArray(people.map { it.internalId }).toString(), status="CARDS_READY"))
+        db.chapterCardDao.upsertSlices(listOf(RaChapterSliceEntity(batch,bookKey,chapter,1,0,0,0,text.length,text,contentHash=hash)))
+        for (person in people) {
+            val head = requireNotNull(room.cards.card(person.internalId))
+            val doc = requireNotNull(room.cards.document(head)).copy(chapterPresence = listOf(ChapterPresence("出场","S1",refs)))
+            db.characterCardDao.upsertVersion(RaCardVersionEntity("$batch-${head.cardId}",bookKey,head.internalId,
+                head.cardId,chapter,batch,head.displayName,head.roleType,head.gender,head.ageBand,cardDocumentJson=room.cards.encode(doc)))
+        }
     }
     fun input(chapter:Int=0,text:String="林砚说道：“你好。”"):ChapterCardInput {
         val paragraphs=listOf(CanonicalSpeechParagraph(0,text,0))

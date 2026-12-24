@@ -888,7 +888,7 @@ class VisualGenerationPipelineRoomTest {
             val chat = f.models.load()
             configure(f)
             val images = f.models.load()
-            assertTrue(f.models.save(chat.copy(providers = (chat.providers + images.providers).distinctBy { it.id },
+            assertTrue(f.models.save(chat.copy(configRevision = images.configRevision, providers = (chat.providers + images.providers).distinctBy { it.id },
                 models = chat.models + images.models, stages = chat.stages.copy(synthPortrait = listOf("img"), synthStoryboard = listOf("img")))))
             f.styles.update { it.copy(autoStoryboardGenEnabled = false) }
             val outcome = f.pipeline.ensureScript(f.input(), io.legado.app.help.readaloud.analysis.AiPriority.P0_CURRENT)
@@ -1207,7 +1207,7 @@ class VisualGenerationPipelineRoomTest {
                 val chat = f.models.load()
                 configure(f)
                 val images = f.models.load()
-                assertTrue(f.models.save(chat.copy(providers = (chat.providers + images.providers).distinctBy { it.id },
+                assertTrue(f.models.save(chat.copy(configRevision = images.configRevision, providers = (chat.providers + images.providers).distinctBy { it.id },
                     models = chat.models + images.models, stages = chat.stages.copy(synthPortrait = listOf("img")))))
                 f.styles.update { it.copy(autoPortraitMode = mode) }
                 f.response = { request ->

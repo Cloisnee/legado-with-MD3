@@ -222,13 +222,24 @@ class CardFirstCoordinatorRoomTest {
         CardFirstIntegrationFixture().use { f ->
             f.cacheChapters(0..3)
             f.config.save(f.config.load().copy(backgroundAheadChapters=1))
-            val first=f.room.cards.createCard(f.bookKey,"旧卡甲","核心","男","青年",0,emptyList())
-            val second=f.room.cards.createCard(f.bookKey,"旧卡乙","核心","男","青年",0,emptyList())
+            for (n in 0..3) BookHelp.saveText(f.book, requireNotNull(f.db.bookChapterDao.getChapter(f.book.bookUrl, n)),
+                "旧卡甲和旧卡乙一起说道：“你好。”")
+            val firstChapter = org.json.JSONObject().put("newCards", org.json.JSONArray(listOf("旧卡甲","旧卡乙").mapIndexed { i, name ->
+                org.json.JSONObject(f.newCardResponse(name)).getJSONArray("newCards").getJSONObject(0).put("tempId", "临时编号_${i+1}")
+            })).toString()
+            f.response={ request -> if (request.getString("model") == "stage1") firstChapter else f.defaultResponse(request) }
+            assertTrue(f.pipeline.ensureCards(f.input(0,"旧卡甲和旧卡乙一起说道：“你好。”"),
+                io.legado.app.help.readaloud.analysis.AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
+            val (first, second) = f.room.cards.cards(f.bookKey)
             f.planA.setOverride(f.bookKey,first.internalId,"cannotMergeWith",second.cardId,deleted=false,locked=false)
             f.response={ request ->
-                if(request.getString("model")=="stage1" && f.user(request).optString("chapter").contains("第4章")) {
-                    """{"revisions":[{"id":"${first.cardId}","mergeInto":{"id":"${second.cardId}","reason":"错误合并","ev":[1]}}]}"""
-                } else f.defaultResponse(request)
+                val chapter = f.user(request).optString("chapter")
+                when {
+                    request.getString("model") != "stage1" -> f.defaultResponse(request)
+                    chapter.contains("第1章") -> firstChapter
+                    chapter.contains("第4章") -> """{"revisions":[{"id":"${first.cardId}","appearanceEv":[{"kind":"出场","sliceNo":1,"quote":"旧卡甲"}],"mergeInto":{"id":"${second.cardId}","reason":"错误合并","ev":[1]}}]}"""
+                    else -> """{"revisions":[{"id":"${first.cardId}","appearanceEv":[{"kind":"出场","sliceNo":1,"quote":"旧卡甲"}]},{"id":"${second.cardId}","appearanceEv":[{"kind":"出场","sliceNo":1,"quote":"旧卡乙"}]}]}"""
+                }
             }
             f.coordinator.startSession(f.book,0)
             withTimeout(25_000) {

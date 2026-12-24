@@ -29,6 +29,8 @@ class CardTemporalRoomTest {
         JSONObject(f.newCardResponse(name)).getJSONArray("newCards").getJSONObject(0)
             .put("tempId", "临时编号_$number")
     private fun response(vararg people: JSONObject) = JSONObject().put("newCards", JSONArray(people.toList())).toString()
+    private fun seen(id: String, name: String) = JSONObject().put("id", id).put("appearanceEv", JSONArray()
+        .put(JSONObject().put("kind", "出场").put("sliceNo", 1).put("quote", name)))
     private fun revisions(vararg changes: JSONObject) = JSONObject().put("revisions", JSONArray(changes.toList())).toString()
     private suspend fun publish(f: CardFirstIntegrationFixture, chapter: Int, raw: String, text: String = "林砚说道：“你好。”"): CardsOutcome {
         f.response = { request -> if (request.getString("model") == "stage1") raw else f.defaultResponse(request) }
@@ -80,7 +82,7 @@ class CardTemporalRoomTest {
             f.planA.applyUserOverride(f.bookKey, card.internalId, "age", "青年", deleted = false, locked = false) {
                 f.room.cards.updateBase(f.bookKey, card.internalId, ageBand = "青年")
             }
-            val resurrect = revisions(JSONObject().put("id", card.cardId).put("baseUpdates", JSONObject()
+            val resurrect = revisions(seen(card.cardId, "林砚").put("baseUpdates", JSONObject()
                 .put("addAliases", JSONArray().put(fact("小胖")))))
             ready(f, 1, resurrect)
             val historyRequest = f.requests.last { it.getString("model") == "stage1" }
@@ -96,9 +98,9 @@ class CardTemporalRoomTest {
             f.planA.applyUserOverride(f.bookKey, card.internalId, aliasKey, "小胖", deleted = false, locked = true) {
                 f.room.cards.addAlias(f.bookKey, card.internalId, "小胖")
             }
-            val tryRemove = revisions(JSONObject().put("id", card.cardId)
-                .put("baseUpdates", JSONObject().put("age", fact("中年")).put("removeAliases", JSONArray().put(fact("小胖")))))
-            ready(f, 2, tryRemove)
+            val tryRemove = revisions(seen(card.cardId, "林砚")
+                .put("baseUpdates", JSONObject().put("age", fact("中年").put("ev", JSONArray().put(1))).put("removeAliases", JSONArray().put(fact("小胖")))))
+            ready(f, 2, tryRemove, "林砚步入中年。")
             val nextHistory = f.requests.last { it.getString("model") == "stage1" }
             assertTrue(f.user(nextHistory).getJSONArray("historyCards").getJSONObject(0).toString().contains("小胖"))
             val restored = requireNotNull(f.room.cards.document(f.room.cards.card(card.internalId)!!))
@@ -111,8 +113,8 @@ class CardTemporalRoomTest {
 
     @Test fun detailAndDoubtUpdatesMergeEvidenceReplaceReasonAndRemoveWithoutValue() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
-            val five = "甲。乙。丙。丁。戊。"
-            val eight = "甲。乙。丙。丁。戊。己。庚。辛。"
+            val five = "任星宜出门。任星宜是上班族。风吹过。大门开了。任星宜做互联网策划且有兼职。"
+            val eight = "任星宜是自由插画师。任星宜兼职画插画。下雨了。天很冷。她回到家。任星宜说画插画就是自由插画师的工作。窗开了。任星宜不再做互联网策划而是自由插画师。"
             val initial = person(f, "任星宜").also { card ->
                 card.put("details", JSONObject().put("identity", JSONArray().put(fact("上班族").put("ev", JSONArray().put(2)))))
                 card.put("doubts", JSONArray().put(fact("疑似兼职").put("ev", JSONArray().put(2))))
@@ -177,7 +179,7 @@ class CardTemporalRoomTest {
         suspend fun case(nameLocked: Boolean) {
             CardFirstIntegrationFixture().use { f ->
                 val first = person(f, "叶濯").also { it.getJSONObject("base").put("age", fact("少年")) }
-                ready(f, 0, response(first))
+                ready(f, 0, response(first), "少年叶濯抬头。")
                 val old = f.room.cards.cards(f.bookKey).single()
                 if (nameLocked) f.planA.setOverride(f.bookKey, old.internalId, "name", "叶濯", false, true)
                 val next = person(f, "叶濯").also { card ->
@@ -199,7 +201,7 @@ class CardTemporalRoomTest {
                         else -> f.defaultResponse(request)
                     }
                 }
-                val result = f.pipeline.ensureCards(f.input(1), AiPriority.P3_BACKGROUND)
+                val result = f.pipeline.ensureCards(f.input(1,"青年叶濯回来了。"), AiPriority.P3_BACKGROUND)
                 assertTrue(result.toString(), result is CardsOutcome.Ready)
                 val cards = f.room.cards.cards(f.bookKey)
                 assertEquals(2, cards.size)
@@ -218,7 +220,7 @@ class CardTemporalRoomTest {
     @Test fun linkedBracketedNamesAreNotModifiedBySameNameFallback() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val first = person(f, "叶濯").also { it.getJSONObject("base").put("age", fact("少年")) }
-            ready(f, 0, response(first))
+            ready(f, 0, response(first), "少年叶濯抬头。")
             val old = f.room.cards.cards(f.bookKey).single()
             val next = person(f, "叶濯(老年幻象)").also { card ->
                 card.getJSONObject("base").put("age", fact("老年"))
@@ -239,7 +241,7 @@ class CardTemporalRoomTest {
                     else -> f.defaultResponse(request)
                 }
             }
-            val result = f.pipeline.ensureCards(f.input(1), AiPriority.P3_BACKGROUND)
+            val result = f.pipeline.ensureCards(f.input(1,"叶濯(老年幻象)回来了。"), AiPriority.P3_BACKGROUND)
             assertTrue(result.toString(), result is CardsOutcome.Ready)
             val cards = f.room.cards.cards(f.bookKey)
             assertEquals(2, cards.size)
@@ -257,12 +259,14 @@ class CardTemporalRoomTest {
             ready(f, 0, response(original))
             ready(f, 1, revisions(JSONObject().put("id", "正式编号_1")))
             val row = requireNotNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1).contentHash))
-            assertEquals(1, JSONArray(row.cardIdsJson).length())
-            ready(f, 2, revisions(JSONObject().put("id", "正式编号_1").put("detailUpdates", JSONObject()
+            assertEquals(0, JSONArray(row.cardIdsJson).length())
+            assertTrue(f.room.cards.currentVersionsAt(f.bookKey,1).isEmpty())
+            assertEquals(listOf("剑术", "医术"), f.room.cards.document(f.room.cards.cards(f.bookKey).single())!!.details.ability.map { it.value })
+            ready(f, 2, revisions(seen("正式编号_1", "林砚").put("detailUpdates", JSONObject()
                 .put("ability", JSONArray().put(JSONObject().put("action", "add").put("value", "医术")
                     .put("reason", "新增医术事实").put("ev", JSONArray()))))))
             assertEquals(listOf("剑术", "医术"), f.room.cards.document(f.room.cards.cards(f.bookKey).single())!!.details.ability.map { it.value })
-            ready(f, 3, revisions(JSONObject().put("id", "正式编号_1").put("detailUpdates", JSONObject()
+            ready(f, 3, revisions(seen("正式编号_1", "林砚").put("detailUpdates", JSONObject()
                 .put("ability", JSONArray().put(JSONObject().put("action", "remove").put("target", "剑术")
                     .put("reason", "原文推翻剑术").put("ev", JSONArray()))))))
             assertEquals(listOf("医术"), f.room.cards.document(f.room.cards.cards(f.bookKey).single())!!.details.ability.map { it.value })
@@ -275,7 +279,7 @@ class CardTemporalRoomTest {
                 .put("label", "幼年面貌").put("reason", "同人不同面貌").put("ev", JSONArray())))
                 .put("relations", JSONArray().put(JSONObject().put("targetId", "临时编号_2").put("targetName", "幼年张三")
                     .put("relation", "幼年面貌").put("reason", "本章依据").put("ev", JSONArray())))
-            ready(f, 0, response(left, person(f, "幼年张三", 2)))
+            ready(f, 0, response(left, person(f, "幼年张三", 2)), "张三看见了幼年张三。")
             val cards = f.room.cards.cards(f.bookKey)
             assertEquals(2, cards.size)
             assertEquals(1, f.room.cards.linksOfBook(f.bookKey).size)
@@ -288,18 +292,18 @@ class CardTemporalRoomTest {
 
     @Test fun automaticMergeKeepsSpecifiedSurvivorAndOldIdRedirectCanBeUndoneInDependencyOrder() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
-            ready(f, 0, response(person(f, "林砚"), person(f, "林公子", 2), person(f, "同伴", 3)))
+            ready(f, 0, response(person(f, "林砚"), person(f, "林公子", 2), person(f, "同伴", 3)), "林砚和林公子向同伴走去。")
             val originals = f.room.cards.cards(f.bookKey)
-            val merge = JSONObject().put("id", "正式编号_2").put("mergeInto", JSONObject().put("id", "正式编号_1")
+            val merge = seen("正式编号_2", "林公子").put("mergeInto", JSONObject().put("id", "正式编号_1")
                 .put("reason", "同一人物").put("ev", JSONArray()))
-            ready(f, 1, revisions(JSONObject().put("id", "正式编号_1"), merge))
+            ready(f, 1, revisions(seen("正式编号_1", "林砚"), merge), "林砚便是林公子。")
             assertEquals(originals[0].internalId, f.room.cards.resolveInternal(f.bookKey, originals[1].internalId))
             assertEquals("MERGED", f.room.cards.card(originals[1].internalId)?.status)
             assertEquals(2, f.room.cards.cards(f.bookKey).size)
             f.room.builds.deleteChapters(f.bookKey, f.sourceKey, listOf(1), rollbackFrom = 1)
             assertEquals(3, f.room.cards.cards(f.bookKey).size)
             assertEquals("ACTIVE", f.room.cards.card(originals[1].internalId)?.status)
-            ready(f, 1, revisions(JSONObject().put("id", "正式编号_1"), merge))
+            ready(f, 1, revisions(seen("正式编号_1", "林砚"), merge), "林砚便是林公子。")
             f.room.cards.mergeCards(f.bookKey, originals[0].internalId, originals[2].internalId, "手动合并")
             assertEquals(originals[2].internalId, f.room.cards.resolveInternal(f.bookKey, originals[1].internalId))
             f.room.cards.unmerge(f.bookKey, originals[0].internalId)
@@ -311,15 +315,15 @@ class CardTemporalRoomTest {
 
     @Test fun lockedFieldSurvivesRevisionAndDifferentPersonConstraintPreventsMerge() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
-            ready(f, 0, response(person(f, "林砚"), person(f, "另一人", 2)))
+            ready(f, 0, response(person(f, "林砚"), person(f, "另一人", 2)), "林砚和另一人并肩走来。")
             val cards = f.room.cards.cards(f.bookKey)
             f.planA.setOverride(f.bookKey, cards[0].internalId, "name", "用户主名", false, true)
             f.room.cards.updateDisplayName(f.bookKey, cards[0].internalId, "用户主名")
-            ready(f, 1, revisions(JSONObject().put("id", "正式编号_1").put("baseUpdates", JSONObject().put("name", fact("AI旧名")))))
+            ready(f, 1, revisions(seen("正式编号_1", "用户主名").put("baseUpdates", JSONObject().put("name", fact("AI旧名").put("ev", JSONArray().put(1))))), "用户主名又叫AI旧名。")
             assertEquals("用户主名", f.room.cards.card(cards[0].internalId)?.displayName)
             f.planA.setOverride(f.bookKey, cards[0].internalId, "cannotMerge", "正式编号_2", false, true)
-            val result = publish(f, 2, revisions(JSONObject().put("id", "正式编号_1").put("mergeInto",
-                JSONObject().put("id", "正式编号_2").put("reason", "AI误合").put("ev", JSONArray()))))
+            val result = publish(f, 2, revisions(seen("正式编号_1", "用户主名").put("mergeInto",
+                JSONObject().put("id", "正式编号_2").put("reason", "AI误合").put("ev", JSONArray().put(1)))), "用户主名见到了另一人。")
             assertTrue(result.toString(), result is CardsOutcome.Failed)
             assertTrue(f.db.characterCardDao.redirectsOfBook(f.bookKey).isEmpty())
             assertEquals(2, f.room.cards.cards(f.bookKey).size)
@@ -332,11 +336,12 @@ class CardTemporalRoomTest {
             ready(f, 0, response(person(f, "林砚")))
             val identity = f.room.cards.cards(f.bookKey).single().internalId
             f.config.save(f.config.load().copy(coreHistoryChapters = 0))
-            val left = person(f, "林公子").put("linkedCards", JSONArray().put(JSONObject().put("id", "临时编号_2")
+            val left = person(f, "林公子").put("doubts", JSONArray().put(fact("是否为旧称"))).put("linkedCards", JSONArray().put(JSONObject().put("id", "临时编号_2")
                 .put("label", "另一称呼").put("reason", "可能同人").put("ev", JSONArray())))
-            ready(f, 1, response(left, person(f, "小林", 2)))
+            val body = "林公子也叫小林。"
+            ready(f, 1, response(left, person(f, "小林", 2).put("doubts", JSONArray().put(fact("是否为旧称")))), body)
             assertEquals(1, f.room.cards.cards(f.bookKey).size)
-            val row = requireNotNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1).contentHash))
+            val row = requireNotNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1,body).contentHash))
             assertEquals(listOf(identity), JSONArray(row.cardIdsJson).let { array -> (0 until array.length()).map { array.getString(it) } })
             val maps = JSONObject(row.tempMapJson)
             assertEquals(identity, maps.getJSONObject("临时编号_1").getString("internalId"))
@@ -347,8 +352,8 @@ class CardTemporalRoomTest {
 
     @Test fun publishedCardNumbersSurviveTailRollbackDeletionAndAssetRoundTrip() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
-            ready(f, 0, response(person(f, "常驻人物")))
-            ready(f, 1, response(person(f, "后来人物")))
+            ready(f, 0, response(person(f, "常驻人物")), "常驻人物回家。")
+            ready(f, 1, response(person(f, "后来人物")), "后来人物向前走去。")
             assertEquals(listOf(1, 2), f.room.cards.allCards(f.bookKey).map { it.cardNumber })
             f.room.builds.deleteChapters(f.bookKey, f.sourceKey, listOf(1), rollbackFrom = 1)
             assertEquals(3, f.room.chapters.nextCardNumber(f.bookKey))
@@ -376,10 +381,10 @@ class CardTemporalRoomTest {
             val observer = person(f, "旁观者", 4).put("relations", JSONArray()
                 .put(relation("临时编号_1", "林砚", "认识"))
                 .put(relation("临时编号_2", "旧称", "认识")))
-            ready(f, 0, response(person(f, "林砚"), source, person(f, "同伴", 3), observer))
+            ready(f, 0, response(person(f, "林砚"), source, person(f, "同伴", 3), observer), "林砚和旧称向同伴与旁观者走去。")
             val original = f.room.cards.allCards(f.bookKey)
-            ready(f, 1, revisions(JSONObject().put("id", "正式编号_2").put("mergeInto",
-                JSONObject().put("id", "正式编号_1").put("reason", "同一个人").put("ev", JSONArray()))))
+            ready(f, 1, revisions(seen("正式编号_2", "旧称").put("mergeInto",
+                JSONObject().put("id", "正式编号_1").put("reason", "同一个人").put("ev", JSONArray().put(1)))), "旧称就是林砚。")
             val targetId = original[0].internalId
             val sourceId = original[1].internalId
             val friendId = original[2].internalId
@@ -390,7 +395,7 @@ class CardTemporalRoomTest {
             assertEquals(1, f.room.cards.linksOfCard(f.bookKey, targetId).size)
             assertEquals(1, f.room.cards.linksOfCard(f.bookKey, friendId).size)
             assertEquals(setOf(targetId, friendId), f.room.cards.linksOfBook(f.bookKey).single().let { setOf(it.lowCardId, it.highCardId) })
-            val roster = requireNotNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1).contentHash))
+            val roster = requireNotNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1,"旧称就是林砚。").contentHash))
             assertEquals(listOf(targetId), JSONArray(roster.cardIdsJson).let { array -> (0 until array.length()).map { array.getString(it) } })
             f.room.cards.unmerge(f.bookKey, sourceId)
             assertEquals(setOf(sourceId, friendId), f.room.cards.linksOfBook(f.bookKey).single().let { setOf(it.lowCardId, it.highCardId) })
@@ -400,9 +405,9 @@ class CardTemporalRoomTest {
 
     @Test fun historyAppearancesResolveMergedIdsOncePerChapterAndMissingRosterUsesPastLastChapter() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
-            ready(f, 0, response(person(f, "林砚"), person(f, "林公子", 2)))
+            ready(f, 0, response(person(f, "林砚"), person(f, "林公子", 2)), "林砚向林公子走去。")
             val originals = f.room.cards.cards(f.bookKey)
-            ready(f, 1, revisions(JSONObject().put("id", "正式编号_2")))
+            ready(f, 1, revisions(seen("正式编号_2", "林公子")), "林公子回来了。")
             f.room.cards.mergeCards(f.bookKey, originals[1].internalId, originals[0].internalId, "同人归并")
             val neverRostered = f.room.cards.createCard(f.bookKey, "手动人物", "核心", "男", "青年", 1, emptyList())
             val futureHead = neverRostered.copy(internalId = "future-head", cardNumber = 4, cardId = "正式编号_4", lastChapter = 5, currentChapter = 0)
@@ -412,7 +417,8 @@ class CardTemporalRoomTest {
             assertEquals(1, merged.lastAppearanceChapter)
             assertEquals(2, merged.appearanceCount)
             assertFalse(corpus.any { it.internalId == originals[1].internalId })
-            assertEquals(1, corpus.single { it.internalId == neverRostered.internalId }.lastAppearanceChapter)
+            assertEquals(-1, corpus.single { it.internalId == neverRostered.internalId }.lastAppearanceChapter)
+            assertEquals(0, corpus.single { it.internalId == neverRostered.internalId }.appearanceCount)
             assertEquals(-1, corpus.single { it.internalId == futureHead.internalId }.lastAppearanceChapter)
         }
     }
@@ -447,21 +453,21 @@ class CardTemporalRoomTest {
 
     @Test fun cardReanalysisFailurePreservesPlayableVersionAndSuccessReusesIdWhileInvalidatingFuture() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
-            assertTrue(f.pipeline.ensureScript(f.input(), AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
-            ready(f, 1, revisions(JSONObject().put("id", "正式编号_1")))
+            assertTrue(f.pipeline.ensureScript(f.input(text = "林砚又称林砚重建，他说道：“你好。”"), AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            ready(f, 1, revisions(seen("正式编号_1", "林砚")))
             val original = f.room.cards.cards(f.bookKey).single()
             val segments = f.room.builds.segmentsOfChapter(f.bookKey, f.sourceKey, 0)
             val voice = f.room.cards.voice(original.internalId)
             f.status = { if (it.getString("model") == "stage1") 401 else 200 }
             val firstGeneration = f.room.chapters.invalidateInFlight(f.bookKey)
-            assertTrue(f.pipeline.ensureCards(f.input().copy(generation = firstGeneration, rebuildCards = true), AiPriority.P0_CURRENT) is CardsOutcome.WaitingForModel)
+            assertTrue(f.pipeline.ensureCards(f.input(text = "林砚又称林砚重建，他说道：“你好。”").copy(generation = firstGeneration, rebuildCards = true), AiPriority.P0_CURRENT) is CardsOutcome.WaitingForModel)
             assertEquals("SCRIPT_READY", f.room.chapters.build(f.bookKey, f.sourceKey, 0)?.state)
             assertEquals(segments, f.room.builds.segmentsOfChapter(f.bookKey, f.sourceKey, 0))
             assertEquals("CARDS_READY", f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1).contentHash)?.status)
             f.status = { 200 }
             f.response = { request -> if (request.getString("model") == "stage1") f.newCardResponse("林砚重建") else f.defaultResponse(request) }
             val generation = f.room.chapters.invalidateInFlight(f.bookKey)
-            val result = f.pipeline.ensureCards(f.input().copy(generation = generation, rebuildCards = true), AiPriority.P0_CURRENT)
+            val result = f.pipeline.ensureCards(f.input(text = "林砚又称林砚重建，他说道：“你好。”").copy(generation = generation, rebuildCards = true), AiPriority.P0_CURRENT)
             assertTrue(result.toString(), result is CardsOutcome.Ready)
             val replacement = f.room.cards.cards(f.bookKey).single()
             assertEquals(original.internalId, replacement.internalId)
@@ -523,22 +529,22 @@ class CardTemporalRoomTest {
             val anchor = io.legado.app.data.entities.readaloud.RaVisualAssetEntity("frozen", f.bookKey, "portrait_base",
                 card.internalId, 0, 0, styleCardId = "urban_modern", status = "READY", filePath = "old.webp", changeSummary = "黑发")
             assertTrue(f.visual.insertAsset(anchor))
-            fun add(value: String) = revisions(JSONObject().put("id", card.cardId).put("detailUpdates",
-                JSONObject().put("appearance", JSONArray().put(fact(value).put("action", "add")))))
-            ready(f, 1, add("红色睡裙"))
+            fun add(value: String) = revisions(seen(card.cardId, "林砚").put("detailUpdates",
+                JSONObject().put("appearance", JSONArray().put(fact(value).put("ev", JSONArray().put(1)).put("action", "add")))))
+            ready(f, 1, add("红色睡裙"), "林砚穿着红色睡裙。")
             assertEquals(listOf(anchor), f.visual.assetsOfBook(f.bookKey))
-            ready(f, 2, add("面色苍白"))
-            ready(f, 3, revisions(JSONObject().put("id", card.cardId)))
+            ready(f, 2, add("面色苍白"), "林砚面色苍白。")
+            ready(f, 3, revisions(seen(card.cardId, "林砚")))
             val rows = f.visual.assetsOfBook(f.bookKey)
-            assertEquals(2, rows.size)
-            assertEquals(anchor, rows.first())
-            val next = rows.last()
-            assertEquals("PENDING", next.status)
-            assertEquals("portrait_appearance", next.kind)
-            assertEquals(2, next.effectiveChapter)
-            assertEquals(1, next.appearanceVersion)
-            assertEquals("frozen", next.referenceAssetId)
-            assertTrue("面色苍白" in next.changeSummary && "睡裙" !in next.changeSummary)
+            // S2 retains the exact facial fact but cannot create even a PENDING asset.
+            assertEquals(listOf(anchor), rows)
+            val version = requireNotNull(f.room.cards.versionAt(f.bookKey, card.internalId, 2))
+            val face = requireNotNull(f.room.cards.decode(version.cardDocumentJson)).details.appearance.single { it.value == "面色苍白" }
+            assertEquals(2, face.refs.single().chapterIndex)
+            assertEquals(1, face.refs.single().sliceNo)
+            assertEquals("林砚面色苍白。", f.db.chapterCardDao.slice(version.cardBuildId, 1)?.text)
+            assertTrue(f.portraitVisual.generateBasePortraitNow(f.bookKey,card.internalId,2,f.sourceKey).isFailure)
+            assertEquals(listOf(anchor), f.visual.assetsOfBook(f.bookKey))
             assertEquals(0, f.imageScheduler.taskCount(f.bookKey))
         }
     }
@@ -605,7 +611,7 @@ class CardTemporalRoomTest {
 
     @Test fun legalClosedIdIsAcceptedWithoutSemanticRepairAndNarratorMergeKeepsEverySliceNumber() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
-            val input = f.input(text = "无名人低语。风吹过山间。月色照着石阶。")
+            val input = f.input(text = "林砚路过，无名人低语。风吹过山间。月色照着石阶。")
             assertTrue(f.pipeline.ensureScript(input, AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
             assertEquals(1, f.room.cards.cards(f.bookKey).size)
             assertEquals(2, f.requests.size)

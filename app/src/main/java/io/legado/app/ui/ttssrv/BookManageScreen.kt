@@ -19,6 +19,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -491,14 +493,7 @@ fun BookManageScreen(
                                 }
                                 if (row.audio.isNotBlank()) {
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    AppText(
-                                        text = AudioTagCodec.chipsText(row.audio),
-                                        style = LegadoTheme.typography.labelSmall,
-                                        color = LegadoTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                    ScriptAudioLabel(row.audio, Modifier.weight(1f))
                                 }
                             }
                             GlassCard(
@@ -1019,4 +1014,22 @@ internal fun ChapterRerunSheet(visual: Boolean, chapters: List<Int>, current: In
             AppText(if (visual) "更新视听规划" else "确认重析")
         }
     }
+}
+
+/** Preserve chip spelling and clipboard text. Only the spoken explanation expands @ms. */
+@Composable
+internal fun ScriptAudioLabel(raw: String, modifier: Modifier = Modifier) {
+    val label = AudioTagCodec.chipsText(raw)
+    val spoken = AudioTagCodec.parse(raw).filter { it.type == AudioTagCodec.TYPE_SFX }.joinToString("；") { tag ->
+        val delay = tag.value.substringAfterLast('@', "").toLongOrNull()
+        val timing = when (delay) {
+            null -> "未指定固定延迟"
+            0L -> "从句首播放"
+            else -> "从句首延迟 $delay 毫秒播放"
+        }
+        "${tag.name}，$timing"
+    }
+    AppText(text = label, style = LegadoTheme.typography.labelSmall,
+        color = LegadoTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        modifier = modifier.semantics { if (spoken.isNotEmpty()) contentDescription = "$label。$spoken" })
 }

@@ -68,6 +68,7 @@ class CardFirstPipelineRoomTest {
                 head.appearanceCount,System.currentTimeMillis())
             f.room.cards.addLink(f.bookKey,anchor.internalId,inWindow.internalId,"同一存在副卡")
             f.room.cards.addLink(f.bookKey,anchor.internalId,outside.internalId,"同一存在副卡")
+            f.witnessed(1, anchor, inWindow)
             f.config.save(f.config.load().copy(coreHistoryMaxCards=2))
             assertTrue(f.pipeline.ensureCards(f.input(2,"林砚推门而入。"),AiPriority.P0_CURRENT) is CardsOutcome.Ready)
             val actualRequest=f.requests.first { it.getString("model")=="stage1" }
@@ -93,7 +94,7 @@ class CardFirstPipelineRoomTest {
         CardFirstIntegrationFixture().use { f ->
             f.configureModels(director=true)
             val paragraphs=listOf(
-                CanonicalSpeechParagraph(0,"门开了。“你来了。”他抬头。“坐吧。”",0),
+                CanonicalSpeechParagraph(0,"林砚开门。“你来了。”他抬头。“坐吧。”",0),
                 CanonicalSpeechParagraph(1,"灯亮起。“小心！”风停了。“没事。”",40),
             )
             val slices=ChapterSlicer.slice(paragraphs)
@@ -195,11 +196,11 @@ class CardFirstPipelineRoomTest {
             val old=f.response
             f.response={ request -> if(request.getString("model")=="stage1") f.newCardResponse("另一称呼",true) else old(request) }
             f.status={ if(it.getString("model")=="stage2") 401 else 200 }
-            assertTrue(f.pipeline.ensureCards(f.input(1),AiPriority.P3_BACKGROUND) is CardsOutcome.WaitingForModel)
+            assertTrue(f.pipeline.ensureCards(f.input(1,"另一称呼从门口走来。"),AiPriority.P3_BACKGROUND) is CardsOutcome.WaitingForModel)
             val count=f.requests.count { it.getString("model")=="stage1" }
-            assertNotNull(f.room.chapters.checkpoint(f.bookKey,f.sourceKey,1,f.input(1).contentHash,CardFirstPipeline.STAGE_CARDS_DRAFT,f.room.gate.generation()))
+            assertNotNull(f.room.chapters.checkpoint(f.bookKey,f.sourceKey,1,f.input(1,"另一称呼从门口走来。").contentHash,CardFirstPipeline.STAGE_CARDS_DRAFT,f.room.gate.generation()))
             f.status={200}
-            assertTrue(f.newPipeline().ensureCards(f.input(1),AiPriority.P0_CURRENT) is CardsOutcome.Ready)
+            assertTrue(f.newPipeline().ensureCards(f.input(1,"另一称呼从门口走来。"),AiPriority.P0_CURRENT) is CardsOutcome.Ready)
             assertEquals(count,f.requests.count { it.getString("model")=="stage1" })
             assertEquals(1,f.room.cards.cards(f.bookKey).size)
             val s2=f.user(f.requests.last { it.getString("model")=="stage2" }).toString()
@@ -227,7 +228,7 @@ class CardFirstPipelineRoomTest {
             f.response={ request -> if(request.getString("model")=="stage1") f.newCardResponse("未来新人",true) else f.defaultResponse(request) }
             // No matching model is needed when no previous cards are in the configured history window.
             f.config.save(f.config.load().copy(coreHistoryChapters=0,compareCandidateCount=1))
-            assertTrue(f.pipeline.ensureCards(f.input(12),AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
+            assertTrue(f.pipeline.ensureCards(f.input(12,"未来新人来了。"),AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
             assertEquals(2,f.room.cards.cards(f.bookKey).size)
             assertTrue(f.pipeline.ensureScript(f.input(0),AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
             val payload=f.user(f.requests.last { it.getString("model")=="stage3" })
@@ -398,6 +399,9 @@ class CardFirstPipelineRoomTest {
                     val base = row.getJSONObject("base")
                     if (i == 1 || i == 2) base.put("bodyForm", JSONObject().put("value", "非人形"))
                     if (i == 3 || i == 4) base.getJSONObject("roleType").put("value", if (i == 3) "路人" else "特殊")
+                    val quote = listOf("沈渊站在一旁", "白灵问", "小五", "老汉挥手", "播报器", "沈渊(魔化)答")[i]
+                    row.put("appearanceEv", JSONArray().put(JSONObject().put("kind", "出场")
+                        .put("sliceNo", if (i == 5) 3 else 1).put("quote", quote)))
                     if (i == 5) row.put("voiceFrom", "临时编号_1")
                     row
                 }
@@ -409,8 +413,9 @@ class CardFirstPipelineRoomTest {
                     }).toString()
                     else -> f.defaultResponse(req)
                 } }
-                val input = f.input(text = "白灵问：“你好？”沈渊(魔化)答：“好。”")
+                val input = f.input(text = "沈渊站在一旁（小五看着播报器，老汉挥手）而白灵问：“你好？”沈渊(魔化)答：“好。”")
                 assertTrue(f.pipeline.ensureCards(input, AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
+                assertEquals(6, f.room.cards.cards(f.bookKey).size)
                 fun prompt() = JSONObject(requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body!!.utf8())
                     .getJSONArray("messages").getJSONObject(0).getString("content")
                 assertEquals("声线沈渊", prompt())

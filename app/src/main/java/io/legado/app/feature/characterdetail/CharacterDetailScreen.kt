@@ -242,7 +242,7 @@ class CharacterDetailViewModel(
                 viewModelScope.launch {
                     val message = when (intent) {
                         ArchiveIntent.Audition -> when (val result = auditions.auditionCard(book, id)) {
-                            RaVoiceAuditionRepository.Outcome.Playing -> "开始试听"
+                            is RaVoiceAuditionRepository.Outcome.Playing -> "开始试听 · ${result.source}"
                             is RaVoiceAuditionRepository.Outcome.Failed -> result.message
                         }
                         ArchiveIntent.Redesign -> designs.redesign(book, id).fold({ "专属音色已生成" }, { it.message ?: "设计失败，已保留原声线" })

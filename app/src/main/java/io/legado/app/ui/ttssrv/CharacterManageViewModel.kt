@@ -174,7 +174,7 @@ class CharacterManageViewModel(
     fun auditionCard(id: String) {
         viewModelScope.launch {
             when (val result = auditions.auditionCard(_uiState.value.currentBookKey, id)) {
-                RaVoiceAuditionRepository.Outcome.Playing -> _effects.emit("开始试听")
+                is RaVoiceAuditionRepository.Outcome.Playing -> _effects.emit("开始试听 · ${result.source}")
                 is RaVoiceAuditionRepository.Outcome.Failed -> _effects.emit(result.message)
             }
         }

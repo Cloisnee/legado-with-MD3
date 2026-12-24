@@ -81,7 +81,7 @@ class CardSourceAndDeletionRoomTest {
     @Test fun s2AndS3ResponsesAfterBookDeletionCannotRestoreAnyRowsOrAudioDirectory() = runBlocking {
         for (stage in listOf("stage2", "stage3")) CardFirstIntegrationFixture().use { f ->
             assertTrue(f.pipeline.ensureCards(f.input(), AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
-            val input = if (stage == "stage2") f.input(1) else f.input()
+            val input = if (stage == "stage2") f.input(1, "另一称呼从门口走来。") else f.input()
             if (stage == "stage2") f.config.save(f.config.load().copy(coreHistoryChapters = 0))
             val arrived = CountDownLatch(1)
             val release = CountDownLatch(1)
@@ -171,9 +171,13 @@ class CardSourceAndDeletionRoomTest {
             assertFalse(CandidateRetriever.shouldSkip(parsed, builtinOnly))
 
             val existing = f.room.cards.createCard(f.bookKey, bare, "核心", "男", "青年", 0, emptyList())
-            val result = f.pipeline.ensureCards(f.input(1), AiPriority.P3_BACKGROUND)
+            f.witnessed(0, existing)
+            val next = f.input(1, "巡夜人走进门来。")
+            f.response = { """{"revisions":[{"id":"${existing.cardId}","appearanceEv":[{"kind":"出场","sliceNo":1,"quote":"巡夜人走进门来"}]}]}""" }
+            val result = f.pipeline.ensureCards(next, AiPriority.P3_BACKGROUND)
             assertTrue(result.toString(), result is CardsOutcome.Ready)
-            val roster = requireNotNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1).contentHash))
+            assertEquals(existing.cardId, f.user(f.requests.single()).getJSONArray("historyCards").getJSONObject(0).getString("id"))
+            val roster = requireNotNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, next.contentHash))
             assertEquals(listOf(existing.internalId), JSONArray(roster.cardIdsJson).let { a -> (0 until a.length()).map { a.getString(it) } })
             assertEquals(existing.internalId, f.room.cards.cardByOfficialId(f.bookKey, "正式编号_1")?.internalId)
         }

@@ -429,7 +429,12 @@ class PortraitVisualService(
         }
         val bytes = parent?.let { storage.readAsReferenceJpeg(it.filePath) ?: error("参考大头照读取失败") }
         val request = ImageGenRequest(row.promptText,t.style.card.negativePrompt,"1:1",listOfNotNull(bytes))
-        t.verify()
+        // Live playback and shot anchoring may race to submit the same base. The first
+        // completion itself changes portraitPath. Keep the strict lease for both attempts;
+        // a stale automatic attempt must stop, not abort the caller's storyboard work.
+        try { t.verify() }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: IllegalStateException) { if (t.manual) throw e else return false }
         val expected = gate.withPublication(t.book,t.generation) {
             database.withTransaction {
                 if (parent != null && visual.asset(parent.id) != parent) return@withTransaction null

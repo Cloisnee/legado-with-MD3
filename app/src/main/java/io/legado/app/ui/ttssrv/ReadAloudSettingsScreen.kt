@@ -1,6 +1,11 @@
 package io.legado.app.ui.ttssrv
 
+import io.legado.app.ui.widget.components.settingItem.LocalWrapSettingText
+import androidx.compose.runtime.CompositionLocalProvider
+
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.input.pointer.pointerInput
 
 import io.legado.app.help.readaloud.voice.VoiceDesignRouteResolver
@@ -230,22 +235,7 @@ fun ReadAloudSettingsScreen(
             }
             item {
                 SplicedColumnGroup(title = "播放行为") {
-                    TinySwitchSettingItem(
-                        title = "多角色朗读",
-                        description = "开启后需配置 AI 分析模型精准分配角色声线（分析失败将暂停并提示）；关闭后不调 AI 分析，直接按本地规则用默认旁白 + 默认对话声线出声",
-                        checked = st.useMultiSpeaker,
-                        onCheckedChange = { enabled -> update { it.copy(useMultiSpeaker = enabled) } },
-                    )
-                    VoiceShutter(st.useMultiSpeaker) {
-                        Column(Modifier.fillMaxWidth()) {
-                            TinySwitchSettingItem(title = "核心角色启用 AI 声音设计", checked = st.enableCoreVoiceDesign,
-                                description = "核心人形建卡后预热，非人形有台词再设计。专属台词重试失败时跳过该句，不换声。",
-                                onCheckedChange = { enabled -> update { it.copy(enableCoreVoiceDesign = enabled) } })
-                            VoiceShutter(st.enableCoreVoiceDesign) {
-                                VoiceRouteHint(route, true, onNavigateToAiModelManage)
-                            }
-                        }
-                    }
+                    VoiceSettingsRows(st, route, ::update, onNavigateToAiModelManage)
                     TinySwitchSettingItem(
                         title = stringResource(R.string.ignore_audio_focus_title),
                         description = stringResource(R.string.ignore_audio_focus_summary),
@@ -374,27 +364,7 @@ fun ReadAloudSettingsScreen(
             }
             item {
                 SplicedColumnGroup(title = "视听与画面") {
-                    TinySwitchSettingItem(
-                        title = "自动生成人物大头照", checked = visual.autoPortraitGenEnabled,
-                        description = "本章视听规划完成后，只为有台词的角色生成。关闭自动后仍可按相同条件手动生成。",
-                        onCheckedChange = { enabled -> scope.launch { styles.update { it.copy(autoPortraitGenEnabled = enabled) } } },
-                    )
-                    VoiceShutter(visual.autoPortraitGenEnabled) {
-                        Column(Modifier.fillMaxWidth()) {
-                            listOf("base_only" to "仅生成基准大头照", "base_and_emotion" to "生成大头照及情绪差分图").forEach { (mode, label) ->
-                                TinyClickableSettingItem(title = label,
-                                    description = if (mode == "base_only") "不自动生成情绪差分。"
-                                        else "根据本章台词表情补齐差分。",
-                                    trailingContent = { RadioButton(selected = visual.autoPortraitMode == mode, onClick = null) },
-                                    onClick = { scope.launch { styles.update { it.copy(autoPortraitMode = mode) } } })
-                            }
-                        }
-                    }
-                    TinySwitchSettingItem(
-                        title = "允许自动生成分镜", checked = visual.autoStoryboardGenEnabled,
-                        description = "关闭时仅生成视听规划与分镜脚本；开启后视听规划完成时自动生成分镜画面。手动补图、重绘与生成样图不受影响。",
-                        onCheckedChange = { enabled -> scope.launch { styles.update { it.copy(autoStoryboardGenEnabled = enabled) } } },
-                    )
+                    PortraitSettingsRows(visual) { transform -> scope.launch { styles.update(transform) } }
                     TinyDropdownSettingItem(title = "全局默认画幅", selectedValue = visual.defaultAspectMode,
                         displayEntries = arrayOf("自适应", "9:16 竖屏", "16:9 横屏"), entryValues = VisualStyleStore.aspects.toTypedArray(),
                         onValueChange = { value -> scope.launch { styles.update { it.copy(defaultAspectMode = value) } } })
@@ -790,4 +760,56 @@ internal fun VoiceShutter(open: Boolean, content: @androidx.compose.runtime.Comp
     androidx.compose.animation.AnimatedVisibility(visible = open, modifier = Modifier.fillMaxWidth().then(guard),
         enter = androidx.compose.animation.expandVertically(expandFrom = androidx.compose.ui.Alignment.Top),
         exit = androidx.compose.animation.shrinkVertically(shrinkTowards = androidx.compose.ui.Alignment.Top)) { content() }
+}
+
+@Composable
+internal fun VoiceSettingsRows(st: ReadAloudSettings, route: VoiceDesignRouteState,
+    update: ((ReadAloudSettings) -> ReadAloudSettings) -> Unit, onNavigateToAiModelManage: () -> Unit) {
+    CompositionLocalProvider(LocalWrapSettingText provides true) {
+        TinySwitchSettingItem(
+            title = "多角色朗读",
+            description = "开启后需配置 AI 分析模型精准分配角色声线（分析失败将暂停并提示）；关闭后不调 AI 分析，直接按本地规则用默认旁白 + 默认对话声线出声",
+            checked = st.useMultiSpeaker,
+            onCheckedChange = { enabled -> update { it.copy(useMultiSpeaker = enabled) } },
+        )
+        VoiceShutter(st.useMultiSpeaker) {
+            Column(Modifier.fillMaxWidth()) {
+                TinySwitchSettingItem(title = "核心角色启用 AI 声音设计", checked = st.enableCoreVoiceDesign,
+                    description = "核心人形建卡后预热，非人形有台词再设计。专属台词重试失败时跳过该句，不换声。",
+                    onCheckedChange = { enabled -> update { it.copy(enableCoreVoiceDesign = enabled) } })
+                VoiceShutter(st.enableCoreVoiceDesign) {
+                    VoiceRouteHint(route, true, onNavigateToAiModelManage)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PortraitSettingsRows(visual: io.legado.app.help.readaloud.visual.VisualStyleConfig,
+    update: ((io.legado.app.help.readaloud.visual.VisualStyleConfig) -> io.legado.app.help.readaloud.visual.VisualStyleConfig) -> Unit) {
+    CompositionLocalProvider(LocalWrapSettingText provides true) {
+        TinySwitchSettingItem(
+            title = "自动生成人物大头照", checked = visual.autoPortraitGenEnabled,
+            description = "本章视听规划完成后，只为有台词的角色生成。关闭自动后仍可按相同条件手动生成。",
+            onCheckedChange = { enabled -> update { it.copy(autoPortraitGenEnabled = enabled) } },
+        )
+        VoiceShutter(visual.autoPortraitGenEnabled) {
+            Column(Modifier.fillMaxWidth()) {
+                listOf("base_only" to "仅生成基准大头照", "base_and_emotion" to "生成大头照及情绪差分图").forEach { (mode, label) ->
+                    TinyClickableSettingItem(title = label,
+                        modifier = Modifier.semantics { selected = visual.autoPortraitMode == mode },
+                        description = if (mode == "base_only") "不自动生成情绪差分。"
+                            else "根据本章台词表情补齐差分。",
+                        trailingContent = { RadioButton(selected = visual.autoPortraitMode == mode, onClick = null) },
+                        onClick = { update { it.copy(autoPortraitMode = mode) } })
+                }
+            }
+        }
+        TinySwitchSettingItem(
+            title = "允许自动生成分镜", checked = visual.autoStoryboardGenEnabled,
+            description = "关闭时仅生成视听规划与分镜脚本；开启后视听规划完成时自动生成分镜画面。手动补图、重绘与生成样图不受影响。",
+            onCheckedChange = { enabled -> update { it.copy(autoStoryboardGenEnabled = enabled) } },
+        )
+    }
 }

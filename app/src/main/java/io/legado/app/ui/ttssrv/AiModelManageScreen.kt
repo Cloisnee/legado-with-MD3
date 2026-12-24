@@ -1,5 +1,8 @@
 package io.legado.app.ui.ttssrv
 
+import io.legado.app.ui.widget.components.settingItem.LocalWrapSettingText
+import androidx.compose.runtime.CompositionLocalProvider
+
 import io.legado.app.data.repository.VoiceSynthPlatforms
 import io.legado.app.data.repository.FetchedModel
 import io.legado.app.help.readaloud.voice.VoiceDesignRouteState
@@ -416,7 +419,8 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                 return@launch
             }
             if (VoiceSynthPlatforms.isVoice(draft.kind)) {
-                val builtIn = VoiceSynthPlatforms.templates(draft.kind).find { it.id == VoiceSynthPlatforms.resolve(draft)?.id }?.models.orEmpty()
+                val stored = repo.load().providers.firstOrNull { it.id == id } ?: return@launch
+                val builtIn = VoiceSynthPlatforms.templates(stored.kind).find { it.id == VoiceSynthPlatforms.resolve(stored)?.id }?.models.orEmpty()
                 val names = (builtIn + manualModel).filter { it.isNotBlank() }.distinct().map { FetchedModel(it, "audio") }
                 val added = repo.addModelsFromProvider(id, names)
                 reload()
@@ -1591,6 +1595,7 @@ private fun AllocationPage(
             if (section != null) item(key = "section_$key") { SectionTitle(section) }
             if (key == "synthVoiceDesign") item(key = "voice-route") { VoiceRouteHint(route, false, onSettings) }
             val queue = config.stages.queue(key)
+            val voiceStage = key == "synthVoiceDesign" || key == "synthVoiceClone"
             item(key = "stage_$key") {
                 val expanded = key in expandedStages
                 val rotation by animateFloatAsState(
@@ -1619,14 +1624,22 @@ private fun AllocationPage(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             AppText(
-                                text = if (queue.isEmpty()) {
-                                    "未配置模型（点卡片添加；失败时走兜底策略）"
-                                } else {
-                                    queue.map { byId[it]?.name ?: it }.joinToString(" → ")
+                                text = when {
+                                    key in config.invalidVoiceStages -> "配置已变更，请重选模型"
+                                    queue.isEmpty() && voiceStage -> "未配置模型，点此选择"
+                                    queue.isEmpty() -> "未配置模型（点卡片添加；失败时走兜底策略）"
+                                    else -> queue.joinToString(" → ") { id ->
+                                        val m = byId[id]
+                                        val p = config.providers.firstOrNull { it.id == m?.providerId }
+                                        if (voiceStage && m != null && p != null) {
+                                            val protocol = VoiceSynthPlatforms.resolve(p, m.modelId)?.label ?: "协议失效"
+                                            "${p.name} · $protocol · ${m.modelId}"
+                                        } else m?.name ?: id
+                                    }
                                 },
                                 style = LegadoTheme.typography.bodySmall,
                                 color = LegadoTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = if (voiceStage) Int.MAX_VALUE else 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -1762,7 +1775,9 @@ internal fun VoiceRouteHint(state: VoiceDesignRouteState, inSettings: Boolean, n
         state is VoiceDesignRouteState.LocalRefAndClone || state is VoiceDesignRouteState.CloudIdDirect -> "调整模型搭配 →"
         else -> "前往模型分配配置 →"
     }
-    TinyClickableSettingItem(title = title, description = "$description\n$link", color = tint.copy(alpha = .18f), onClick = navigate)
+    CompositionLocalProvider(LocalWrapSettingText provides true) {
+        TinyClickableSettingItem(title = title, description = "$description\n$link", color = tint.copy(alpha = .18f), onClick = navigate)
+    }
 }
 
 
@@ -1797,14 +1812,16 @@ internal fun VoiceTemplateEditor(
             finally { busy = false }
         }
     }
-    TinyDropdownSettingItem(title = "协议", selectedValue = selected,
-        displayEntries = options.map { it.second }.toTypedArray(), entryValues = options.map { it.first }.toTypedArray(),
-        description = detected?.let { "${it.label} · ${if (it.cloud) "支持云端复用" else "本地参考音"} · 未验证合成\n${it.base}" }
-            ?: "协议未识别或模型不匹配，请选择协议或导入 JSON", onValueChange = onChoose)
-    TinyClickableSettingItem(title = "协议模板 · 导入 JSON", description = issue.ifBlank { "仅预览，不连接平台。合成可能收费，列模型不代表已验证合成。" },
-        onClick = { if (!busy) picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) })
-    user.forEach { t -> TinyClickableSettingItem(title = "移除「${t.name}」", description = "${t.id} · ${t.method} ${t.path}",
-        onClick = { if (!busy) { removing = true; pending = t } }) }
+    CompositionLocalProvider(LocalWrapSettingText provides true) {
+        TinyDropdownSettingItem(title = "协议", selectedValue = selected,
+            displayEntries = options.map { it.second }.toTypedArray(), entryValues = options.map { it.first }.toTypedArray(),
+            description = detected?.let { "${it.label} · ${if (it.cloud) "支持云端复用" else "本地参考音"} · 未验证合成\n${it.base}" }
+                ?: "协议未识别或模型不匹配，请选择协议或导入 JSON", onValueChange = onChoose)
+        TinyClickableSettingItem(title = "协议模板 · 导入 JSON", description = issue.ifBlank { "仅预览，不连接平台。合成可能收费，列模型不代表已验证合成。" },
+            onClick = { if (!busy) picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) })
+        user.forEach { t -> TinyClickableSettingItem(title = "移除「${t.name}」", description = "${t.id} · ${t.method} ${t.path}",
+            onClick = { if (!busy) { removing = true; pending = t } }) }
+    }
     pending?.let { t ->
         val overwrite = snapshot.voiceTemplates.any { it.id == t.id && it != t }
         val affected = snapshot.providers.filter { it.voiceProtocol == t.id }.joinToString("、") { it.name }.ifBlank { "无" }

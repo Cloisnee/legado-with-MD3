@@ -94,6 +94,9 @@ class SliderDragState {
  */
 val LocalSliderDragState = staticCompositionLocalOf<SliderDragState?> { null }
 
+/** Long instructions and model paths opt in; compact rows elsewhere are unchanged. */
+internal val LocalWrapSettingText = staticCompositionLocalOf { false }
+
 @Composable
 fun TinySettingItem(
     title: String,
@@ -112,6 +115,7 @@ fun TinySettingItem(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
+    val flexible = LocalWrapSettingText.current
     val isExpandable = expandContent != null && onExpandChange != null
     val alpha = if (enabled) 1f else 0.5f
 
@@ -145,7 +149,7 @@ fun TinySettingItem(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .then(if (flexible) Modifier.heightIn(min = 56.dp).padding(vertical = 10.dp) else Modifier.height(56.dp))
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -172,7 +176,7 @@ fun TinySettingItem(
                             text = it,
                             style = LegadoTheme.typography.labelSmall,
                             color = LegadoTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
-                            maxLines = 1,
+                            maxLines = if (flexible) Int.MAX_VALUE else 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

@@ -26,6 +26,10 @@ internal object ChapterEvidence {
         } + fresh.associate { it.tempId to listOfNotNull(it.base.name.value, it.base.alias?.value) }
         val owners = names.flatMap { (id, values) -> values.map { root(it) to id } }.distinct().groupBy({it.first}, {it.second})
         val labels = names.mapValues { (_, values) -> CardTextUtils.baseName(values.first()).substringAfter('(', "").substringBefore(')') }
+        // Two plain names are ambiguous unless the new record explicitly links the
+        // older stage and the quote singles out just one of their different ages.
+        val ages = history.associate { it.cardId to it.ageBand } + fresh.associate { it.tempId to it.base.age.value }
+        val stagesLinked = fresh.associate { it.tempId to it.linkedCards.map { link -> link.id }.toSet() }
         val quotes = fresh.flatMap { it.appearanceEv }.groupingBy { it.sliceNo }.eachCount()
         var dropped = 0
         fun matches(id: String, quote: String, entire: String): Boolean = names[id].orEmpty().any { name ->
@@ -37,6 +41,12 @@ internal object ChapterEvidence {
             if (rivals.isEmpty()) return@any true
             val stage = labels[id].orEmpty()
             if (stage.isNotBlank()) return@any stage in quote && rivals.none { labels[it] == stage }
+            val age = ages[id].orEmpty()
+            if (age.isNotEmpty() && age in quote && rivals.all { rival ->
+                    val prior = ages[rival].orEmpty()
+                    labels[rival].isNullOrEmpty() && prior.isNotEmpty() && prior != age && prior !in quote &&
+                        (rival in stagesLinked[id].orEmpty() || id in stagesLinked[rival].orEmpty())
+                }) return@any true
             rivals.all { rival ->
                 val other = labels[rival].orEmpty()
                 other.isNotBlank() && other !in quote && (other in entire || stages.any { it in quote })

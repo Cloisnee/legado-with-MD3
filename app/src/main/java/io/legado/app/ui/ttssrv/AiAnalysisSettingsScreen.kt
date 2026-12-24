@@ -1,5 +1,8 @@
 package io.legado.app.ui.ttssrv
 
+import io.legado.app.ui.widget.components.settingItem.LocalWrapSettingText
+import androidx.compose.runtime.CompositionLocalProvider
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -224,17 +227,19 @@ fun AiAnalysisSettingsScreen(
                 }
             }
             item {
-                SplicedColumnGroup(title = "取文") {
-                    TinyClickableSettingItem(
-                        title = "前情提要字数",
-                        description = "阶段1建卡与阶段3剧本读取上一章结尾作为只读前情 · ${cfg.prevLimit} 字（0=不取）",
-                        onClick = { showPrev = true },
-                    )
-                    TinyClickableSettingItem(
-                        title = "后续剧情字数",
-                        description = "阶段1建卡与阶段3剧本读取下一章开头作为只读后续 · ${cfg.nextLimit} 字（0=不取）",
-                        onClick = { showNext = true },
-                    )
+                CompositionLocalProvider(LocalWrapSettingText provides true) {
+                    SplicedColumnGroup(title = "取文") {
+                        TinyClickableSettingItem(
+                            title = "前情提要字数",
+                            description = "$PREV_READ_CONTEXT · ${cfg.prevLimit} 字",
+                            onClick = { showPrev = true },
+                        )
+                        TinyClickableSettingItem(
+                            title = "后续剧情字数",
+                            description = "$NEXT_READ_CONTEXT · ${cfg.nextLimit} 字",
+                            onClick = { showNext = true },
+                        )
+                    }
                 }
             }
         }
@@ -330,7 +335,7 @@ fun AiAnalysisSettingsScreen(
     ReadAloudNumberConfigSheet(
         show = showPrev,
         title = "前情提要字数",
-        description = "阶段1建卡与阶段3剧本读取上一章结尾作为只读前情（0＝不取）",
+        description = PREV_READ_CONTEXT,
         value = cfg.prevLimit,
         defaultValue = 600,
         valueRange = 0f..3000f,
@@ -340,7 +345,7 @@ fun AiAnalysisSettingsScreen(
     ReadAloudNumberConfigSheet(
         show = showNext,
         title = "后续剧情字数",
-        description = "阶段1建卡与阶段3剧本读取下一章开头作为只读后续（0＝不取）",
+        description = NEXT_READ_CONTEXT,
         value = cfg.nextLimit,
         defaultValue = 400,
         valueRange = 0f..3000f,
@@ -408,3 +413,7 @@ fun AiAnalysisSettingsScreen(
         onDismissRequest = { showAhead = false },
     )
 }
+
+private const val PREV_READ_CONTEXT = "阶段1建卡与阶段3剧本读取上一章结尾作为只读前情（0＝不取）"
+
+private const val NEXT_READ_CONTEXT = "阶段1建卡与阶段3剧本读取下一章开头作为只读后续（0＝不取）"

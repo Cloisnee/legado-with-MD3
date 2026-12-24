@@ -19,7 +19,7 @@ class RaVoiceAuditionRepository(
 ) {
 
     sealed interface Outcome {
-        data object Playing : Outcome
+        data class Playing(val source: String) : Outcome
         data class Failed(val message: String) : Outcome
     }
 
@@ -33,13 +33,13 @@ class RaVoiceAuditionRepository(
         val row = cards.voice(internalCardId)?.takeIf { it.bookKey == bookKey }
             ?: return@withContext Outcome.Failed("未配音")
         if (row.voiceMode != "pool") {
-            ai.preview(row)?.let { return@withContext play(it.absolutePath) }
+            ai.preview(row)?.let { return@withContext play(it.absolutePath, "本地参考音") }
             if (row.voiceMode == "design_cloud") {
                 val voice = ai.route()?.let { ai.voice(row, it) } ?: return@withContext Outcome.Failed("请先配置原声音设计平台")
                 val target = java.io.File.createTempFile("voice_audition_", ".mp3", app.cacheDir)
                 try {
                     val out = ai.synthesize(voice, defaultText, "", "", target, 0)
-                    return@withContext if (out.ok) play(target.absolutePath) else Outcome.Failed(out.reason ?: "合成失败")
+                    return@withContext if (out.ok) play(target.absolutePath, "云端专属声线") else Outcome.Failed(out.reason ?: "合成失败")
                 } finally { target.delete() }
             }
             return@withContext Outcome.Failed("参考音或逐字稿不可用，请重新设计")
@@ -63,10 +63,10 @@ class RaVoiceAuditionRepository(
         if (out?.ok != true || path.isNullOrBlank()) {
             return Outcome.Failed("试听失败：${out?.message?.ifBlank { "合成失败" } ?: "合成失败"}")
         }
-        return play(path)
+        return play(path, "音色池声线")
     }
 
-    private suspend fun play(path: String): Outcome {
+    private suspend fun play(path: String, source: String): Outcome {
         return try {
             withContext(Dispatchers.IO) {
                 synchronized(playerLock) {
@@ -77,9 +77,10 @@ class RaVoiceAuditionRepository(
                     current.start()
                 }
             }
-            Outcome.Playing
-        } catch (e: Exception) {
-            Outcome.Failed("播放失败：${e.localizedMessage}")
+            Outcome.Playing(source)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) {
+            Outcome.Failed("播放失败，请检查音频格式与存储权限")
         }
     }
 

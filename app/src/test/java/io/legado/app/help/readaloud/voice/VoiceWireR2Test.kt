@@ -15,6 +15,8 @@ import java.nio.ByteOrder
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(application = android.app.Application::class, sdk = [35])
 class VoiceWireR2Test {
     private fun fixture(file: String) = javaClass.getResourceAsStream("/r2/$file.json")!!.use { it.readBytes() }
     private val frame = ByteArray(192).apply { this[0] = -1; this[1] = 0xf3.toByte(); this[2] = 0x84.toByte() }
