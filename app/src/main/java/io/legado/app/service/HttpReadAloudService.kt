@@ -724,6 +724,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                         val failReason = runCatching {
                             io.legado.app.help.readaloud.playback.AudioCachePublisher.synthesize(
                                 raBuild, audioBookKey, audioChapter, audioGeneration, cacheFile,
+                                stillCurrent = { aiVoice.current(routedVoice) },
                             ) { partFile ->
                                 when (routedVoice.engineType) {
                                     ReadAloudVoice.ENGINE_SYSTEM -> synthesizeWithRetry(cueLabel, speakText) {
@@ -1037,8 +1038,8 @@ class HttpReadAloudService : BaseReadAloudService(),
             if (result.outcome != CueSyncOutcome.Failed) return result.outcome
         }
         AppLog.putAudio(
-            "【音频缓存·$chapterLabel】预合成失败（已重试 $n 次后放弃）$label" +
-                " | ${snippet(content)} | ${result.reason}"
+            "【音频缓存·$chapterLabel】预合成失败 $label：${result.reason}" +
+                if (n > 0) "（已重试 $n 次）" else ""
         )
         return result.outcome
     }
@@ -1075,6 +1076,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         val failReason = runCatching {
             io.legado.app.help.readaloud.playback.AudioCachePublisher.synthesize(
                 raBuild, prepared.bookKey, prepared.chapterIndex, prepared.generation, cacheFile,
+                stillCurrent = { aiVoice.current(routedVoice) },
             ) { partFile ->
                 when (routedVoice.engineType) {
                     ReadAloudVoice.ENGINE_AI_VOICE -> aiVoice.synthesize(routedVoice, speakText, cue?.emotion.orEmpty(),
@@ -1156,11 +1158,8 @@ class HttpReadAloudService : BaseReadAloudService(),
             readerReadAloudChapter?.let { ChapterLabels.of(null, it.chapterIndex) } ?: "第?章"
         }
 
-    /** 音频日志中的文本摘要（单行、截断） */
-    private fun snippet(text: String, max: Int = 24): String {
-        val oneLine = text.replace(Regex("\\s+"), " ").trim()
-        return if (oneLine.length > max) oneLine.take(max) + "…" else oneLine
-    }
+    /** 仅记录长度，小说原文不进入音频缓存日志。 */
+    private fun snippet(text: String) = "${text.codePointCount(0, text.length)} 字"
 
     /**
      * 文件型引擎合成 + 失败后按「最大重试次数」重试（500ms 间隔；B8.6）。

@@ -19,6 +19,7 @@ internal val AiProvider.owner get() = "$id@$voiceEpoch"
 class CloudVoiceDeletes(private val app: Application, private val models: AiModelRepository,
     private val client: VoiceDesignClients, private val db: AppDatabase) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val session = java.util.UUID.randomUUID().toString()
     private val lock = Mutex()
     private val drain = Mutex()
     private val file get() = File(TtsDirProvider.baseDir(app), "_store/pending_cloud_voice_deletes.json")
@@ -28,11 +29,45 @@ class CloudVoiceDeletes(private val app: Application, private val models: AiMode
     private suspend fun record(owner: String, id: String, op: String?) = withContext(NonCancellable + Dispatchers.IO) {
         lock.withLock {
             val rows = load().filterNot { it.matches(owner,id) }
-            save(if (op == null) rows else rows + json("providerId" to owner, "cloudVoiceId" to id, "operation" to op))
+            save(if (op == null) rows else rows + json("providerId" to owner, "cloudVoiceId" to id, "operation" to op, "session" to session))
         }
     }
     suspend fun pending(owner: String, operation: String): String? = lock.withLock {
-        load().find { it.getString("providerId") == owner && it.optString("operation") == operation }?.getString("cloudVoiceId")
+        val rows = load()
+        val row = rows.find { it.getString("providerId") == owner && it.optString("operation") == operation }
+            ?: return@withLock null
+        row.put("session",session)
+        save(rows)
+        row.getString("cloudVoiceId")
+    }
+    // A crash between create_voice and commit leaves a named operation. A surviving
+    // direct binding can resume query_voice. A discarded draft has no future owner.
+    private suspend fun reclaim(item: JSONObject, owner: String, id: String): Boolean {
+        val operation = item.optString("operation")
+        if (operation.isBlank()) return true
+        if (item.optString("session") == session) return false
+        val dao = db.characterCardDao
+        val occupied = dao.cloudOccupied(owner,id)
+        val parts = operation.split(':',limit = 4)
+        if (!occupied && parts.size == 4) {
+            val cfg = models.load()
+            val model = cfg.models.find { it.id == cfg.stages.synthVoiceDesign.firstOrNull() }
+            val actor = dao.cardByInternalId(parts[1])
+            if (actor?.bookKey == parts[0] && actor.status == "ACTIVE" &&
+                (dao.voice(parts[1])?.voiceRevision ?: 0).toString() == parts[2] &&
+                cfg.stages.synthVoiceClone.isEmpty() && cfg.invalidVoiceStages.isEmpty() &&
+                model?.modelId == parts[3] && cfg.providers.any { it.id == model.providerId && it.owner == owner }) return false
+        }
+        return lock.withLock {
+            val rows = load()
+            val saved = rows.find { it.matches(owner,id) } ?: return@withLock false
+            if (saved.optString("session") == session || saved.optString("operation") != operation) return@withLock false
+            if (occupied) save(rows - saved) else {
+                saved.put("operation", "")
+                save(rows)
+            }
+            !occupied
+        }
     }
     suspend fun remember(owner: String, operation: String, id: String) = record(owner,id,operation)
     suspend fun complete(owner: String, id: String, keep: Boolean) {
@@ -44,25 +79,22 @@ class CloudVoiceDeletes(private val app: Application, private val models: AiMode
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { AppLog.putAnalysis("【云端清槽】记录失败，请检查存储空间") }
     }
-    fun replay() {
-        scope.launch {
-            drain.withLock {
-                try {
-                    for (item in lock.withLock { load() }) {
-                        if (item.optString("operation").isNotBlank()) continue
-                        val owner = item.getString("providerId")
-                        val id = item.getString("cloudVoiceId")
-                        val provider = models.load().providers.find { it.owner == owner && it.enabled } ?: continue
-                        if (db.characterCardDao.cloudOccupied(owner,id)) continue
-                        try { client.delete(provider,id); record(owner,id,null) }
-                        catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { /* Retain the exact owner and retry on the next explicit event. */ }
-                    }
-                    val remaining = lock.withLock { load().count { it.optString("operation").isBlank() } }
-                    if (remaining > 0) AppLog.putAnalysis("【云端清槽】$remaining 项待清理，请确认原账号和网络")
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { AppLog.putAnalysis("【云端清槽】读取待办失败") }
-            }
+    fun replay() = scope.launch {
+        drain.withLock {
+            try {
+                for (item in lock.withLock { load() }) {
+                    val owner = item.getString("providerId")
+                    val id = item.getString("cloudVoiceId")
+                    val provider = models.load().providers.find { it.owner == owner && it.enabled } ?: continue
+                    if (!reclaim(item,owner,id) || db.characterCardDao.cloudOccupied(owner,id)) continue
+                    try { client.delete(provider,id); record(owner,id,null) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { /* Retain the exact owner and retry on the next explicit event. */ }
+                }
+                val remaining = lock.withLock { load().count { it.optString("operation").isBlank() } }
+                if (remaining > 0) AppLog.putAnalysis("【云端清槽】$remaining 项待清理，请确认原账号和网络")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { AppLog.putAnalysis("【云端清槽】读取待办失败") }
         }
     }
     internal fun close() = scope.cancel()

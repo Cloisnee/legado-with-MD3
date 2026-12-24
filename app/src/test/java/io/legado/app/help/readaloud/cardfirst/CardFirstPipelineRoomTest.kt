@@ -399,7 +399,7 @@ class CardFirstPipelineRoomTest {
                     val base = row.getJSONObject("base")
                     if (i == 1 || i == 2) base.put("bodyForm", JSONObject().put("value", "非人形"))
                     if (i == 3 || i == 4) base.getJSONObject("roleType").put("value", if (i == 3) "路人" else "特殊")
-                    val quote = listOf("沈渊站在一旁", "白灵问", "小五", "老汉挥手", "播报器", "沈渊(魔化)答")[i]
+                    val quote = listOf("青年沈渊站在一旁", "白灵问", "小五", "老汉挥手", "播报器", "沈渊(魔化)答")[i]
                     row.put("appearanceEv", JSONArray().put(JSONObject().put("kind", "出场")
                         .put("sliceNo", if (i == 5) 3 else 1).put("quote", quote)))
                     if (i == 5) row.put("voiceFrom", "临时编号_1")
@@ -409,11 +409,17 @@ class CardFirstPipelineRoomTest {
                     "stage1" -> JSONObject().put("newCards", JSONArray(newCards)).toString()
                     "stage3" -> JSONObject().put("lines", JSONObject().apply {
                         for (i in 1..f.user(req).getInt("sliceCount")) put(i.toString(),
-                            JSONArray().put(if (i == 1) "正式编号_2" else "正式编号_6").put("平静").put("语调平稳"))
+                            if (i == 2 || i == 4) JSONArray().put(if (i == 2) "正式编号_2" else "正式编号_6").put("平静").put("语调平稳")
+                            else JSONArray().put("旁白"))
                     }).toString()
                     else -> f.defaultResponse(req)
                 } }
-                val input = f.input(text = "沈渊站在一旁（小五看着播报器，老汉挥手）而白灵问：“你好？”沈渊(魔化)答：“好。”")
+                val input = f.input(text = "青年沈渊站在一旁（小五看着播报器，老汉挥手）而白灵问：“你好？”沈渊(魔化)答：“好。”")
+                val cuts = ChapterSlicer.slice(input.paragraphs)
+                for (row in newCards) {
+                    val ev = row.getJSONArray("appearanceEv").getJSONObject(0)
+                    assertTrue(ev.toString(), ev.getString("quote") in cuts.single { it.sliceNo == ev.getInt("sliceNo") }.text)
+                }
                 assertTrue(f.pipeline.ensureCards(input, AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
                 assertEquals(6, f.room.cards.cards(f.bookKey).size)
                 fun prompt() = JSONObject(requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body!!.utf8())

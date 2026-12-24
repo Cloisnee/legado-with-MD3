@@ -15,6 +15,7 @@ internal object AudioCachePublisher {
         chapterIndex: Int,
         generation: Long,
         destination: File,
+        stillCurrent: suspend () -> Boolean = { true },
         produce: suspend (File) -> String?,
     ): String? = coroutineScope {
         val owner = requireNotNull(currentCoroutineContext()[Job])
@@ -30,6 +31,8 @@ internal object AudioCachePublisher {
             currentCoroutineContext().ensureActive()
             if (failure != null) return@coroutineScope failure
             if (!part.isFile || part.length() == 0L) return@coroutineScope "合成结果为空"
+            if (!stillCurrent()) return@coroutineScope "声线已变更，请重新播放"
+            currentCoroutineContext().ensureActive()
             val published = build.publishIfGeneration(bookKey, chapterIndex, generation) {
                 destination.parentFile?.mkdirs()
                 part.renameTo(destination)

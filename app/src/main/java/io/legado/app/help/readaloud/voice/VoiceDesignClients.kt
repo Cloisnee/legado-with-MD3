@@ -77,7 +77,11 @@ class VoiceDesignClients {
         val t = VoiceSynthPlatforms.resolve(p)?.takeIf { it.cloud } ?: throw VoiceFailure("原云端平台不可用")
         val request = p.copy(baseUrl = t.base).enroll(json("action" to "delete_voice", "voice_id" to id))
         val response = VoiceHttp.fetch(request, 0, deleting = true).document()
-        if (!response.optBoolean("success") && response.optJSONObject("output") == null && response.optString("request_id").isBlank())
+        val output = response.optJSONObject("output")
+        if (output != null && (output.has("success") && !output.optBoolean("success") ||
+                output.optString("status").lowercase() in setOf("error", "failed", "pending") ||
+                output.has("voice_id") && output.optString("voice_id") != id)) throw VoiceFailure("平台未确认删除")
+        if (!response.optBoolean("success") && output == null && response.optString("request_id").isBlank())
             throw VoiceFailure("平台未确认删除")
     }
 }

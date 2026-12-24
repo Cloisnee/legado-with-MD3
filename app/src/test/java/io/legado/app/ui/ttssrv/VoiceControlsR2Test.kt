@@ -54,10 +54,10 @@ class VoiceControlsR2Test {
             AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = engine, themeMode = theme))) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
                     if (!navigation) Column(Modifier.width(width.dp).verticalScroll(rememberScrollState())) {
-                        SplicedColumnGroup {
+                        SplicedColumnGroup(animateGroupSize = false) {
                             VoiceSettingsRows(st, VoiceDesignRouteState.MissingDesignModel, { st = it(st) }, { navigation = true })
                         }
-                        SplicedColumnGroup { PortraitSettingsRows(visual) { visual = it(visual) } }
+                        SplicedColumnGroup(animateGroupSize = false) { PortraitSettingsRows(visual) { visual = it(visual) } }
                     }
                 }
             }

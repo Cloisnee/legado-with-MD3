@@ -234,7 +234,7 @@ fun ReadAloudSettingsScreen(
                 }
             }
             item {
-                SplicedColumnGroup(title = "播放行为") {
+                SplicedColumnGroup(title = "播放行为", animateGroupSize = false) {
                     VoiceSettingsRows(st, route, ::update, onNavigateToAiModelManage)
                     TinySwitchSettingItem(
                         title = stringResource(R.string.ignore_audio_focus_title),
@@ -363,7 +363,7 @@ fun ReadAloudSettingsScreen(
                 }
             }
             item {
-                SplicedColumnGroup(title = "视听与画面") {
+                SplicedColumnGroup(title = "视听与画面", animateGroupSize = false) {
                     PortraitSettingsRows(visual) { transform -> scope.launch { styles.update(transform) } }
                     TinyDropdownSettingItem(title = "全局默认画幅", selectedValue = visual.defaultAspectMode,
                         displayEntries = arrayOf("自适应", "9:16 竖屏", "16:9 横屏"), entryValues = VisualStyleStore.aspects.toTypedArray(),

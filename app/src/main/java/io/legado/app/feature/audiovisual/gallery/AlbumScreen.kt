@@ -200,7 +200,8 @@ private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (Strin
             AlbumPage(it.id, it.imagePath, "镜${it.shotNo} · ${it.sceneName} (${it.typeLabel})", it.imagePrompt, it.modelId == "user")
         } else versions[person].orEmpty().map {
             AlbumPage(it.id, it.filePath, "$name · ${it.label()} v${it.appearanceVersion} · ${state.chapters[it.effectiveChapter] ?: io.legado.app.utils.ChapterLabels.of(null,it.effectiveChapter)}",
-                it.promptText, it.source == "user", if (it.kind=="portrait_appearance") "${it.label()} · ${it.changeSummary}" else it.label())
+                it.promptText, it.source == "user", category = it.label(),
+                change = if (it.kind == "portrait_appearance") it.changeSummary else "")
         }
         if (pages.any { it.id == id }) VisualLightboxDialog(pages, id, person != null && !shots, { selected = null },
             { evolve = person; prompt = "" }, { redraw = it.id; prompt = it.prompt }, { pickImage = it.id; pick() }, {

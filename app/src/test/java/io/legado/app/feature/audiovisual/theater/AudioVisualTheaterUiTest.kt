@@ -150,6 +150,19 @@ class AudioVisualTheaterUiTest {
         assertEquals(root, stage)
     }
 
+    @Test fun unassignedDialogueLosesThePriorFaceButIsNotNarration() {
+        val frame = mutableStateOf(TheaterUiState(loading = false, speakerName = "林砚", isNarrator = false,
+            dialogueText = "别怕。", portraitPath = "/face.webp", motion = TheaterMotion("none", 120)))
+        compose.setContent { AppTheme(theme) { TheaterDialog(frame.value, false) } }
+        compose.onNodeWithTag("portrait", useUnmergedTree = true).assertIsDisplayed()
+        compose.runOnIdle { frame.value = frame.value.copy(speakerName = "未指定角色", portraitPath = "", dialogueText = "下一句。") }
+        compose.onNodeWithText("未指定角色").assertIsDisplayed()
+        compose.onNodeWithText("下一句。").assertIsDisplayed()
+        compose.onNodeWithTag("dialogue-group").assertIsDisplayed()
+        compose.onNodeWithTag("portrait", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("subtitle-group").assertDoesNotExist()
+    }
+
     @Test fun instantDialogueModeRemovesPortraitWithoutTransitionResidue() {
         val line = TheaterUiState(loading = false, isNarrator = false, portraitPath = "/face.webp",
             speakerName = "林砚", dialogueText = "别怕。", motion = TheaterMotion("none", 120))

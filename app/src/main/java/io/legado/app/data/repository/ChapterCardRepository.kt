@@ -788,7 +788,8 @@ class ChapterCardRepository(
                     portraitDesign=existing.portraitDesign.takeIf { existing.portraitSource=="手动" }.orEmpty(),
                     voiceSource=existing.voiceSource.takeIf { it=="手动" }.orEmpty(),portraitSource=existing.portraitSource.takeIf { it=="手动" }.orEmpty())
             }
-            val doc=characterCards.applyUserOverrides(raw,latest?.createdAt ?: 0L,overrides)
+            val doc=io.legado.app.help.readaloud.cardfirst.CardDesign.complete(
+                characterCards.applyUserOverrides(raw,latest?.createdAt ?: 0L,overrides))
             cardDao.upsertCard(card.copy(displayName=doc.base.name.value,roleType=doc.base.roleType.value,gender=doc.base.gender.value,
                 ageBand=doc.base.age.value,aliasesJson=aliasArray(doc),hasOpenDoubts=doc.doubts.isNotEmpty(),
                 cardDocumentJson=characterCards.encode(doc),currentChapter=latest?.chapterIndex ?: -1,

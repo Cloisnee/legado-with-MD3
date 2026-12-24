@@ -66,10 +66,12 @@ class RaBookMaintenanceRepository(
     private fun ActorRemoval.caches() = cacheChapters.map { audioCache.chapterDir(data.bookKey,it).canonicalFile }.filter(File::isDirectory)
 
     suspend fun previewDelete(book: String, actors: List<String>): DeleteImpact = withContext(Dispatchers.IO) {
-        database.withTransaction { impact(snapshot(book),actors.sorted()) }
+        // Catalog lookup switches to IO. Never carry a Room transaction over that dispatcher hop.
+        val titles = raVisual.chapterLabels(book)
+        database.withTransaction { impact(snapshot(book), actors.sorted(), titles) }
     }
 
-    private suspend fun impact(data: ExportBookV7, request: List<String>): DeleteImpact {
+    private suspend fun impact(data: ExportBookV7, request: List<String>, titles: Map<Int, String>): DeleteImpact {
         data.checkRuntime()
         val book = data.bookKey
         val removal = ActorRemoval(database,data,data.identityClosure(request))
@@ -84,7 +86,7 @@ class RaBookMaintenanceRepository(
             for (file in files+audio) append("${file.path}:${file.length()}:${file.lastModified()};")
         })
         val labels = removal.chapters.map { chapter ->
-            "${raVisual.chapterLabel(book,chapter)} · ${removal.lines.count { it.chapterIndex==chapter }} 条对白 · ${removal.shots.count { it.chapterIndex==chapter }} 个分镜"
+            "${titles[chapter] ?: io.legado.app.utils.ChapterLabels.of(null, chapter)} · ${removal.lines.count { it.chapterIndex==chapter }} 条对白 · ${removal.shots.count { it.chapterIndex==chapter }} 个分镜"
         }
         val extra = data.cards.filter { it.internalId in removal.ids && it.internalId !in request }.map { it.displayName }
         return with(removal) {
@@ -99,8 +101,10 @@ class RaBookMaintenanceRepository(
         val book=preview.book
         val journal=RemovalJournal(base,book,database)
         val stale="资产已变化，请重新确认"
+        lateinit var titles: Map<Int, String>
         generationGate.withConfirmedDeletion(book,validate={
-            check(database.withTransaction { impact(snapshot(book),preview.requested) } == preview) { stale }
+            titles = raVisual.chapterLabels(book)
+            check(database.withTransaction { impact(snapshot(book), preview.requested, titles) } == preview) { stale }
         }) {
             lateinit var removal: ActorRemoval
             var slots = emptyList<Pair<String,String>>()
@@ -108,7 +112,7 @@ class RaBookMaintenanceRepository(
             try {
                 database.withTransaction {
                     val data=snapshot(book)
-                    check(impact(data,preview.requested)==preview) { stale }
+                    check(impact(data, preview.requested, titles) == preview) { stale }
                     removal=ActorRemoval(database,data,data.identityClosure(preview.requested))
                     slots=removal.slots()
                     val transfer=removal.move.mapValues { (path,owner) ->

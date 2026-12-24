@@ -106,7 +106,10 @@ internal fun headPrompt(card: RaCardEntity, doc: CardDocument?, style: RaVisualR
     val animal = isNonHuman(card, doc)
     val era = CardDesign.clean(style.row?.eraNote.orEmpty(), animal)
     val art = CardDesign.clean(style.card.artPrompt, animal)
-    val provided = CardDesign.clean(doc?.portraitDesign.orEmpty(), animal)
+    // A neutral, generated placeholder must not conceal explicitly entered profile facts.
+    val provided = CardDesign.clean(doc?.portraitDesign.orEmpty(), animal).takeUnless {
+        doc?.portraitSource == CardDesign.FALLBACK && doc.base.name.reason.startsWith("用户")
+    }.orEmpty()
     val details = if (animal) doc?.details?.appearance.orEmpty().visualValues().map { CardDesign.clean(it, true) }
         .filter(String::isNotBlank).joinToString("、") else ""
     val design = provided.ifBlank {

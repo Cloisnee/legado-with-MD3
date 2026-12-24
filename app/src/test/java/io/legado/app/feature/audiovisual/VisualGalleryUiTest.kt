@@ -75,6 +75,19 @@ class VisualGalleryUiTest {
         return node
     }
 
+    @Test fun galleryImageRemovalReportsGrandchildrenAndCarriesOnlyTheReviewedToken() {
+        val plan=io.legado.app.data.repository.ImageImpact("book","base-preview",null,false,"token",1,1,2,0,1,0,4,0)
+        show(AudioVisualUiState(deletion=plan))
+        compose.onNodeWithText("删除基准图及子图？").assertIsDisplayed()
+        compose.onNodeWithText("基准 1 张 + 演进 1 张 + 情绪 2 张，共 4 张",substring=true).assertIsDisplayed()
+        compose.onNodeWithText("不影响人物、台词与声音",substring=true).assertExists()
+        compose.onNodeWithText("取消").performClick()
+        compose.runOnIdle { assertEquals(PlanIntent.ConfirmImage(null),intents.single()) }
+        // Screen state is host-owned. Feeding the same preview a second time is a new explicit confirmation.
+        compose.onNodeWithText("确认删除").performClick()
+        compose.runOnIdle { assertEquals(listOf(PlanIntent.ConfirmImage(null),PlanIntent.ConfirmImage(plan)),intents) }
+    }
+
     @Test fun compactPortraitCardKeepsNameActionsAndPickerResultVisibleAndClickable() {
         show(AudioVisualUiState(portraits=persistentListOf(RaVisualRepository.Portrait(cardId,name,""))))
         visiblePositiveWidth(name)
@@ -202,7 +215,8 @@ class VisualGalleryUiTest {
             styleCardId = VisualStyleStore.DEFAULT, status = "READY", filePath = "/a.webp")
         show(AudioVisualUiState(portraits = persistentListOf(RaVisualRepository.Portrait(cardId, name, base.filePath),
             RaVisualRepository.Portrait("b", "秦音", "/b.webp")), assets = persistentListOf(base,
-            base.copy(id = "v", kind = "portrait_appearance", appearanceVersion = 1, effectiveChapter = 4),
+            base.copy(id = "v", kind = "portrait_appearance", appearanceVersion = 1, effectiveChapter = 4,
+                changeSummary = "眉间浅痣 · 第5章 [1]", promptText = "冻结后的画面", referenceAssetId = base.id),
             base.copy(id = "angry", kind = "portrait_emotion", emotionBucket = "愤怒"),
             base.copy(id = "b", internalCardId = "b", filePath = "/b.webp")), hasImageModels = true))
         compose.onNodeWithText("生图").assertDoesNotExist()
@@ -224,6 +238,7 @@ class VisualGalleryUiTest {
         repeat(2) { compose.onNodeWithTag("pager").performTouchInput { swipeLeft() }; compose.waitForIdle() }
         visiblePositiveWidth("2 / 2")
         visiblePositiveWidth("$name · 基准大头照 v1 · 第5章")
+        visiblePositiveWidth("眉间浅痣 · 第5章 [1]\n冻结后的画面")
         compose.onNodeWithContentDescription("演进外观").performClick()
         compose.onNode(hasSetTextAction()).performTextReplacement("眉间多了一颗痣")
         compose.onNodeWithText("提交生成").performClick()

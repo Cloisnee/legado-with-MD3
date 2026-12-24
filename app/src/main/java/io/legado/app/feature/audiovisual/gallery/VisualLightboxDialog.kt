@@ -21,7 +21,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 
 @Stable
-internal data class AlbumPage(val id: String, val path: String, val title: String, val prompt: String, val user: Boolean, val category: String = "")
+internal data class AlbumPage(val id: String, val path: String, val title: String, val prompt: String, val user: Boolean, val category: String = "", val change: String = "")
 
 @Composable
 internal fun VisualLightboxDialog(album: List<AlbumPage>, start: String, portrait: Boolean, close: () -> Unit,
@@ -62,7 +62,9 @@ internal fun VisualLightboxDialog(album: List<AlbumPage>, start: String, portrai
                     else AsyncImage(current.path, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                 }
             }
-            Text(page.prompt, Modifier.padding(horizontal = 18.dp).heightIn(max = 62.dp).verticalScroll(rememberScrollState()),
+            // Keep the evidence separate from both the album key and editable prompt.
+            Text(listOf(page.change, page.prompt).filter(String::isNotBlank).joinToString("\n"),
+                Modifier.padding(horizontal = 18.dp).heightIn(max = 62.dp).verticalScroll(key(page.id) { rememberScrollState() }),
                 color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
             Row(Modifier.padding(top = 10.dp, bottom = 20.dp).testTag("capsule").background(Color(0xEE221F2C), CircleShape)
                 .border(1.dp, Color.White.copy(alpha = .16f), CircleShape).padding(horizontal = 12.dp, vertical = 6.dp)) {

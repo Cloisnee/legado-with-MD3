@@ -194,6 +194,79 @@ class CardCharacterUiTest {
         listOf("AI 生成基准大头照", "补全情绪差分图", "从相册换图", "清除寸照").forEach { compose.onNodeWithText(it).assertHasClickAction() }
     }
 
+    @Test fun multiSelectCancellationAndStaleConfirmationRequireFreshConsent() {
+        val other = runBlocking {
+            f.room.cards.cards(f.bookKey).single { it.internalId!=id }.also {
+                f.room.cards.bindVoice(RaCardVoiceEntity(it.internalId,f.bookKey,voiceTag="男青年02"))
+            }
+        }
+        compose.setContent { AppTheme(AppUiConfiguration(appShell=AppShellSettings(composeEngine="md3"))) {
+            CharacterManageScreen(f.app,onBack={})
+        } }
+        fun waitFor(text:String) = compose.waitUntil(20_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().size==1 }
+        waitFor("未配人物")
+        compose.onNodeWithText("已配人物").performClick()
+        compose.onNodeWithText("未配人物").performClick()
+        fun preview() {
+            compose.onNodeWithContentDescription("删除").performClick()
+            waitFor("永久删除 2 个角色？")
+            compose.onNodeWithText("历史台词改为未指定角色，改用默认对白音",substring=true).assertExists()
+            compose.onNodeWithText("声线 2 条",substring=true).assertExists()
+        }
+        preview()
+        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithText("永久删除 2 个角色？").assertDoesNotExist()
+        Assert.assertEquals(2,runBlocking { f.room.cards.cards(f.bookKey).size })
+        preview()
+        val vm=org.koin.core.context.GlobalContext.get().get<CharacterManageViewModel>()
+        val old=requireNotNull(vm.uiState.value.preview)
+        runBlocking { f.room.cards.updateDisplayName(f.bookKey,other.internalId,"同数变化") }
+        compose.onNodeWithText("永久删除").performClick()
+        compose.waitUntil(20_000) { vm.uiState.value.preview?.let { it.token!=old.token }==true && !vm.uiState.value.deleting }
+        compose.runOnIdle { vm.confirmDeletion(old) }
+        Assert.assertEquals(2,runBlocking { f.room.cards.cards(f.bookKey).size })
+        val fresh=requireNotNull(vm.uiState.value.preview)
+        compose.onNodeWithText("永久删除").performClick()
+        compose.runOnIdle { vm.confirmDeletion(fresh) }
+        compose.waitUntil(20_000) { !vm.uiState.value.deleting && runBlocking { f.room.cards.cards(f.bookKey).isEmpty() } }
+        Assert.assertTrue(runBlocking { f.room.cards.voicesOfBook(f.bookKey).isEmpty() })
+        compose.onNodeWithText("永久删除 2 个角色？").assertDoesNotExist()
+    }
+
+    @Test fun archiveShowsDesignSourcesAndConfirmsBothImageGenerations() {
+        val base = io.legado.app.data.entities.readaloud.RaVisualAssetEntity("baseline",f.bookKey,"portrait_base",id,
+            styleCardId="style",source="user")
+        val evolution = base.copy(id="change",kind="portrait_appearance",appearanceVersion=1,source="ai",referenceAssetId=base.id)
+        val emotion = evolution.copy(id="smile",kind="portrait_emotion",emotionBucket="开心",referenceAssetId=evolution.id)
+        runBlocking {
+            val card=requireNotNull(f.room.cards.card(id))
+            val doc=requireNotNull(f.room.cards.document(card)).copy(voiceDesign="低沉",voiceSource="手动",portraitDesign="眉目平和",portraitSource="模型")
+            f.db.characterCardDao.upsertCard(card.copy(cardDocumentJson=f.room.cards.encode(doc)))
+            f.db.raVisualDao.saveAssets(listOf(base,evolution,emotion))
+        }
+        compose.setContent { AppTheme(AppUiConfiguration(appShell=AppShellSettings(composeEngine="md3"))) {
+            CharacterDetailRouteScreen(f.bookKey,id,{}, { _,_,_-> }, {})
+        } }
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("detail-photo").fetchSemanticsNodes().isNotEmpty() }
+        val list=compose.onNodeWithTag("archive-detail")
+        list.performScrollToNode(hasText("声音 · 手动"))
+        compose.onNodeWithText("声音 · 手动").assertExists()
+        list.performScrollToNode(hasText("画像 · 模型原词"))
+        compose.onNodeWithText("画像 · 模型原词").assertExists()
+        list.performScrollToNode(hasTestTag("detail-photo"))
+        fun preview() {
+            compose.onNodeWithTag("detail-photo").performClick()
+            compose.onNodeWithText("清除寸照").performClick()
+            compose.waitUntil(20_000) { compose.onAllNodesWithText("删除基准图及子图？").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("基准 1 张 + 演进 1 张 + 情绪 1 张，共 3 张",substring=true).assertExists()
+        }
+        preview();compose.onNodeWithText("取消").performClick()
+        Assert.assertEquals(3,runBlocking { f.visual.assetsOfBook(f.bookKey).size })
+        preview();compose.onNodeWithText("确认删除").performClick()
+        compose.waitUntil(20_000) { runBlocking { f.visual.assetsOfBook(f.bookKey).isEmpty() } }
+        Assert.assertEquals("男青年01",runBlocking { f.room.cards.voice(id)?.voiceTag })
+    }
+
     @Test fun lockedBaseFieldsAndLegalEnumsMd3() = lockedBaseFieldsAndLegalEnums("md3")
     @Test fun lockedBaseFieldsAndLegalEnumsMiuix() = lockedBaseFieldsAndLegalEnums("miuix")
     @Test fun archiveDetailMd3()=archiveAndDetail("md3")

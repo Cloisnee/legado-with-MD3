@@ -83,7 +83,11 @@ class CardContractTest {
         val exportSelected = submit.substringAfter("else ")
         assertTrue(exportAll, exportAll.contains("pendingExportBooks = exportable.map { it.bookKey }"))
         assertTrue(exportSelected, exportSelected.contains("pendingExportBooks = exportSel.toList()"))
-        assertTrue(viewModel.contains("maintenance.exportBooksZip(bookKeys, out, options)"))
+        val packed = viewModel.indexOf("zip.outputStream().use { maintenance.exportBooksZip(bookKeys,it,options) }")
+        val destination = viewModel.indexOf("openOutputStream(uri,\"wt\")")
+        assertTrue(packed >= 0 && destination > packed)
+        assertTrue(viewModel.indexOf("zip.inputStream().use { it.copyTo(out) }") > destination)
+        assertTrue(viewModel.indexOf("finally { zip.delete() }") > destination)
         assertFalse(exportAll, Regex("pendingExportBooks\\s*=\\s*[^\\n]*\\.name").containsMatchIn(exportAll))
         assertFalse(exportSelected, Regex("pendingExportBooks\\s*=\\s*[^\\n]*\\.name").containsMatchIn(exportSelected))
     }

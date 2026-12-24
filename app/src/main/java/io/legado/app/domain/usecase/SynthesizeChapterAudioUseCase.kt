@@ -171,44 +171,47 @@ class SynthesizeChapterAudioUseCase(
                     aiVoice.synthesize(voice, text, emotion, directive, temp, settings.ttsMaxRetry)
                 } else synthesizer.synthesize(voice.traitsJson, text, temp, timeoutMs, emotion, directive, settings.watermarkRetry)
             }
-            var outcome = synthesizeLine()
-            val maxRetry = if (voice.engineType == ReadAloudVoice.ENGINE_AI_VOICE) 0 else settings.ttsMaxRetry.coerceIn(0, 10)
-            var retried = 0
-            while (!outcome.ok && retried < maxRetry) {
-                retried++
-                AppLog.putAudio("【音频缓存·$chLabel】批量合成失败，第 $retried/$maxRetry 次重试 #$index")
-                delay(500)
-                outcome = synthesizeLine()
-            }
-            if (outcome.ok) {
-                if (!raBuild.canUseGeneration(summary.bookKey, chapterIndex, generation)) {
-                    runCatching { temp.delete() }
-                    return@withContext Result(done, failed, skipped, files, skippedOtherEngine)
+            try {
+                var outcome = synthesizeLine()
+                val maxRetry = if (voice.engineType == ReadAloudVoice.ENGINE_AI_VOICE) 0 else settings.ttsMaxRetry.coerceIn(0, 10)
+                var retried = 0
+                while (!outcome.ok && retried < maxRetry) {
+                    retried++
+                    AppLog.putAudio("【音频缓存·$chLabel】批量合成失败，第 $retried/$maxRetry 次重试 #$index")
+                    delay(500)
+                    outcome = synthesizeLine()
                 }
-                val published = raBuild.publishIfGeneration(summary.bookKey, chapterIndex, generation) {
-                    file.parentFile?.mkdirs()
-                    temp.renameTo(file)
-                }
-                if (!published) {
+                if (outcome.ok) {
+                    if (!raBuild.canUseGeneration(summary.bookKey, chapterIndex, generation)) {
+                        return@withContext Result(done, failed, skipped, files, skippedOtherEngine)
+                    }
+                    val current = aiVoice.current(voice)
+                    currentCoroutineContext().ensureActive()
+                    val published = current && raBuild.publishIfGeneration(summary.bookKey, chapterIndex, generation) {
+                        file.parentFile?.mkdirs()
+                        temp.renameTo(file)
+                    }
+                    if (!published) {
+                        failed++
+                        AppLog.putAudio("【音频缓存·$chLabel】批量合成发布失败 #$index（声线已变更或缓存未落位）")
+                        return@forEachIndexed
+                    }
+                    done++
+                    files.add(file)
+                    AppLog.putAudio(
+                        "【音频缓存·$chLabel】批量合成 #$index ${voice.displayName} ${file.length() / 1024}KB" +
+                            " ${System.currentTimeMillis() - t0}ms | ${text.codePointCount(0, text.length)} 字",
+                    )
+                    loudness.measureAsync(voice, file)
+                } else {
                     failed++
-                    runCatching { temp.delete() }
-                    AppLog.putAudio("【音频缓存·$chLabel】批量合成发布失败 #$index（临时文件无法落位）")
-                    return@forEachIndexed
+                    AppLog.putAudio(
+                        "【音频缓存·$chLabel】批量合成失败 #$index ${voice.displayName}:" +
+                            " ${outcome.reason}",
+                    )
                 }
-                done++
-                files.add(file)
-                AppLog.putAudio(
-                    "【音频缓存·$chLabel】批量合成 #$index ${voice.displayName} ${file.length() / 1024}KB" +
-                        " ${System.currentTimeMillis() - t0}ms | ${text.take(24)}",
-                )
-                loudness.measureAsync(voice, file)
-            } else {
-                failed++
-                runCatching { temp.delete() }
-                AppLog.putAudio(
-                    "【音频缓存·$chLabel】批量合成失败 #$index ${voice.displayName}:" +
-                        " ${outcome.reason}",
-                )
+            } finally {
+                temp.delete()
             }
             onProgress(done + failed + skipped, total)
         }

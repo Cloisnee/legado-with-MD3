@@ -100,6 +100,7 @@ class VoiceWireR2Test {
             val item = cases.getJSONObject(i)
             val e = runCatching { VoiceTemplate.parse(item.getJSONObject("template").toString().encodeToByteArray()) }.exceptionOrNull()
             assertTrue(item.getString("id"), e?.message?.startsWith("$") == true)
+            println("J03 ${item.getString("id")} rejected")
         }
         val source = fixture("01_design").decodeToString()
         for (bad in listOf(source.replaceFirst("{", "{\"version\":1,"), source.replace("\"n\": 1", "\"n\": [".plus("[".repeat(20))+"0"+"]".repeat(21))," ".repeat(262145))) {
@@ -137,6 +138,101 @@ class VoiceWireR2Test {
             assertArrayEquals(header+intact,VoiceRefAudioProcessor.normalize(header+intact).bytes)
             ByteBuffer.wrap(intact).apply { position(if (h==0xfb) 36 else 21) }.put("Info".encodeToByteArray()).putInt(1).putInt(350)
             assertTrue(runCatching { VoiceRefAudioProcessor.normalize(intact) }.isFailure)
+        }
+    }
+    @Test fun cloudRegionResumeNotDeployedAndReleaseEvidence() = runBlocking {
+        MockWebServer().use { s ->
+            s.start()
+            val client = VoiceDesignClients()
+            val template = VoiceSynthPlatforms.DESIGN_TEMPLATES.first { it.id=="dashscope_vd" }
+            val p = AiProvider("cloud","云端","https://space.cn-beijing.maas.aliyuncs.com/api/v1/","loopback",kind="voice_design",platform="custom")
+            val name = template.models.first()
+            val target = requireNotNull(VoiceSynthPlatforms.resolve(p,name))
+            assertEquals(p.baseUrl.trimEnd('/'),target.base)
+            assertEquals(target,VoiceSynthPlatforms.resolve(p.copy(baseUrl=target.base+CUSTOMIZE),name))
+            assertNull(VoiceSynthPlatforms.resolve(p.copy(baseUrl="https://space.cn-beijing.maas.aliyuncs.com.invalid/api/v1"),name))
+            val endpoint = p.copy(baseUrl=s.url("/tenant/api/v1/").toString(),voiceProtocol=target.id)
+            val ref = ModelRef(AiModelEntry("a","cloud","a",name,timeoutMs=0),endpoint)
+            fun command(op:String):JSONObject {
+                val req=s.next("/tenant/api/v1$CUSTOMIZE")
+                assertEquals("POST",req.method);assertEquals("Bearer loopback",req.headers["Authorization"])
+                val body=JSONObject(req.body!!.utf8());assertEquals("voice-enrollment",body.getString("model"))
+                val input=body.getJSONObject("input");assertEquals(op,input.getString("action"));assertFalse(input.has("voice"))
+                if (op!="create_voice") assertEquals("test-slot",input.getString("voice_id"))
+                return body
+            }
+            fun response(text:String,code:Int=200) = s.enqueue(MockResponse.Builder().code(code).body(text).build())
+            assertTrue(runCatching { client.design(ref,"汉".repeat(501)) }.isFailure)
+            assertEquals(0,s.requestCount)
+            response("""{"output":{"voice_id":"test-slot"}}""")
+            response("""{"output":{"status":"UNDEPLOYED"}}""")
+            var slot:String?=null
+            assertTrue(runCatching { client.design(ref,"汉".repeat(500)) { slot=it } }.exceptionOrNull()?.message.orEmpty().contains("未部署"))
+            assertEquals("test-slot",slot)
+            val create=command("create_voice")
+            assertEquals(24000,create.getJSONObject("parameters").getInt("sample_rate"))
+            assertEquals("mp3",create.getJSONObject("parameters").getString("response_format"))
+            assertEquals("zh",create.getJSONObject("input").getJSONArray("language_hints").getString(0))
+            command("query_voice")
+            response("""{"output":{"status":"DEPLOYING"}}""")
+            val polling = async(Dispatchers.IO) { client.design(ref,"重入",slot) }
+            command("query_voice");polling.cancelAndJoin();assertTrue(polling.isCancelled)
+            response("""{"output":{"status":"OK"}}""")
+            val resumed=client.design(ref,"重入",slot);assertEquals(slot,resumed.cloudVoiceId);assertTrue(resumed.audioBytes.isEmpty())
+            assertEquals("",resumed.refTranscript);command("query_voice")
+            for ((code,body) in listOf(404 to "{}",200 to """{"success":false,"request_id":"r"}""",200 to """{"output":{"status":"FAILED"}}""",200 to "<html>")) {
+                response(body,code);assertTrue(runCatching { client.delete(endpoint,requireNotNull(slot)) }.isFailure);command("delete_voice")
+            }
+            response("""{"code":"VoiceNotFound"}""",404);client.delete(endpoint,requireNotNull(slot));command("delete_voice")
+            assertTrue(runCatching { client.delete(s.ref("fish_vd").provider,"irrelevant") }.isFailure)
+            assertEquals(9,s.requestCount)
+            println("A10/A11/A13 create=1 query=3 delete=5 refused=4 alreadyGone=1")
+        }
+    }
+
+    @Test fun signedAudioGetIsCredentialFreeAndNeverFollowsRedirects() = runBlocking {
+        MockWebServer().use { s ->
+            s.start()
+            val base="https://dashscope.aliyuncs.com/api/v1"
+            val prefix="https://dashscope-result-cn-beijing.oss-cn-beijing.aliyuncs.com"
+            val url="$prefix/d/clip.mp3?sig=fixture"
+            suspend fun unpack(value:String,mode:String="auto") = VoiceHttp.unpack(
+                VoiceHttp.Reply("""{"output":{"audio":{"url":"$value"}}}""".encodeToByteArray(),"application/json"),mode,
+                listOf("/output/audio/data","/output/audio/url"),base,0,SAMPLE,true) { request,idle ->
+                    assertEquals(url,request.url.toString());assertEquals("GET",request.method);assertEquals(0,request.headers.size)
+                    assertEquals(0L,idle)
+                    // Only the injected transport maps this exact reviewed address to a loopback fixture.
+                    VoiceHttp.fetch(request.newBuilder().url(s.url("/d/clip.mp3?sig=fixture")),idle)
+                }
+            s.enqueue(MockResponse.Builder().addHeader("Content-Type","audio/mpeg").body(Buffer().write(frame)).build())
+            assertArrayEquals(frame,unpack(url).bytes)
+            s.enqueue(MockResponse.Builder().code(302).addHeader("Location",s.url("/other").toString()).build())
+            s.reply("{}".encodeToByteArray())
+            assertTrue(runCatching { unpack(url,"audio_url") }.isFailure)
+            assertTrue(runCatching { unpack(url,"audio_url") }.isFailure)
+            for (bad in listOf(url.replace("https:","http:"),url.replace("cn-beijing","ap-southeast-1"),url.replace(prefix,"https://localhost"))) {
+                assertTrue(runCatching { unpack(bad) }.isFailure)
+            }
+            repeat(3) {
+                val seen=s.next("/d/clip.mp3?sig=fixture");assertEquals("GET",seen.method)
+                for (key in listOf("Cookie","x-api-key","Authorization","model")) assertNull(seen.headers[key])
+            }
+            assertEquals(3,s.requestCount)
+            println("J05/J06 A12 download=3 ok=1 rejected=2 offOrigin=0 redirects=0 credentials=0")
+        }
+    }
+    @Test fun continuousDataOutlivesIdleTimeoutWithoutRepeatingThePost() = runBlocking {
+        MockWebServer().use { s ->
+            s.start()
+            val ref=s.ref("moss_vd")
+            val bytes = ByteArray(frame.size*9) { frame[it % frame.size] }
+            s.enqueue(MockResponse.Builder().body(Buffer().write(bytes))
+                .throttleBody(frame.size.toLong(),125,TimeUnit.MILLISECONDS).build())
+            val started=System.nanoTime()
+            val result=VoiceDesignClients().design(ref.copy(model=ref.model.copy(timeoutMs=700)),"轻声")
+            assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started)>700)
+            assertArrayEquals(bytes,result.audioBytes);assertEquals(SAMPLE,result.refTranscript)
+            assertEquals("POST",s.next("/v1/audio/voice/generations").method);assertEquals(1,s.requestCount)
         }
     }
 }

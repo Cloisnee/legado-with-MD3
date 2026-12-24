@@ -11,6 +11,7 @@ import io.legado.app.data.entities.readaloud.RaCardChangeEntity
 import io.legado.app.domain.model.readaloud.cards.CardDocument
 import io.legado.app.domain.model.readaloud.cards.CardAliasProjection
 import io.legado.app.domain.model.readaloud.cards.CardFact
+import io.legado.app.help.readaloud.cardfirst.CardDesign
 import io.legado.app.help.readaloud.cardfirst.CardHistoryView
 import io.legado.app.help.readaloud.cardfirst.CardTextUtils
 import io.legado.app.help.readaloud.cardfirst.PromptLinkedCard
@@ -478,7 +479,7 @@ class CharacterCardRepository(
                 if (value == old.value) old else old.copy(value = value, reason = "用户手动修改")
             val base = document.base
             require(card.bookKey == bookKey)
-            val updated = document.copy(voiceDesign = voiceDesign ?: document.voiceDesign,
+            val updated = CardDesign.complete(document.copy(voiceDesign = voiceDesign ?: document.voiceDesign,
                 voiceSource = if (voiceDesign == null) document.voiceSource else "手动",
                 portraitSource = if (portraitDesign == null) document.portraitSource else "手动",
                 portraitDesign = portraitDesign ?: document.portraitDesign, base = base.copy(
@@ -487,7 +488,7 @@ class CharacterCardRepository(
                 gender = gender?.let { fact(it, base.gender) } ?: base.gender,
                 age = ageBand?.let { fact(it, base.age) } ?: base.age,
                 bodyForm = bodyForm?.let { base.bodyForm.copy(value = it, reason = "用户手动修改") } ?: base.bodyForm,
-            ))
+            )))
             val displayName = updated.base.name.value
             cardDao.updateHead(
                 internalId = internalId,
@@ -682,7 +683,7 @@ class CharacterCardRepository(
             .filter { it.isNotEmpty() && it != displayName }
             .distinct()
             .map { CardFact(it, "用户手动添加") }
-        val document = CardDocument(
+        val document = CardDesign.complete(CardDocument(
             base = io.legado.app.domain.model.readaloud.cards.CardBase(
                 name = CardFact(displayName, "用户手动添加"),
                 roleType = CardFact(roleType, "用户手动添加"),
@@ -691,7 +692,7 @@ class CharacterCardRepository(
                 aliases = cleanAliases,
             ),
             summary = io.legado.app.domain.model.readaloud.cards.CardText(""),
-        )
+        ))
         val entity = RaCardEntity(
             internalId = internalId,
             bookKey = bookKey,

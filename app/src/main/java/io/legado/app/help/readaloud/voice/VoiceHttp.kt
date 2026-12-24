@@ -133,7 +133,9 @@ internal object VoiceHttp {
         return audio
     }
     suspend fun unpack(reply: Reply, mode: String, paths: List<String>, base: String, timeout: Long,
-        sample: String, cloud: Boolean = false): VoiceRefAudioProcessor.Clip {
+        sample: String, cloud: Boolean = false,
+        download: suspend (Request, Long) -> Reply = { request, idle -> fetch(request.newBuilder(), idle, download = true) },
+    ): VoiceRefAudioProcessor.Clip {
         if (mode == "raw" || mode == "auto" && runCatching { VoiceRefAudioProcessor.normalize(reply.bytes) }.isSuccess) return reply.raw()
         val root = reply.parsed()
         fun verify(node: JsonElement?) {
@@ -159,7 +161,11 @@ internal object VoiceHttp {
             val detected = when { raw.startsWith("data:") -> "data_url"; raw.startsWith("https://") -> "audio_url"; else -> "base64" }
             if (mode != "auto" && detected != mode) throw VoiceFailure("响应包装不匹配")
             return when (detected) {
-                "audio_url" -> fetch(Request.Builder().url(downloadUrl(raw,base,cloud)), timeout, download = true).raw()
+                "audio_url" -> {
+                    // A brand-new GET: never clone the business POST or its credentials.
+                    val request = Request.Builder().url(downloadUrl(raw,base,cloud)).get().build()
+                    download(request, timeout).raw()
+                }
                 "data_url" -> {
                     val mime = raw.substringBefore(";base64,").removePrefix("data:")
                     require(mime in setOf("audio/mpeg", "audio/wav", "audio/x-wav", "audio/mp3"))

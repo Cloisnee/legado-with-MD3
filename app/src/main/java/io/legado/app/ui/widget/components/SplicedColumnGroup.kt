@@ -42,8 +42,11 @@ data class SplicedColumnGroupState(
 fun SplicedColumnGroup(
     modifier: Modifier = Modifier,
     title: String = "",
+    // A child doing its own height transition must not be cropped by a lagging second spring.
+    animateGroupSize: Boolean = true,
     items: @Composable ColumnScope.() -> Unit,
 ) {
+    val sizeAnimation = if (animateGroupSize) Modifier.animateContentSize() else Modifier
     val composeEngine = LegadoTheme.composeEngine
     val themeSettings = LocalAppUiConfiguration.current.theme
     val enableItemDivider = themeSettings.enableItemDivider
@@ -98,7 +101,7 @@ fun SplicedColumnGroup(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .animateContentSize()
+                            .then(sizeAnimation)
                             .clip(RoundedCornerShape(cornerRadius))
                     ) {
                         Spacer(
@@ -116,7 +119,7 @@ fun SplicedColumnGroup(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateContentSize()
+                        .then(sizeAnimation)
                         .clip(RoundedCornerShape(cornerRadius))
                 ) {
                     Spacer(

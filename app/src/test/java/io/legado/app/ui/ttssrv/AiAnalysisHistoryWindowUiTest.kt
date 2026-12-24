@@ -49,6 +49,21 @@ class AiAnalysisHistoryWindowUiTest {
             Assert.assertEquals(7, read(AnalysisConfigStore(f.app).load()))
         } }
     }
+    private fun readContext(title: String, explanation: String) {
+        compose.setContent { AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3"))) {
+            AiAnalysisSettingsScreen(onBack = {})
+        } }
+        compose.onNodeWithText(title).performScrollTo()
+        compose.onNodeWithText("$explanation · 600 字").assertExists()
+        compose.onNodeWithText(title).performClick()
+        compose.onNodeWithText(explanation).assertExists()
+        compose.onNodeWithText("1B 台词导演",substring = true).assertDoesNotExist()
+        compose.onAllNodes(hasText(title) and hasClickAction()).onLast().performClick()
+        compose.onNodeWithText(f.app.getString(R.string.edit)).assertExists()
+    }
+    @Test fun previousContextIsReadOnlyInBothLabels() = readContext("前情提要字数", "阶段1建卡与阶段3剧本读取上一章结尾作为只读前情（0＝不取）")
+    @Test fun nextContextIsReadOnlyInBothLabels() = readContext("后续剧情字数", "阶段1建卡与阶段3剧本读取下一章开头作为只读后续（0＝不取）")
+
     @Test fun coreChaptersMd3() = openEditAndPersist("md3", "核心/特殊历史窗章数", "核心/特殊历史窗章数") { it.coreHistoryChapters }
     @Test fun coreMaxMd3() = openEditAndPersist("md3", "核心/特殊历史窗最大卡数", "核心/特殊最大卡数") { it.coreHistoryMaxCards }
     @Test fun passerbyChaptersMd3() = openEditAndPersist("md3", "路人历史窗章数", "路人历史窗章数") { it.passerbyHistoryChapters }

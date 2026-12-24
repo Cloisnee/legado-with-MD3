@@ -33,6 +33,7 @@ class RaVisualRepository(
     private val dao get() = database.raVisualDao
     private val direction get() = database.raDirectionDao
 
+    internal suspend fun chapterLabels(book: String) = catalog.chapterShortLabelsByBookKey(book)
     suspend fun chapterLabel(book: String, chapter: Int) = catalog.visualChapterLabel(book, chapter)
 
     /** 历史版本一旦存在，连空字段也以当时为准，不能用最新头表补值。 */

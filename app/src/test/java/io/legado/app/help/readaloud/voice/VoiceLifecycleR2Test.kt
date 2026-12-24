@@ -1,0 +1,288 @@
+package io.legado.app.help.readaloud.voice
+
+import android.app.Application
+import io.legado.app.data.repository.*
+import io.legado.app.domain.model.readaloud.ReadAloudVoice
+import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
+import io.legado.app.domain.usecase.SynthesizeChapterAudioUseCase
+import io.legado.app.help.readaloud.analysis.AiPriority
+import io.legado.app.help.readaloud.analysis.queueRefs
+import io.legado.app.help.readaloud.cardfirst.ScriptOutcome
+import io.legado.app.help.readaloud.playback.AudioCachePublisher
+import io.legado.app.help.readaloud.playback.isUsableCacheFile
+import io.legado.app.help.readaloud.playback.LoudnessNormalizer
+import io.legado.app.help.readaloud.playback.SpeechVoiceSource
+import io.legado.app.support.CardFirstIntegrationFixture
+import kotlinx.coroutines.*
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okio.Buffer
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+
+/** All HTTP stays on MockWebServer. Audio is silent, structurally valid test data. */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class VoiceLifecycleR2Test {
+    private val silent = ByteArray(192*32) { when (it % 192) { 0 -> -1; 1 -> -13; 2 -> -124; else -> 0 } }
+    private val wav = ByteBuffer.allocate(44+144000).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put("RIFF".encodeToByteArray()); putInt(36+144000); put("WAVEfmt ".encodeToByteArray()); putInt(16)
+        putShort(1); putShort(1); putInt(8000); putInt(16000); putShort(2); putShort(16)
+        put("data".encodeToByteArray()); putInt(144000)
+    }.array()
+    private val b64 = Base64.getEncoder().encodeToString(wav)
+    private val design = template("01_design")
+    private val clone = template("02_clone")
+    private fun template(n:String) = VoiceTemplate.parse(javaClass.getResourceAsStream("/r2/$n.json")!!.use { it.readBytes() })
+    private fun MockWebServer.wire(path:String) = requireNotNull(takeRequest(4,TimeUnit.SECONDS)).also {
+        assertEquals("POST",it.method); assertEquals(path,it.target)
+    }
+    private fun MockWebServer.mp3() = enqueue(MockResponse.Builder().addHeader("Content-Type","audio/mpeg").body(Buffer().write(silent)).build())
+    private fun MockWebServer.answer(body:String, code:Int=200) = enqueue(MockResponse.Builder().code(code).body(body).build())
+    private suspend fun CardFirstIntegrationFixture.bind(s:MockWebServer, fish:Boolean=false) {
+        val original = models.load()
+        val api = s.url("/relay/").toString()
+        val templates = listOf(design,clone)
+        val endpoints = templates.mapIndexed { i,t -> AiProvider("p$i", "relay$i",api,"loopback",kind=t.kind,
+            platform="custom",voiceProtocol=if (!fish) t.id else if (i==0) "fish_vd" else "fish_compat") }
+        val entries = endpoints.mapIndexed { i,p -> AiModelEntry("m$i",p.id,"voice$i",
+            if (!fish) "demo-$i" else if(i==0) "voice-design-1" else "fish-audio/s3-pro-free",testOk=true,timeoutMs=0) }
+        assertTrue(models.save(original.copy(providers=original.providers+endpoints,models=original.models+entries,
+            voiceTemplates=if(fish) emptyList() else templates)))
+        aloud.update { it.copy(enableCoreVoiceDesign=true, useMultiSpeaker=true, ttsMaxRetry=1) }
+        assertTrue(models.updateStage("synthVoiceDesign",listOf("m0")))
+        assertTrue(VoiceDesignRouteResolver.resolve(aloud.currentSettings,models.load()) is VoiceDesignRouteState.MissingCloneModel)
+        assertTrue(models.updateStage("synthVoiceClone",listOf("m1")))
+        assertNotNull(routes.current());assertEquals(0,s.requestCount)
+    }
+    private fun local(block:suspend (CardFirstIntegrationFixture, MockWebServer) -> Unit) = runBlocking {
+        MockWebServer().use { s -> s.start(); CardFirstIntegrationFixture().use { f -> block(f,s) } }
+    }
+    @Test fun twoTemplatesPersistBindExecuteAndInvalidateWithoutChangingOtherStages() = local { f,s ->
+        f.bind(s)
+        val cfg = AiModelRepository(f.app).load()
+        val d = cfg.queueRefs("synthVoiceDesign").single()
+        val c = cfg.queueRefs("synthVoiceClone").single()
+        assertEquals(design,d.provider.voiceTemplate);assertEquals(clone,c.provider.voiceTemplate)
+        assertTrue(f.models.commitTemplate(cfg,clone,false));assertEquals(cfg,f.models.load())
+        assertNull(VoiceSynthPlatforms.resolve(c.provider.copy(kind="voice_design")))
+        assertTrue(VoiceSynthPlatforms.probeProvider(c.provider).message.contains("未验证合成"))
+        assertEquals(0,s.requestCount)
+        s.answer("""{"result":{"items":[{"audio":"$b64","transcript":"$SAMPLE"}]}}""")
+        val phrase = "低声\n不替换{{model}}，他说：\"慢\"。"
+        val original = f.designClients.design(d,phrase)
+        assertArrayEquals(wav,original.audioBytes);assertEquals(SAMPLE,original.refTranscript)
+        val req = s.wire("/relay/voice/design")
+        assertEquals("Bearer loopback",req.headers["Authorization"]);assertEquals("demo-0",req.headers["X-Model"])
+        val sent = JSONObject(req.body!!.utf8());assertEquals(phrase,sent.getString("prompt"));assertEquals(SAMPLE,sent.getString("sample"))
+        assertEquals(false,sent.get("stream"));assertEquals(1,sent.get("n"))
+        s.mp3()
+        val clip = VoiceSynthClients().synthesize(c,phrase,"惊喜","柔和",wav,SAMPLE,"",0)
+        assertArrayEquals(silent,clip)
+        val vc = s.wire("/relay/voice/speech");assertNull(vc.headers["Authorization"]);assertEquals("loopback",vc.headers["x-api-key"])
+        val content = JSONObject(vc.body!!.utf8()); assertEquals(phrase,content.getString("input"))
+        val reference = content.getJSONArray("references").getJSONObject(0)
+        assertEquals(b64,reference.getString("audio"));assertEquals("audio/wav",reference.getString("mime"));assertEquals(SAMPLE,reference.getString("text"))
+        assertEquals("惊喜",content.getJSONObject("delivery").getString("emotion")); assertEquals("柔和",content.getJSONObject("delivery").getString("notes"))
+        val revision = VoiceTemplate.parse(clone.source.replace("/voice/speech","/voice/speak").encodeToByteArray())
+        assertNotEquals(clone.revision,revision.revision)
+        assertTrue(f.models.commitTemplate(cfg,revision,false))
+        assertFalse(f.models.commitTemplate(cfg,clone,true))
+        val latest = AiModelRepository(f.app).load()
+        assertEquals(setOf("synthVoiceClone"),latest.invalidVoiceStages)
+        assertTrue(latest.queueRefs("synthVoiceClone").isEmpty());assertNull(f.routes.current())
+        assertEquals(d,latest.queueRefs("synthVoiceDesign").single());assertEquals(cfg.stages.stage1,latest.stages.stage1)
+        assertNull(latest.models.single { it.id=="m1" }.testOk)
+        assertFalse(f.models.updateModelTest("m1",true,1,"late",expected=c.model to c.provider))
+        assertTrue(f.models.updateStage("synthVoiceClone",listOf("m1")))
+        assertEquals(revision,f.routes.current()?.clone?.provider?.voiceTemplate)
+        assertTrue(f.models.commitTemplate(f.models.load(),revision,true));assertNull(f.routes.current());assertEquals(2,s.requestCount)
+        println("J01/J02/J04/J07 design=POST:1 clone=POST:1 import=0 stale=denied")
+    }
+    @Test fun displayNameIsHarmlessButAccountAndAddressChangesRejectLateResults() = local { f,s ->
+        f.bind(s)
+        val before = f.models.load()
+        val first = requireNotNull(f.routes.current())
+        fun AiModelsConfig.edit(change:(AiProvider)->AiProvider) = copy(providers=providers.map { if (it.id=="p0") change(it) else it })
+        assertTrue(f.models.save(before.edit { it.copy(name="新名字") }))
+        assertEquals(first.stamp,f.routes.current()?.stamp)
+        val same = f.models.load()
+        assertEquals(true,same.models.single { it.id=="m0" }.testOk)
+        for (mode in listOf("account","url","protocol","kind","platform")) {
+            val old = f.models.load()
+            val pair = old.models.single { it.id=="m0" } to old.providers.single { it.id=="p0" }
+            val next = old.edit { when(mode) {
+                "account" -> it.copy(apiKey="changed")
+                "url" -> it.copy(baseUrl=s.url("/prefix/").toString())
+                "protocol" -> it.copy(voiceProtocol="auto")
+                "kind" -> it.copy(kind="voice_clone")
+                else -> it.copy(platform="mimo_vd")
+            } }
+            assertTrue(f.models.save(next))
+            val changed = f.models.load()
+            assertNotEquals(pair.second.voiceEpoch,changed.providers.single { it.id=="p0" }.voiceEpoch)
+            assertNull(changed.models.single { it.id=="m0" }.testOk); assertEquals(listOf("m1"),changed.stages.synthVoiceClone)
+            assertTrue(changed.stages.synthVoiceDesign.isEmpty()); assertNull(f.routes.current())
+            assertFalse(f.models.updateModelTest("m0",true,1,"late",expected=pair))
+            assertTrue(f.models.save(changed.edit { pair.second }));assertTrue(f.models.updateStage("synthVoiceDesign",listOf("m0")))
+            assertNotNull(f.routes.current()); assertTrue(f.models.updateModelTest("m0",true,2,"test"))
+        }
+        val exported = f.models.exportJson()
+        assertTrue(f.models.importJson(exported.replace("loopback","updated")).first)
+        assertNull(f.routes.current());assertEquals(0,s.requestCount)
+    }
+    @Test fun fishWavAuditionCloningRetrySkipAndReplacementRoundTrip() = local { f,s ->
+        f.bind(s,fish=true)
+        val key = f.bookKey
+        val id = f.room.cards.createCard(key,"演员","核心","女","青年",0, emptyList()).internalId
+        s.answer("""{"candidates":[{"audio_base64":"$b64","transcript":"$SAMPLE"}]}""")
+        f.designs.redesign(key,id).getOrThrow()
+        assertEquals(SAMPLE,JSONObject(s.wire("/relay/v1/voice-design").body!!.utf8()).getString("reference_text"))
+        val row = requireNotNull(f.room.cards.voice(id))
+        val ref = requireNotNull(f.aiVoice.preview(row))
+        assertEquals("wav",ref.extension);assertArrayEquals(wav,ref.readBytes());assertEquals(9,f.designs.referenceSeconds(key,row.localRefPath))
+        assertEquals(SAMPLE,row.refTranscript)
+        val voice = requireNotNull(f.aiVoice.voice(row,f.routes.current()))
+        val path = File(f.app.cacheDir,"line.mp3").also { it.delete() }
+        suspend fun line(text:String) = f.aiVoice.synthesize(voice,text,"平静","轻缓",path,1)
+        repeat(2) { s.answer("{}",503) }
+        val failed = line("不能换声的句子")
+        assertFalse(failed.ok);assertTrue(failed.reason.orEmpty().contains("重试 1 次"));assertFalse(path.exists())
+        assertEquals(row,f.room.cards.voice(id));assertEquals(3,s.requestCount)
+        s.mp3();assertTrue(line("下一句").ok);assertArrayEquals(silent,path.readBytes())
+        for (text in listOf("不能换声的句子","不能换声的句子","下一句")) {
+            val sent = JSONObject(s.wire("/relay/compat/v1/audio/speech").body!!.utf8())
+            assertEquals(text,sent.getString("input"))
+            val item=sent.getJSONObject("provider").getJSONObject("options").getJSONObject("fish-audio").getJSONArray("references").getJSONObject(0)
+            assertEquals(SAMPLE,item.getString("text"));assertEquals(b64,item.getString("audio"))
+        }
+        s.answer("""{"candidates":[{"audio_base64":"$b64","transcript":"不匹配"}]}""")
+        assertTrue(f.designs.redesign(key,id).isFailure);s.wire("/relay/v1/voice-design")
+        assertEquals(row,f.room.cards.voice(id));assertArrayEquals(wav,ref.readBytes())
+        val out = ByteArrayOutputStream()
+        assertEquals(1,f.maintenance.exportBooksZip(listOf(key),out,BookZipExportOptions(true,true,true,true)))
+        val result=f.maintenance.importBooksZip(out.toByteArray().inputStream());assertTrue(result.second,result.first)
+        val imported = requireNotNull(f.room.cards.voice(id))
+        assertEquals(row.refTranscript,imported.refTranscript); assertArrayEquals(wav,f.aiVoice.preview(imported)!!.readBytes())
+        ref.writeText("ID3x");assertNull(f.aiVoice.preview(imported));assertFalse(f.aiVoice.current(voice))
+        assertEquals(ReadAloudVoice.ENGINE_AI_VOICE,f.aiVoice.voice(imported,null)?.engineType)
+        assertFalse(line("坏参考").ok);assertArrayEquals(silent,path.readBytes());assertEquals(5,s.requestCount)
+        println("B05/B07/B09/B13 WAV=9s clone=3 failed=2 next=1 wrongTranscript=denied invalidRef=0")
+    }
+    @Test fun batchExhaustionCountsEachCueOnceWithoutPoolOrSuccessCache() = local { f,s ->
+        f.cacheChapters(0..0)
+        val t = requireNotNull(f.textProvider.load(f.book,0,allowDownload=false))
+        val input = f.input().copy(contentHash=t.contentHash, paragraphs=t.paragraphs, prevText=t.prevText,nextText=t.nextText,matchesContent=t.matchesContent)
+        assertTrue(f.pipeline.ensureScript(input,AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+        f.bind(s)
+        val key=f.bookKey
+        val actor=f.room.cards.cards(key).single()
+        s.answer("""{"result":{"items":[{"audio":"$b64"}]}}""")
+        f.designs.redesign(key,actor.internalId).getOrThrow();s.wire("/relay/voice/design")
+        val binding=f.room.cards.voice(actor.internalId)
+        val source = object:SpeechVoiceSource {
+            override suspend fun byTag(tag:String):ReadAloudVoice? = error("不能向音色池借音")
+            override suspend fun narrator() = ReadAloudVoice("n","fixture","n","n","旁白")
+            override suspend fun defaultDialog(gender:String,seed:Int):ReadAloudVoice? = error("不能换默认对白")
+        }
+        val build = BuildSpeechPlanUseCase(f.room.cards,source,f.aiVoice,f.designs)
+        val rows=f.room.builds.segments(requireNotNull(f.room.chapters.build(key,f.sourceKey,0)?.analysisId))
+        val plan=build(key,rows)
+        assertTrue(plan.isNotEmpty()); assertTrue(plan.all { it.voice?.engineType==ReadAloudVoice.ENGINE_AI_VOICE && it.fallbackVoices.isEmpty() })
+        val cache=ReadAloudAudioCacheRepository(f.app)
+        val batch=SynthesizeChapterAudioUseCase(cache,f.catalog,f.textProvider,f.room.builds,RaDirectionRepository(f.db.raDirectionDao),build,f.aloud,LoudnessNormalizer(f.app),f.aiVoice)
+        repeat(rows.size*2) { s.answer("{}",503) }
+        val result=batch(key,0)
+        assertEquals(rows.size,result.failed);assertEquals(0,result.done);assertEquals(0,result.skipped);assertTrue(result.files.isEmpty())
+        assertEquals(1+rows.size*2,s.requestCount);assertEquals(binding,f.room.cards.voice(actor.internalId))
+        assertFalse(cache.bookDir(key).walk().any { it.name.contains(".part_") || it.extension=="mp3" })
+        assertTrue(f.models.updateStage("synthVoiceClone",emptyList()))
+        assertNull(f.routes.current());assertTrue(build(key,rows).all { it.voice?.engineType==ReadAloudVoice.ENGINE_AI_VOICE && it.fallbackVoices.isEmpty() })
+        println("B08 cues=${rows.size} failed=${result.failed} cache=${result.files.size} http=${s.requestCount-1}")
+    }
+    @Test fun singleMossPermitSurvivesWaiterCancellationAndReleases() = runBlocking {
+        val p=AiProvider("p","relay","https://api.mosi.cn/v1/","mock",kind="voice_design",platform="custom",maxConcurrency=8)
+        val limit=VoiceSynthLimiter()
+        val ready=CompletableDeferred<Unit>(); val release=CompletableDeferred<Unit>()
+        val first=launch { limit.limited(p) { ready.complete(Unit);release.await() } }
+        ready.await()
+        var count=0
+        val waiting=launch(start=CoroutineStart.UNDISPATCHED) { limit.limited(p.copy(id="other")) { count++ } }
+        assertEquals(0,count);waiting.cancelAndJoin();release.complete(Unit);first.join()
+        withTimeout(3000) { limit.limited(p) { count++ } };assertEquals(1,count)
+    }
+    @Test fun cloudJournalRecoversAfterRestartAndKeepsForeignAccountPending() = local { f,s ->
+        f.enableDesign(s.url("/v1").toString(),true)
+        val current = requireNotNull(f.routes.current()).design
+        val owner=current.provider.owner
+        val file=File(f.base,"_store/pending_cloud_voice_deletes.json")
+        val actor=f.room.cards.createCard(f.bookKey,"林青","核心","女","青年",0,emptyList())
+        val op="${f.bookKey}:${actor.internalId}:0:${current.model.modelId}"
+        f.cloud.remember(owner,op,"resumable")
+        f.cloud.remember(owner,"lost:deleted:0:model","orphan")
+        f.cloud.remember("vd@earlier-account","","foreign")
+        f.cloud.replay().join();assertEquals(0,s.requestCount)
+        val next=CloudVoiceDeletes(f.app,f.models,f.designClients,f.db)
+        try {
+            for ((code,text) in listOf(404 to "{}",200 to """{"success":false}""",404 to """{"code":"VoiceNotExist"}""")) {
+                s.answer(text,code);next.replay().join()
+                val input=JSONObject(s.wire("/api/v1$CUSTOMIZE").body!!.utf8()).getJSONObject("input")
+                assertEquals("orphan",input.getString("voice_id"));assertEquals("delete_voice",input.getString("action"))
+                assertEquals(!text.contains("VoiceNotExist"),file.readText().contains("orphan"))
+            }
+            assertEquals("resumable",next.pending(owner,op));assertTrue(file.readText().contains("foreign"))
+            next.replay().join();assertEquals(3,s.requestCount)
+        } finally { next.close() }
+    }
+    @Test fun cloudCloneRetainsOnlyThePreviewAndReleasesTemporarySlots() = local { f,s ->
+        f.enableDesign(s.url("/v1").toString(),true)
+        assertTrue(f.models.updateStage("synthVoiceClone",listOf("vc")))
+        val actor=f.room.cards.createCard(f.bookKey,"林青","核心","女","青年",0,emptyList())
+        val id=actor.internalId
+        for (take in listOf("first","missing")) {
+            val output=JSONObject().put("voice_id",take)
+            if(take=="first") output.put("preview_audio",JSONObject().put("data",b64).put("transcript",SAMPLE))
+            s.answer(JSONObject().put("output",output).toString());s.answer("""{"output":{"status":"OK"}}""");s.answer("""{"success":true}""")
+            assertEquals(take=="first",f.designs.redesign(f.bookKey,id).isSuccess)
+            for (op in listOf("create_voice","query_voice","delete_voice")) {
+                val input=JSONObject(s.wire("/api/v1$CUSTOMIZE").body!!.utf8()).getJSONObject("input")
+                assertEquals(op,input.getString("action"));if(op!="create_voice") assertEquals(take,input.getString("voice_id"))
+            }
+            withTimeout(5000) { while(File(f.base,"_store/pending_cloud_voice_deletes.json").readText().contains(take)) delay(20) }
+            val row=requireNotNull(f.room.cards.voice(id));assertEquals("design_local",row.voiceMode);assertEquals("",row.cloudVoiceId)
+            assertEquals(SAMPLE,row.refTranscript);assertArrayEquals(wav,f.aiVoice.preview(row)!!.readBytes())
+        }
+        assertEquals(6,s.requestCount)
+    }
+    @Test fun malformedCachesAndCancelledPublicationsNeverReplaceGoodAudio() = local { f,s ->
+        val dir=File(f.app.cacheDir,"cache-validation").apply { mkdirs() }
+        val cache=File(dir,"cue.mp3")
+        for (bad in listOf(byteArrayOf(),ByteArray(43),"ID3x".encodeToByteArray(),"<html>missing".encodeToByteArray(),
+            "\uFEFF  {\"error\":true}".encodeToByteArray(),silent.copyOf(silent.size-1),wav.copyOf(44),wav.copyOf(47))) {
+            cache.writeBytes(bad);assertFalse(cache.isUsableCacheFile())
+        }
+        cache.writeBytes(wav);assertTrue(cache.isUsableCacheFile())
+        cache.writeBytes(silent);assertTrue(cache.isUsableCacheFile())
+        val generation=f.room.builds.generation()
+        suspend fun publish(v:Boolean, block:suspend(File)->String?) = AudioCachePublisher.synthesize(f.room.builds,f.bookKey,0,generation,cache,{v},block)
+        assertNotNull(publish(false) { it.writeBytes(wav);null })
+        assertEquals("failure",publish(true) { it.writeText("bad");"failure" })
+        coroutineScope {
+            val written=CompletableDeferred<Unit>()
+            val job=launch { publish(true) { it.writeBytes(wav);written.complete(Unit);awaitCancellation() } }
+            withTimeout(5000) { written.await() };job.cancelAndJoin()
+        }
+        assertArrayEquals(silent,cache.readBytes());assertEquals(listOf("cue.mp3"),dir.list()!!.toList())
+        assertEquals(0,s.requestCount)
+    }
+}

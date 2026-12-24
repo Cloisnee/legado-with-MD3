@@ -228,9 +228,13 @@ class CardFirstCoordinatorRoomTest {
                 org.json.JSONObject(f.newCardResponse(name)).getJSONArray("newCards").getJSONObject(0).put("tempId", "临时编号_${i+1}")
             })).toString()
             f.response={ request -> if (request.getString("model") == "stage1") firstChapter else f.defaultResponse(request) }
-            assertTrue(f.pipeline.ensureCards(f.input(0,"旧卡甲和旧卡乙一起说道：“你好。”"),
+            // Use exactly the cached source, offsets and content hash the coordinator will see.
+            val body = requireNotNull(f.textProvider.load(f.book, 0, allowDownload = false))
+            val input = f.input(0).copy(contentHash = body.contentHash, paragraphs = body.paragraphs,
+                prevText = body.prevText, nextText = body.nextText, matchesContent = body.matchesContent)
+            assertTrue(f.pipeline.ensureCards(input,
                 io.legado.app.help.readaloud.analysis.AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
-            val (first, second) = f.room.cards.cards(f.bookKey)
+            val (first, second) = f.room.cards.cards(f.bookKey).sortedBy { it.cardNumber }
             f.planA.setOverride(f.bookKey,first.internalId,"cannotMergeWith",second.cardId,deleted=false,locked=false)
             f.response={ request ->
                 val chapter = f.user(request).optString("chapter")
@@ -251,6 +255,8 @@ class CardFirstCoordinatorRoomTest {
             val count=f.requests.size
             delay(1_800)
             assertEquals("CardsOutcome.Failed 必须休眠等待明确唤醒",count,f.requests.size)
+            assertEquals(1, f.requests.count { it.getString("model")=="stage1" && f.user(it).optString("chapter").contains("第1章") })
+            assertEquals(2, f.room.cards.cards(f.bookKey).size)
             val logs=AppLog.logs.filter { it.category==AppLog.Category.ANALYSIS }.map { it.message }
             assertTrue(logs.any { it=="【朗读分析】管线启动：当前 第1章（前台 3 章 / 后台预建 1 章）" })
             assertTrue(logs.any { it.contains("【后台预建】前台窗口就绪，开始预建 第4章（阶段1～2）") })
