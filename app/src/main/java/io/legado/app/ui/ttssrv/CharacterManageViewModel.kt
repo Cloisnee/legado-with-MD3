@@ -4,6 +4,7 @@ import io.legado.app.data.repository.RaVoiceAuditionRepository
 import io.legado.app.help.readaloud.voice.VoiceDesignService
 
 import io.legado.app.data.repository.DeleteImpact
+import io.legado.app.data.repository.StaleDeletion
 import io.legado.app.data.repository.RaBookMaintenanceRepository
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -81,6 +82,7 @@ class CharacterManageViewModel(
                 it.copy(
                     books = list,
                     currentBookKey = key,
+                    preview = it.preview?.takeIf { plan -> plan.book == key },
                     records = records,
                     resolvedChapters = resolved,
                     roleFilter = if (chapter == null) catalog.characterFilter() else "全部",
@@ -130,12 +132,11 @@ class CharacterManageViewModel(
                 _effects.emit(maintenance.confirmDelete(preview))
                 load()
             } catch (e:kotlinx.coroutines.CancellationException) { throw e }
-            catch (e:Exception) {
+            catch (e: StaleDeletion) {
+                _uiState.update { if (it.currentBookKey == preview.book) it.copy(preview = e.current) else it }
+                _effects.emit(requireNotNull(e.message))
+            } catch (e: Exception) {
                 _effects.emit(e.message ?: "删除失败")
-                if (e.message=="资产已变化，请重新确认" && _uiState.value.currentBookKey==preview.book) {
-                    val next=runCatching { maintenance.previewDelete(preview.book,preview.requested) }.getOrNull()
-                    _uiState.update { it.copy(preview=next) }
-                }
             } finally { _uiState.update { it.copy(deleting=false) } }
         }
     }

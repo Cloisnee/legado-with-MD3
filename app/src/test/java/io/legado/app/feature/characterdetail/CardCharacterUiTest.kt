@@ -222,13 +222,24 @@ class CardCharacterUiTest {
         val old=requireNotNull(vm.uiState.value.preview)
         runBlocking { f.room.cards.updateDisplayName(f.bookKey,other.internalId,"同数变化") }
         compose.onNodeWithText("永久删除").performClick()
-        compose.waitUntil(20_000) { vm.uiState.value.preview?.let { it.token!=old.token }==true && !vm.uiState.value.deleting }
+        // Pump the PAUSED host via the real dialog, not just a StateFlow poll. Same counts, different selection content.
+        compose.waitUntil(20_000) {
+            compose.onAllNodesWithText("所选角色：已配人物、同数变化", substring = true).fetchSemanticsNodes().size == 1 &&
+                vm.uiState.value.preview?.let { it.token!=old.token }==true && !vm.uiState.value.deleting
+        }
+        compose.onNodeWithText("永久删除 2 个角色？").assertIsDisplayed()
+        compose.onNodeWithText("永久删除").assertIsEnabled()
         compose.runOnIdle { vm.confirmDeletion(old) }
         Assert.assertEquals(2,runBlocking { f.room.cards.cards(f.bookKey).size })
         val fresh=requireNotNull(vm.uiState.value.preview)
+        Assert.assertEquals(old.requested, fresh.requested)
+        Assert.assertNotEquals(old.token, fresh.token)
         compose.onNodeWithText("永久删除").performClick()
         compose.runOnIdle { vm.confirmDeletion(fresh) }
-        compose.waitUntil(20_000) { !vm.uiState.value.deleting && runBlocking { f.room.cards.cards(f.bookKey).isEmpty() } }
+        compose.waitUntil(20_000) {
+            compose.onAllNodesWithText("永久删除 2 个角色？").fetchSemanticsNodes().isEmpty() &&
+                !vm.uiState.value.deleting && runBlocking { f.room.cards.cards(f.bookKey).isEmpty() }
+        }
         Assert.assertTrue(runBlocking { f.room.cards.voicesOfBook(f.bookKey).isEmpty() })
         compose.onNodeWithText("永久删除 2 个角色？").assertDoesNotExist()
     }

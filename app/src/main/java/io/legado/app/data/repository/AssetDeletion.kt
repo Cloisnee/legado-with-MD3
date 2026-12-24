@@ -19,11 +19,12 @@ data class DeleteImpact internal constructor(
     val book: String, val requested: List<String>, val affected: List<String>, val token: String,
     val lines: Int, val base: Int, val appearances: Int, val emotions: Int, val voices: Int,
     val shots: Int, val files: Int, val audio: Int, val cloud: Int, val shared: Int, val tasks: Int,
-    val chapters: List<String>, val merged: List<String>, val missing: Int,
+    val chapters: List<String>, val merged: List<String>, val missing: Int, val selectedNames: List<String>,
 ) {
     val title get() = "永久删除 ${affected.size} 个角色？"
     val description get() = buildString {
         appendLine("原文和台词保留，历史台词改为未指定角色，改用默认对白音。此操作无法撤销。")
+        appendLine("所选角色：${selectedNames.joinToString("、")}")
         if (merged.isNotEmpty()) appendLine("含已合并来源：${merged.joinToString("、")}")
         appendLine("受影响 ${chapters.size} 章 · $lines 条对白 · $shots 个分镜待重新规划")
         appendLine("基准 $base 张 + 演进 $appearances 张 + 情绪 $emotions 张，共 ${base+appearances+emotions} 张")
@@ -33,6 +34,9 @@ data class DeleteImpact internal constructor(
         append(chapters.joinToString("\n"))
     }
 }
+
+/** A newly computed preview is not consent. Only a new explicit confirmation can use it. */
+internal class StaleDeletion(val current: DeleteImpact) : IllegalStateException("资产已变化，请重新确认")
 
 internal fun String.ids(): List<String> = RaJsonCodec.decode(this)
 internal fun String.cardDoc(): CardDocument = RaJsonCodec.decode(this)

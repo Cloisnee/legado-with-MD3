@@ -293,6 +293,9 @@ class VisualGenerationPipelineRoomTest {
             assertTrue(evolution.promptText,"绿眼睛，尾巴最大，银甲外壳" in evolution.promptText)
             assertTrue(evolution.changeSummary,"新增银甲外壳" in evolution.changeSummary)
             assertFalse(evolution.promptText.contains("人脸身份"))
+            assertFalse(evolution.promptText.contains("人形面容"))
+            assertEquals(1, Regex("银甲外壳").findAll(evolution.promptText).count())
+            assertEquals(regenerated, f.visual.asset(baseAsset.id))
         }
     }
 

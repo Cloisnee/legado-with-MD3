@@ -75,8 +75,9 @@ internal fun appearanceSummary(doc: CardDocument?): String = doc?.details?.appea
 
 private fun CardDocument?.identities() = this?.details?.identity.orEmpty().visualValues().take(2)
 
+// Freeze comparable facts, not prose. The actual design and full request remain in the card and promptText.
 private fun RaCardEntity.visualSummary(doc: CardDocument?) =
-    doc?.portraitDesign.orEmpty().ifBlank { if (isNonHuman(this, doc)) appearanceSummary(doc) else faceSummary(doc) }
+    if (isNonHuman(this, doc)) appearanceSummary(doc) else faceSummary(doc)
 
 private fun RaCardEntity.features(doc: CardDocument?, separator: String = "、"): String {
     if (isNonHuman(this, doc)) {
@@ -102,13 +103,13 @@ internal fun faceSummary(doc: CardDocument?): String = doc?.details?.appearance.
 private const val HEADSHOT = "构图规范：1K 方形纯大头照，面部特写肖像，正面微侧四分之三角度，仅头部入画，脸型、五官、发型与神情清晰居中，前侧柔和漫射光照亮面部骨相与发丝，干净柔焦纯色背景，无肩部衣着，单人，无边框无文字无水印。"
 
 internal fun headPrompt(card: RaCardEntity, doc: CardDocument?, style: RaVisualRepository.EffectiveStyle,
-    emotion: String? = null): String {
+    emotion: String? = null, evolvedAppearance: String? = null): String {
     val animal = isNonHuman(card, doc)
     val era = CardDesign.clean(style.row?.eraNote.orEmpty(), animal)
     val art = CardDesign.clean(style.card.artPrompt, animal)
     // A neutral, generated placeholder must not conceal explicitly entered profile facts.
-    val provided = CardDesign.clean(doc?.portraitDesign.orEmpty(), animal).takeUnless {
-        doc?.portraitSource == CardDesign.FALLBACK && doc.base.name.reason.startsWith("用户")
+    val provided = CardDesign.clean(evolvedAppearance ?: doc?.portraitDesign.orEmpty(), animal).takeUnless {
+        evolvedAppearance == null && doc?.portraitSource == CardDesign.FALLBACK && doc.base.name.reason.startsWith("用户")
     }.orEmpty()
     val details = if (animal) doc?.details?.appearance.orEmpty().visualValues().map { CardDesign.clean(it, true) }
         .filter(String::isNotBlank).joinToString("、") else ""
@@ -255,7 +256,8 @@ class PortraitVisualService(
                 val prompt = headPrompt(card, doc, t.style, buckets.singleOrNull()?.takeIf { single })
                 val row = root ?: RaVisualAssetEntity(stable(book,id,"base"),book,"portrait_base",id,0,chapter,
                     if (single) buckets.single() else "平静",t.style.card.id, changeSummary = card.visualSummary(doc), promptText = prompt)
-                if (row.effectiveChapter == chapter) submit(t, row.copy(promptText = prompt, styleCardId = t.style.card.id), priority, null, again)
+                if (row.effectiveChapter == chapter) submit(t, row.copy(promptText = prompt, styleCardId = t.style.card.id,
+                    changeSummary = card.visualSummary(doc)), priority, null, again)
                 continue
             }
             if (anchor.effectiveChapter < chapter && card.roleType != "特殊") {
@@ -282,7 +284,7 @@ class PortraitVisualService(
         val updated = CardDesign.clean(doc.details.appearance.joinToString("，") { it.value }, animal)
         val description = updated.ifBlank { doc.portraitDesign.ifBlank { change.substringBefore(" · ") } }
         return CardDesign.joinPromptSegments(if (animal) "保持参考图中的同一主体身份，仅调整外观变化" else "保持参考图人脸身份，仅调整面部特征",
-            headPrompt(card, doc.copy(portraitDesign = description), t.style))
+            headPrompt(card, doc, t.style, evolvedAppearance = description))
     }
 
     private suspend fun appearanceChange(t: Ticket, anchor: RaVisualAssetEntity, doc: CardDocument): String? {

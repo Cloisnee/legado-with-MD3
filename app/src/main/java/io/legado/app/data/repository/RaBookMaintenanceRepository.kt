@@ -93,18 +93,21 @@ class RaBookMaintenanceRepository(
             DeleteImpact(book,request,ids.sorted(),token,lines.size,images.count { it.kind=="portrait_base" },
                 images.count { it.kind=="portrait_appearance" },images.count { it.kind=="portrait_emotion" },
                 data.cardVoices.count { it.internalCardId in ids },shots.size,files.size-move.size,audio.size,slots.size,
-                foreign.size,tasks,labels,extra,move.keys.count { !File(base,it).isFile })
+                foreign.size,tasks,labels,extra,move.keys.count { !File(base,it).isFile },
+                data.cards.filter { it.internalId in request }.sortedBy { it.cardNumber }.map { it.displayName })
         }
     }
 
     suspend fun confirmDelete(preview: DeleteImpact): String = withContext(Dispatchers.IO) {
         val book=preview.book
         val journal=RemovalJournal(base,book,database)
-        val stale="资产已变化，请重新确认"
-        lateinit var titles: Map<Int, String>
+        val titles = raVisual.chapterLabels(book)
+        suspend fun validateSnapshot(data: ExportBookV7) {
+            val current = impact(data, preview.requested, titles)
+            if (current != preview) throw StaleDeletion(current)
+        }
         generationGate.withConfirmedDeletion(book,validate={
-            titles = raVisual.chapterLabels(book)
-            check(database.withTransaction { impact(snapshot(book), preview.requested, titles) } == preview) { stale }
+            database.withTransaction { validateSnapshot(snapshot(book)) }
         }) {
             lateinit var removal: ActorRemoval
             var slots = emptyList<Pair<String,String>>()
@@ -112,7 +115,7 @@ class RaBookMaintenanceRepository(
             try {
                 database.withTransaction {
                     val data=snapshot(book)
-                    check(impact(data, preview.requested, titles) == preview) { stale }
+                    validateSnapshot(data)
                     removal=ActorRemoval(database,data,data.identityClosure(preview.requested))
                     slots=removal.slots()
                     val transfer=removal.move.mapValues { (path,owner) ->
