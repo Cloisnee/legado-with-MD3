@@ -62,8 +62,8 @@ class CardContractTest {
         }
         val s2Bytes = requireNotNull(javaClass.classLoader?.getResourceAsStream("cardfirst/prompts/2_S2历史人物卡比对.txt")).use { it.readBytes() }
         assertArrayEquals(s2Bytes, CardPrompts.DEFAULT_S2.toByteArray(Charsets.UTF_8))
-        assertEquals(22, CardPrompts.SCHEMA_VERSION)
-        assertEquals(22, io.legado.app.help.readaloud.analysis.AnalysisConfigStore.PROMPT_SCHEMA_VERSION)
+        assertEquals(23, CardPrompts.SCHEMA_VERSION)
+        assertEquals(23, io.legado.app.help.readaloud.analysis.AnalysisConfigStore.PROMPT_SCHEMA_VERSION)
         resources.forEach { (path, prompt) ->
             listOf("阶段1", "阶段2", "阶段3", "阶段一", "阶段二", "阶段三", "detailAdds", "detailRemoves", "\"resolve\"")
                 .forEach { forbidden -> assertFalse("$path contains forbidden token $forbidden", prompt.contains(forbidden)) }

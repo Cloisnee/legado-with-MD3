@@ -1,7 +1,7 @@
 package io.legado.app.help.readaloud.cardfirst
 
 import io.legado.app.domain.model.readaloud.cards.CardIds
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 
 /** 结构/引用校验失败：带准确字段路径，供一次重答与最终一行日志。 */
 class CardContractException(val path: String, val detail: String) :
@@ -32,6 +32,40 @@ internal object CardContractJson {
             )
         }
         return json
+    }
+
+    /** Run only after strict duplicate/root validation. A malformed optional item is not a bad chapter. */
+    fun cleanEvidence(json: String, count: Int, dropped: () -> Unit): String {
+        val root = CardJson.parseToJsonElement(json).jsonObject.toMutableMap()
+        for (key in listOf("newCards", "revisions")) {
+            val array = root[key] as? JsonArray ?: continue
+            root[key] = JsonArray(array.map { row ->
+                if (row !is JsonObject) return@map row
+                val card = row.toMutableMap()
+                val evidence = card["appearanceEv"]
+                if (evidence != null) {
+                    if (evidence !is JsonArray) dropped()
+                    card["appearanceEv"] = JsonArray((evidence as? JsonArray).orEmpty().mapNotNull { item ->
+                        val fields = item as? JsonObject
+                        val kind = fields?.get("kind") as? JsonPrimitive
+                        val no = fields?.get("sliceNo") as? JsonPrimitive
+                        val quote = fields?.get("quote") as? JsonPrimitive
+                        if (kind?.isString == true && kind.content in setOf("出场", "提及") &&
+                            no != null && !no.isString && (no.intOrNull ?: 0) in 1..count &&
+                            quote?.isString == true && quote.content.isNotBlank()) {
+                            JsonObject(fields + ("quote" to JsonPrimitive(quote.content.trim())))
+                        } else { dropped(); null }
+                    }.distinct())
+                }
+                for (field in listOf("voiceDesign", "portraitDesign")) {
+                    if (field in card && (card[field] as? JsonPrimitive)?.isString != true) {
+                        card.remove(field); dropped()
+                    }
+                }
+                JsonObject(card)
+            })
+        }
+        return JsonObject(root).toString()
     }
 
     fun ev(ev: List<Int>, sliceCount: Int): List<Int> =

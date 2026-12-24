@@ -74,6 +74,14 @@ data class CardEvent(
 )
 
 /** 单张卡的业务正文。关联边独立保存，不能复制一整族档案进此对象。 */
+/** Only meaningful inside the corresponding chapter version. Never copied into prompts. */
+@Serializable
+data class ChapterPresence(
+    @SerialName("kind") val kind: String,
+    @SerialName("source") val source: String,
+    @SerialName("refs") val refs: List<CardRef>,
+)
+
 @Serializable
 data class CardDocument(
     @SerialName("base") val base: CardBase,
@@ -85,6 +93,9 @@ data class CardDocument(
     @SerialName("voiceFrom") val voiceFrom: String? = null,
     @SerialName("voiceDesign") val voiceDesign: String = "",
     @SerialName("portraitDesign") val portraitDesign: String = "",
+    @SerialName("portraitSource") val portraitSource: String = "",
+    @SerialName("voiceSource") val voiceSource: String = "",
+    @SerialName("chapterPresence") val chapterPresence: List<ChapterPresence> = emptyList(),
 )
 
 /** 展示读最新 head，模型读冻结 snapshot，二者不得混用。 */

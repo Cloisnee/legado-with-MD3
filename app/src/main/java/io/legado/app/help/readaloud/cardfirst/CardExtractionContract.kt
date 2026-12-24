@@ -43,6 +43,7 @@ object CardExtractionContract {
     }
 
     private fun isAbsentOnlyRevision(revision: CardRevision): Boolean {
+        if (revision.appearanceEv.isNotEmpty()) return false
         if (revision.baseUpdates != null || revision.detailUpdates.totalCount != 0 || revision.relationAdds.isNotEmpty() ||
             revision.relationRemoves.isNotEmpty() || revision.doubtUpdates.isNotEmpty() ||
             revision.linkedCardAdds.isNotEmpty() || revision.linkedCardRemoves.isNotEmpty() ||
@@ -55,6 +56,11 @@ object CardExtractionContract {
             (summary == null || summary.ev.isEmpty() && isAbsentChapterText(summary.text))
     }
 
+    fun decodeChapter(raw: String, slices: List<ChapterSlice>, history: List<CardHistoryView>): ValidatedExtraction {
+        val result = decode(raw, slices.size, history.map { it.cardId }, history.associate { it.cardId to it.displayName })
+        return ChapterEvidence.verify(result, slices, history)
+    }
+
     fun decode(
         raw: String,
         sliceCount: Int,
@@ -62,8 +68,9 @@ object CardExtractionContract {
         historyNames: Map<String, String> = emptyMap(),
     ): ValidatedExtraction {
         val json = CardContractJson.decodeStrict(raw)
+        var dropped = 0
         val parsed = try {
-            CardJson.decodeFromString<CardExtraction>(json)
+            CardJson.decodeFromString<CardExtraction>(CardContractJson.cleanEvidence(json, sliceCount) { dropped++ })
         } catch (e: SerializationException) {
             throw CardContractException("$", "字段类型/必填项非法：${e.message}")
         }
@@ -102,7 +109,7 @@ object CardExtractionContract {
         return ValidatedExtraction(
             extraction = CardExtraction(revisions = revisions, newCards = newCards),
             aliasDropped = sanitizer.aliasDropped,
-            blankFactsDropped = sanitizer.blankFactsDropped,
+            blankFactsDropped = sanitizer.blankFactsDropped + dropped,
         )
     }
 

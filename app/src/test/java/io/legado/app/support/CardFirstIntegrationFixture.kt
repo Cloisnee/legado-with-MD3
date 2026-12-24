@@ -170,7 +170,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     fun defaultResponse(request:JSONObject):String {
         val user=user(request)
         return when(request.getString("model")) {
-            "stage1" -> if(user.getJSONArray("historyCards").length()>0) """{"revisions":[{"id":"正式编号_1"}]}""" else newCardResponse()
+            "stage1" -> if(user.getJSONArray("historyCards").length()>0) """{"revisions":[{"id":"正式编号_1","appearanceEv":[{"kind":"出场","sliceNo":1,"quote":"林砚"}]}]}""" else newCardResponse()
             "stage2" -> JSONObject().put("results",JSONArray((0 until user.getJSONArray("groups").length()).map { n ->
                 val group=user.getJSONArray("groups").getJSONObject(n)
                 val distinct = group.getJSONObject("tempCard").getJSONObject("base").getString("name") == "未来新人"
@@ -186,7 +186,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     fun newCardResponse(name:String="林砚",doubt:Boolean=false):String {
         fun fact(value:String)=JSONObject().put("value",value).put("reason","原文明确").put("ev",JSONArray())
         return JSONObject().put("newCards",JSONArray().put(JSONObject().put("tempId","临时编号_1")
-            .put("base",JSONObject().put("name",fact(name)).put("roleType",fact("核心")).put("gender",fact("男")).put("age",fact("青年")))
+            .put("base",JSONObject().put("name",fact(name).put("ev",JSONArray().put(1))).put("roleType",fact("核心")).put("gender",fact("男")).put("age",fact("青年")))
             .put("event",JSONObject().put("text","本章出场").put("ev",JSONArray()))
             .put("summary",JSONObject().put("text","人物经历").put("ev",JSONArray()))
             .put("doubts",JSONArray().apply { if(doubt) put(fact("可能改名")) }))).toString()

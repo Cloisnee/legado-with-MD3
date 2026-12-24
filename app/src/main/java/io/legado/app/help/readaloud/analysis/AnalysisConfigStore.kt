@@ -24,7 +24,7 @@ import java.io.File
  */
 class AnalysisConfigStore(private val app: Application) {
     companion object {
-        const val PROMPT_SCHEMA_VERSION = 22
+        const val PROMPT_SCHEMA_VERSION = 23
 
         private val _changes = MutableStateFlow(0L)
         internal val changes = _changes.asStateFlow()
@@ -58,7 +58,7 @@ class AnalysisConfigStore(private val app: Application) {
             if (!f.exists()) return@runCatching Config()
             val o = JSONObject(f.readText().removePrefix("\uFEFF"))
             val schema = o.optInt("promptSchemaVersion", 12)
-            val resetS1 = schema < 22
+            val resetS1 = schema < 23
             val resetS2 = schema < 21
             val resetS3 = schema < 15
             val resetDirector = schema < 20

@@ -30,6 +30,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import io.legado.app.domain.model.readaloud.cards.ChapterPresence
+import io.legado.app.help.readaloud.cardfirst.ChapterEvidence
+import io.legado.app.data.entities.readaloud.RaCardChangeEntity
 import java.util.UUID
 
 data class CardCheckpoint(
@@ -153,7 +156,7 @@ class ChapterCardRepository(
                         aliasesJson = card.aliasesJson,
                         hasOpenDoubts = card.hasOpenDoubts,
                         detailCount = document.details.effectiveCount,
-                        cardDocumentJson = characterCards.encode(document),
+                        cardDocumentJson = previous?.cardDocumentJson ?: characterCards.encode(document.copy(chapterPresence = emptyList())),
                         inputRevisionHash = "manual-split:$analysisId",
                         isCurrent = true,
                         createdAt = previous?.createdAt ?: now,
@@ -269,6 +272,9 @@ class ChapterCardRepository(
                     contentHash = contentHash, createdAt = now)
             })
             // 本章所有卡共用一个 current 快照：先统一退休旧快照，再逐卡写入本次全量集。
+            chapterCardDao.atChapter(bookKey, chapterIndex).filter { it.sourceKey == sourceKey }.forEach {
+                cardDao.retireChanges(bookKey, it.cardBuildId, chapterIndex)
+            }
             cardDao.retireVersionsAt(bookKey, chapterIndex)
 
             plan.cards.forEach { planned ->
@@ -292,7 +298,7 @@ class ChapterCardRepository(
                             firstChapter = chapterIndex,
                             lastChapter = chapterIndex,
                             currentChapter = chapterIndex,
-                            appearanceCount = 1,
+                            appearanceCount = if (document.chapterPresence.isEmpty()) 0 else 1,
                             cardRevision = 1,
                             status = "ACTIVE",
                             createdAt = now,
@@ -342,8 +348,8 @@ class ChapterCardRepository(
                         createdAt = now,
                     ),
                 )
-                cardDao.insertChange(
-                    io.legado.app.data.entities.readaloud.RaCardChangeEntity(
+                if (planned.changeOp.isNotEmpty() && planned.changeReason.isNotBlank()) cardDao.insertChange(
+                    RaCardChangeEntity(
                         id = UUID.randomUUID().toString(),
                         bookKey = bookKey,
                         internalCardId = planned.internalId,
@@ -425,6 +431,7 @@ class ChapterCardRepository(
                     updatedAt = now,
                 ),
             )
+            recountPresence(bookKey, plan.cards.map { it.internalId })
             val currentBuild = buildDao.getBuild(bookKey, sourceKey, chapterIndex)
             buildDao.upsertBuild(
                 RaChapterBuildEntity(
@@ -542,6 +549,7 @@ class ChapterCardRepository(
                     updatedAt = now,
                 ),
             )
+            updateUtterances(roster, publication.analysisId)
             publication.checkpoint?.let {
                 writeCheckpoint(
                     publication.bookKey, publication.sourceKey, publication.chapterIndex,
@@ -551,6 +559,63 @@ class ChapterCardRepository(
             true
             }
         } ?: false
+    }
+
+    private suspend fun recountPresence(book: String, ids: Collection<String>) {
+        for (id in ids.distinct()) {
+            val hits = cardDao.versionsOfCard(book, id).filter { v -> v.isCurrent &&
+                characterCards.decode(v.cardDocumentJson)?.chapterPresence.orEmpty().any { p -> p.refs.any {
+                    it.bookKey == book && it.chapterIndex == v.chapterIndex && it.sliceNo > 0
+                } }
+            }.map { it.chapterIndex }.distinct()
+            cardDao.updatePresence(book, id, hits.size, hits.maxOrNull() ?: -1)
+        }
+    }
+
+    /** Rebuild the revocable part, never merge S3 proof into S1 facts. Caller holds the Room transaction. */
+    private suspend fun updateUtterances(row: RaChapterCardsEntity, analysis: String?) {
+        val book = row.bookKey
+        val batch = row.cardBuildId
+        val slices = analysis?.let { chapterCardDao.slices(it) }.orEmpty().filter {
+            it.bookKey == book && it.chapterIndex == row.chapterIndex && it.contentHash == row.contentHash
+        }.associate { it.sliceNo to ChapterSlice(it.sliceNo, it.paragraphIndex, it.fragIndex, it.start, it.end, it.text) }
+        val actors = analysis?.let { buildDao.segments(it) }.orEmpty().filter {
+            it.bookKey == book && it.chapterIndex == row.chapterIndex
+        }.groupBy { it.characterId }
+        val versions = cardDao.versionsForBuild(book, batch).filter { it.isCurrent && it.chapterIndex == row.chapterIndex }
+        val existing = cardDao.allChangesOfBook(book).filter { it.requestKey == batch && it.source == "ai" }
+        val substantial = existing.filterNot { it.op in setOf("APPEAR", "MENTION") }.map { it.internalCardId }.toSet()
+        cardDao.clearAppearances(book, batch)
+        for (v in versions) {
+            val old = characterCards.decode(v.cardDocumentJson) ?: continue
+            val refs = actors[v.internalCardId].orEmpty().flatMap { ChapterEvidence.utterance(it, slices) }.distinct()
+                .map { CardRef(book, row.sourceKey, row.chapterIndex, row.contentHash, it) }
+            val presence = old.chapterPresence.filter { it.source == "S1" } +
+                listOfNotNull(refs.takeIf { it.isNotEmpty() }?.let { ChapterPresence("出场", "S3", it) })
+            if (presence != old.chapterPresence) cardDao.upsertVersion(v.copy(
+                cardDocumentJson = characterCards.encode(old.copy(chapterPresence = presence))))
+            if (v.internalCardId in substantial || presence.isEmpty()) continue
+            val present = presence.any { it.kind == "出场" }
+            val prior = existing.firstOrNull { it.internalCardId == v.internalCardId }
+            cardDao.insertChange(RaCardChangeEntity(id = prior?.id ?: stableId("$batch|${v.id}|presence"),
+                bookKey = book, chapterIndex = row.chapterIndex, internalCardId = v.internalCardId,
+                op = if (present) "APPEAR" else "MENTION", reason = if (present) "出场" else "提及",
+                refsJson = characterCards.encodeRefs(presence.flatMap { it.refs }.distinct()),
+                requestKey = batch, modelId = prior?.modelId.orEmpty(), createdAt = prior?.createdAt ?: v.createdAt))
+        }
+        recountPresence(book, versions.map { it.internalCardId })
+    }
+
+    suspend fun assign(book: String, chapter: Int, segments: List<String>, actor: String?, name: String) = database.withTransaction {
+        buildDao.assignSegments(book, chapter, segments, actor, if (actor == null) "narrator" else "character", name, System.currentTimeMillis())
+        val touched = segments.mapNotNull { buildDao.segment(it)?.analysisId }.distinct()
+        for (id in touched) {
+            val analysis = buildDao.getAnalysisById(id) ?: continue
+            if (analysis.bookKey != book || analysis.chapterIndex != chapter) continue
+            val row = chapterCardDao.get(book, analysis.sourceKey, chapter, analysis.contentHash) ?: continue
+            if (actor != null) attachManualCardToChapters(book, analysis.sourceKey, setOf(chapter), actor)
+            updateUtterances(row, id)
+        }
     }
 
     suspend fun scripts(analysisId: String): List<RaSegmentEntity> = withContext(Dispatchers.IO) {
@@ -646,6 +711,9 @@ class ChapterCardRepository(
             if (chapters.isEmpty()) return@withTransaction
             chapters.forEach { planADao.deleteChapterCheckpoints(bookKey, it) }
             val analyses = buildDao.analysesForChapters(bookKey, chapters)
+            if (rollbackFrom == null) chapters.forEach { chapter ->
+                chapterCardDao.atChapter(bookKey, chapter).distinctBy { it.cardBuildId }.forEach { updateUtterances(it, null) }
+            }
             val analysisIds = analyses.map { it.id }
             if (analysisIds.isNotEmpty()) {
                 buildDao.deleteSegmentsByAnalysisIds(analysisIds)

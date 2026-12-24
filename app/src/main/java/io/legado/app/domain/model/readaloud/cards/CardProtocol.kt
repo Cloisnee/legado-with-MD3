@@ -66,6 +66,13 @@ data class ExtractionLink(
 )
 
 @Serializable
+data class AppearanceEvidence(
+    @SerialName("kind") val kind: String,
+    @SerialName("sliceNo") val sliceNo: Int,
+    @SerialName("quote") val quote: String,
+)
+
+@Serializable
 data class NewCard(
     @SerialName("tempId") val tempId: String,
     @SerialName("base") val base: ExtractionBase,
@@ -78,6 +85,7 @@ data class NewCard(
     @SerialName("voiceFrom") val voiceFrom: String? = null,
     @SerialName("voiceDesign") val voiceDesign: String = "",
     @SerialName("portraitDesign") val portraitDesign: String = "",
+    @SerialName("appearanceEv") val appearanceEv: List<AppearanceEvidence> = emptyList(),
 )
 
 @Serializable
@@ -141,6 +149,7 @@ data class CardRevision(
     @SerialName("voiceFrom") val voiceFrom: JsonElement? = null,
     @SerialName("mergeInto") val mergeInto: CardMerge? = null,
     @SerialName("portraitDesign") val portraitDesign: String? = null,
+    @SerialName("appearanceEv") val appearanceEv: List<AppearanceEvidence> = emptyList(),
 )
 
 @Serializable

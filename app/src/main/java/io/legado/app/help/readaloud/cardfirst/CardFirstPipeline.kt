@@ -181,12 +181,12 @@ class CardFirstPipeline(
             val historyIds = selected.all.map { it.cardId }
             val s1Fingerprint = sha256(
                 listOf(
-                    PROTOCOL, ChapterSlicer.VERSION, input.contentHash,
+                    PROTOCOL, CardPrompts.SCHEMA_VERSION, ChapterSlicer.VERSION, input.contentHash,
                     sha256(prev), sha256(next),
                     cfg.stage1Prompt.ifBlank { CardPrompts.DEFAULT_S1 },
                     cfg.coreHistoryChapters, cfg.coreHistoryMaxCards,
                     cfg.passerbyHistoryChapters, cfg.passerbyHistoryMaxCards,
-                    selected.all.joinToString(",") { "${it.cardId}:${sha256(it.document.base.name.value)}" },
+                    sha256(historyJson.toString()),
                     userConstraints.joinToString(";") { constraint ->
                         listOf(constraint.cardId, constraint.expectedCardRevision,
                             constraint.overrides.sortedBy { it.fieldKey }.joinToString(",") {
@@ -201,7 +201,7 @@ class CardFirstPipeline(
             val savedDraft = if (input.rebuildCards) null else chapterCards.checkpoint(
                 input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash,
                 STAGE_CARDS_DRAFT, input.generation,
-            )?.takeIf { it.inputFingerprint == s1Fingerprint }?.payloadJson?.let(::decodeS1Draft)
+            )?.takeIf { it.inputFingerprint == s1Fingerprint }?.payloadJson?.let { decodeS1Draft(it, slices, selected.all) }
 
             var draft = savedDraft
             if (draft == null) {
@@ -227,8 +227,7 @@ class CardFirstPipeline(
                     validate = { raw ->
                         try {
                             ValidateOutcome(
-                                CardExtractionContract.decode(raw, slices.size, historyIds,
-                                    selected.all.associate { it.cardId to it.document.base.name.value }), "",
+                                CardExtractionContract.decodeChapter(raw, slices, selected.all), "",
                             )
                         } catch (e: CardContractException) {
                             ValidateOutcome(null, e.message.orEmpty().take(300))
@@ -460,7 +459,7 @@ class CardFirstPipeline(
                 },
             )
             if (!ok) return@withContext CardsOutcome.Stale
-            voiceCasting.preheat(input.bookKey, publication.chapterInternalIds, input.generation)
+            voiceCasting.preheat(input.bookKey, publication.cards.filter { it.document.chapterPresence.isNotEmpty() }.map { it.internalId }, input.generation)
             notifyPortraits(input, scriptReady = false)
             val row = chapterCards.chapterCards(
                 input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash,
@@ -597,6 +596,9 @@ class CardFirstPipeline(
                     age = document.base.age.value,
                 ) to (internal to (version ?: pseudoVersion(card.cardId, internal, document)))
             }
+            if (cardViews.isEmpty() && slices.any { it.dialogue } && chapterCards.overrides(input.bookKey, input.chapterIndex).isEmpty()) {
+                return@withContext ScriptOutcome.Failed("本章有对白，但没有可核实的发话人，请检查人物卡或重新建卡")
+            }
             val cardsJson = kotlinx.serialization.json.buildJsonArray { cardViews.forEach { add(it.first) } }
             val officialToInternal = cardViews.associate { it.second.second.cardId to it.second.first }
             val validOfficialIds = officialToInternal.keys
@@ -613,7 +615,7 @@ class CardFirstPipeline(
             }
             val fingerprint = sha256(
                 listOf(
-                    PROTOCOL, ChapterSlicer.VERSION, input.contentHash,
+                    PROTOCOL, CardPrompts.SCHEMA_VERSION, ChapterSlicer.VERSION, input.contentHash,
                     sha256(prev), sha256(next),
                     cfg.stage3Prompt.ifBlank { CardPrompts.DEFAULT_S3 },
                     versionsHash,
@@ -955,14 +957,15 @@ class CardFirstPipeline(
             put("blankFactsDropped", draft.blankFactsDropped)
         }.toString()
 
-    private fun decodeS1Draft(payload: String): S1Draft? = runCatching {
+    private fun decodeS1Draft(payload: String, slices: List<ChapterSlice>, history: List<CardHistoryView>): S1Draft? = runCatching {
         val root = JSONObject(payload)
         val raw = root.optString("raw")
         val sliceCount = root.optInt("sliceCount", 1)
         val historyIds = root.optJSONArray("historyIds")?.let { array ->
             buildList { for (i in 0 until array.length()) array.optString(i).takeIf { it.isNotBlank() }?.let(::add) }
         }.orEmpty()
-        val validated = CardExtractionContract.decode(raw, sliceCount, historyIds)
+        require(sliceCount == slices.size && historyIds == history.map { it.cardId })
+        val validated = CardExtractionContract.decodeChapter(raw, slices, history)
         S1Draft(
             extraction = validated.extraction,
             raw = CardExtractionContract.encode(validated.extraction),

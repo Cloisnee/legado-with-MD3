@@ -1,0 +1,266 @@
+{
+  "isolation": "每例独立；窗口按 N+1 统计 N 章，不改动更早有效证据。S3 案以显式人工指派且命中真实对白切片为准。",
+  "oldCard": {
+    "id": "正式编号_1",
+    "name": "林青",
+    "summary": "林青，守桥人。",
+    "portraitDesign": "眉目平和"
+  },
+  "prev": "昨日的林青",
+  "rows": [
+    "林青推开门时露出了左眉的一道旧疤。",
+    "信上写着林青的名字。",
+    "许言上桥后他没回头。",
+    "“回去吧。”"
+  ],
+  "cases": [
+    {
+      "id": "PRES-01",
+      "name": "无变化有证据",
+      "revision": {
+        "id": "正式编号_1",
+        "appearanceEv": [
+          {
+            "kind": "出场",
+            "sliceNo": 1,
+            "quote": "林青推开门"
+          }
+        ]
+      },
+      "op": "APPEAR",
+      "refresh": true
+    },
+    {
+      "id": "PRES-02",
+      "name": "仅提及",
+      "revision": {
+        "id": "正式编号_1",
+        "appearanceEv": [
+          {
+            "kind": "提及",
+            "sliceNo": 2,
+            "quote": "信上写着林青的名字"
+          }
+        ]
+      },
+      "op": "MENTION",
+      "refresh": true
+    },
+    {
+      "id": "PRES-03",
+      "name": "仅编号",
+      "revision": {
+        "id": "正式编号_1"
+      },
+      "op": null,
+      "refresh": false
+    },
+    {
+      "id": "PRES-04",
+      "name": "缺席假句",
+      "revision": {
+        "id": "正式编号_1",
+        "summary": {
+          "text": "本章未出场",
+          "ev": [
+            1
+          ]
+        }
+      },
+      "op": null,
+      "refresh": false
+    },
+    {
+      "id": "PRES-05",
+      "name": "编号越界",
+      "revision": {
+        "id": "正式编号_1",
+        "appearanceEv": [
+          {
+            "kind": "出场",
+            "sliceNo": 5,
+            "quote": "林青推开门"
+          }
+        ]
+      },
+      "op": null,
+      "refresh": false
+    },
+    {
+      "id": "PRES-06",
+      "name": "拼接了两片",
+      "revision": {
+        "id": "正式编号_1",
+        "appearanceEv": [
+          {
+            "kind": "出场",
+            "sliceNo": 1,
+            "quote": "林青推开门。信上"
+          }
+        ]
+      },
+      "op": null,
+      "refresh": false
+    },
+    {
+      "id": "PRES-07",
+      "name": "只有前情",
+      "revision": {
+        "id": "正式编号_1",
+        "appearanceEv": [
+          {
+            "kind": "出场",
+            "sliceNo": 1,
+            "quote": "昨日的林青"
+          }
+        ]
+      },
+      "op": null,
+      "refresh": false
+    },
+    {
+      "id": "PRES-08",
+      "name": "真实他人句",
+      "revision": {
+        "id": "正式编号_1",
+        "appearanceEv": [
+          {
+            "kind": "出场",
+            "sliceNo": 3,
+            "quote": "许言上桥"
+          }
+        ]
+      },
+      "op": null,
+      "refresh": false
+    },
+    {
+      "id": "PRES-09",
+      "name": "无指向代词",
+      "revision": {
+        "id": "正式编号_1",
+        "appearanceEv": [
+          {
+            "kind": "出场",
+            "sliceNo": 3,
+            "quote": "他"
+          }
+        ]
+      },
+      "op": null,
+      "refresh": false
+    },
+    {
+      "id": "PRES-10",
+      "name": "合法证据与污染综述并存",
+      "revision": {
+        "id": "正式编号_1",
+        "appearanceEv": [
+          {
+            "kind": "出场",
+            "sliceNo": 1,
+            "quote": "林青推开门"
+          }
+        ],
+        "summary": {
+          "text": "本章林青过桥。",
+          "ev": [
+            1
+          ]
+        }
+      },
+      "op": "APPEAR",
+      "refresh": true,
+      "keepOldSummary": true
+    },
+    {
+      "id": "PRES-11",
+      "name": "真实新增且无 event summary",
+      "revision": {
+        "id": "正式编号_1",
+        "appearanceEv": [
+          {
+            "kind": "出场",
+            "sliceNo": 1,
+            "quote": "林青推开门"
+          }
+        ],
+        "detailUpdates": {
+          "appearance": [
+            {
+              "action": "add",
+              "value": "左眉旧疤",
+              "ev": [
+                1
+              ],
+              "reason": "首次明确左眉旧疤"
+            }
+          ]
+        },
+        "portraitDesign": "左眉留有旧疤，神态自然。"
+      },
+      "op": "UPDATE",
+      "refresh": true,
+      "change": "左眉旧疤"
+    },
+    {
+      "id": "PRES-12",
+      "name": "同值换标点",
+      "revision": {
+        "id": "正式编号_1",
+        "appearanceEv": [
+          {
+            "kind": "出场",
+            "sliceNo": 1,
+            "quote": "林青推开门"
+          }
+        ],
+        "portraitDesign": "眉目平和。"
+      },
+      "op": "APPEAR",
+      "refresh": true,
+      "noNewImage": true
+    },
+    {
+      "id": "PRES-13",
+      "name": "补证有效对白",
+      "revision": {
+        "id": "正式编号_1"
+      },
+      "op": "APPEAR",
+      "refresh": true,
+      "s3": {
+        "roleType": "character",
+        "sliceNos": [
+          4
+        ],
+        "actor": "正式编号_1",
+        "text": "“回去吧。”",
+        "explicitAssignment": true
+      }
+    },
+    {
+      "id": "PRES-14",
+      "name": "编号有证据但事件缺席",
+      "revision": {
+        "id": "正式编号_1",
+        "appearanceEv": [
+          {
+            "kind": "出场",
+            "sliceNo": 1,
+            "quote": "林青推开门"
+          }
+        ],
+        "event": {
+          "text": "本章未提及",
+          "ev": [
+            1
+          ]
+        }
+      },
+      "op": "APPEAR",
+      "refresh": true,
+      "dropEvent": true
+    }
+  ]
+}

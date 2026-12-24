@@ -210,7 +210,7 @@ class CharacterCardRepository(
 
     /**
      * 取本章以前所有有效卡：文档按 asOf(N-1) 快照，不读未来 head；
-     * lastAppearanceChapter 只统计 `< N` 的当章名册。
+     * lastAppearanceChapter 只统计 `< N` 的当前批次有效出场证据。
      */
     suspend fun historyCorpus(bookKey: String, chapterIndex: Int): List<CardHistoryView> =
         withContext(Dispatchers.IO) {
@@ -221,22 +221,19 @@ class CharacterCardRepository(
             if (cards.isEmpty()) return@withContext emptyList()
             val internalToOfficial = allCards.associate { it.internalId to it.cardId }
             val chapters = chapterCardDao.ofBook(bookKey).filter { it.chapterIndex < chapterIndex && it.status == "CARDS_READY" }
-            val appearances = HashMap<String, Pair<Int, Int>>() // internal -> (last, count)
-            chapters.forEach { row ->
-                parseArray(row.cardIdsJson).map { rawInternal -> resolveRedirect(rawInternal, redirects) }
-                    .distinct().forEach { internal ->
-                    val current = appearances[internal]
-                    appearances[internal] = if (current == null) {
-                        row.chapterIndex to 1
-                    } else {
-                        maxOf(current.first, row.chapterIndex) to current.second + 1
-                    }
-                }
+            val batches = chapters.groupBy { it.cardBuildId }
+            val seen = hashMapOf<String, MutableSet<Int>>()
+            val snapshots = cardDao.versionsOfBook(bookKey).filter { it.isCurrent && it.chapterIndex < chapterIndex }
+            snapshots.forEach { version ->
+                val rows = batches[version.cardBuildId].orEmpty()
+                val presence = decode(version.cardDocumentJson)?.chapterPresence.orEmpty()
+                if (presence.any { evidence -> evidence.kind in setOf("出场", "提及") && evidence.refs.any { ref ->
+                    ref.bookKey == bookKey && ref.chapterIndex == version.chapterIndex && ref.sliceNo > 0 &&
+                        rows.any { it.chapterIndex == ref.chapterIndex && it.contentHash == ref.contentHash && it.sourceKey == ref.sourceKey }
+                } }) seen.getOrPut(resolveRedirect(version.internalCardId, redirects)) { hashSetOf() }.add(version.chapterIndex)
             }
             val overridesByCard = database.raPlanADao.overridesOfBook(bookKey).groupBy { it.subjectKey }
-            val versionsByCard = allCards.associate { card ->
-                card.internalId to cardDao.latestVersionBefore(bookKey, card.internalId, chapterIndex)
-            }
+            val versionsByCard = snapshots.groupBy { it.internalCardId }.mapValues { (_, versions) -> versions.maxBy { it.chapterIndex } }
             val documents = HashMap<String, CardDocument>()
             allCards.forEach { card ->
                 val version = versionsByCard[card.internalId]
@@ -259,7 +256,7 @@ class CharacterCardRepository(
             cards.mapNotNull { card ->
                 val document = projectDocument(card.internalId, documents, redirects) ?: return@mapNotNull null
                 if (card.firstChapter >= chapterIndex) return@mapNotNull null
-                val appearance = appearances[card.internalId]
+                val appearance = seen[card.internalId].orEmpty()
                 val displayName = document.base.name.value
                 val linked = linksByCard[card.internalId].orEmpty().mapNotNull { (other, _) ->
                     val otherCard = cards.firstOrNull { it.internalId == other } ?: return@mapNotNull null
@@ -277,8 +274,8 @@ class CharacterCardRepository(
                     document = document,
                     linkedCards = linked,
                     firstChapter = card.firstChapter,
-                    lastAppearanceChapter = appearance?.first ?: (card.lastChapter.takeIf { it < chapterIndex } ?: -1),
-                    appearanceCount = appearance?.second ?: 0,
+                    lastAppearanceChapter = appearance.maxOrNull() ?: -1,
+                    appearanceCount = appearance.size,
                     hasOpenDoubts = document.doubts.isNotEmpty(),
                     detailCount = document.details.effectiveCount,
                     detailsByField = document.details.fields().mapValues { (_, facts) ->
@@ -359,11 +356,15 @@ class CharacterCardRepository(
                 CardAliasProjection.normalize(it.value) == CardAliasProjection.normalize(base.name.value)
             },
         )
-        fun design(field: String, current: String) = overrides.firstOrNull {
+        fun design(field: String) = overrides.firstOrNull {
             it.fieldKey == field && !it.deleted && (it.locked || it.updatedAt > snapshotCreatedAt)
-        }?.value ?: current
-        return baseDoc.copy(base = base, voiceDesign = design("voiceDesign", baseDoc.voiceDesign),
-            portraitDesign = design("portraitDesign", baseDoc.portraitDesign))
+        }?.value
+        val portrait = design("portraitDesign")
+        val voice = design("voiceDesign")
+        return baseDoc.copy(base = base, voiceDesign = voice ?: baseDoc.voiceDesign,
+            portraitDesign = portrait ?: baseDoc.portraitDesign,
+            portraitSource = if (portrait != null) "手动" else baseDoc.portraitSource,
+            voiceSource = if (voice != null) "手动" else baseDoc.voiceSource)
     }
 
     suspend fun linksOfBook(bookKey: String) = withContext(Dispatchers.IO) {
@@ -482,6 +483,8 @@ class CharacterCardRepository(
             val base = document.base
             require(card.bookKey == bookKey)
             val updated = document.copy(voiceDesign = voiceDesign ?: document.voiceDesign,
+                voiceSource = if (voiceDesign == null) document.voiceSource else "手动",
+                portraitSource = if (portraitDesign == null) document.portraitSource else "手动",
                 portraitDesign = portraitDesign ?: document.portraitDesign, base = base.copy(
                 name = name?.let { fact(it.trim(), base.name) } ?: base.name,
                 roleType = roleType?.let { fact(it, base.roleType) } ?: base.roleType,

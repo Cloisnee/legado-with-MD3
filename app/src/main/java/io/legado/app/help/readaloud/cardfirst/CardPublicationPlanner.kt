@@ -22,6 +22,8 @@ import io.legado.app.domain.model.readaloud.cards.NewCard
 import io.legado.app.utils.ChapterLabels
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import io.legado.app.domain.model.readaloud.cards.ChapterPresence
+import io.legado.app.domain.model.readaloud.cards.AppearanceEvidence
 import java.util.UUID
 
 data class PlannedCard(
@@ -153,7 +155,7 @@ class CardPublicationPlanner(
                             cardId = target.cardId,
                             document = target.document,
                             isNew = false,
-                            changeOp = "UPDATE",
+                            changeOp = "",
                             changeReason = decision.reason,
                         ),
                     )
@@ -182,9 +184,9 @@ class CardPublicationPlanner(
             // 文档和变更记录共用过滤结果，避免被拦的缺席文案或证据从审计旁路写回。
             val revision = raw.copy(
                 event = raw.event?.takeUnless {
-                    it.text.isBlank() || it.ev.isEmpty() && CardExtractionContract.isAbsentChapterText(it.text)
+                    it.text.isBlank() || CardExtractionContract.isAbsentChapterText(it.text)
                 },
-                summary = raw.summary?.takeUnless { it.text.isBlank() || CardExtractionContract.isAbsentChapterText(it.text) },
+                summary = raw.summary?.takeIf { ChapterEvidence.staticSummary(it.text, listOfNotNull(historyByOfficial[raw.id]?.displayName)) },
             )
             val history = historyByOfficial[revision.id]
                 ?: throw CardContractException("revisions.${revision.id}", "历史卡不存在")
@@ -199,7 +201,7 @@ class CardPublicationPlanner(
                     cardId = history.cardId,
                     document = protected,
                     isNew = false,
-                    changeOp = "UPDATE",
+                    changeOp = "",
                     changeReason = revision.event?.text ?: revision.summary?.text.orEmpty(),
                     changeRefs = refs(revision.event?.ev.orEmpty() + revision.summary?.ev.orEmpty()),
                 ),
@@ -218,7 +220,7 @@ class CardPublicationPlanner(
                                 cardId = survivor.cardId,
                                 document = survivor.document,
                                 isNew = false,
-                                changeOp = "UPDATE",
+                                changeOp = "",
                                 changeReason = merge.reason,
                                 changeRefs = refs(merge.ev),
                             ),
@@ -274,6 +276,10 @@ class CardPublicationPlanner(
                 mergedDetails = withField(mergedDetails, field, combined)
             }
             val mergedSummary = mergeSummary(original.summary, incoming.summary)
+            val betterImage = original.portraitSource != CardDesign.USER &&
+                CardDesign.clean(incoming.portraitDesign, original.base.bodyForm.value == "非人形").isNotBlank() &&
+                (original.portraitDesign.isBlank() || original.portraitSource == CardDesign.FALLBACK ||
+                    incoming.details.appearance.any { fact -> fact.refs.isNotEmpty() && original.details.appearance.none { it.value == fact.value } })
             val mergedUnprotected = original.copy(
                 details = mergedDetails,
                 relations = (original.relations + incoming.relations)
@@ -281,8 +287,8 @@ class CardPublicationPlanner(
                 events = (original.events + incoming.events).distinctBy { it.chapterIndex to it.text },
                 summary = mergedSummary,
                 voiceDesign = original.voiceDesign.ifBlank { incoming.voiceDesign },
-                portraitDesign = incoming.portraitDesign.takeIf { it.length > original.portraitDesign.length }
-                    ?: original.portraitDesign,
+                portraitDesign = if (betterImage) incoming.portraitDesign else original.portraitDesign,
+                portraitSource = if (betterImage) CardDesign.MODEL else original.portraitSource,
             )
             val merged = userConstraints.firstOrNull { it.internalId == internal }
                 ?.let { preserveUserLocks(original, mergedUnprotected, it) } ?: mergedUnprotected
@@ -445,7 +451,7 @@ class CardPublicationPlanner(
                     cardId = history.cardId,
                     document = changed,
                     isNew = false,
-                    changeOp = "UPDATE",
+                    changeOp = "",
                     changeReason = "同名互连年龄阶段兜底",
                 ))
             }
@@ -482,16 +488,56 @@ class CardPublicationPlanner(
                             cardId = view.cardId,
                             document = redirectDocument(view.document, ::resolveMerged),
                             isNew = false,
-                            changeOp = "UPDATE",
+                            changeOp = "",
                         ),
                     )
                 }
             }
         }
-        val finalized = filled.mapNotNull { planned ->
-            if (planned.internalId in mergedTo) return@mapNotNull null
-            planned.copy(document = normalizeDocument(planned.document, ::resolveMerged))
-        }.distinctBy { it.internalId }
+        // Only this batch contributes evidence. C, redirects and revision can converge on one identity.
+        val appearances = mutableMapOf<String, MutableList<AppearanceEvidence>>()
+        fun register(id: String?, ev: List<AppearanceEvidence>) {
+            if (id != null) appearances.getOrPut(resolveMerged(id)) { mutableListOf() }.addAll(ev)
+        }
+        extraction.revisions.forEach { register(resolveId(it.id), it.appearanceEv) }
+        extraction.newCards.forEach { register(tempInternal[it.tempId], it.appearanceEv) }
+        val finalized = filled.filterNot { it.internalId in mergedTo }.groupBy { it.internalId }.map { (id, group) ->
+            val planned = group.last()
+            val previous = historyByInternal[id]
+            val evidence = appearances[id].orEmpty().distinct().groupBy { it.kind }.map { (kind, hits) ->
+                ChapterPresence(kind, "S1", refs(hits.map { it.sliceNo }.distinct()))
+            }
+            val normalized = normalizeDocument(docs[id] ?: planned.document, ::resolveMerged)
+            val document = CardDesign.complete(normalized).copy(chapterPresence = evidence)
+            val changes = previous?.let { CardDesign.delta(it.document, document) }.orEmpty().toMutableList()
+            val existingLinks = previous?.linkedCards.orEmpty().map { it.cardId }.toSet()
+            fun peer(a: String, b: String) = when (id) { a -> b; b -> a; else -> null }
+            links.values.mapNotNull { peer(it.lowInternalId, it.highInternalId) }.forEach { other ->
+                if (historyByInternal[other]?.cardId !in existingLinks) changes += "关联：${(docs[other] ?: historyByInternal[other]?.document)?.base?.name?.value.orEmpty()}"
+            }
+            removedLinks.values.mapNotNull { peer(it.first, it.second) }.forEach { other ->
+                if (historyByInternal[other]?.cardId in existingLinks) changes += "解除关联：${historyByInternal[other]?.displayName}"
+            }
+            val merged = redirects.filter { resolveMerged(it.toInternalId) == id }
+            val op = when {
+                planned.isNew -> "CREATE"
+                merged.isNotEmpty() -> "MERGE"
+                changes.isNotEmpty() && evidence.isNotEmpty() -> "UPDATE"
+                evidence.any { it.kind == "出场" } -> "APPEAR"
+                evidence.isNotEmpty() -> "MENTION"
+                else -> ""
+            }
+            val reason = when (op) {
+                "CREATE" -> "建卡：${document.base.name.value}"
+                "MERGE" -> merged.joinToString("；") { "合入${historyByInternal[it.fromInternalId]?.displayName}：${it.reason}" }
+                "UPDATE" -> changes.joinToString("；")
+                "APPEAR" -> "出场"
+                "MENTION" -> "提及"
+                else -> ""
+            }
+            planned.copy(document = document, changeOp = op, changeReason = reason,
+                changeRefs = (evidence.flatMap { it.refs } + group.flatMap { it.changeRefs }).distinct())
+        }
 
         return CardPublicationPlan(
             cards = finalized,
@@ -656,7 +702,10 @@ class CardPublicationPlanner(
             events = events.sortedBy { it.chapterIndex },
             summary = summary,
             voiceFrom = voiceFrom,
-            portraitDesign = revision.portraitDesign?.takeIf { it.isNotBlank() } ?: document.portraitDesign,
+            portraitDesign = revision.portraitDesign?.takeIf { CardDesign.clean(it, base.bodyForm.value == "非人形").isNotBlank() }
+                ?: document.portraitDesign,
+            portraitSource = if (revision.portraitDesign != null && CardDesign.clean(revision.portraitDesign, base.bodyForm.value == "非人形").isNotBlank())
+                CardDesign.MODEL else document.portraitSource,
         )
     }
 
@@ -696,6 +745,8 @@ class CardPublicationPlanner(
             base = base,
             voiceDesign = constraint.lockedValues["voiceDesign"] ?: updated.voiceDesign,
             portraitDesign = constraint.lockedValues["portraitDesign"] ?: updated.portraitDesign,
+            portraitSource = if ("portraitDesign" in constraint.lockedValues) CardDesign.USER else updated.portraitSource,
+            voiceSource = if ("voiceDesign" in constraint.lockedValues) CardDesign.USER else updated.voiceSource,
             voiceFrom = if (constraint.voiceLocked) original.voiceFrom else updated.voiceFrom,
         )
     }

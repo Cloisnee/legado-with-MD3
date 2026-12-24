@@ -222,6 +222,15 @@ interface CharacterCardDao {
     @Query("delete from ra_card_voice where bookKey = :bookKey")
     suspend fun deleteVoicesOfBook(bookKey: String)
 
+    @Query("delete from ra_card_change where bookKey=:book and requestKey=:build and source='ai' and chapterIndex=:chapter")
+    suspend fun retireChanges(book: String, build: String, chapter: Int)
+
+    @Query("delete from ra_card_change where bookKey=:book and requestKey=:build and source='ai' and op in ('MENTION','APPEAR')")
+    suspend fun clearAppearances(book: String, build: String)
+
+    @Query("update ra_card set appearanceCount=:count, lastChapter=:last where bookKey=:book and internalId=:id")
+    suspend fun updatePresence(book: String, id: String, count: Int, last: Int)
+
     // ---------------- 变更记录 ----------------
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

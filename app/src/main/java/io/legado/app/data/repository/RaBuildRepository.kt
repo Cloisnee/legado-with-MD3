@@ -99,15 +99,7 @@ class RaBuildRepository(
         displayName: String,
     ) = withContext(Dispatchers.IO) {
         if (segmentIds.isEmpty()) return@withContext
-        buildDao.assignSegments(
-            bookKey = bookKey,
-            chapterIndex = chapterIndex,
-            ids = segmentIds,
-            characterId = characterId,
-            roleType = if (characterId == null) "narrator" else "character",
-            surfaceName = displayName,
-            updatedAt = System.currentTimeMillis(),
-        )
+        chapterCards.assign(bookKey, chapterIndex, segmentIds, characterId, displayName)
     }
 
     override suspend fun saveOverride(

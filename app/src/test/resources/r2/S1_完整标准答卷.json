@@ -1,0 +1,771 @@
+{
+  "revisions": [
+    {
+      "id": "正式编号_1",
+      "appearanceEv": [
+        {
+          "kind": "出场",
+          "sliceNo": 2,
+          "quote": "人称张妈的老奶奶本名张晓梅"
+        }
+      ],
+      "baseUpdates": {
+        "name": {
+          "value": "张晓梅",
+          "reason": "原文明确点出老奶奶本名为张晓梅",
+          "ev": [
+            2
+          ]
+        },
+        "roleType": {
+          "value": "核心",
+          "reason": "有唯一姓名，非泛称，由路人升级为核心",
+          "ev": [
+            2
+          ]
+        },
+        "addAliases": [
+          {
+            "value": "张妈",
+            "reason": "邻里惯常称呼她为张妈",
+            "ev": [
+              2
+            ]
+          }
+        ]
+      },
+      "detailUpdates": {
+        "identity": [
+          {
+            "action": "update",
+            "target": "家政人员",
+            "value": "住家保姆",
+            "reason": "由笼统家政人员明确细化为住家保姆岗位",
+            "ev": [
+              2
+            ]
+          }
+        ],
+        "faction": [
+          {
+            "action": "add",
+            "value": "做得好家政公司",
+            "reason": "原文交代她在该家政公司任职",
+            "ev": [
+              2
+            ]
+          }
+        ],
+        "appearance": [
+          {
+            "action": "add",
+            "value": "鬓角银白",
+            "reason": "首次明确鬓角颜色",
+            "ev": [
+              2
+            ]
+          },
+          {
+            "action": "add",
+            "value": "慈眉善目",
+            "reason": "首次明确常态眉眼",
+            "ev": [
+              2
+            ]
+          }
+        ]
+      },
+      "event": {
+        "text": "本名揭晓，遭体内上古大能残魂短暂附身发声后虚弱倒地。",
+        "ev": [
+          2,
+          6,
+          8
+        ]
+      },
+      "doubtUpdates": [
+        {
+          "action": "remove",
+          "target": "疑似被附身",
+          "reason": "原文已实锤上古大能残魂强占躯壳开口，旧疑点澄清移除",
+          "ev": [
+            6,
+            8
+          ]
+        }
+      ],
+      "summary": {
+        "text": "张晓梅，人称张妈，老年女性住家保姆，任职于做得好家政公司，鬓角银白、慈眉善目，体内寄居独立意识的上古大能残魂。",
+        "ev": [
+          2,
+          6,
+          8
+        ]
+      },
+      "portraitDesign": "老年女性面容，鬓角银白，慈眉善目，眉眼维持自然和蔼的常态神情。",
+      "linkedCardAdds": [
+        {
+          "id": "临时编号_3",
+          "label": "上古大能(附身张晓梅)",
+          "reason": "同体附身残魂与宿主互相关联",
+          "ev": [
+            6,
+            8
+          ]
+        }
+      ]
+    },
+    {
+      "id": "正式编号_5",
+      "appearanceEv": [
+        {
+          "kind": "提及",
+          "sliceNo": 11,
+          "quote": "当年的少年赵六"
+        }
+      ],
+      "baseUpdates": {
+        "name": {
+          "value": "赵六(少年)",
+          "reason": "剧情跨年成长至成年主线，原少年旧卡退居阶段卡并补单层括号区分，保留原少年年龄",
+          "ev": [
+            11
+          ]
+        }
+      },
+      "detailUpdates": {
+        "identity": [
+          {
+            "action": "remove",
+            "target": "学生",
+            "reason": "少年时期本已辍学，原学生身份记录误判，现据回忆更正",
+            "ev": [
+              11
+            ]
+          }
+        ]
+      },
+      "linkedCardAdds": [
+        {
+          "id": "临时编号_4",
+          "label": "赵六",
+          "reason": "同一人物不同年龄阶段主副卡互相关联",
+          "ev": [
+            11
+          ]
+        }
+      ]
+    },
+    {
+      "id": "正式编号_10",
+      "appearanceEv": [
+        {
+          "kind": "出场",
+          "sliceNo": 10,
+          "quote": "青年王五遭魔气侵蚀"
+        }
+      ],
+      "linkedCardAdds": [
+        {
+          "id": "临时编号_6",
+          "label": "王五(魔化)",
+          "reason": "同体魔化异态副卡互相关联",
+          "ev": [
+            10
+          ]
+        }
+      ]
+    }
+  ],
+  "newCards": [
+    {
+      "tempId": "临时编号_1",
+      "appearanceEv": [
+        {
+          "kind": "出场",
+          "sliceNo": 3,
+          "quote": "青年外卖员李四"
+        }
+      ],
+      "base": {
+        "name": {
+          "value": "李四",
+          "reason": "原文直接给出姓名李四",
+          "ev": [
+            3
+          ]
+        },
+        "roleType": {
+          "value": "核心",
+          "reason": "有唯一姓名，非泛称",
+          "ev": [
+            3
+          ]
+        },
+        "alias": {
+          "value": "阿四",
+          "reason": "原文说明人称阿四",
+          "ev": [
+            3
+          ]
+        },
+        "gender": {
+          "value": "男",
+          "reason": "原文称为青年并以他指代",
+          "ev": [
+            3
+          ]
+        },
+        "age": {
+          "value": "青年",
+          "reason": "原文直称青年李四",
+          "ev": [
+            3
+          ]
+        },
+        "bodyForm": {
+          "value": "人形",
+          "reason": "人类外卖员",
+          "ev": [
+            3
+          ]
+        }
+      },
+      "details": {
+        "identity": [
+          {
+            "value": "外卖员",
+            "reason": "原文交代职业",
+            "ev": [
+              3
+            ]
+          }
+        ],
+        "faction": [],
+        "ability": [],
+        "appearance": [
+          {
+            "value": "眉心一道疤",
+            "reason": "原文外貌描写",
+            "ev": [
+              3
+            ]
+          }
+        ],
+        "personality": [],
+        "speech": [],
+        "behavior": [
+          {
+            "value": "习惯挠后脑勺",
+            "reason": "原文交代其稳定的习惯性小动作",
+            "ev": [
+              3
+            ]
+          }
+        ]
+      },
+      "relations": [],
+      "event": {
+        "text": "在院门口与张妈寒暄，遭大能残魂斥责后离开。",
+        "ev": [
+          3,
+          6,
+          8
+        ]
+      },
+      "doubts": [],
+      "summary": {
+        "text": "李四，人称阿四，青年男性外卖员，眉心有一道疤，习惯挠后脑勺。",
+        "ev": [
+          3
+        ]
+      },
+      "voiceDesign": "青年男声，中音清朗略带几分市井爽利与接地气的亲和力，语速适中偏快，吐字干脆自然，气口轻松不造作，常态语气直率坦荡。",
+      "portraitDesign": "青年男性面容，眉心有一道清晰的疤痕，保留这处稳定标记，神情自然。",
+      "linkedCards": [],
+      "voiceFrom": null
+    },
+    {
+      "tempId": "临时编号_2",
+      "appearanceEv": [
+        {
+          "kind": "出场",
+          "sliceNo": 3,
+          "quote": "幼火犬小五"
+        }
+      ],
+      "base": {
+        "name": {
+          "value": "小五",
+          "reason": "原文给出的灵兽专名",
+          "ev": [
+            3
+          ]
+        },
+        "roleType": {
+          "value": "核心",
+          "reason": "有专名个体，标核心",
+          "ev": [
+            3
+          ]
+        },
+        "alias": null,
+        "gender": {
+          "value": "男",
+          "reason": "默认雄性幼兽",
+          "ev": []
+        },
+        "age": {
+          "value": "幼年",
+          "reason": "原文交代为幼火犬",
+          "ev": [
+            3
+          ]
+        },
+        "bodyForm": {
+          "value": "非人形",
+          "reason": "幼火犬灵兽，非人类形态",
+          "ev": [
+            3
+          ]
+        }
+      },
+      "details": {
+        "identity": [
+          {
+            "value": "幼火犬",
+            "reason": "原文交代物种",
+            "ev": [
+              3
+            ]
+          }
+        ],
+        "faction": [],
+        "ability": [],
+        "appearance": [
+          {
+            "value": "绿眼睛",
+            "reason": "原文外貌描写",
+            "ev": [
+              3
+            ]
+          },
+          {
+            "value": "橘色绒毛",
+            "reason": "原文毛色描写",
+            "ev": [
+              3
+            ]
+          }
+        ],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [
+        {
+          "targetId": "临时编号_1",
+          "targetName": "李四",
+          "relation": "宠物",
+          "reason": "原文明说由李四饲养",
+          "ev": [
+            3
+          ]
+        }
+      ],
+      "event": {
+        "text": "被李四抱在怀里出现在院门口。",
+        "ev": [
+          3
+        ]
+      },
+      "doubts": [],
+      "summary": {
+        "text": "小五，李四饲养的幼火犬，绿眼睛、橘色绒毛。",
+        "ev": [
+          3
+        ]
+      },
+      "voiceDesign": "稚嫩脆亮的幼童拟人小男声，音调偏高充满灵动元气，尾音轻快带一点奶气与好奇感，吐字活泼清晰，适合灵兽开口对白演绎。",
+      "portraitDesign": "幼年火犬，橘色绒毛，绿色双眼，保持犬类幼兽的自然形态和本色。",
+      "linkedCards": [],
+      "voiceFrom": null
+    },
+    {
+      "tempId": "临时编号_3",
+      "appearanceEv": [
+        {
+          "kind": "出场",
+          "sliceNo": 6,
+          "quote": "上古大能残魂猛然占了她的身体"
+        }
+      ],
+      "base": {
+        "name": {
+          "value": "上古大能(附身张晓梅)",
+          "reason": "占据张晓梅躯壳开口的独立残魂意识，用单层括号区分",
+          "ev": [
+            6,
+            8
+          ]
+        },
+        "roleType": {
+          "value": "核心",
+          "reason": "明确特定意识体，非泛称",
+          "ev": [
+            6,
+            8
+          ]
+        },
+        "alias": null,
+        "gender": {
+          "value": "男",
+          "reason": "原文明确为苍老男声",
+          "ev": [
+            6
+          ]
+        },
+        "age": {
+          "value": "老年",
+          "reason": "苍老男声且为上古大能残魂",
+          "ev": [
+            6
+          ]
+        },
+        "bodyForm": {
+          "value": "人形",
+          "reason": "附身于人类张晓梅躯壳",
+          "ev": [
+            6
+          ]
+        }
+      },
+      "details": {
+        "identity": [
+          {
+            "value": "上古大能残魂",
+            "reason": "原文直接交代身份",
+            "ev": [
+              6
+            ]
+          }
+        ],
+        "faction": [],
+        "ability": [
+          {
+            "value": "夺舍附身",
+            "reason": "可强占宿主躯壳发声",
+            "ev": [
+              6
+            ]
+          }
+        ],
+        "appearance": [],
+        "personality": [],
+        "speech": [
+          {
+            "value": "苍老男声",
+            "reason": "原文明确描写其发声特征",
+            "ev": [
+              6
+            ]
+          }
+        ],
+        "behavior": []
+      },
+      "relations": [],
+      "event": {
+        "text": "短暂强占张晓梅躯壳斥责李四，随后退去。",
+        "ev": [
+          6,
+          8
+        ]
+      },
+      "doubts": [],
+      "summary": {
+        "text": "寄居于张晓梅体内的上古大能残魂，独立意识，发声为苍老男声。",
+        "ev": [
+          6,
+          8
+        ]
+      },
+      "voiceDesign": "低沉苍老的古朽男声，胸腔共鸣厚重微带沙哑沧桑，语速沉缓庄重，吐字蕴含久居上位的威压与疏离感，气口深长沉稳。",
+      "portraitDesign": "沿用宿主老年女性面容，鬓角银白、慈眉善目，保持原有面貌，不因男声改变性别外观。",
+      "linkedCards": [
+        {
+          "id": "正式编号_1",
+          "label": "张晓梅",
+          "reason": "同体附身宿主，互相关联",
+          "ev": [
+            6,
+            8
+          ]
+        }
+      ],
+      "voiceFrom": null
+    },
+    {
+      "tempId": "临时编号_4",
+      "appearanceEv": [
+        {
+          "kind": "出场",
+          "sliceNo": 11,
+          "quote": "十年后已经二十五岁的赵六回到镇上"
+        }
+      ],
+      "base": {
+        "name": {
+          "value": "赵六",
+          "reason": "十年后成长为当前主线成年形态，作为新常态主卡使用无括号原名",
+          "ev": [
+            11
+          ]
+        },
+        "roleType": {
+          "value": "核心",
+          "reason": "有唯一姓名，非泛称",
+          "ev": [
+            11
+          ]
+        },
+        "alias": null,
+        "gender": {
+          "value": "男",
+          "reason": "承接少年赵六男性身份",
+          "ev": [
+            11
+          ]
+        },
+        "age": {
+          "value": "青年",
+          "reason": "原文明确十年后为二十五岁青年",
+          "ev": [
+            11
+          ]
+        },
+        "bodyForm": {
+          "value": "人形",
+          "reason": "成年人类",
+          "ev": [
+            11
+          ]
+        }
+      },
+      "details": {
+        "identity": [],
+        "faction": [],
+        "ability": [],
+        "appearance": [],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "event": {
+        "text": "十年后以二十五岁青年面貌回到镇上。",
+        "ev": [
+          11
+        ]
+      },
+      "doubts": [],
+      "summary": {
+        "text": "赵六，二十五岁青年男性。",
+        "ev": [
+          11
+        ]
+      },
+      "voiceDesign": "二十五岁沉稳青年男声，中低音域干净温和，吐字清晰克制，语速不疾不徐，带着历练归来后的笃定与温润质感。",
+      "portraitDesign": "二十五岁青年男性面容，保持自然中性神态，不额外添加未经证实的面部标记。",
+      "linkedCards": [
+        {
+          "id": "正式编号_5",
+          "label": "赵六(少年)",
+          "reason": "同一人物少年期旧卡，互相关联",
+          "ev": [
+            11
+          ]
+        }
+      ],
+      "voiceFrom": null
+    },
+    {
+      "tempId": "临时编号_5",
+      "appearanceEv": [
+        {
+          "kind": "出场",
+          "sliceNo": 14,
+          "quote": "一名员工路过院门"
+        }
+      ],
+      "base": {
+        "name": {
+          "value": "员工",
+          "reason": "原文只称一名员工",
+          "ev": [
+            14
+          ]
+        },
+        "roleType": {
+          "value": "路人",
+          "reason": "无专名的泛称身份",
+          "ev": [
+            14
+          ]
+        },
+        "alias": null,
+        "gender": {
+          "value": "男",
+          "reason": "无线索，按常识推断",
+          "ev": []
+        },
+        "age": {
+          "value": "青年",
+          "reason": "职场员工无具体岁数，默认青年",
+          "ev": []
+        },
+        "bodyForm": {
+          "value": "人形",
+          "reason": "人类员工",
+          "ev": [
+            14
+          ]
+        }
+      },
+      "details": {
+        "identity": [
+          {
+            "value": "员工",
+            "reason": "原文交代为路过员工",
+            "ev": [
+              14
+            ]
+          }
+        ],
+        "faction": [],
+        "ability": [],
+        "appearance": [],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "event": {
+        "text": "路过院门外低声说话。",
+        "ev": [
+          14
+        ]
+      },
+      "doubts": [],
+      "summary": {
+        "text": "一名员工。",
+        "ev": [
+          14
+        ]
+      },
+      "voiceDesign": "",
+      "portraitDesign": "人形面容，保留自然中性神态，不添加未经确认的显著标记。",
+      "linkedCards": [],
+      "voiceFrom": null
+    },
+    {
+      "tempId": "临时编号_6",
+      "appearanceEv": [
+        {
+          "kind": "出场",
+          "sliceNo": 10,
+          "quote": "青年王五遭魔气侵蚀后化为魔化态"
+        }
+      ],
+      "base": {
+        "name": {
+          "value": "王五(魔化)",
+          "reason": "魔气侵蚀化作狂暴魔化态，用单层括号区分常态主卡",
+          "ev": [
+            10
+          ]
+        },
+        "roleType": {
+          "value": "核心",
+          "reason": "核心人物王五的魔化异态",
+          "ev": [
+            10
+          ]
+        },
+        "alias": null,
+        "gender": {
+          "value": "男",
+          "reason": "沿用王五男性身份",
+          "ev": [
+            10
+          ]
+        },
+        "age": {
+          "value": "青年",
+          "reason": "沿用王五青年年龄段",
+          "ev": [
+            10
+          ]
+        },
+        "bodyForm": {
+          "value": "人形",
+          "reason": "仍为人形魔化态",
+          "ev": [
+            10
+          ]
+        }
+      },
+      "details": {
+        "identity": [
+          {
+            "value": "魔化态",
+            "reason": "魔气侵蚀后的异态",
+            "ev": [
+              10
+            ]
+          }
+        ],
+        "faction": [],
+        "ability": [],
+        "appearance": [
+          {
+            "value": "双目赤红",
+            "reason": "原文描写魔化后双目赤红",
+            "ev": [
+              10
+            ]
+          }
+        ],
+        "personality": [],
+        "speech": [],
+        "behavior": []
+      },
+      "relations": [],
+      "event": {
+        "text": "遭魔气侵蚀化作双目赤红的狂暴魔化态。",
+        "ev": [
+          10
+        ]
+      },
+      "doubts": [],
+      "summary": {
+        "text": "王五遭魔气侵蚀后的狂暴魔化形态，双目赤红，保留本体声线。",
+        "ev": [
+          10
+        ]
+      },
+      "voiceDesign": "",
+      "portraitDesign": "青年男性魔化后的面容，保留人形和持续赤红的双眼，体现狂暴的常态气息。",
+      "linkedCards": [
+        {
+          "id": "正式编号_10",
+          "label": "王五",
+          "reason": "同体魔化副卡与常态主卡互相关联",
+          "ev": [
+            10
+          ]
+        }
+      ],
+      "voiceFrom": "正式编号_10"
+    }
+  ]
+}
