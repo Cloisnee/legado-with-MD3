@@ -206,7 +206,7 @@ internal fun installArchiveViews(f: CardFirstIntegrationFixture) {
     loadKoinModules(module {
         single<Context> { f.app };single { f.app };single { f.catalog };single<RaCharacterGateway> { RaCharacterRepository(f.room.cards) }
         single { ReadAloudVoicePoolRepository(f.app) };single { RaVoiceAuditionRepository(f.app, get(), f.room.cards, f.aiVoice) }
-        single { CharacterManageViewModel(f.room.builds, f.catalog, get(), get(), f.designs, get()) }
+        single { CharacterManageViewModel(f.room.builds, f.catalog, get(), get(), f.designs, get(), f.maintenance) }
         single { BookCharacterArchiveViewModel(f.room.cards, f.visual) }
         single { CharacterDetailViewModel(RaCharacterRepository(f.room.cards),f.catalog,f.identities,f.planA,
             f.room.chapters,f.room.cards,f.textProvider,ReadAloudVoicePoolRepository(f.app),RaPortraitRepository(f.app),f.visual,

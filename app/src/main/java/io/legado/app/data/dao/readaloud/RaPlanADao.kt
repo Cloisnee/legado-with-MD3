@@ -70,6 +70,12 @@ interface RaPlanADao {
     @Query("select * from ra_identity_event where bookKey = :bookKey and id = :id limit 1")
     suspend fun event(bookKey: String, id: String): RaIdentityEventEntity?
 
+    @Query("delete from ra_identity_event where bookKey = :bookKey and id = :id and op != 'CARD_NUMBER'")
+    suspend fun deleteEvent(bookKey: String, id: String)
+
+    @Query("delete from ra_user_override where bookKey = :bookKey and id = :id")
+    suspend fun deleteOverride(bookKey: String, id: String)
+
     @Query("delete from ra_identity_event where bookKey = :bookKey")
     suspend fun deleteEventsOfBook(bookKey: String)
 }

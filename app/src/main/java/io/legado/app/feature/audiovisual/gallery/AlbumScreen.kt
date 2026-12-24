@@ -188,14 +188,19 @@ private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (Strin
             }
         }
     }
+    state.deletion?.let { plan ->
+        io.legado.app.ui.widget.components.alert.AppAlertDialog(show=true,title=plan.title,text=plan.summary,
+            onDismissRequest={ send(PlanIntent.ConfirmImage(null)) },dismissText="取消",onDismiss={ send(PlanIntent.ConfirmImage(null)) },
+            confirmText="确认删除",onConfirm={ send(PlanIntent.ConfirmImage(plan)) })
+    }
     selected?.let { id ->
         val person = state.assets.firstOrNull { it.id == id }?.internalCardId
         val name = state.portraits.firstOrNull { it.id == person }?.name ?: "人物立绘"
         val pages = if (shots) state.visualShots.filter { it.chapterIndex == state.key?.index }.map {
             AlbumPage(it.id, it.imagePath, "镜${it.shotNo} · ${it.sceneName} (${it.typeLabel})", it.imagePrompt, it.modelId == "user")
         } else versions[person].orEmpty().map {
-            AlbumPage(it.id, it.filePath, "$name · ${it.label()} v${it.appearanceVersion} · 第${it.effectiveChapter + 1}章",
-                it.promptText, it.source == "user", it.label())
+            AlbumPage(it.id, it.filePath, "$name · ${it.label()} v${it.appearanceVersion} · ${state.chapters[it.effectiveChapter] ?: io.legado.app.utils.ChapterLabels.of(null,it.effectiveChapter)}",
+                it.promptText, it.source == "user", if (it.kind=="portrait_appearance") "${it.label()} · ${it.changeSummary}" else it.label())
         }
         if (pages.any { it.id == id }) VisualLightboxDialog(pages, id, person != null && !shots, { selected = null },
             { evolve = person; prompt = "" }, { redraw = it.id; prompt = it.prompt }, { pickImage = it.id; pick() }, {

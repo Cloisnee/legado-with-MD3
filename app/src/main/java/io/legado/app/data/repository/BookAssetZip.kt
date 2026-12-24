@@ -7,6 +7,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
 import java.io.File
+import io.legado.app.help.readaloud.playback.isUsableCacheFile
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
@@ -33,10 +34,10 @@ data class ExportSizeBreakdown(
 /** 相对路径只有这五种映射，既不信任压缩包路径，也不把清单里的任意路径交给文件 API。 */
 internal object BookMedia {
     private val key = Regex("[A-Za-z0-9_-]{1,160}")
-    private val media = Regex("""(voices/[A-Za-z0-9_-]+\.mp3|portraits/(legacy|visual)/[A-Za-z0-9_-]+\.(webp|png|jpg|jpeg)|shots/[A-Za-z0-9_-]+\.(webp|png|jpg|jpeg)|audio_cache/[1-9][0-9]*/(?:title|[0-9]+)_[A-Za-z0-9_-]+\.mp3)""")
+    private val media = Regex("""(voices/[A-Za-z0-9_-]+\.(mp3|wav)|portraits/(legacy|visual)/[A-Za-z0-9_-]+\.(webp|png|jpg|jpeg)|shots/[A-Za-z0-9_-]+\.(webp|png|jpg|jpeg)|audio_cache/[1-9][0-9]*/(?:title|[0-9]+)_[A-Za-z0-9_-]+\.mp3)""")
     fun validBook(book: String) = key.matches(book) && !book.equals("_styles", true)
     fun path(book: String, name: String): String {
-        require(validBook(book) && ".." !in name && media.matches(name)) { "非法媒体路径：$name" }
+        require(validBook(book) && ".." !in name && media.matches(name) && !name.substringAfterLast('/').startsWith("part_") && "audio_lib/" !in name) { "非法媒体路径：$name" }
         return when {
             name.startsWith("voices/") -> "data/audio/$book/$name"
             name.startsWith("portraits/legacy/") -> "data/portraits/$book/${name.substringAfterLast('/')}"
@@ -46,25 +47,49 @@ internal object BookMedia {
         }
     }
 
-    fun collect(root: File, book: String, options: BookZipExportOptions): Map<String, File> = buildMap {
+    fun inspectReference(file: File) {
+        require(file.length() in 1L..(64L*1024*1024)) { "参考音为空或过大" }
+        val clip = io.legado.app.help.readaloud.voice.VoiceRefAudioProcessor.normalize(file.readBytes())
+        require(clip.ext == file.extension) { "参考音格式与扩展名不符" }
+    }
+
+    fun collect(root: File, data: ExportBookV7, options: BookZipExportOptions): Map<String, File> = buildMap {
+        val book = data.bookKey
         require(validBook(book)) { "书籍标识不合法" }
-        fun add(folder: String, prefix: String) {
-            val dir = File(root, folder)
-            require(dir.canonicalFile == File(root.canonicalFile, folder)) { "书籍目录异常：$folder" }
-            dir.listFiles()?.forEach { file ->
-                val name = "$prefix/${file.name}"
-                if (file.isFile && file.length() > 0 && file.extension !in setOf("part", "tmp") &&
-                    media.matches(name) && ".." !in name && file.canonicalFile.parentFile == dir.canonicalFile) put(name, file)
+        val base = root.canonicalFile
+        fun include(name: String, origin: String) {
+            val relative = path(book,name)
+            val file = File(base,relative)
+            require(file.canonicalFile == file && (origin == relative || origin == file.path) && file.isFile && file.length()>0) {
+                "缺少或无法访问已引用的媒体：$name"
+            }
+            if (name.startsWith("voices/") && name !in this) inspectReference(file)
+            put(name,file)
+        }
+        if (options.includeVoiceRefs) data.cardVoices.filter { it.voiceMode=="design_local" }.forEach {
+            include("voices/${it.localRefPath.substringAfterLast('/')}",it.localRefPath)
+        }
+        if (options.includePortraits) {
+            for (a in data.visualAssets) if (a.status=="READY" || a.status!="GENERATING" && a.filePath.isNotBlank())
+                include("portraits/visual/${a.filePath.substringAfterLast('/')}",a.filePath)
+            for (c in data.cards) if (c.portraitPath.isNotBlank()) {
+                val legacy="data/portraits/$book/${c.internalId}.webp"
+                if (c.portraitPath == legacy || c.portraitPath == File(base,legacy).path)
+                    include("portraits/legacy/${c.internalId}.webp",c.portraitPath)
+                else require(data.visualAssets.any { it.internalCardId==c.internalId && it.filePath.isNotEmpty() &&
+                    c.portraitPath in listOf(it.filePath,File(base,it.filePath).path) }) { "人物寸照引用无效：${c.cardId}" }
             }
         }
-        if (options.includeVoiceRefs) add("data/audio/$book/voices", "voices")
-        if (options.includePortraits) {
-            add("data/portraits/$book", "portraits/legacy")
-            add("data/visual/$book/portraits", "portraits/visual")
-        }
-        if (options.includeShots) add("data/visual/$book/shots", "shots")
-        if (options.includeChapterAudio) File(root, "data/audio/$book").listFiles()?.forEach { dir ->
-            if (dir.isDirectory && (dir.name.toIntOrNull() ?: 0) > 0) add("data/audio/$book/${dir.name}", "audio_cache/${dir.name}")
+        if (options.includeShots) for (s in data.storyboardShots) if (s.status=="READY" || s.status!="GENERATING" && s.imagePath.isNotBlank())
+            include("shots/${s.imagePath.substringAfterLast('/')}",s.imagePath)
+        if (options.includeChapterAudio) File(base,"data/audio/$book").listFiles().orEmpty().forEach { dir ->
+            if (dir.isDirectory && dir==dir.canonicalFile && (dir.name.toIntOrNull() ?: 0)>0) {
+                for (file in dir.listFiles().orEmpty()) {
+                    val name="audio_cache/${dir.name}/${file.name}"
+                    if (file.isFile && file.length()>0 && media.matches(name) && "part_" !in file.name &&
+                        "audio_lib" !in file.name && file.canonicalFile==file && file.isUsableCacheFile()) include(name,file.path)
+                }
+            }
         }
     }
 
@@ -78,7 +103,6 @@ internal object BookMedia {
                 val portrait = when {
                     legacy in paths && card.portraitPath.endsWith("/${card.internalId}.webp") -> legacy
                     base != null -> base.filePath
-                    legacy in paths -> legacy
                     else -> ""
                 }
                 card.copy(portraitPath = portrait)
@@ -86,7 +110,9 @@ internal object BookMedia {
             cardVoices = book.cardVoices.map { v ->
                 val ref = v.localRefPath.takeIf { it in paths }.orEmpty()
                 val reset = v.voiceMode == "design_cloud" || (v.voiceMode == "design_local" && ref.isEmpty())
-                v.copy(cloudVoiceId = "", localRefPath = ref, voiceMode = if (reset) "pool" else v.voiceMode,
+                v.copy(cloudVoiceId = "", localRefPath = ref, refTranscript = if (ref.isEmpty()) "" else v.refTranscript,
+                    voiceEntryId = if (reset) "" else v.voiceEntryId, voiceTag = if (reset) "" else v.voiceTag,
+                    designProviderId = if (reset) "" else v.designProviderId, designModelId = if (reset) "" else v.designModelId, voiceMode = if (reset) "pool" else v.voiceMode,
                     locked = v.locked && !reset, source = if (reset) "auto" else v.source)
             },
             visualAssets = book.visualAssets.map { a ->
@@ -103,6 +129,10 @@ internal object BookMedia {
     fun validate(book: ExportBookV7) {
         val key = book.bookKey
         val paths = book.mediaSha256.keys.mapTo(HashSet()) { path(key, it) }
+        val reachable = (book.cardVoices.map { it.localRefPath } + book.visualAssets.map { it.filePath } +
+            book.cards.map { it.portraitPath } + book.storyboardShots.map { it.imagePath }).toSet()
+        require(book.mediaSha256.all { (name, hash) -> hash.matches(Regex("[0-9a-f]{64}")) &&
+            (name.startsWith("audio_cache/") || path(key,name) in reachable) }) { "媒体摘要错误或文件无引用" }
         fun checkPath(value: String, prefix: String, required: Boolean) {
             require((!required && value.isEmpty()) || (value.startsWith(prefix) && value in paths)) { "媒体缺失或跨书：$value" }
         }
@@ -119,7 +149,8 @@ internal object BookMedia {
 
 private const val MANIFEST = "manifest.json"
 private const val BUFFER = 64 * 1024
-private suspend fun transfer(input: InputStream, out: OutputStream): String {
+private suspend fun transfer(input: InputStream, out: OutputStream, limit:Long=Long.MAX_VALUE): String {
+    var bytes=0L
     val digest = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(BUFFER)
     val context = currentCoroutineContext()
@@ -128,6 +159,8 @@ private suspend fun transfer(input: InputStream, out: OutputStream): String {
         val n = input.read(buffer)
         if (n < 0) break
         digest.update(buffer, 0, n)
+        bytes += n
+        require(bytes <= limit) { "资产超过允许大小" }
         out.write(buffer, 0, n)
     }
     return digest.digest().joinToString("") { "%02x".format(it) }
@@ -175,13 +208,15 @@ internal class BookZipImport(private val root: File, cache: File) : AutoCloseabl
     suspend fun prepare(input: InputStream): List<ExportBookV7> {
         check(stage.mkdirs()) { "无法创建临时目录" }
         val archive = File(stage, "source.zip")
-        archive.outputStream().use { transfer(input, it) }
+        archive.outputStream().use { transfer(input, it, 16L shl 30) }
         val index = ZipFile(archive).use { zip ->
+            require(zip.size() in 1..250000) { "资产条目数量异常" }
             val entries = zip.entries().asSequence().associate { it.name to it.crc }
             require(entries.size == zip.size() && MANIFEST in entries) { "清单缺失或压缩包条目重复" }
             entries
         }
         val hashes = mutableMapOf<String, String>()
+        var budget=32L shl 30
         val seen = mutableSetOf<String>()
         ZipInputStream(archive.inputStream().buffered(BUFFER)).use { zip ->
             while (true) {
@@ -197,7 +232,9 @@ internal class BookZipImport(private val root: File, cache: File) : AutoCloseabl
                     File(stage, name)
                 }
                 file.parentFile?.mkdirs()
-                val hash = file.outputStream().buffered(BUFFER).use { transfer(zip, it) }
+                val limit = if (name == MANIFEST) 256L shl 20 else 512L shl 20
+                val hash = file.outputStream().buffered(BUFFER).use { transfer(zip, it, minOf(limit,budget)) }
+                budget -= file.length()
                 zip.closeEntry()
                 require(e.crc == index[name] && file.length() > 0) { "条目损坏或为空：$name" }
                 if (name != MANIFEST) hashes[name] = hash
@@ -211,6 +248,8 @@ internal class BookZipImport(private val root: File, cache: File) : AutoCloseabl
             book.validateForImport()?.let { error("${book.bookKey} 校验失败：$it") }
             BookMedia.validate(book)
             book.mediaSha256.forEach { (name, hash) ->
+                if (name.startsWith("voices/")) BookMedia.inspectReference(File(stage,"books/${book.bookKey}/$name"))
+                if (name.startsWith("audio_cache/")) require(File(stage,"books/${book.bookKey}/$name").isUsableCacheFile()) { "章节音频无效" }
                 require(hashes.remove("books/${book.bookKey}/$name") == hash) { "文件缺失或校验和错误：$name" }
             }
         }

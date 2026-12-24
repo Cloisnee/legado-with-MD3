@@ -159,5 +159,6 @@ class VoiceDesignService(
         if (old.localRefPath.isNotEmpty() && rows.none { it.localRefPath == old.localRefPath }) refs.file(old.bookKey, old.localRefPath)?.delete()
     }
     suspend fun deleteCloudVoiceBestEffort(providerId: String, cloudVoiceId: String) = deletes.enqueue(providerId, cloudVoiceId)
+    internal fun count(book: String) = scheduler.count(book)
     fun cancelBook(book: String) { scheduler.cancelBook(book); deletes.replay() }
 }

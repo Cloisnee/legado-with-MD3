@@ -56,6 +56,14 @@ class RaBuildGenerationGate {
         }
     }
 
+    /** A stale preview must not cancel work. Validate inside the book mutex, before invalidation. */
+    internal suspend fun <T> withConfirmedDeletion(bookKey: String, validate: suspend () -> Unit, block: suspend () -> T): T =
+        serial.getOrPut(bookKey) { Mutex() }.withLock {
+            validate()
+            invalidate(bookKey, emptySet())
+            try { block() } finally { finishDeletion(bookKey, emptySet()) }
+        }
+
     suspend fun <T> withDeletion(bookKey: String, bookUrls: Set<String> = emptySet(), block: suspend () -> T): T {
         invalidate(bookKey, bookUrls)
         try {

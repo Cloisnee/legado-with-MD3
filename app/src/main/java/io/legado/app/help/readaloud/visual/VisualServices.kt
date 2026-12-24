@@ -404,15 +404,8 @@ class PortraitVisualService(
             visual.setPortraitPathIfSame(card.internalId,card.portraitPath,storage.displayPath(stored.relativePath))
     }
 
-    suspend fun deleteAssetFile(id:String) {
-        val row=visual.asset(id)?:return
-        scheduler.cancelTask("${row.bookKey}|${row.effectiveChapter}|portrait|${row.id}")
-        if(row.source=="user")visual.removeAsset(id)?:return
-        else visual.updateAsset(id,"PENDING","",0,0,"","")
-        if(row.filePath.isNotBlank())storage.delete(row.filePath)
-        if(row.kind=="portrait_base")
-            visual.clearPortraitPathIfSame(row.internalCardId,row.filePath)
-    }
+    internal val removal = io.legado.app.data.repository.ImageRemoval(database,
+        com.github.jing332.compat.fs.TtsDirProvider.baseDir(app).canonicalFile,scheduler,gate)
 
     private suspend fun ensureUserBase(book:String,chapter:Int,card:io.legado.app.data.entities.readaloud.RaCardEntity,
         style:RaVisualRepository.EffectiveStyle,path:String):RaVisualAssetEntity {
@@ -571,7 +564,7 @@ class StoryboardVisualService(
         if(!storyboardReady)return
         for(shot in shots) {
             if((shot.imagePath.isNotBlank()&&!redraw)||shot.status=="GENERATING")continue
-            if(shot.modelId=="user")continue
+            if(shot.modelId=="user" || shot.status=="STALE" || shot.imagePrompt.isBlank())continue
             if(redraw) {
                 scheduler.cancelTask("$book|$chapter|shot|${shot.id}")
                 if(visual.updateShot(shot.id,"PLANNED",shot.imagePath,shot.modelId,"")==0)continue
@@ -671,6 +664,7 @@ class StoryboardVisualService(
     }
     suspend fun regenerateShot(id:String,prompt:String?=null) {
         val old=visual.shot(id)?:error("分镜记录不存在");require(old.modelId!="user")
+        require(old.status!="STALE" && old.imagePrompt.isNotBlank()) { "演员已变化，请先重新规划本章" }
         scheduler.cancelTask("${old.bookKey}|${old.chapterIndex}|shot|${old.id}")
         val updated=old.copy(status="PLANNED",imagePath="",failReason="",imagePrompt=prompt?.takeIf{it.isNotBlank()}?:old.imagePrompt)
         require(visual.updateShotPrompt(updated.id,updated.imagePrompt)==1) { "用户图片不可重画" }

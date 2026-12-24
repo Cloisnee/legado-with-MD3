@@ -211,6 +211,12 @@ class App : Application(), SingletonImageLoader.Factory {
             LogUtils.init(this@App)
             LogUtils.d("App", "onCreate")
             LogUtils.logDeviceInfo()
+            launch(kotlinx.coroutines.Dispatchers.IO) {
+                val root = com.github.jing332.compat.fs.TtsDirProvider.baseDir(this@App)
+                if (java.io.File(root,"data/.asset-removal").isDirectory) {
+                    get<io.legado.app.data.repository.RaBookMaintenanceRepository>().recoverRemovals()
+                }
+            }
             //预下载Cronet so
             Cronet.preDownload()
             createNotificationChannels()

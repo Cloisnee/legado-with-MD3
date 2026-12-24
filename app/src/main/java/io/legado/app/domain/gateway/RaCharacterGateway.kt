@@ -29,7 +29,6 @@ interface RaCharacterGateway {
     /** 跟随合并重定向得到存活卡内部ID。 */
     suspend fun finalCharacterId(id: String): String
 
-    suspend fun deleteCharacters(characterIds: Collection<String>)
 
     suspend fun mergeCharacters(fromCharacterId: String, toCharacterId: String, reason: String)
 
@@ -74,6 +73,4 @@ interface RaCharacterGateway {
     suspend fun updateVoiceProfileVoice(profileId: String, voiceTag: String, voiceEntryId: String, source: String)
 
     suspend fun setVoiceProfileLocked(profileId: String, locked: Boolean)
-
-    suspend fun deleteVoiceProfile(profileId: String)
 }

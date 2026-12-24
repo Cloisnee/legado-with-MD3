@@ -487,9 +487,13 @@ class VisualGenerationPipelineRoomTest {
             awaitAssets(f){rows->rows.count{it.status=="READY"}==2}
             assertEquals(4,client.requests.size)
             val base=f.visual.assetsOfBook(f.bookKey).single{it.kind=="portrait_base"}
-            f.portraitVisual.deleteAssetFile(base.id)
-            assertEquals("PENDING",f.visual.asset(base.id)?.status)
-            assertEquals("",f.visual.asset(base.id)?.filePath)
+            val delete=f.portraitVisual.removal.preview(f.bookKey,asset=base.id)
+            assertEquals(2,delete.total); assertEquals(1,delete.emotions)
+            assertEquals(2,f.visual.assetsOfBook(f.bookKey).size)
+            f.portraitVisual.removal.confirm(delete)
+            assertNull(f.visual.asset(base.id))
+            assertTrue(f.visual.assetsOfBook(f.bookKey).isEmpty())
+            assertFalse(File(f.visual.displayImagePath(base.filePath)).exists())
 
             val plan="cache-plan-${f.bookKey}"
             val shot=RaStoryboardShotEntity("cache-shot-${f.bookKey}",plan,"analysis-${f.bookKey}",f.bookKey,0,1,1,1,1,1,
@@ -548,10 +552,11 @@ class VisualGenerationPipelineRoomTest {
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
             withTimeout(3_000){client.entered!!.await()}
             val retained=f.visualStorage.saveImage(f.bookKey,"shots","retained_chapter",client.png,1600)
-            f.visual.saveStoryboard("other-plan",listOf(shot.copy(id="other-shot",planId="other-plan",chapterIndex=1,status="READY",imagePath=retained.relativePath)))
+            ready(f,chapter=1,shots=listOf(shot.copy(id="other-shot",planId="other-plan",analysisId="other-analysis",chapterIndex=1,status="READY",imagePath=retained.relativePath)))
             f.maintenance.deleteChapters(f.bookKey,f.sourceKey,listOf(0))
             client.release!!.complete(Unit)
             assertNull(f.visual.shot(shot.id))
+            withTimeout(8000) { while (f.imageScheduler.taskCount(f.bookKey)!=0) delay(10) }
             assertEquals(0,f.imageScheduler.taskCount(f.bookKey))
             assertEquals("READY",f.visual.shot("other-shot")?.status)
             assertTrue(File(f.visual.displayImagePath(retained.relativePath)).isFile)

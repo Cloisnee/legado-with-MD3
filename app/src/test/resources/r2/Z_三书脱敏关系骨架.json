@@ -1,0 +1,806 @@
+{
+  "indices": "zero based except TSV human chapter args; independent books; no original identifiers or content",
+  "books": [
+    {
+      "fixture": "测试3",
+      "chapterCount": 2,
+      "cards": [
+        {
+          "id": "c1",
+          "deleteCase": "Z02",
+          "first": 0,
+          "last": 1,
+          "versionChapters": [
+            0,
+            1
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": true
+        },
+        {
+          "id": "c2",
+          "deleteCase": "Z03",
+          "first": 0,
+          "last": 1,
+          "versionChapters": [
+            0,
+            1
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": true
+        },
+        {
+          "id": "c3",
+          "deleteCase": "Z04",
+          "first": 0,
+          "last": 1,
+          "versionChapters": [
+            0,
+            1
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": false
+        },
+        {
+          "id": "c4",
+          "deleteCase": "Z05",
+          "first": 0,
+          "last": 1,
+          "versionChapters": [
+            0,
+            1
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": false
+        },
+        {
+          "id": "c5",
+          "deleteCase": "Z06",
+          "first": 0,
+          "last": 1,
+          "versionChapters": [
+            0,
+            1
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": false
+        }
+      ],
+      "images": [
+        {
+          "asset": "v1",
+          "owner": "c1",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v2",
+          "owner": "c2",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v3",
+          "owner": "c3",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v4",
+          "owner": "c4",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v5",
+          "owner": "c5",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v6",
+          "owner": "c5",
+          "kind": "portrait_appearance",
+          "effective": 1,
+          "version": 1,
+          "parent": "v5"
+        }
+      ],
+      "chapters": [
+        {
+          "index": 0,
+          "dialogueCounts": {
+            "c1": 1,
+            "c2": 1,
+            "c3": 1,
+            "c4": 1,
+            "c5": 1
+          },
+          "castOfShots": [
+            [
+              "c1"
+            ],
+            [
+              "c1"
+            ],
+            [
+              "c1"
+            ],
+            [
+              "c1",
+              "c3"
+            ],
+            [
+              "c1",
+              "c4"
+            ],
+            [
+              "c1",
+              "c5"
+            ]
+          ]
+        },
+        {
+          "index": 1,
+          "dialogueCounts": {
+            "c1": 2,
+            "c2": 3,
+            "c3": 2,
+            "c5": 5
+          },
+          "castOfShots": [
+            [
+              "c1",
+              "c5"
+            ],
+            [
+              "c1",
+              "c5"
+            ],
+            [
+              "c3",
+              "c5",
+              "c1"
+            ],
+            [
+              "c1"
+            ],
+            [
+              "c5",
+              "c1"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "fixture": "测试4",
+      "chapterCount": 2,
+      "cards": [
+        {
+          "id": "c1",
+          "deleteCase": "Z12",
+          "first": 0,
+          "last": 1,
+          "versionChapters": [
+            0,
+            1
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": true
+        },
+        {
+          "id": "c2",
+          "deleteCase": "Z13",
+          "first": 0,
+          "last": 1,
+          "versionChapters": [
+            0,
+            1
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": true
+        },
+        {
+          "id": "c3",
+          "deleteCase": "Z14",
+          "first": 0,
+          "last": 1,
+          "versionChapters": [
+            0,
+            1
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": false
+        },
+        {
+          "id": "c4",
+          "deleteCase": "Z15",
+          "first": 1,
+          "last": 1,
+          "versionChapters": [
+            1
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": false
+        },
+        {
+          "id": "c5",
+          "deleteCase": "Z16",
+          "first": 1,
+          "last": 1,
+          "versionChapters": [
+            1
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": false
+        }
+      ],
+      "images": [
+        {
+          "asset": "v1",
+          "owner": "c1",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v2",
+          "owner": "c2",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v3",
+          "owner": "c3",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v4",
+          "owner": "c1",
+          "kind": "portrait_emotion",
+          "effective": 0,
+          "version": 0,
+          "parent": "v1"
+        },
+        {
+          "asset": "v5",
+          "owner": "c5",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v6",
+          "owner": "c4",
+          "kind": "portrait_base",
+          "effective": 1,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v7",
+          "owner": "c2",
+          "kind": "portrait_emotion",
+          "effective": 1,
+          "version": 0,
+          "parent": "v2"
+        },
+        {
+          "asset": "v8",
+          "owner": "c2",
+          "kind": "portrait_emotion",
+          "effective": 1,
+          "version": 0,
+          "parent": "v2"
+        }
+      ],
+      "chapters": [
+        {
+          "index": 0,
+          "dialogueCounts": {
+            "c1": 1,
+            "c3": 1
+          },
+          "castOfShots": [
+            [
+              "c1"
+            ],
+            [
+              "c1"
+            ],
+            [
+              "c1",
+              "c3"
+            ],
+            [
+              "c1"
+            ],
+            [
+              "c1"
+            ]
+          ]
+        },
+        {
+          "index": 1,
+          "dialogueCounts": {
+            "c1": 1,
+            "c2": 4,
+            "c3": 1,
+            "c4": 1
+          },
+          "castOfShots": [
+            [
+              "c2",
+              "c3",
+              "c4",
+              "c5"
+            ],
+            [
+              "c2",
+              "c4"
+            ],
+            [
+              "c2"
+            ],
+            [
+              "c2",
+              "c1"
+            ],
+            [
+              "c1",
+              "c2"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "fixture": "测试5",
+      "chapterCount": 5,
+      "cards": [
+        {
+          "id": "c1",
+          "deleteCase": "Z22",
+          "first": 0,
+          "last": 4,
+          "versionChapters": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": true
+        },
+        {
+          "id": "c2",
+          "deleteCase": "Z23",
+          "first": 0,
+          "last": 4,
+          "versionChapters": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": true
+        },
+        {
+          "id": "c3",
+          "deleteCase": "Z24",
+          "first": 0,
+          "last": 1,
+          "versionChapters": [
+            0,
+            1
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": false
+        },
+        {
+          "id": "c4",
+          "deleteCase": "Z25",
+          "first": 0,
+          "last": 1,
+          "versionChapters": [
+            0,
+            1
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": false
+        },
+        {
+          "id": "c5",
+          "deleteCase": "Z26",
+          "first": 2,
+          "last": 2,
+          "versionChapters": [
+            2
+          ],
+          "userEdited": true,
+          "voiceLockOnly": true,
+          "hasLocalRef": true
+        },
+        {
+          "id": "c6",
+          "deleteCase": "Z27",
+          "first": 2,
+          "last": 2,
+          "versionChapters": [
+            2
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": false
+        },
+        {
+          "id": "c7",
+          "deleteCase": "Z28",
+          "first": 2,
+          "last": 2,
+          "versionChapters": [
+            2
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": false
+        },
+        {
+          "id": "c8",
+          "deleteCase": "Z29",
+          "first": 2,
+          "last": 2,
+          "versionChapters": [
+            2
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": false
+        },
+        {
+          "id": "c9",
+          "deleteCase": "Z30",
+          "first": 3,
+          "last": 4,
+          "versionChapters": [
+            3,
+            4
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": true
+        },
+        {
+          "id": "c10",
+          "deleteCase": "Z31",
+          "first": 4,
+          "last": 4,
+          "versionChapters": [
+            4
+          ],
+          "userEdited": false,
+          "voiceLockOnly": false,
+          "hasLocalRef": false
+        }
+      ],
+      "images": [
+        {
+          "asset": "v1",
+          "owner": "c1",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v2",
+          "owner": "c2",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v3",
+          "owner": "c3",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v4",
+          "owner": "c4",
+          "kind": "portrait_base",
+          "effective": 0,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v5",
+          "owner": "c1",
+          "kind": "portrait_emotion",
+          "effective": 1,
+          "version": 0,
+          "parent": "v1"
+        },
+        {
+          "asset": "v6",
+          "owner": "c5",
+          "kind": "portrait_base",
+          "effective": 2,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v7",
+          "owner": "c6",
+          "kind": "portrait_base",
+          "effective": 2,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v8",
+          "owner": "c7",
+          "kind": "portrait_base",
+          "effective": 2,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v9",
+          "owner": "c8",
+          "kind": "portrait_base",
+          "effective": 2,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v10",
+          "owner": "c9",
+          "kind": "portrait_base",
+          "effective": 3,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v11",
+          "owner": "c9",
+          "kind": "portrait_emotion",
+          "effective": 3,
+          "version": 0,
+          "parent": "v10"
+        },
+        {
+          "asset": "v12",
+          "owner": "c9",
+          "kind": "portrait_emotion",
+          "effective": 3,
+          "version": 0,
+          "parent": "v10"
+        },
+        {
+          "asset": "v13",
+          "owner": "c10",
+          "kind": "portrait_base",
+          "effective": 4,
+          "version": 0,
+          "parent": null
+        },
+        {
+          "asset": "v14",
+          "owner": "c9",
+          "kind": "portrait_emotion",
+          "effective": 4,
+          "version": 0,
+          "parent": "v10"
+        }
+      ],
+      "chapters": [
+        {
+          "index": 0,
+          "dialogueCounts": {
+            "c1": 1,
+            "c2": 4
+          },
+          "castOfShots": [
+            [],
+            [
+              "c1"
+            ],
+            [
+              "c2",
+              "c3",
+              "c4"
+            ],
+            [
+              "c1",
+              "c2"
+            ],
+            [
+              "c1",
+              "c2"
+            ],
+            [],
+            [
+              "c2",
+              "c1"
+            ],
+            [
+              "c1"
+            ]
+          ]
+        },
+        {
+          "index": 1,
+          "dialogueCounts": {
+            "c1": 1,
+            "c2": 2
+          },
+          "castOfShots": [
+            [
+              "c2",
+              "c1",
+              "c3",
+              "c4"
+            ],
+            [
+              "c2",
+              "c3",
+              "c4",
+              "c1"
+            ],
+            [
+              "c1"
+            ],
+            [
+              "c1"
+            ],
+            [
+              "c1"
+            ]
+          ]
+        },
+        {
+          "index": 2,
+          "dialogueCounts": {
+            "c1": 3,
+            "c5": 6,
+            "c6": 1,
+            "c7": 1,
+            "c8": 1
+          },
+          "castOfShots": [
+            [
+              "c1"
+            ],
+            [
+              "c1"
+            ],
+            [
+              "c6",
+              "c7",
+              "c8"
+            ],
+            [
+              "c1",
+              "c5"
+            ],
+            [
+              "c1",
+              "c5"
+            ],
+            [
+              "c1",
+              "c5"
+            ]
+          ]
+        },
+        {
+          "index": 3,
+          "dialogueCounts": {
+            "c1": 2,
+            "c2": 1,
+            "c9": 5
+          },
+          "castOfShots": [
+            [
+              "c1"
+            ],
+            [
+              "c1",
+              "c2",
+              "c9"
+            ],
+            [
+              "c1",
+              "c9"
+            ],
+            [
+              "c1",
+              "c9"
+            ],
+            [
+              "c1",
+              "c9"
+            ],
+            [
+              "c1",
+              "c9",
+              "c2"
+            ]
+          ]
+        },
+        {
+          "index": 4,
+          "dialogueCounts": {
+            "c9": 3
+          },
+          "castOfShots": [
+            [
+              "c10"
+            ],
+            [
+              "c9"
+            ],
+            [
+              "c1"
+            ],
+            [
+              "c1",
+              "c9"
+            ],
+            [
+              "c9",
+              "c1",
+              "c2"
+            ],
+            [
+              "c9",
+              "c2"
+            ],
+            [
+              "c1"
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

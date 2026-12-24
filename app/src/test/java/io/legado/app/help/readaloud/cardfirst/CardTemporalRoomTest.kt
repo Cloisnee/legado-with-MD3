@@ -354,7 +354,7 @@ class CardTemporalRoomTest {
             assertEquals(3, f.room.chapters.nextCardNumber(f.bookKey))
             val manual = f.room.cards.createCard(f.bookKey, "手动拆出", "核心", "男", "青年", 0, emptyList())
             assertEquals(3, manual.cardNumber)
-            f.room.cards.deleteCard(f.bookKey, manual.internalId)
+            f.maintenance.confirmDelete(f.maintenance.previewDelete(f.bookKey, listOf(manual.internalId)))
             assertEquals(4, f.room.chapters.nextCardNumber(f.bookKey))
             val exported = java.io.ByteArrayOutputStream()
             f.maintenance.exportBooksZip(listOf(f.bookKey), exported)

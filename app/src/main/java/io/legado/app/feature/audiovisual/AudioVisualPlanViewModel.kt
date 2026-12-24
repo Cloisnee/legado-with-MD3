@@ -52,6 +52,7 @@ internal data class AudioVisualUiState(
     val imageTasks:ImmutableList<String> = persistentListOf(),
     val error: String? = null,
     val previewVersion: Long = 0,
+    val deletion: io.legado.app.data.repository.ImageImpact? = null,
 )
 
 internal sealed interface PlanIntent {
@@ -71,6 +72,7 @@ internal sealed interface PlanIntent {
     data class RegenerateAsset(val id:String,val prompt:String?):PlanIntent
     data class ReplaceAsset(val id:String,val uri:Uri):PlanIntent
     data class DeleteAsset(val id:String):PlanIntent
+    data class ConfirmImage(val impact:io.legado.app.data.repository.ImageImpact?):PlanIntent
     data class RegenerateShot(val id:String,val prompt:String?):PlanIntent
     data class ReplaceShot(val id:String,val uri:Uri):PlanIntent
     data class DeleteShot(val id:String):PlanIntent
@@ -164,7 +166,17 @@ internal class AudioVisualPlanViewModel(
                     is PlanIntent.Evolve -> portraitsService.evolveAppearance(key.book,intent.cardId,intent.summary,requireNotNull(key.index) { "请先选择目标章节" },key.source)
                     is PlanIntent.RegenerateAsset -> portraitsService.regenerateAsset(intent.id,intent.prompt,key.source.takeIf { it.isNotBlank() })
                     is PlanIntent.ReplaceAsset -> portraitsService.replaceAssetFromUri(intent.id,intent.uri)
-                    is PlanIntent.DeleteAsset -> portraitsService.deleteAssetFile(intent.id)
+                    is PlanIntent.DeleteAsset -> {
+                        val p = portraitsService.removal.preview(key.book,asset=intent.id)
+                        if (key==selection) state.value=state.value.copy(deletion=p)
+                        return@launch
+                    }
+                    is PlanIntent.ConfirmImage -> {
+                        val p=state.value.deletion ?: return@launch
+                        state.value=state.value.copy(deletion=null)
+                        if (p!=intent.impact || p.book!=key.book) return@launch
+                        messages.emit(portraitsService.removal.confirm(p))
+                    }
                     is PlanIntent.RegenerateShot -> storyboardService.regenerateShot(intent.id,intent.prompt)
                     is PlanIntent.ReplaceShot -> storyboardService.replaceShotFromUri(intent.id,intent.uri)
                     is PlanIntent.DeleteShot -> storyboardService.deleteShotFile(intent.id)
@@ -221,7 +233,8 @@ internal class AudioVisualPlanViewModel(
         reading?.cancel()
         reading = viewModelScope.launch {
             try {
-                state.value = withContext(Dispatchers.IO) { read(key) }
+                val next=withContext(Dispatchers.IO) { read(key) }
+                state.value=next.copy(deletion=state.value.deletion.takeIf { state.value.key==key })
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { state.value = AudioVisualUiState(key, error = e.localizedMessage ?: "读取失败") }
         }

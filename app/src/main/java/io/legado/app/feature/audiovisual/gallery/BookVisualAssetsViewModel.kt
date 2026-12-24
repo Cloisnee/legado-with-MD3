@@ -18,7 +18,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 @Stable
-internal data class BookAlbum(val key: String, val name: String, val portraits: ImmutableList<String>, val shots: ImmutableList<String>)
+internal data class BookAlbum(val key: String, val name: String, val portraits: ImmutableList<String>, val shots: ImmutableList<String>, val impact: io.legado.app.data.repository.ImageImpact)
 
 @Stable
 internal data class AssetsUiState(
@@ -31,7 +31,7 @@ internal data class AssetsUiState(
 
 internal sealed interface AssetsIntent {
     data object Refresh : AssetsIntent
-    data class Clear(val book: String) : AssetsIntent
+    data class Clear(val book: String, val impact: io.legado.app.data.repository.ImageImpact) : AssetsIntent
     data class Export(val keys: List<String>, val uri: Uri, val options: BookZipExportOptions) : AssetsIntent
     data class Estimate(val keys: List<String>, val options: BookZipExportOptions) : AssetsIntent
     data object DismissTransferError : AssetsIntent
@@ -72,9 +72,9 @@ internal class BookVisualAssetsViewModel(
             is AssetsIntent.Import -> importBooks(intent.uri)
             is AssetsIntent.Clear -> viewModelScope.launch {
                 try {
-                    scheduler.cancelBook(intent.book)
-                    visual.clearAlbum(intent.book)
-                    messages.emit("本书图片已清空")
+                    val p = intent.impact
+                    require(p.book==intent.book && p.all)
+                    messages.emit(maintenance.images.confirm(p))
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { messages.emit(e.message ?: "清理失败") }
                 refresh()
@@ -89,7 +89,7 @@ internal class BookVisualAssetsViewModel(
                 val books = catalog.booksWithData().toImmutableList()
                 val albums = withContext(Dispatchers.IO) {
                     books.mapNotNull { book -> visual.album(book.bookKey)?.let {
-                        BookAlbum(book.bookKey, book.name, it.portraits.toImmutableList(), it.shots.toImmutableList())
+                        BookAlbum(book.bookKey, book.name, it.portraits.toImmutableList(), it.shots.toImmutableList(),maintenance.images.preview(book.bookKey,all=true))
                     } }.toImmutableList()
                 }
                 state.update { it.copy(books = books, albums = albums) }
@@ -107,15 +107,24 @@ internal class BookVisualAssetsViewModel(
                 refresh()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                state.update { it.copy(transferError = title to (e.localizedMessage ?: e.javaClass.simpleName)) }
+                val reason = e.localizedMessage.orEmpty().lineSequence().take(3).joinToString("\n")
+                    .replace(Regex("""(?:https?://|content://|/storage/|/data/)[^\s]+"""),"[路径已隐藏]")
+                    .take(480).ifBlank { "请检查文件格式、权限及剩余空间" }
+                state.update { it.copy(transferError = title to reason) }
             } finally { state.update { it.copy(transferring = false) } }
         }
     }
 
     private fun exportBooks(bookKeys: List<String>, uri: Uri, options: BookZipExportOptions) = transfer("导出书籍资产失败") {
-        val count = app.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-            maintenance.exportBooksZip(bookKeys, out, options)
-        } ?: error("无法写入所选位置，请检查文件权限与剩余空间")
+        // Only open the user's destination once the entire snapshot has succeeded.
+        val zip = java.io.File.createTempFile("book-assets-", ".zip", app.cacheDir)
+        val count = try {
+            val n = zip.outputStream().use { maintenance.exportBooksZip(bookKeys,it,options) }
+            currentCoroutineContext().ensureActive()
+            app.contentResolver.openOutputStream(uri,"wt")?.use { out -> zip.inputStream().use { it.copyTo(out) } }
+                ?: error("无法写入所选位置，请检查文件权限与剩余空间")
+            n
+        } finally { zip.delete() }
         "已导出 $count 本书资产包"
     }
 

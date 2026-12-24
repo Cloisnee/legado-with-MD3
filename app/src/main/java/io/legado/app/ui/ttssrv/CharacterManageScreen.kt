@@ -117,7 +117,6 @@ fun CharacterManageScreen(
     var mergeTargetPick by remember { mutableStateOf(false) }
     var showBookMenu by remember { mutableStateOf(false) }
     var showTypeMenu by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
 
     // 快捷声线选择 / 试听（保留列表直接点音色标签入口）
     var picker by remember { mutableStateOf<VoiceTagPickRequest?>(null) }
@@ -134,12 +133,6 @@ fun CharacterManageScreen(
 
     fun toggleSel(id: String) {
         sel = if (id in sel) sel - id else sel + id
-    }
-
-    fun performDelete() {
-        vm.deleteCharacters(sel.toList())
-        confirmDelete = false
-        sel = emptySet()
     }
 
     fun performMerge(targetId: String) {
@@ -403,7 +396,7 @@ fun CharacterManageScreen(
                         sel = all - sel
                     },
                     primaryAction = ActionItem("删除", Icons.Default.Delete) {
-                        confirmDelete = true
+                        vm.previewDeletion(sel.toList())
                     },
                     secondaryActions = emptyList(),
                     directSecondaryActions = when (sel.size) {
@@ -476,17 +469,12 @@ fun CharacterManageScreen(
         }
     }
 
-    // ---------------- 删除确认 ----------------
-    AppAlertDialog(
-        show = confirmDelete,
-        onDismissRequest = { confirmDelete = false },
-        title = "删除角色",
-        text = "确认删除所选 ${sel.size} 个角色？（不改动剧本与账本）",
-        confirmText = "删除",
-        onConfirm = { performDelete() },
-        dismissText = "取消",
-        onDismiss = { confirmDelete = false },
-    )
+    state.preview?.takeIf { it.book==state.currentBookKey }?.let { plan ->
+        AppAlertDialog(show = true, title = plan.title, onDismissRequest = vm::dismissDeletion,
+            content = { androidx.compose.material3.Text(plan.description) },
+            confirmText = "永久删除", confirmEnabled = !state.deleting,
+            onConfirm = { vm.confirmDeletion(plan); sel = emptySet() }, dismissText = "取消", onDismiss = vm::dismissDeletion)
+    }
 }
 
 // ---------------- 组件 ----------------

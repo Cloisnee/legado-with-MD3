@@ -44,10 +44,10 @@ object CardSegmentMerger {
                     source = SpeechResolutionSource.User.storageValue,
                 )
                 else -> segment.copy(
-                    characterId = override.characterId ?: segment.characterId,
-                    roleType = if (override.characterId != null &&
-                        segment.roleType == SpeechRoleType.Narrator.storageValue
-                    ) SpeechRoleType.Character.storageValue else segment.roleType,
+                    characterId = override.characterId,
+                    surfaceName = if (override.characterId == null) "未指定角色" else segment.surfaceName.takeUnless { it == "未指定角色" }.orEmpty(),
+                    roleType = SpeechRoleType.Character.storageValue,
+                    voiceEffect = "",
                     source = SpeechResolutionSource.User.storageValue,
                 )
             }

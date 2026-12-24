@@ -96,7 +96,8 @@ class UiSnapshotCaptureTest {
                         true, {}, {},
                     )
                     4 -> {
-                        val book = BookAlbum("book", "雾岛", persistentListOf(PREVIEW_ASSET, PREVIEW_ASSET), persistentListOf(PREVIEW_ASSET))
+                        val book = BookAlbum("book", "雾岛", persistentListOf(PREVIEW_ASSET, PREVIEW_ASSET), persistentListOf(PREVIEW_ASSET),
+                            io.legado.app.data.repository.ImageImpact("book",null,null,true,"preview",2,0,0,1,0,0,3,0))
                         BookCacheManageScreen(AssetsUiState(albums = persistentListOf(book)), { _ -> }, { _, _ -> },
                             BookCacheManageUiState(isLoading = false), {}, { _ -> }, onOpenReadAloudLogs = {})
                     }

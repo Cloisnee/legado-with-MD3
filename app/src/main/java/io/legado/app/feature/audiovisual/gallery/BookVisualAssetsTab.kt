@@ -62,8 +62,8 @@ internal fun BookVisualAssetsTab(albums: ImmutableList<BookAlbum>, padding: Padd
         }
     }
     pending?.let { book ->
-        AppAlertDialog(show = true, title = "清空本书图片", text = "将删除《${book.name}》全部立绘、人物寸照与分镜图片，包含相册上传图。分镜脚本保留。此操作无法撤销。",
-            onDismissRequest = { pending = null }, confirmText = "清空", onConfirm = { send(AssetsIntent.Clear(book.key)); pending = null },
+        AppAlertDialog(show = true, title = "清空本书图片", text = "《${book.name}》\n${book.impact.summary}",
+            onDismissRequest = { pending = null }, confirmText = "清空", onConfirm = { send(AssetsIntent.Clear(book.key,book.impact)); pending = null },
             dismissText = "取消", onDismiss = { pending = null })
     }
 }

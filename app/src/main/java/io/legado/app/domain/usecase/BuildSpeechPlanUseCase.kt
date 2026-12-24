@@ -87,7 +87,7 @@ class BuildSpeechPlanUseCase(
             val characterVoice = exclusive[internalId] ?: pool
             val gender = card?.gender ?: "男"
             val unassigned = role == SpeechRoleType.Character && segment.characterId == null && segment.surfaceName == "未指定角色"
-            val fallbackDialog = if (role == SpeechRoleType.Narrator || internalId in exclusive) null else dialogVoice(gender)
+            val fallbackDialog = if (role == SpeechRoleType.Narrator || internalId in exclusive) null else dialogVoice(if (unassigned) "" else gender)
             val primary = if (unassigned) fallbackDialog ?: error("请配置默认对白声线") else if (role == SpeechRoleType.Narrator) narrator else characterVoice ?: fallbackDialog ?: narrator
             val fallbackVoices = if (internalId in exclusive || unassigned) emptyList() else listOfNotNull(pool.takeIf { role != SpeechRoleType.Narrator }, fallbackDialog, narrator)
                 .distinctBy(ReadAloudVoice::id).filterNot { it.id == primary?.id }

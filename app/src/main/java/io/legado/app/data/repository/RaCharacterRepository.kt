@@ -74,12 +74,6 @@ class RaCharacterRepository(
         cards.resolveInternal(card.bookKey, id) ?: id
     }
 
-    override suspend fun deleteCharacters(characterIds: Collection<String>) = withContext(Dispatchers.IO) {
-        characterIds.forEach { id ->
-            cards.card(id)?.let { cards.deleteCard(it.bookKey, id) }
-        }
-    }
-
     override suspend fun mergeCharacters(fromCharacterId: String, toCharacterId: String, reason: String) =
         withContext(Dispatchers.IO) {
             val bookKey = cards.card(fromCharacterId)?.bookKey ?: return@withContext
@@ -236,10 +230,6 @@ class RaCharacterRepository(
         withContext(Dispatchers.IO) {
             cards.setVoiceLock(profileId, locked)
         }
-
-    override suspend fun deleteVoiceProfile(profileId: String) = withContext(Dispatchers.IO) {
-        cards.deleteVoice(profileId)
-    }
 
     // ---------------- 投影 ----------------
 

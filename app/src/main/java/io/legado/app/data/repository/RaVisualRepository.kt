@@ -317,11 +317,36 @@ class RaVisualRepository(
     suspend fun deleteChapters(bookKey: String, chapterIndexes: List<Int>, rollbackFrom: Int?): List<File> {
         val selected = if (rollbackFrom == null) chapterIndexes.filter { it >= 0 } else emptyList()
         fun removed(ch: Int) = ch in selected || (rollbackFrom != null && ch >= rollbackFrom)
-        val paths = dao.shotsOfBook(bookKey).filter { removed(it.chapterIndex) }.map { it.imagePath } +
-            dao.assetsOfBook(bookKey).filter { removed(it.effectiveChapter) }.map { it.filePath }
-        clear(bookKey, selected, rollbackFrom)
+        val shots=dao.shotsOfBook(bookKey)
+        val assets=dao.assetsOfBook(bookKey)
+        val rows=assets.associateBy { it.id }
+        val remaining = database.raBuildDao.allSegmentsOf(bookKey).filterNot { removed(it.chapterIndex) }
+        val lastSpeech = remaining.groupBy { it.characterId }.mapValues { (_,lines) -> lines.maxOf { it.chapterIndex } }
+        val keep=mutableSetOf<String>()
+        fun retain(row:RaVisualAssetEntity) {
+            var cursor:RaVisualAssetEntity?=row
+            while(cursor!=null && keep.add(cursor.id)) cursor=rows[cursor.referenceAssetId]
+        }
+        assets.filter { !removed(it.effectiveChapter) || it.source=="user" || rollbackFrom==null &&
+            it.kind!="portrait_emotion" && (lastSpeech[it.internalCardId] ?: -1)>it.effectiveChapter }.forEach(::retain)
+        val dropped=assets.filterNot { it.id in keep }
+        val alive=(assets.filter { it.id in keep }.map { it.filePath } + shots.filterNot { removed(it.chapterIndex) }.map { it.imagePath }).toSet()
+        val paths = shots.filter { removed(it.chapterIndex) }.map { it.imagePath } + dropped.map { it.filePath }
+        for (row in dropped.sortedByDescending { it.appearanceVersion*2 + if(it.kind=="portrait_emotion") 1 else 0 }) {
+            if (row.filePath.isNotBlank()) {
+                clearPortraitPathIfSame(row.internalCardId,row.filePath)
+                setPortraitPathIfSame(row.internalCardId,row.filePath,"")
+            }
+            dao.deleteAsset(row.id)
+        }
+        val styles=dao.stylesOfBook(bookKey).filter { it.source=="ai" }
+        val visible=(remaining.map { it.chapterIndex } + shots.filterNot { removed(it.chapterIndex) }.map { it.chapterIndex } +
+            assets.filter { it.id in keep }.map { it.effectiveChapter }).distinct()
+        val required=visible.mapNotNull { ch -> styles.filter { it.effectiveChapter<=ch }.maxByOrNull { it.effectiveChapter }?.effectiveChapter }.toSet()
+        dao.deleteStyles(bookKey,selected.filterNot { it in required },rollbackFrom)
+        dao.deleteShots(bookKey,selected,rollbackFrom)
         val dir = directory(bookKey).canonicalFile
-        return paths.filter { it.isNotBlank() }.map { File(TtsDirProvider.baseDir(app), it).canonicalFile }
+        return paths.filter { it.isNotBlank() && it !in alive }.map { File(TtsDirProvider.baseDir(app), it).canonicalFile }
             .filter { it.path.startsWith(dir.path + File.separator) }
     }
 
@@ -352,25 +377,6 @@ class RaVisualRepository(
         return dao.shotsOfBook(book).map { it.chapterIndex }.distinct().associateWith {
             labels[it] ?: io.legado.app.utils.ChapterLabels.of(null, it)
         }
-    }
-
-    suspend fun clearAlbum(book: String) = withContext(Dispatchers.IO) {
-        require(book != "_styles" && book.matches(Regex("[A-Za-z0-9_-]{1,160}")))
-        database.withTransaction {
-            val now = System.currentTimeMillis()
-            database.characterCardDao.allCards(book).forEach { card ->
-                if (card.portraitPath.isNotBlank()) database.characterCardDao.replacePortraitIfSame(
-                    card.internalId, card.portraitPath, "", now)
-            }
-            dao.assetsOfBook(book).forEach { asset ->
-                if (asset.source == "user") dao.deleteAsset(asset.id)
-                else dao.updateGeneratedAsset(asset.id, "PENDING", "", 0, 0, "", "", now)
-            }
-            dao.shotsOfBook(book).forEach { dao.clearShotImage(it.id, now) }
-        }
-        val old = RaPortraitRepository(app).dir(book)
-        val removed = VisualAssetStorage(app).deleteBook(book)
-        check((!old.exists() || old.deleteRecursively()) && removed) { "部分图片文件清理失败，请重试" }
     }
 
     @androidx.annotation.VisibleForTesting

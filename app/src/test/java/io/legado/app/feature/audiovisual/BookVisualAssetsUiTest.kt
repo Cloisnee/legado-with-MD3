@@ -41,7 +41,8 @@ class BookVisualAssetsUiTest {
     }
 
     @Test fun bookAssetsManagementKeepsOnlyCanonicalActionsAndSwitchesAllThreeTabs() {
-        val book = BookAlbum("book-key", "测试书", persistentListOf("portrait.webp"), persistentListOf("shot.webp"))
+        val book = BookAlbum("book-key", "测试书", persistentListOf("portrait.webp"), persistentListOf("shot.webp"),
+            io.legado.app.data.repository.ImageImpact("book-key", null,null,true,"test",1,1,2,1,1,1,4,0))
         compose.setContent {
             AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
                 BookCacheManageScreen(
@@ -91,7 +92,8 @@ class BookVisualAssetsUiTest {
     @Test fun bookAlbumKeepsTwoIndependentPhotoContainersAndClearKeepsIntentScoped() {
         val opened = mutableListOf<Pair<String, Boolean>>()
         val intents = mutableListOf<AssetsIntent>()
-        val book = BookAlbum("book-key", "测试书", persistentListOf("portrait.webp"), persistentListOf("shot.webp"))
+        val book = BookAlbum("book-key", "测试书", persistentListOf("portrait.webp"), persistentListOf("shot.webp"),
+            io.legado.app.data.repository.ImageImpact("book-key", null,null,true,"test",1,1,2,1,1,1,4,0))
         compose.setContent {
             AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
                 BookVisualAssetsTab(persistentListOf(book), androidx.compose.foundation.layout.PaddingValues(),
@@ -107,8 +109,12 @@ class BookVisualAssetsUiTest {
         compose.onNodeWithText("清空本书图片").assertIsDisplayed()
         compose.onNodeWithText("分镜脚本保留", substring = true).assertIsDisplayed()
         assertTrue(intents.isEmpty())
+        compose.onNodeWithText("基准 1 张 + 演进 1 张 + 情绪 2 张，共 4 张",substring=true).assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+        compose.runOnIdle { assertTrue(intents.isEmpty()) }
+        compose.onNodeWithContentDescription("清空本书所有立绘与分镜图").performClick()
         compose.onNodeWithText("清空").performClick()
-        compose.runOnIdle { assertTrue(intents.single() == AssetsIntent.Clear("book-key")) }
+        compose.runOnIdle { assertTrue(intents.single() == AssetsIntent.Clear("book-key",book.impact)) }
     }
 
     @Test fun transferFailureIsPersistentCopyableDialogNotAToast() {

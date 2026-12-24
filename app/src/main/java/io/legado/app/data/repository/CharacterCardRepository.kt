@@ -302,7 +302,7 @@ class CharacterCardRepository(
             }
         }
 
-    private fun applyUserOverrides(
+    internal fun applyUserOverrides(
         baseDoc: CardDocument,
         snapshotCreatedAt: Long,
         overrides: List<io.legado.app.data.entities.readaloud.RaUserOverrideEntity>,
@@ -425,10 +425,6 @@ class CharacterCardRepository(
 
     suspend fun bindVoice(entity: RaCardVoiceEntity) = withContext(Dispatchers.IO) {
         cardDao.upsertVoice(entity)
-    }
-
-    suspend fun deleteVoice(internalId: String) = withContext(Dispatchers.IO) {
-        cardDao.deleteVoice(internalId)
     }
 
     // ---------------- 人工维护 ----------------
@@ -562,17 +558,6 @@ class CharacterCardRepository(
                 updatedAt = System.currentTimeMillis(),
             ),
         )
-    }
-
-    suspend fun deleteCard(bookKey: String, internalId: String) = withContext(Dispatchers.IO) {
-        database.withTransaction {
-            val card = cardDao.cardByInternalId(internalId) ?: return@withTransaction
-            if (card.bookKey != bookKey) return@withTransaction
-            rememberCardNumber(bookKey, card.cardNumber)
-            cardDao.deleteLinksOfCard(bookKey, internalId)
-            cardDao.deleteVoice(internalId)
-            cardDao.deleteCard(internalId)
-        }
     }
 
     /** 以库中最新的别名为准；编辑、墓碑、用户锁和变更记录原子提交，保留未改项的证据。 */

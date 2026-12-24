@@ -91,6 +91,15 @@ interface CharacterCardDao {
     @Query("delete from ra_card where internalId = :internalId")
     suspend fun deleteCard(internalId: String)
 
+    @Query("delete from ra_card_version where bookKey=:book and internalCardId=:actor")
+    suspend fun deleteActorVersions(book: String, actor: String)
+
+    @Query("delete from ra_card_change where bookKey=:book and id=:change")
+    suspend fun deleteChange(book: String, change: String)
+
+    @Query("select count(*) from ra_card_voice where designProviderId=:owner and cloudVoiceId=:slot and bookKey!=:book")
+    suspend fun sharedCloudCount(book: String, owner: String, slot: String): Int
+
     @Query("delete from ra_card where bookKey = :bookKey")
     suspend fun deleteCardsOfBook(bookKey: String)
 

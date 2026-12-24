@@ -94,10 +94,10 @@ internal class AudioVisualTheaterViewModel(
                     val choices = config.cards.map { TheaterStyle(it.id, it.name) }.toImmutableList()
                     val shot = shots.firstOrNull { line.lineOrdinal in it.startLine..it.endLine } ?: shots.firstOrNull()
                     val frame = shots.frameAt(line.lineOrdinal)
-                    val narrator = line.roleType == SpeechRoleType.Narrator || line.characterId.isNullOrBlank()
+                    val narrator = line.roleType == SpeechRoleType.Narrator
                     val bucket = EmotionBucket.classify(line.emotionTag)
                     val style = visual.effectiveStyleForChapter(book, index, config)
-                    val portrait = if (narrator || shot?.shotType == "cg" || frame?.shotType == "cg") "" else {
+                    val portrait = if (narrator || line.characterId.isNullOrBlank() || shot?.shotType == "cg" || frame?.shotType == "cg") "" else {
                         portraits.theaterPortrait(book, index, requireNotNull(line.characterId), bucket)
                     }
                     TheaterUiState(
@@ -110,7 +110,7 @@ internal class AudioVisualTheaterViewModel(
                         lines = frame?.let { it.endLine - it.startLine + 1 } ?: 1,
                         moodColor = frame?.moodColor ?: "#151623",
                         lineOrdinal = line.lineOrdinal, dialogueText = line.text, isNarrator = narrator,
-                        speakerName = line.characterName, emotionTag = line.emotionTag, emotionBucket = bucket,
+                        speakerName = if (!narrator && line.characterId.isNullOrBlank()) "未指定角色" else line.characterName, emotionTag = line.emotionTag, emotionBucket = bucket,
                         portraitPath = portrait, styleCardId = style.card.id, styleName = style.card.name,
                         dialogSkinId = style.dialogSkinId, accentColor = style.card.accentColor,
                         motion = TheaterMotion(config.theaterDialogAnimStyle, config.theaterDialogAnimMs),

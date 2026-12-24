@@ -28,6 +28,7 @@ class VoiceDesignScheduler {
         task.start()
         task
     }
+    internal fun count(book: String) = synchronized(active) { active.keys.count { it.book == book } }
     fun cancelBook(book: String) {
         synchronized(active) { active.filterKeys { it.book == book }.values.toList() }.forEach { it.cancel() }
     }

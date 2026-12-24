@@ -64,7 +64,11 @@ data class ExportBookV7(
         "文档或引用格式非法：${it.message.orEmpty()}"
     }
 
-    private fun validateContent(): String? {
+    internal fun checkRuntime() {
+        validateContent(portable = false)?.let { error("资产关系未闭合：$it") }
+    }
+
+    private fun validateContent(portable: Boolean = true): String? {
         if (!BookMedia.validBook(bookKey)) return "bookKey 非法"
         val ids = cards.map { it.internalId }.toSet()
         val cardMap = cards.associateBy { it.internalId }
@@ -96,8 +100,10 @@ data class ExportBookV7(
         if (cardVersions.any { it.internalCardId !in ids || cardMap[it.internalCardId]?.cardId != it.cardId }) return "版本引用悬空"
         if (cardLinks.any { it.lowCardId !in ids || it.highCardId !in ids || it.lowCardId >= it.highCardId }) return "关联边悬空或自指"
         if (cardVoices.any { it.internalCardId !in ids || it.voiceFromCardId != null && it.voiceFromCardId !in ids ||
-            it.cloudVoiceId.isNotEmpty() || it.voiceMode !in setOf("pool", "design_local") ||
-            it.voiceMode == "design_local" && it.localRefPath.isEmpty() } || cardChanges.any { it.internalCardId !in ids }) return "声线或变更引用悬空"
+            it.voiceMode !in setOf("pool", "design_local", "design_cloud") ||
+            (portable || it.voiceMode != "design_cloud") && it.cloudVoiceId.isNotEmpty() ||
+            it.voiceMode == "design_cloud" && (portable || it.cloudVoiceId.isBlank()) ||
+            it.voiceMode == "design_local" && (!io.legado.app.help.readaloud.voice.VoiceRefAudioProcessor.matches(bookKey,it.localRefPath) || it.refTranscript.isBlank()) } || cardChanges.any { it.internalCardId !in ids }) return "声线或变更引用悬空"
         if (cardRedirects.any { it.fromCardId !in ids || it.toCardId !in ids }) return "重定向引用悬空"
         val planIds = directionPlans.map { it.id }.toSet()
         val plans = directionPlans.associateBy { it.id }
@@ -113,7 +119,14 @@ data class ExportBookV7(
                 badPath(shot.imagePath) || RaJsonCodec.decode<List<String>>(shot.presentCardIdsJson).any { it !in ids }
         }) return "分镜引用非法"
         if (visualAssets.any { row ->
-            row.internalCardId !in ids || badPath(row.filePath) || row.effectiveChapter < 0 ||
+            val parent = assets[row.referenceAssetId]
+            when (row.kind) {
+                "portrait_base" -> row.referenceAssetId != null || row.appearanceVersion != 0
+                "portrait_appearance" -> parent?.kind != "portrait_base" || row.appearanceVersion <= 0
+                "portrait_emotion" -> parent == null || parent.appearanceVersion != row.appearanceVersion
+                else -> true
+            } || parent != null && parent.source != "user" && parent.effectiveChapter > row.effectiveChapter ||
+                row.internalCardId !in ids || badPath(row.filePath) || row.effectiveChapter < 0 ||
                 row.referenceAssetId?.let { ref -> ref == row.id || assets[ref]?.internalCardId != row.internalCardId ||
                     (assets[ref]?.kind != "portrait_base" && !(row.kind == "portrait_emotion" &&
                         assets[ref]?.kind == "portrait_appearance" && assets[ref]?.appearanceVersion == row.appearanceVersion)) } == true
@@ -136,15 +149,37 @@ data class ExportBookV7(
                 if (row.getString("internalId") !in ids) return "临时号映射悬空"
             }
         }
-        val sliceRefs = slices.mapTo(HashSet()) { Triple(it.chapterIndex, it.contentHash, it.sliceNo) }
+        if (segments.any { analysisMap[it.analysisId]?.chapterIndex != it.chapterIndex } ||
+            directionPlans.any { analysisMap[it.analysisId]?.chapterIndex != it.chapterIndex } ||
+            builds.any { it.state == "SCRIPT_READY" && (analysisMap[it.analysisId]?.chapterIndex != it.chapterIndex ||
+                analysisMap[it.analysisId]?.contentHash != it.contentHash) }) return "分析时点或正文不符"
+        val segmentMap = segments.associateBy { it.id }
+        if (directionLines.any { segmentMap[it.segmentId]?.analysisId != plans[it.planId]?.analysisId }) return "演绎引用错版"
+        val batches = chapterCards.groupBy { Triple(it.sourceKey,it.chapterIndex,it.contentHash) }
+        val sourceSlices = slices.associateBy { it.analysisId to it.sliceNo }
+        fun valid(ref: io.legado.app.domain.model.readaloud.cards.CardRef): Boolean {
+            if (ref.bookKey != bookKey || ref.sliceNo <= 0 || ref.contentHash.isBlank()) return false
+            val keys = batches[Triple(ref.sourceKey,ref.chapterIndex,ref.contentHash)].orEmpty().map { it.cardBuildId } +
+                analyses.filter { it.sourceKey == ref.sourceKey && it.contentHash == ref.contentHash && it.chapterIndex == ref.chapterIndex }.map { it.id }
+            return keys.any { sourceSlices[it to ref.sliceNo]?.let { s -> s.contentHash == ref.contentHash &&
+                s.chapterIndex == ref.chapterIndex && s.text.isNotBlank() && s.end > s.start } == true }
+        }
+        if (cardChanges.any { change ->
+            JSONObject(change.beforeJson); JSONObject(change.afterJson)
+            val refs = RaJsonCodec.decode<List<io.legado.app.domain.model.readaloud.cards.CardRef>>(change.refsJson)
+            refs.any { !valid(it) } || change.op in setOf("APPEAR","MENTION") && (refs.isEmpty() || change.reason.isBlank())
+        }) return "变更引用非法"
+        if (userOverrides.any { (it.fieldKey.startsWith("different") || it.fieldKey.startsWith("cannot") || it.fieldKey=="voiceFrom") &&
+            !it.deleted && it.value.isNotBlank() && it.value !in ids && cards.none { c -> c.cardId == it.value } }) return "手工关系悬空"
         fun validateDocument(json:String):Boolean {
             val d=RaJsonCodec.decode<CardDocument>(json)
             if (d.base.name.value.isBlank() || d.base.roleType.value !in setOf("核心","路人","特殊") || d.base.gender.value !in setOf("男","女") || d.base.age.value !in setOf("幼年","少年","青年","中年","老年")) return false
             if (d.voiceFrom != null && d.voiceFrom !in ids || d.relations.any { it.targetId != null && it.targetId !in ids }) return false
-            val refs = listOf(d.base.name,d.base.roleType,d.base.gender,d.base.age).flatMap { it.refs } +
+            val refs = listOf(d.base.name,d.base.roleType,d.base.gender,d.base.age,d.base.bodyForm).flatMap { it.refs } +
                 d.base.aliases.flatMap { it.refs } + d.details.fields().values.flatten().flatMap { it.refs } +
                 d.relations.flatMap { it.refs } + d.events.flatMap { it.refs } + d.doubts.flatMap { it.refs } + d.summary.refs
-            return refs.all { ref -> ref.bookKey == bookKey && Triple(ref.chapterIndex, ref.contentHash, ref.sliceNo) in sliceRefs }
+            return refs.all(::valid) && d.chapterPresence.all { p -> p.kind in setOf("出场","提及") &&
+                p.source in setOf("S1","S3") && p.refs.isNotEmpty() && p.refs.all(::valid) }
         }
         if (cards.any { !validateDocument(it.cardDocumentJson) } || cardVersions.any { !validateDocument(it.cardDocumentJson) }) return "人物卡文档/引用非法"
         fun hasCycle(edges:Map<String,String>):Boolean = edges.keys.any { start ->

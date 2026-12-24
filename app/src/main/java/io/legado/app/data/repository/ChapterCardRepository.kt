@@ -109,7 +109,7 @@ class ChapterCardRepository(
                 buildDao.upsertBuild(RaChapterBuildEntity(
                     bookKey, sourceKey, chapterIndex, contentHash,
                     state = if (scriptReady) "SCRIPT_READY" else "CARDS_READY",
-                    analysisId = if (scriptReady) build?.analysisId else null,
+                    analysisId = if (scriptReady) build.analysisId else null,
                     createdAt = now, updatedAt = now,
                 ))
                 true
@@ -196,6 +196,8 @@ class ChapterCardRepository(
     suspend fun invalidateInFlight(bookKey: String): Long = generationGate.withDeletion(bookKey) {
         generationGate.generation()
     }
+
+    internal suspend fun preserveNumber(book: String, number: Int) = characterCards.rememberCardNumber(book,number)
 
     suspend fun nextCardNumber(bookKey: String): Int = withContext(Dispatchers.IO) {
         characterCards.nextCardNumber(bookKey)
@@ -699,16 +701,21 @@ class ChapterCardRepository(
         sourceKey: String,
         chapterIndexes: List<Int>,
         rollbackFrom: Int? = null,
+        deferPlanRemoval: Boolean = false,
     ) = withContext(Dispatchers.IO) {
-        database.withTransaction {
+        val affected = database.withTransaction {
             val now = System.currentTimeMillis()
             val chapters = if (rollbackFrom != null) {
-                val maxChapter = buildDao.allBuildsOf(bookKey).maxOfOrNull { it.chapterIndex } ?: rollbackFrom
-                (rollbackFrom..maxOf(maxChapter, rollbackFrom)).toList()
+                val touched = buildDao.allBuildsOf(bookKey).map { it.chapterIndex } + chapterCardDao.ofBook(bookKey).map { it.chapterIndex } +
+                    buildDao.allAnalysesOf(bookKey).map { it.chapterIndex } + chapterCardDao.slicesOfBook(bookKey).map { it.chapterIndex } +
+                    buildDao.overridesOfBook(bookKey).map { it.chapterIndex } + directionDao.plansOfBook(bookKey).map { it.chapterIndex } +
+                    cardDao.versionsOfBook(bookKey).map { it.chapterIndex } + chapterIndexes + rollbackFrom
+                planADao.deleteBookCheckpoints(bookKey)
+                touched.filter { it>=rollbackFrom }.distinct()
             } else {
                 chapterIndexes.distinct()
             }
-            if (chapters.isEmpty()) return@withTransaction
+            if (chapters.isEmpty()) return@withTransaction emptySet<Int>()
             chapters.forEach { planADao.deleteChapterCheckpoints(bookKey, it) }
             val analyses = buildDao.analysesForChapters(bookKey, chapters)
             if (rollbackFrom == null) chapters.forEach { chapter ->
@@ -720,6 +727,10 @@ class ChapterCardRepository(
                 buildDao.deleteAnalysesByIds(analysisIds)
             }
             if (rollbackFrom != null) chapterCardDao.deleteSlicesOfChapters(bookKey, chapters)
+            else {
+                val owners=chapterCardDao.ofBook(bookKey).map { it.cardBuildId }.toSet()
+                analysisIds.filterNot { it in owners }.forEach { chapterCardDao.deleteSlicesOfAnalysis(it) }
+            }
             buildDao.deleteOverridesOfChapters(bookKey, chapters)
             directionDao.deletePlansCompletely(directionDao.plansOfChapters(bookKey, chapters).map { it.id })
             if (rollbackFrom != null) {
@@ -749,46 +760,42 @@ class ChapterCardRepository(
             if (rollbackFrom != null) {
                 restoreCardsFromVersions(bookKey, rollbackFrom, now)
             }
-            val urls = buildDao.identitiesOf(bookKey).mapTo(HashSet()) { it.bookUrl }
-            AudioPlanStore.delete(
-                book = bookKey,
-                bookUrls = urls,
-                chapters = if (rollbackFrom == null) chapters.toSet() else null,
-                rollbackFrom = rollbackFrom,
-            )
+            chapters.toSet()
         }
+        if (!deferPlanRemoval && affected.isNotEmpty()) AudioPlanStore.delete(bookKey,
+            buildDao.identitiesOf(bookKey).mapTo(hashSetOf()) { it.bookUrl }, if(rollbackFrom==null) affected else null, rollbackFrom)
     }
 
     private suspend fun restoreCardsFromVersions(bookKey: String, fromChapter: Int, now: Long) {
-        cardDao.allCards(bookKey).forEach { card ->
-            val latest = cardDao.latestVersionBefore(bookKey, card.internalId, fromChapter)
-            if (latest == null) {
-                if (!card.userEdited) {
-                    cardDao.deleteLinksOfCard(bookKey, card.internalId)
-                    cardDao.deleteVoice(card.internalId)
-                    cardDao.deleteCard(card.internalId)
-                }
-            } else {
-                cardDao.updateStatus(card.internalId, if (cardDao.redirect(card.internalId) == null) "ACTIVE" else "MERGED", now)
-                val document = characterCards.decode(latest.cardDocumentJson)
-                if (document != null) {
-                    cardDao.updateHead(
-                        internalId = card.internalId,
-                        displayName = document.base.name.value,
-                        roleType = document.base.roleType.value,
-                        gender = document.base.gender.value,
-                        ageBand = document.base.age.value,
-                        aliasesJson = aliasArray(document),
-                        hasOpenDoubts = document.doubts.isNotEmpty(),
-                        documentJson = latest.cardDocumentJson,
-                        lastChapter = latest.chapterIndex,
-                        currentChapter = latest.chapterIndex,
-                        appearanceCount = card.appearanceCount,
-                        updatedAt = now,
-                    )
-                }
+        for (card in cardDao.allCards(bookKey)) {
+            val id = card.internalId
+            val latest = cardDao.latestVersionBefore(bookKey,id,fromChapter)
+            val overrides = planADao.overrides(bookKey,id)
+            val existing = requireNotNull(characterCards.decode(card.cardDocumentJson)) { "人物档案损坏" }
+            val user = overrides.any { !it.deleted && it.value.isNotBlank() } || existing.base.name.reason=="用户手动添加" ||
+                cardDao.voice(id)?.locked==true || existing.voiceSource=="手动" || existing.portraitSource=="手动"
+            if (latest == null && !user) {
+                cardDao.deleteLinksOfCard(bookKey,id); cardDao.deleteVoice(id); cardDao.deleteCard(id)
+                continue
             }
+            val raw = if (latest!=null) latest.cardDocumentJson.cardDoc() else {
+                fun minimal(f: io.legado.app.domain.model.readaloud.cards.CardFact) = f.copy(reason="未证实",refs=emptyList())
+                val base=existing.base
+                CardDocument(base.copy(name=minimal(base.name),roleType=minimal(base.roleType),gender=minimal(base.gender),age=minimal(base.age),
+                    bodyForm=io.legado.app.domain.model.readaloud.cards.CardFact("人形","默认人形"),aliases=emptyList()),
+                    summary=io.legado.app.domain.model.readaloud.cards.CardText(""),
+                    voiceDesign=existing.voiceDesign.takeIf { existing.voiceSource=="手动" }.orEmpty(),
+                    portraitDesign=existing.portraitDesign.takeIf { existing.portraitSource=="手动" }.orEmpty(),
+                    voiceSource=existing.voiceSource.takeIf { it=="手动" }.orEmpty(),portraitSource=existing.portraitSource.takeIf { it=="手动" }.orEmpty())
+            }
+            val doc=characterCards.applyUserOverrides(raw,latest?.createdAt ?: 0L,overrides)
+            cardDao.upsertCard(card.copy(displayName=doc.base.name.value,roleType=doc.base.roleType.value,gender=doc.base.gender.value,
+                ageBand=doc.base.age.value,aliasesJson=aliasArray(doc),hasOpenDoubts=doc.doubts.isNotEmpty(),
+                cardDocumentJson=characterCards.encode(doc),currentChapter=latest?.chapterIndex ?: -1,
+                firstChapter=if (latest==null) -1 else card.firstChapter,
+                status=if (cardDao.redirect(id)==null) "ACTIVE" else "MERGED",updatedAt=now))
         }
+        recountPresence(bookKey,cardDao.allCards(bookKey).map { it.internalId })
     }
 
     suspend fun deleteBook(bookKey: String) = withContext(Dispatchers.IO) {

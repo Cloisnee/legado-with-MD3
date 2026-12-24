@@ -190,8 +190,13 @@ class CardAssetMaintenanceTest {
             val line = "data/audio/$k/1/0001_demo.mp3"
             val paths = listOf(voice, photo, legacy, scene, line)
             paths.forEach { File(f.base, it).apply { parentFile!!.mkdirs(); writeText(it) } }
+            val silentFrames = ByteArray(417*12) { when (it%417) { 0 -> -1; 1 -> -5; 2 -> -112; else -> 0 } }
+            File(f.base,voice).writeBytes(silentFrames)
+            File(f.base,line).writeBytes(silentFrames)
+            f.room.cards.updatePortrait(cloud.internalId, File(f.base,legacy).absolutePath)
+            fun assertFile(p: String) = assertArrayEquals(if(p==voice || p==line) silentFrames else p.toByteArray(),File(f.base,p).readBytes())
             File(f.base, "$line.part_123").writeText("合成中的临时文件")
-            f.room.cards.bindVoice(RaCardVoiceEntity(id,k,voiceMode="design_local",localRefPath=voice))
+            f.room.cards.bindVoice(RaCardVoiceEntity(id,k,voiceMode="design_local",localRefPath=voice,refTranscript="测试稿"))
             f.room.cards.bindVoice(RaCardVoiceEntity(cloud.internalId,k,voiceMode="design_cloud",cloudVoiceId="never-export",locked=true))
             val a = requireNotNull(f.room.chapters.build(k, f.sourceKey, 0)?.analysisId)
             f.db.raDirectionDao.upsertPlan(RaDirectionPlanEntity("p",a,k,0,"PLAYBACK_BASE","READY"))
@@ -219,7 +224,7 @@ class CardAssetMaintenanceTest {
             assertTrue(lean.cardVoices.all { it.voiceMode == "pool" && it.localRefPath.isEmpty() })
             assertEquals("PENDING", lean.visualAssets.single().status); assertEquals("", lean.visualAssets.single().filePath)
             assertEquals("PENDING", lean.storyboardShots.single().status); assertEquals("", lean.storyboardShots.single().imagePath)
-            assertEquals(line.length.toLong(), f.maintenance.estimateExportSizeBytes(listOf(k), options).chapterAudio)
+            assertEquals(silentFrames.size.toLong(), f.maintenance.estimateExportSizeBytes(listOf(k), options).chapterAudio)
             val original = f.room.cards.card(id)
             val bytes = out.toByteArray()
             val bad = listOf(pack(entries + ("../evil.txt" to byteArrayOf(1))), pack(entries + ("/evil" to byteArrayOf(1))),
@@ -229,13 +234,13 @@ class CardAssetMaintenanceTest {
                 val result = f.maintenance.importBooksZip(source)
                 assertFalse(result.first); assertTrue(result.second.contains("失败"))
                 assertEquals(original, f.room.cards.card(id))
-                paths.forEach { assertEquals(it, File(f.base, it).readText()) }
+                paths.forEach { assertFile(it) }
             }
             assertTrue(f.maintenance.deleteBook(k, "测试"))
             paths.forEach { assertFalse(File(f.base, it).exists()) }
             val result = f.maintenance.importBooksZip(bytes.inputStream())
             assertTrue(result.second, result.first)
-            paths.dropLast(1).forEach { assertEquals(it, File(f.base, it).readText()) }
+            paths.dropLast(1).forEach { assertFile(it) }
             assertEquals(portrait, f.visual.assetsOfBook(k).single())
             assertEquals(shot, f.db.raVisualDao.shotsOfBook(k).single())
             assertEquals(voice, f.room.cards.voice(id)?.localRefPath)
@@ -283,16 +288,18 @@ class CardAssetMaintenanceTest {
             val cache = ReadAloudAudioCacheRepository(f.app)
             val key = f.bookKey
             val id = seed(f).internalId
-            val ref = File(cache.bookDir(key), "voices/$id.mp3").apply { parentFile!!.mkdirs(); writeText("人物声线") }
+            val frames = ByteArray(417*12) { when (it%417) { 0 -> -1; 1 -> -5; 2 -> -112; else -> 0 } }
+            val ref = File(cache.bookDir(key), "voices/$id.mp3").apply { parentFile!!.mkdirs(); writeBytes(frames) }
             val path = "data/audio/$key/voices/$id.mp3"
-            f.room.cards.bindVoice(RaCardVoiceEntity(id, key, voiceMode = "design_local", localRefPath = path))
+            f.room.cards.bindVoice(RaCardVoiceEntity(id, key, voiceMode = "design_local", localRefPath = path, refTranscript="人物声线"))
             cache.ensureMeta(key, f.book.bookUrl, f.book.name, f.book.author)
             val cues = listOf(0, 11).map { cache.cueFile(key, it, 1, "hash").apply { parentFile!!.mkdirs(); writeText("章节") } }
             assertTrue(key in cache.listBooks())
             assertTrue(cache.clearChapterAudio(key))
             assertTrue(cues.none { it.exists() })
             assertFalse(key in cache.listBooks())
-            assertEquals("人物声线", ref.readText())
+            assertArrayEquals(frames,ref.readBytes())
+            assertNull(f.aiVoice.preview(requireNotNull(f.room.cards.voice(id)).copy(refTranscript="")))
             assertEquals(ref, f.aiVoice.preview(requireNotNull(f.room.cards.voice(id))))
             assertTrue(f.maintenance.deleteBook(key, "测试"))
             assertFalse(cache.bookDir(key).exists())

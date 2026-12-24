@@ -3,6 +3,8 @@ package io.legado.app.ui.ttssrv
 import io.legado.app.data.repository.RaVoiceAuditionRepository
 import io.legado.app.help.readaloud.voice.VoiceDesignService
 
+import io.legado.app.data.repository.DeleteImpact
+import io.legado.app.data.repository.RaBookMaintenanceRepository
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.legado.app.data.repository.ReadAloudCatalogRepository
@@ -26,6 +28,8 @@ data class CharacterManageUiState(
     val resolvedChapters: Map<Int, ChapterLabels.Resolved> = emptyMap(),
     val roleFilter: String = "全部",
     val loading: Boolean = false,
+    val preview: DeleteImpact? = null,
+    val deleting: Boolean = false,
 ) {
     val currentBookName: String
         get() = books.firstOrNull { it.bookKey == currentBookKey }?.name ?: "默认"
@@ -35,6 +39,7 @@ class CharacterManageViewModel(
     private val builds: RaBuildGateway, private val catalog: ReadAloudCatalogRepository,
     private val characters: RaCharacterGateway, private val voicePool: ReadAloudVoicePoolRepository,
     private val designs: VoiceDesignService, private val auditions: RaVoiceAuditionRepository,
+    private val maintenance: RaBookMaintenanceRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CharacterManageUiState())
@@ -100,15 +105,38 @@ class CharacterManageViewModel(
         }
     }
 
-    fun deleteCharacters(ids: List<String>) {
-        if (ids.isEmpty()) return
+    fun dismissDeletion() { _uiState.update { if (it.deleting) it else it.copy(preview=null) } }
+
+    fun previewDeletion(ids: List<String>) {
+        val book = _uiState.value.currentBookKey
+        if (ids.isEmpty() || _uiState.value.deleting || book.isBlank()) return
+        _uiState.update { it.copy(deleting=true,preview=null) }
         viewModelScope.launch {
-            runCatching { characters.deleteCharacters(ids) }
-                .onSuccess {
-                    _effects.tryEmit("已删除 ${ids.size} 个角色")
-                    load()
+            try {
+                val preview=maintenance.previewDelete(book,ids)
+                _uiState.update { if (it.currentBookKey==book) it.copy(preview=preview) else it }
+            } catch (e:kotlinx.coroutines.CancellationException) { throw e }
+            catch (e:Exception) { _effects.emit(e.message ?: "读取影响范围失败") }
+            finally { _uiState.update { it.copy(deleting=false) } }
+        }
+    }
+
+    fun confirmDeletion(preview: DeleteImpact) {
+        val state=_uiState.value
+        if (state.deleting || preview != state.preview || state.currentBookKey != preview.book) return
+        _uiState.update { it.copy(deleting=true,preview=null) }
+        viewModelScope.launch {
+            try {
+                _effects.emit(maintenance.confirmDelete(preview))
+                load()
+            } catch (e:kotlinx.coroutines.CancellationException) { throw e }
+            catch (e:Exception) {
+                _effects.emit(e.message ?: "删除失败")
+                if (e.message=="资产已变化，请重新确认" && _uiState.value.currentBookKey==preview.book) {
+                    val next=runCatching { maintenance.previewDelete(preview.book,preview.requested) }.getOrNull()
+                    _uiState.update { it.copy(preview=next) }
                 }
-                .onFailure { _effects.tryEmit("删除失败：${it.localizedMessage ?: "未知错误"}") }
+            } finally { _uiState.update { it.copy(deleting=false) } }
         }
     }
 
