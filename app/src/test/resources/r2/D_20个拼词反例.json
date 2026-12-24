@@ -1,0 +1,204 @@
+{
+  "source": "人工构造夹具，不是真人或原始提示词；测真实生成器，beforeFragment 是旧式边界，最后一条干净对照。",
+  "common": {
+    "bodyForm": "人形",
+    "eraNote": "近现代。",
+    "style": "清透水彩。",
+    "forbid": [
+      "。，",
+      "。。",
+      "，。",
+      "，，",
+      "气质：",
+      "甲油",
+      "手持竹杖",
+      "针织衫",
+      "粗布长衫",
+      "锦缎劲装",
+      "素色长衫",
+      "深色劲装",
+      "十几岁",
+      "年轻男子",
+      "年轻女子",
+      "�"
+    ]
+  },
+  "cases": [
+    {
+      "id": "FACE-01",
+      "portraitDesign": "七八岁男童模样。",
+      "ageBand": "少年",
+      "personality": [
+        "沉静"
+      ],
+      "beforeFragment": "七八岁男童模样。，气质：沉静",
+      "contains": "七八岁"
+    },
+    {
+      "id": "FACE-02",
+      "portraitDesign": "细长眉眼，左眉有浅疤。",
+      "ageBand": "青年",
+      "personality": [
+        "沉静"
+      ],
+      "beforeFragment": "细长眉眼，左眉有浅疤。，气质：沉静",
+      "contains": "左眉"
+    },
+    {
+      "id": "FACE-03",
+      "portraitDesign": "短发，鬓角银白。",
+      "ageBand": "青年",
+      "personality": [
+        "沉静"
+      ],
+      "beforeFragment": "短发，鬓角银白。，气质：沉静",
+      "contains": "鬓角"
+    },
+    {
+      "id": "FACE-04",
+      "portraitDesign": "脸型偏圆。",
+      "ageBand": "青年",
+      "personality": [
+        "沉静"
+      ],
+      "beforeFragment": "脸型偏圆。，气质：沉静",
+      "contains": "脸型"
+    },
+    {
+      "id": "FACE-05",
+      "portraitDesign": "眉目平和。",
+      "ageBand": "青年",
+      "personality": [
+        "沉静"
+      ],
+      "beforeFragment": "眉目平和。，气质：沉静",
+      "contains": "平和"
+    },
+    {
+      "id": "FACE-06",
+      "portraitDesign": "有一颗浅痣。",
+      "ageBand": "青年",
+      "personality": [
+        "沉静"
+      ],
+      "beforeFragment": "有一颗浅痣。，气质：沉静",
+      "contains": "痣"
+    },
+    {
+      "id": "FACE-07",
+      "portraitDesign": "发色灰白。",
+      "ageBand": "青年",
+      "personality": [
+        "沉静"
+      ],
+      "beforeFragment": "发色灰白。，气质：沉静",
+      "contains": "灰白"
+    },
+    {
+      "id": "FACE-08",
+      "portraitDesign": "眼神温和。",
+      "ageBand": "青年",
+      "personality": [
+        "沉静"
+      ],
+      "beforeFragment": "眼神温和。，气质：沉静",
+      "contains": "眼神"
+    },
+    {
+      "id": "FACE-09",
+      "portraitDesign": "黑发，穿针织衫，左眉有浅疤。",
+      "ageBand": "青年",
+      "personality": [],
+      "beforeFragment": "黑发，穿针织衫，左眉有浅疤。。时代背景：近现代",
+      "contains": "左眉"
+    },
+    {
+      "id": "FACE-10",
+      "portraitDesign": "银发青年，穿粗布长衫。",
+      "ageBand": "青年",
+      "personality": [],
+      "beforeFragment": "银发青年，穿粗布长衫。。时代背景：近现代",
+      "contains": "银发"
+    },
+    {
+      "id": "FACE-11",
+      "portraitDesign": "短发，穿锦缎劲装。",
+      "ageBand": "青年",
+      "personality": [],
+      "beforeFragment": "短发，穿锦缎劲装。。时代背景：近现代",
+      "contains": "短发"
+    },
+    {
+      "id": "FACE-12",
+      "portraitDesign": "眉目平和，穿素色长衫。",
+      "ageBand": "青年",
+      "personality": [],
+      "beforeFragment": "眉目平和，穿素色长衫。。时代背景：近现代",
+      "contains": "眉目"
+    },
+    {
+      "id": "FACE-13",
+      "portraitDesign": "穿深色劲装的银发青年。",
+      "ageBand": "青年",
+      "personality": [],
+      "beforeFragment": "穿深色劲装的银发青年。。时代背景：近现代",
+      "contains": "银发"
+    },
+    {
+      "id": "FACE-14",
+      "portraitDesign": "面颊消瘦，手上涂着甲油。",
+      "ageBand": "青年",
+      "personality": [],
+      "beforeFragment": "面颊消瘦，手上涂着甲油。。时代背景：近现代",
+      "contains": "消瘦"
+    },
+    {
+      "id": "FACE-15",
+      "portraitDesign": "白眉，手持竹杖。",
+      "ageBand": "青年",
+      "personality": [],
+      "beforeFragment": "白眉，手持竹杖。。时代背景：近现代",
+      "contains": "白眉"
+    },
+    {
+      "id": "FACE-16",
+      "portraitDesign": "脸上有痣。",
+      "ageBand": "青年",
+      "personality": [],
+      "beforeFragment": "脸上有痣。。时代背景：近现代",
+      "contains": "痣"
+    },
+    {
+      "id": "FACE-17",
+      "portraitDesign": "棕色眼睛。",
+      "ageBand": "青年",
+      "personality": [],
+      "beforeFragment": "棕色眼睛。。时代背景：近现代",
+      "contains": "棕色"
+    },
+    {
+      "id": "FACE-18",
+      "portraitDesign": "发梢微卷。",
+      "ageBand": "青年",
+      "personality": [],
+      "beforeFragment": "发梢微卷。。时代背景：近现代",
+      "contains": "微卷"
+    },
+    {
+      "id": "FACE-19",
+      "portraitDesign": "黑发披肩。",
+      "ageBand": "青年",
+      "personality": [],
+      "beforeFragment": "黑发披肩。。时代背景：近现代",
+      "contains": "黑发"
+    },
+    {
+      "id": "FACE-20",
+      "portraitDesign": "眉心一道浅疤",
+      "ageBand": "青年",
+      "personality": [],
+      "beforeFragment": "眉心一道浅疤。时代背景：近现代",
+      "contains": "眉心"
+    }
+  ]
+}

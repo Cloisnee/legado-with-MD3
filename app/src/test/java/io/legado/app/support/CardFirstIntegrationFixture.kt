@@ -68,7 +68,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     val imageClients=imageClientOverride?:io.legado.app.help.readaloud.visual.ImageSynthClients()
     val imageScheduler=io.legado.app.help.readaloud.visual.ImageSynthScheduler(models,imageClients)
     val visualStorage=io.legado.app.data.repository.VisualAssetStorage(app)
-    val portraitVisual=io.legado.app.help.readaloud.visual.PortraitVisualService(app,db,room.cards,visual,visualStorage,styles,models,imageScheduler)
+    val portraitVisual=io.legado.app.help.readaloud.visual.PortraitVisualService(app,db,room.cards,visual,visualStorage,styles,models,imageScheduler,room.gate)
     val storyboardVisual=io.legado.app.help.readaloud.visual.StoryboardVisualService(app,db,visual,visualStorage,models,imageScheduler,portraitVisual,styles)
     val soundscape = SoundscapeDirectorService(db.raDirectionDao,models,ai,config,catalog,room.builds,db,room.gate,visual,styles,storyboardVisual)
     val reading = ReadingSettings()
@@ -126,7 +126,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
             key
         }
     }
-    fun newPipeline() = CardFirstPipeline(room.cards,room.chapters,config,models,ai,catalog,casting,planA,room.builds,CardBuildOwners(),genericClassifier,portraitVisual)
+    fun newPipeline() = CardFirstPipeline(room.cards,room.chapters,config,models,ai,catalog,casting,planA,room.builds,CardBuildOwners(),genericClassifier)
     suspend fun configureModels(s1:Boolean=true,s2:Boolean=true,s3:Boolean=true,director:Boolean=false) {
         models.save(AiModelsConfig(providers=listOf(AiProvider("fixture","fixture","http://127.0.0.1:${server.address.port}","fixture-key",maxConcurrency=2)),
             models=(1..3).map { AiModelEntry("stage$it","fixture","stage$it","stage$it",requestAttempts=1,validateRetries=1,timeoutMs=10_000) } +

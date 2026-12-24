@@ -21,6 +21,7 @@ import io.legado.app.help.readaloud.audio.AudioBgmPicker
 import io.legado.app.help.readaloud.audio.AudioLibrary
 import io.legado.app.help.readaloud.audio.AudioNetStore
 import io.legado.app.help.readaloud.audio.SynthLane
+import io.legado.app.help.readaloud.audio.AudioPlanStore
 import java.io.File
 
 class RaVisualRepository(
@@ -36,7 +37,7 @@ class RaVisualRepository(
 
     /** 历史版本一旦存在，连空字段也以当时为准，不能用最新头表补值。 */
     suspend fun cardVersion(book: String, owner: String, chapter: Int) =
-        database.characterCardDao.versionAt(book, owner, chapter)
+        database.characterCardDao.versionAt(book, owner, chapter)?.takeIf { it.isCurrent }
             ?: database.characterCardDao.latestVersionBefore(book, owner, chapter)
 
     /** 只叠加用户对形态、画像设计的显式纠错，不从最新头表借用未来章节的外观。 */
@@ -182,16 +183,81 @@ class RaVisualRepository(
     suspend fun chapterCues(book: String, source: String, chapter: Int) =
         cues(database.raBuildDao.getBuild(book, source, chapter)?.analysisId)
 
+    internal data class PortraitSnapshot(
+        val source: String, val analysis: String, val hash: String, val chapter: Int, val revision: Long,
+        val style: EffectiveStyle, val card: RaCardEntity, val emotions: List<String>, val script: List<String>,
+    )
+
+    internal suspend fun sourceFor(book: String, chapter: Int): String = database.raBuildDao.allBuildsOf(book)
+        .filter { it.chapterIndex == chapter && it.state == "SCRIPT_READY" }.map { it.sourceKey }.distinct()
+        .singleOrNull() ?: error("请选择本书的目标章节和来源")
+
+    /** No implicit default style, no title/roster/shot-only cast. Read published JSON outside Room locks. */
+    internal suspend fun portraitSnapshot(book: String, source: String, chapter: Int, actor: String): PortraitSnapshot {
+        require(chapter >= 0 && source.isNotBlank()) { "请先选择目标章节" }
+        val missing = "请先完成本章视听规划"
+        val cfg = styles.load()
+        val builds = database.raBuildDao
+        val row = database.withTransaction {
+            val build = builds.getBuild(book, source, chapter)?.takeIf { it.state == "SCRIPT_READY" } ?: error(missing)
+            val id = build.analysisId ?: error(missing)
+            val analysis = builds.getAnalysisById(id) ?: error(missing)
+            check(analysis.bookKey == book && analysis.chapterIndex == chapter && analysis.status == "RESOLVED" &&
+                analysis.contentHash == build.contentHash && (analysis.sourceKey == source ||
+                database.chapterCardDao.get(book, analysis.sourceKey, chapter, build.contentHash)?.cardBuildId?.let {
+                    it == database.chapterCardDao.get(book, source, chapter, build.contentHash)?.cardBuildId
+                } == true)) { missing }
+            val plan = direction.plan(id, SoundscapeDirectorService.MODULE) ?: error(missing)
+            check(plan.status == "READY" && plan.bookKey == book && plan.chapterIndex == chapter && plan.directorRevision > 0) { missing }
+            val shots = dao.shots(plan.id)
+            val segments = builds.segments(id)
+            var start = 1
+            shots.forEachIndexed { index, shot ->
+                check(shot.bookKey == book && shot.analysisId == id && shot.chapterIndex == chapter && shot.shotNo == index + 1 &&
+                    shot.startLine == start && shot.endLine in start..segments.size && shot.imagePrompt.isNotBlank()) { missing }
+                start = shot.endLine + 1
+            }
+            check(shots.isNotEmpty() && start == segments.size + 1) { missing }
+            val style = effectiveStyleForChapter(book, chapter, cfg)
+            check(style.row != null && style.row.styleCardId == style.card.id && style.card.artPrompt.isNotBlank() &&
+                cfg.cards.any { it.id == style.row.styleCardId }) { "本章没有可用画风" }
+            val context = chapterVisualContext(book, source, chapter)
+            check(actor in context.characters) { "该角色在本章没有台词" }
+            val head = database.characterCardDao.cardByInternalId(actor)?.takeIf { it.bookKey == book && it.status == "ACTIVE" }
+                ?: error("人物不存在")
+            val version = cardVersion(book, actor, chapter)
+            check(version != null || head.userEdited && head.currentChapter <= chapter) { "本章没有可用人物快照" }
+            val frozen = atChapter(head, chapter)
+            PortraitSnapshot(source, id, build.contentHash, chapter, plan.directorRevision, style, frozen,
+                context.emotions[actor].orEmpty(), segments.map { "${it.id}:${it.characterId}:${it.roleType}:${it.updatedAt}" })
+        }
+        val published = builds.identitiesOf(book).filter { it.sourceKey == source }.any {
+            val audio = AudioPlanStore.load(book, it.bookUrl, chapter)
+            audio?.analysisId == row.analysis && audio.scriptHash == row.hash && audio.directorRevision == row.revision
+        }
+        check(published) { missing }
+        return row
+    }
+
     data class ChapterVisualContext(val characters:List<String>,val emotions:Map<String,List<String>>)
-    suspend fun chapterVisualContext(book:String,source:String,chapter:Int):ChapterVisualContext {
-        val build=database.raBuildDao.getBuild(book,source,chapter)?.takeIf{it.state=="SCRIPT_READY"}?:return ChapterVisualContext(emptyList(),emptyMap())
-        val segments=database.raBuildDao.segments(build.analysisId?:return ChapterVisualContext(emptyList(),emptyMap()))
-        val characters=segments.mapNotNull{it.characterId}.distinct()
-        val linePlan=database.raDirectionDao.plan(build.analysisId,"LINE_PERFORMANCE")
-        val bySegment=linePlan?.let{database.raDirectionDao.lines(it.id)}.orEmpty().associateBy{it.segmentId}
-        val emotions=segments.mapNotNull { segment->segment.characterId?.let { it to (bySegment[segment.id]?.emotionTag.orEmpty()) } }
-            .groupBy({it.first},{it.second})
-        return ChapterVisualContext(characters,emotions)
+    suspend fun chapterVisualContext(book: String, source: String, chapter: Int): ChapterVisualContext {
+        val empty = ChapterVisualContext(emptyList(), emptyMap())
+        val build = database.raBuildDao.getBuild(book, source, chapter)?.takeIf { it.state == "SCRIPT_READY" } ?: return empty
+        val id = build.analysisId ?: return empty
+        val links = database.characterCardDao.redirectsOfBook(book).filter { it.createdChapter <= chapter }
+            .associate { it.fromCardId to it.toCardId }
+        val linePlan = direction.plan(id, "LINE_PERFORMANCE")
+        val bySegment = linePlan?.let { direction.lines(it.id) }.orEmpty().associateBy { it.segmentId }
+        val actors = linkedMapOf<String, MutableList<String>>()
+        for (segment in database.raBuildDao.segments(id)) {
+            if (segment.bookKey != book || segment.chapterIndex != chapter || segment.roleType != "character" ||
+                segment.text.isBlank() || segment.surfaceName == "未指定角色") continue
+            var actor = segment.characterId?.takeIf { it.isNotBlank() } ?: continue
+            val visited = mutableSetOf<String>()
+            while (actor in links && visited.add(actor)) actor = links.getValue(actor)
+            if (actor !in visited) actors.getOrPut(actor) { mutableListOf() }.add(bySegment[segment.id]?.emotionTag.orEmpty())
+        }
+        return ChapterVisualContext(actors.keys.toList(), actors)
     }
 
     data class Portrait(val id: String, val name: String, val path: String)

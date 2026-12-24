@@ -10,7 +10,7 @@ internal object CardDesign {
     const val USER = "手动"
     const val NONE = "不适用"
     private val boundary = Regex("[，。！？；、,;.!?\\n\\r]+")
-    private val conflicting = Regex("针织衫|长衫|劲装|甲油|指甲|竹杖|衣着|服装|衣饰|服饰|腰带|背景|场景|上衣|衬衫|武器|全身|半身|多人|手持|身穿|身着|穿着|衣袍|斗篷|披风|盔甲|长袍|衣裙|裙子|礼服|西装|外套|头戴|手上|手拿|手执|道具|饰品|肩膀|肩部|项链|配饰|铠甲|穿.+[衣衫裙裤袍服]")
+    private val conflicting = Regex("针织衫|长衫|劲装|甲油|指甲|竹杖|衣着|服装|衣饰|服饰|腰带|背景|场景|上衣|衬衫|武器|全身|半身|多人|手持|身穿|身着|穿着|衣袍|斗篷|披风|盔甲|长袍|衣裙|睡裙|裙子|礼服|西装|外套|头戴|手上|手拿|手执|道具|饰品|肩膀|肩部|项链|配饰|铠甲|穿.+[衣衫裙裤袍服]")
     private val garment = Regex("(?:身穿|穿着|穿|身着|着)?[^，。；、]{0,10}?(?:针织衫|长衫|劲装|甲油|竹杖|长袍|衣服|上衣|外套|衬衫|西装|斗篷|裙子)的")
     private val edge = " ，。！？；、,;.!?：:\t\n\r".toCharArray()
     internal fun clean(value: String, nonhuman: Boolean = false): String = value.split(boundary).mapNotNull { raw ->

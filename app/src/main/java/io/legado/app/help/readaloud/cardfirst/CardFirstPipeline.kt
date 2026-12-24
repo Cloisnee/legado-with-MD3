@@ -55,7 +55,6 @@ class CardFirstPipeline(
     private val raBuild: RaBuildGateway,
     private val owners: CardBuildOwners,
     private val genericNameClassifier: GenericNameClassifier,
-    private val portraits: io.legado.app.help.readaloud.visual.PortraitVisualService,
 ) {
 
     companion object {
@@ -64,16 +63,6 @@ class CardFirstPipeline(
         const val STAGE_CARDS_DRAFT = "CARDS_DRAFT"
         const val STAGE_CARDS_MATCHED = "CARDS_MATCHED"
         const val STAGE_SCRIPT_DRAFT = "SCRIPT_DRAFT"
-    }
-
-    private suspend fun notifyPortraits(input: ChapterCardInput, scriptReady: Boolean) {
-        try {
-            portraits.onPublished(input.bookKey, input.sourceKey, input.chapterIndex, scriptReady)
-        } catch (cancel: kotlinx.coroutines.CancellationException) {
-            throw cancel
-        } catch (failure: Exception) {
-            AppLog.putAudioVisual("【视听·面部演进·第${input.chapterIndex + 1}章】失败：${failure.javaClass.simpleName}")
-        }
     }
 
     // ---------------- ensureCards ----------------
@@ -460,7 +449,6 @@ class CardFirstPipeline(
             )
             if (!ok) return@withContext CardsOutcome.Stale
             voiceCasting.preheat(input.bookKey, publication.cards.filter { it.document.chapterPresence.isNotEmpty() }.map { it.internalId }, input.generation)
-            notifyPortraits(input, scriptReady = false)
             val row = chapterCards.chapterCards(
                 input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash,
             ) ?: return@withContext CardsOutcome.Failed("CARDS_READY 读取失败")
@@ -562,7 +550,6 @@ class CardFirstPipeline(
                         )
                     },
                 )
-                if (ok) notifyPortraits(input, scriptReady = true)
                 return@withContext if (ok) ScriptOutcome.Ready(0) else ScriptOutcome.Stale
             }
 
@@ -767,7 +754,6 @@ class CardFirstPipeline(
                 },
             )
             if (!ok) return@withContext ScriptOutcome.Stale
-            notifyPortraits(input, scriptReady = true)
             val charLines = merged.count { it.roleType == SpeechRoleType.Character.storageValue }
             AppLog.putAnalysis(
                 "【S3·$label】剧本完成：切片 ${slices.size}、人物台词 $charLines" +

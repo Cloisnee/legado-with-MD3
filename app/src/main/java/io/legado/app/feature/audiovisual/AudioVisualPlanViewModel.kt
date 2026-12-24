@@ -160,9 +160,9 @@ internal class AudioVisualPlanViewModel(
                     }
                     PlanIntent.FillShots -> generateChapter(key, false)
                     PlanIntent.RedrawShots -> generateChapter(key, true)
-                    is PlanIntent.GeneratePortrait -> portraitsService.scheduleChapter(key.book,key.index?:0,listOf(intent.cardId),priority=ImageTaskPriority.P0_MANUAL)
-                    is PlanIntent.Evolve -> portraitsService.evolveAppearance(key.book,intent.cardId,intent.summary,key.index?:0)
-                    is PlanIntent.RegenerateAsset -> portraitsService.regenerateAsset(intent.id,intent.prompt)
+                    is PlanIntent.GeneratePortrait -> portraitsService.scheduleChapter(key.book,requireNotNull(key.index) { "请先选择目标章节" },listOf(intent.cardId),priority=ImageTaskPriority.P0_MANUAL,source=key.source)
+                    is PlanIntent.Evolve -> portraitsService.evolveAppearance(key.book,intent.cardId,intent.summary,requireNotNull(key.index) { "请先选择目标章节" },key.source)
+                    is PlanIntent.RegenerateAsset -> portraitsService.regenerateAsset(intent.id,intent.prompt,key.source.takeIf { it.isNotBlank() })
                     is PlanIntent.ReplaceAsset -> portraitsService.replaceAssetFromUri(intent.id,intent.uri)
                     is PlanIntent.DeleteAsset -> portraitsService.deleteAssetFile(intent.id)
                     is PlanIntent.RegenerateShot -> storyboardService.regenerateShot(intent.id,intent.prompt)

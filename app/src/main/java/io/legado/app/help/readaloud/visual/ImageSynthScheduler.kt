@@ -19,7 +19,7 @@ data class ImageTaskEvent(val taskKey:String,val bookKey:String,val chapterIndex
 class ImageSynthScheduler(private val models:AiModelRepository,private val clients:ImageSynthClient) {
     private data class Task(val key:String,val book:String,val chapter:Int?,val priority:ImageTaskPriority,val slot:String,
         val request:ImageGenRequest,val done:suspend (ImageGenResult,ModelRef)->Unit,val failed:suspend (String)->Unit,
-        val starting:suspend ()->Unit,val order:Long,val chapterLabel:String = "")
+        val starting:suspend ()->Unit,val order:Long,val chapterLabel:String = "",val beforeRequest:suspend ()->Unit)
     private val lock=Mutex();private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val serial=AtomicLong();private val pending=mutableListOf<Task>();private val running=linkedMapOf<String,Job>()
     private val permits=HashMap<String,Int>();private val _events=MutableSharedFlow<ImageTaskEvent>(extraBufferCapacity=64)
@@ -29,7 +29,7 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
     init { scope.launch { AiModelRepository.changes.collect { lock.withLock { pump() } } } }
     suspend fun submit(taskKey:String,bookKey:String,chapterIndex:Int?,priority:ImageTaskPriority,slot:String,request:ImageGenRequest,
         onComplete:suspend (ImageGenResult,ModelRef)->Unit,onFailure:suspend (String)->Unit={},onStarted:suspend ()->Unit={},
-        chapterLabel:String = ""):Boolean {
+        chapterLabel:String = "",beforeRequest:suspend ()->Unit={}):Boolean {
         if(!scope.isActive||!taskKey.startsWith("$bookKey|")||bookKey.isBlank())return false
         return lock.withLock {
             if(!keys.add(taskKey)) {
@@ -38,7 +38,7 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
                 return@withLock true
             }
             terminalStates.remove(taskKey)
-            pending+=Task(taskKey,bookKey,chapterIndex,priority,slot,request,onComplete,onFailure,onStarted,serial.incrementAndGet(),chapterLabel)
+            pending+=Task(taskKey,bookKey,chapterIndex,priority,slot,request,onComplete,onFailure,onStarted,serial.incrementAndGet(),chapterLabel,beforeRequest)
             _events.tryEmit(ImageTaskEvent(taskKey,bookKey,chapterIndex,"QUEUED"))
             pump();true
         }
@@ -92,6 +92,10 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
                 }
                 attempts += "${ref.provider.name}/${ref.model.modelId}"
                 val result = try {
+                    task.beforeRequest()
+                    if (task.slot == "synthPortrait" && task.request.referenceImages.isNotEmpty()) {
+                        check(ref.provider.supportsImg2Img || ref.provider.platform in setOf("volc_seedream", "sensenova_image")) { "不支持参考图" }
+                    }
                     clients.synthesize(ref.provider,ref.model,task.request)
                 } catch(e:CancellationException){throw e}
                 catch(e:Exception){reason=e.message.orEmpty().take(200);null}
@@ -178,6 +182,7 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
     }
     private val activeTasks=ConcurrentTaskRegistry()
     private class ConcurrentTaskRegistry { val values=java.util.concurrent.ConcurrentHashMap<String,Task>() }
+    suspend fun contains(key: String) = lock.withLock { key in keys }
     suspend fun queuedCount()=lock.withLock{pending.size}
     suspend fun taskCount(book:String)=lock.withLock { pending.count{it.book==book}+activeTasks.values.values.count{it.book==book} }
 }

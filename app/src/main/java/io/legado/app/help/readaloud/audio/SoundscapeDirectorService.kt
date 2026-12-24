@@ -119,6 +119,18 @@ class SoundscapeDirectorService(
     private suspend fun run(c: Chapter, parent: AiSchedulerContext?, manual: Boolean, label: String) {
         if (!stillPublished(c)) return
         val prior = direction.plan(c.id, MODULE)
+        suspend fun notifyPublished() {
+            if (!current(c,parent) || !stillPublished(c)) return
+            val published = AudioPlanStore.load(c.book, c.url, c.index) ?: return
+            if (published.analysisId != c.id || published.scriptHash != c.hash ||
+                published.directorRevision != direction.plan(c.id, MODULE)?.directorRevision) return
+            visualGeneration?.let { service -> scope.launch {
+                try {
+                    if (current(c,parent) && stillPublished(c)) service.onPlanPublished(c.book,c.source,c.index,c.generation)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { AppLog.putAudioVisual("【视听·生图·$label】未提交：${e.message.orEmpty().take(120)}") }
+            } }
+        }
         if (!manual && prior?.status == "READY" && db.raVisualDao.shots(prior.id).isNotEmpty()) {
             gate.withPublication(c.book, c.generation) {
                 if (!stillPublished(c) || !current(c, parent)) return@withPublication
@@ -130,6 +142,7 @@ class SoundscapeDirectorService(
                     sfx = items[AudioTagCodec.TYPE_SFX].orEmpty())
                 AudioPlanStore.saveIfCurrent(c.book, c.url, c.index, plan) { current(c, parent) }
             }
+            notifyPublished()
             return
         }
         val refs = models.queueRefs("audioDirector")
@@ -141,7 +154,7 @@ class SoundscapeDirectorService(
         val cards = ids.distinct().mapNotNull { id -> db.characterCardDao.cardByInternalId(id)?.takeIf { it.bookKey == c.book } }
         val mapping = cards.associate { it.cardId to it.internalId }
         val official = cards.associate { it.internalId to it.cardId }
-        val portraits = visual.assetsOfBook(c.book).filter { it.kind == "portrait_base" && it.status == "READY" && it.appearanceVersion == 0 }
+        val portraits = visual.assetsOfBook(c.book).filter { it.kind == "portrait_base" && it.appearanceVersion == 0 }
         val roster = mutableListOf<Pair<String, String>>()
         val characters = cards.map { card ->
             val version = visual.cardVersion(c.book, card.internalId, c.index)
@@ -157,7 +170,9 @@ class SoundscapeDirectorService(
                 put("age", version?.ageBand ?: card.ageBand)
                 put("appearance", doc.details.appearance.joinToString("、") { it.value })
                 put("identity", doc.details.identity.joinToString("、") { it.value })
-                put("hasBasePortrait", card.portraitPath.isNotBlank() || portraits.any { it.internalCardId == card.internalId })
+                val base = portraits.firstOrNull { it.internalCardId == card.internalId }
+                put("hasBasePortrait", if (base == null) card.userEdited && card.portraitPath.isNotBlank()
+                    else base.status == "READY" && (base.source == "user" || base.effectiveChapter <= c.index))
             }
         }
         val lines = direction.plan(c.id, "LINE_PERFORMANCE")?.let { direction.lines(it.id) }.orEmpty().associateBy { it.segmentId }
@@ -202,6 +217,7 @@ class SoundscapeDirectorService(
             AudioVisualDirectorContract.validate(raw, c.segments.size, catalogSnapshot.cards.map { it.id }.toSet(),
                 mapping, style.locked, style.preferredAspect, CardContractJson.uniqueNames(roster))
         } ?: error(reason)
+        var saved = false
         gate.withPublication(c.book, c.generation) {
             val plan = db.withTransaction {
                 if (!current(c, parent) || !stillPublished(c)) return@withTransaction null
@@ -232,13 +248,10 @@ class SoundscapeDirectorService(
             if (AudioPlanStore.saveIfCurrent(c.book, c.url, c.index, plan) { current(c, parent) }) {
                 val name = catalogSnapshot.cards.find { it.id == result.styleUpdate?.styleCardId }?.name ?: style.card.name
                 AppLog.putAudioVisual("【视听·规划·$label】完成：画风 $name、镜头 ${result.storyboard.size} 镜、${plan.countsText()}")
-                if (styles.load().autoStoryboardGenEnabled) visualGeneration?.let { service -> scope.launch {
-                    runCatching {
-                        service.scheduleChapterVisuals(c.book, c.source, c.index)
-                    }
-                } }
+                saved = true
             }
         }
+        if (saved) notifyPublished()
     }
 }
 

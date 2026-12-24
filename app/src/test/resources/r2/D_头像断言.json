@@ -1,0 +1,658 @@
+{
+  "base": {
+    "script": true,
+    "plan": true,
+    "row": true,
+    "catalogHit": true,
+    "model": true,
+    "speech": true,
+    "current": true,
+    "enabled": true,
+    "storyboard": true,
+    "locked": false,
+    "freshStyleWrite": true
+  },
+  "note": "目标为有词独立人形核心，确有新任务需求，plan=true 含完整同版本持久化与发布。retry 是用户明确手动点该图，afterReady 是自动后继；shotAnchor 指自动分镜任务内部的补锚入口，关分镜时本入口不触发，独立 auto 仍可画。role/owner/画风冲突另测。",
+  "gates": [
+    {
+      "entry": "auto",
+      "scene": "正常",
+      "set": {},
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "auto",
+      "scene": "仅S2",
+      "set": {
+        "script": false,
+        "plan": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "auto",
+      "scene": "只到S3",
+      "set": {
+        "plan": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "auto",
+      "scene": "仅旧风格",
+      "set": {
+        "plan": false,
+        "locked": true
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "auto",
+      "scene": "仅默认占位",
+      "set": {
+        "row": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "auto",
+      "scene": "目录缺卡",
+      "set": {
+        "catalogHit": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "auto",
+      "scene": "没有模型",
+      "set": {
+        "model": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "auto",
+      "scene": "仅名册/分镜",
+      "set": {
+        "speech": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "auto",
+      "scene": "错版",
+      "set": {
+        "current": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "auto",
+      "scene": "自动关闭",
+      "set": {
+        "enabled": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "auto",
+      "scene": "画风沿用",
+      "set": {
+        "freshStyleWrite": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "auto",
+      "scene": "关分镜",
+      "set": {
+        "storyboard": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "manual",
+      "scene": "正常",
+      "set": {},
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "manual",
+      "scene": "仅S2",
+      "set": {
+        "script": false,
+        "plan": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "manual",
+      "scene": "只到S3",
+      "set": {
+        "plan": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "manual",
+      "scene": "仅旧风格",
+      "set": {
+        "plan": false,
+        "locked": true
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "manual",
+      "scene": "仅默认占位",
+      "set": {
+        "row": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "manual",
+      "scene": "目录缺卡",
+      "set": {
+        "catalogHit": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "manual",
+      "scene": "没有模型",
+      "set": {
+        "model": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "manual",
+      "scene": "仅名册/分镜",
+      "set": {
+        "speech": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "manual",
+      "scene": "错版",
+      "set": {
+        "current": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "manual",
+      "scene": "自动关闭",
+      "set": {
+        "enabled": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "manual",
+      "scene": "画风沿用",
+      "set": {
+        "freshStyleWrite": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "manual",
+      "scene": "关分镜",
+      "set": {
+        "storyboard": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "live",
+      "scene": "正常",
+      "set": {},
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "live",
+      "scene": "仅S2",
+      "set": {
+        "script": false,
+        "plan": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "live",
+      "scene": "只到S3",
+      "set": {
+        "plan": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "live",
+      "scene": "仅旧风格",
+      "set": {
+        "plan": false,
+        "locked": true
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "live",
+      "scene": "仅默认占位",
+      "set": {
+        "row": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "live",
+      "scene": "目录缺卡",
+      "set": {
+        "catalogHit": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "live",
+      "scene": "没有模型",
+      "set": {
+        "model": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "live",
+      "scene": "仅名册/分镜",
+      "set": {
+        "speech": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "live",
+      "scene": "错版",
+      "set": {
+        "current": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "live",
+      "scene": "自动关闭",
+      "set": {
+        "enabled": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "live",
+      "scene": "画风沿用",
+      "set": {
+        "freshStyleWrite": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "live",
+      "scene": "关分镜",
+      "set": {
+        "storyboard": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "retry",
+      "scene": "正常",
+      "set": {},
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "retry",
+      "scene": "仅S2",
+      "set": {
+        "script": false,
+        "plan": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "retry",
+      "scene": "只到S3",
+      "set": {
+        "plan": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "retry",
+      "scene": "仅旧风格",
+      "set": {
+        "plan": false,
+        "locked": true
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "retry",
+      "scene": "仅默认占位",
+      "set": {
+        "row": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "retry",
+      "scene": "目录缺卡",
+      "set": {
+        "catalogHit": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "retry",
+      "scene": "没有模型",
+      "set": {
+        "model": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "retry",
+      "scene": "仅名册/分镜",
+      "set": {
+        "speech": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "retry",
+      "scene": "错版",
+      "set": {
+        "current": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "retry",
+      "scene": "自动关闭",
+      "set": {
+        "enabled": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "retry",
+      "scene": "画风沿用",
+      "set": {
+        "freshStyleWrite": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "retry",
+      "scene": "关分镜",
+      "set": {
+        "storyboard": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "afterReady",
+      "scene": "正常",
+      "set": {},
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "afterReady",
+      "scene": "仅S2",
+      "set": {
+        "script": false,
+        "plan": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "afterReady",
+      "scene": "只到S3",
+      "set": {
+        "plan": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "afterReady",
+      "scene": "仅旧风格",
+      "set": {
+        "plan": false,
+        "locked": true
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "afterReady",
+      "scene": "仅默认占位",
+      "set": {
+        "row": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "afterReady",
+      "scene": "目录缺卡",
+      "set": {
+        "catalogHit": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "afterReady",
+      "scene": "没有模型",
+      "set": {
+        "model": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "afterReady",
+      "scene": "仅名册/分镜",
+      "set": {
+        "speech": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "afterReady",
+      "scene": "错版",
+      "set": {
+        "current": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "afterReady",
+      "scene": "自动关闭",
+      "set": {
+        "enabled": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "afterReady",
+      "scene": "画风沿用",
+      "set": {
+        "freshStyleWrite": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "afterReady",
+      "scene": "关分镜",
+      "set": {
+        "storyboard": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "shotAnchor",
+      "scene": "正常",
+      "set": {},
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "shotAnchor",
+      "scene": "仅S2",
+      "set": {
+        "script": false,
+        "plan": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "shotAnchor",
+      "scene": "只到S3",
+      "set": {
+        "plan": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "shotAnchor",
+      "scene": "仅旧风格",
+      "set": {
+        "plan": false,
+        "locked": true
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "shotAnchor",
+      "scene": "仅默认占位",
+      "set": {
+        "row": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "shotAnchor",
+      "scene": "目录缺卡",
+      "set": {
+        "catalogHit": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "shotAnchor",
+      "scene": "没有模型",
+      "set": {
+        "model": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "shotAnchor",
+      "scene": "仅名册/分镜",
+      "set": {
+        "speech": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "shotAnchor",
+      "scene": "错版",
+      "set": {
+        "current": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "shotAnchor",
+      "scene": "自动关闭",
+      "set": {
+        "enabled": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "shotAnchor",
+      "scene": "画风沿用",
+      "set": {
+        "freshStyleWrite": false
+      },
+      "allowNewPortrait": true
+    },
+    {
+      "entry": "shotAnchor",
+      "scene": "关分镜",
+      "set": {
+        "storyboard": false
+      },
+      "allowNewPortrait": false
+    }
+  ],
+  "phrases": [
+    {
+      "portrait": "七八岁男童模样。",
+      "age": "少年",
+      "keep": [
+        "七八岁"
+      ],
+      "exclude": [
+        "十几岁",
+        "气质：",
+        "。，",
+        "。。"
+      ]
+    },
+    {
+      "portrait": "穿针织衫，黑发披肩，左眉有浅疤。",
+      "keep": [
+        "黑发",
+        "左眉",
+        "浅疤"
+      ],
+      "exclude": [
+        "针织衫",
+        "气质："
+      ]
+    },
+    {
+      "portrait": "穿深色劲装的银发青年，手上涂着甲油。",
+      "keep": [
+        "银发"
+      ],
+      "exclude": [
+        "劲装",
+        "甲油"
+      ]
+    },
+    {
+      "portrait": "幼年火犬，橘色绒毛，绿眼睛。",
+      "form": "非人形",
+      "keep": [
+        "火犬",
+        "橘色",
+        "绿眼睛"
+      ],
+      "exclude": [
+        "人形脸",
+        "单人主体",
+        "十几岁",
+        "气质："
+      ]
+    },
+    {
+      "portrait": "机械甲虫，暗金金属甲壳。",
+      "form": "非人形",
+      "keep": [
+        "机械甲虫",
+        "金属甲壳"
+      ],
+      "exclude": [
+        "单人主体",
+        "肩部"
+      ]
+    }
+  ]
+}

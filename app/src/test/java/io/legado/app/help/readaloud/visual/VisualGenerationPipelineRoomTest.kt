@@ -1,6 +1,12 @@
 package io.legado.app.help.readaloud.visual
 
 import android.app.Application
+import io.legado.app.data.entities.readaloud.*
+import io.legado.app.help.readaloud.audio.AudioPlan
+import io.legado.app.help.readaloud.audio.AudioPlanStore
+import io.legado.app.domain.model.readaloud.cards.CardRef
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -87,13 +93,103 @@ class VisualGenerationPipelineRoomTest {
         withTimeout(8_000) { while(!predicate(f.visual.imagesOfBook(f.bookKey))) delay(20) }
     }
 
-    private suspend fun insertShotPlan(f:CardFirstIntegrationFixture,shots:List<RaStoryboardShotEntity>) {
-        val planId=shots.first().planId
-        val analysisId="analysis-${f.bookKey}"
-        f.db.raBuildDao.upsertBuild(RaChapterBuildEntity(f.bookKey,f.sourceKey,0,"hash","SCRIPT_READY",analysisId))
-        f.db.raDirectionDao.upsertPlan(RaDirectionPlanEntity(planId,analysisId,f.bookKey,0,
-            SoundscapeDirectorService.MODULE,"READY"))
-        f.visual.saveStoryboard(planId,shots)
+    private suspend fun ready(f: CardFirstIntegrationFixture, vararg actors: String, chapter: Int = 0,
+        shots: List<RaStoryboardShotEntity> = emptyList(), style: Boolean = true, revision: Long = 1) {
+        val b = f.bookKey
+        val a = shots.firstOrNull()?.analysisId ?: "analysis-$b-$chapter"
+        val p = shots.firstOrNull()?.planId ?: "plan-$b-$chapter"
+        val size = maxOf(1, actors.size, shots.lastOrNull()?.endLine ?: 1)
+        val db = f.db
+        if (style && f.visual.effectiveStyleForChapter(b,chapter).row == null)
+            f.visual.saveAiStyleUpdate(b,chapter,VisualStyleStore.DEFAULT)
+        db.raBuildDao.upsertAnalysis(RaChapterAnalysisEntity(a,b,f.sourceKey,chapter,"hash","cards_v1.0","RESOLVED"))
+        db.raBuildDao.upsertBuild(RaChapterBuildEntity(b,f.sourceKey,chapter,"hash","SCRIPT_READY",a))
+        db.raBuildDao.deleteSegments(a)
+        db.raBuildDao.upsertSegments(List(size) { i ->
+            val actor = actors.getOrNull(i)
+            RaSegmentEntity("$a-$i",a,b,chapter,i,0,2,i*2,"你好",if (actor == null) "narrator" else "character",i,actor)
+        })
+        db.raDirectionDao.upsertPlan(RaDirectionPlanEntity(p,a,b,chapter,SoundscapeDirectorService.MODULE,"READY"))
+        val actual = shots.ifEmpty { listOf(cg(f,actors.toList()).copy(id="shot-$a",planId=p,analysisId=a,chapterIndex=chapter)) }
+        f.visual.saveStoryboard(p,actual.dropLast(1)+actual.last().copy(endLine=size))
+        assertTrue(AudioPlanStore.save(b,f.book.bookUrl,chapter,AudioPlan(scriptHash="hash",analysisId=a,directorRevision=revision)))
+    }
+
+    private suspend fun insertShotPlan(f:CardFirstIntegrationFixture,shots:List<RaStoryboardShotEntity>,
+        actors:List<String> = shots.flatMap { RaJsonCodec.decode<List<String>>(it.presentCardIdsJson) }.distinct()) {
+        f.db.raDirectionDao.deletePlansCompletely(f.db.raDirectionDao.plansOfChapter(f.bookKey,0).map { it.id })
+        ready(f,*actors.toTypedArray(),shots=shots)
+    }
+
+    private suspend fun change(f: CardFirstIntegrationFixture, id: String, chapter: Int, text: String, doc: CardDocument? = null) {
+        val card = requireNotNull(f.room.cards.card(id))
+        val ref = CardRef(f.bookKey,f.sourceKey,chapter,"hash",1)
+        val build = "change-$chapter"
+        f.db.chapterCardDao.upsert(RaChapterCardsEntity(build,f.bookKey,f.sourceKey,chapter,"hash",build,status="CARDS_READY"))
+        f.db.chapterCardDao.upsertSlices(listOf(RaChapterSliceEntity(build,f.bookKey,chapter,1,0,0,0,text.length,text,contentHash="hash")))
+        val original = doc ?: requireNotNull(f.room.cards.document(card))
+        val updated = original.copy(details=original.details.copy(appearance=original.details.appearance+CardFact(text,"原文",listOf(ref))))
+        f.db.characterCardDao.upsertVersion(RaCardVersionEntity(build+id,f.bookKey,id,card.cardId,chapter,build,
+            card.displayName,card.roleType,card.gender,card.ageBand,cardDocumentJson=f.room.cards.encode(updated)))
+        ready(f,id,chapter=chapter)
+    }
+
+    @Test fun allSeventyTwoGatesReachTheRealSchedulerOrExplicitlyDeny() = runBlocking {
+        val matrix = org.json.JSONObject(javaClass.getResourceAsStream("/r2/D_头像断言.json")!!.bufferedReader().use { it.readText() })
+        val gates = matrix.getJSONArray("gates")
+        assertEquals(72,gates.length())
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            repeat(gates.length()) { i ->
+                val spec = gates.getJSONObject(i)
+                val flags = spec.getJSONObject("set")
+                fun flag(k:String) = flags.optBoolean(k,matrix.getJSONObject("base").getBoolean(k))
+                configure(f,flag("model"))
+                f.styles.update { it.copy(autoStoryboardGenEnabled=flag("storyboard"),autoPortraitGenEnabled=flag("enabled")) }
+                val b=f.bookKey
+                val id=characterWithAppearance(f,"演员$i")
+                val actor=if(flag("speech")) listOf(id) else emptyList()
+                val shot=cg(f,listOf(id)).copy(id="gate-$i",planId="gp-$i",analysisId="ga-$i",chapterIndex=i)
+                f.db.raVisualDao.deleteStyles(b,emptyList(),0)
+                if (flag("row")) f.visual.saveAiStyleUpdate(b,if(flag("freshStyleWrite")) i else i-1,
+                    if(flag("catalogHit")) VisualStyleStore.DEFAULT else "lost")
+                if (flag("locked")) f.visual.setUserBookStyleLock(b,VisualStyleStore.DEFAULT)
+                ready(f,*actor.toTypedArray(),chapter=i,shots=listOf(shot),style=false,revision=if(flag("current")) 1 else 2)
+                if (!flag("plan")) f.db.raDirectionDao.deletePlansCompletely(listOf(shot.planId))
+                if (!flag("script")) f.db.raBuildDao.upsertBuild(RaChapterBuildEntity(b,f.sourceKey,i,"hash","CARDS_READY"))
+                val entry = spec.getString("entry")
+                val service = f.portraitVisual
+                val allow = spec.getBoolean("allowNewPortrait")
+                val label = "$entry/${spec.getString("scene")}"
+                val before = client.requests.count { "单人主体，画面仅此一人" in it.prompt }
+                when (entry) {
+                    "auto" -> service.scheduleChapter(b,i,listOf(id),source=f.sourceKey)
+                    "manual" -> assertEquals(label,allow,service.generateBasePortraitNow(b,id,i,f.sourceKey).isSuccess)
+                    "retry" -> {
+                        val row=RaVisualAssetEntity("retry-$i",b,"portrait_base",id,effectiveChapter=i,styleCardId=VisualStyleStore.DEFAULT,status="FAILED")
+                        assertTrue(f.visual.insertAsset(row))
+                        assertEquals(label,allow,runCatching { service.regenerateAsset(row.id,source=f.sourceKey) }.isSuccess)
+                    }
+                    "live" -> f.storyboardVisual.scheduleLive(b,f.sourceKey,i,1,id)
+                    "shotAnchor" -> f.storyboardVisual.scheduleChapterVisuals(b,f.sourceKey,i)
+                    "afterReady" -> {
+                        val done=kotlinx.coroutines.CompletableDeferred<Unit>()
+                        val key="$b|$i|gate"
+                        assertTrue(f.imageScheduler.submit(key,b,i,ImageTaskPriority.P1_LIVE,"synthStoryboard",ImageGenRequest("门禁信号","","1:1"),{ _,_ -> }))
+                        f.imageScheduler.afterReady(key) { service.scheduleChapter(b,i,listOf(id),source=f.sourceKey);done.complete(Unit) }
+                        withTimeout(8000) { done.await() }
+                    }
+                    else -> error(label)
+                }
+                withTimeout(8000) { while(f.imageScheduler.taskCount(b)>0) delay(10) }
+                val delta=client.requests.count { "单人主体，画面仅此一人" in it.prompt }-before
+                assertEquals(label,if(allow) 1 else 0,delta)
+                val assets=f.visual.assetsOfBook(b).filter { it.internalCardId==id }
+                assertEquals(label,when { allow -> listOf("READY");entry=="retry" -> listOf("FAILED");else -> emptyList<String>() },assets.map { it.status })
+                if(flag("locked")) f.visual.clearUserBookStyleLock(b)
+                println("D01 $label requests=$delta")
+            }
+        }
     }
 
     @Test fun basePortraitPopulatesEmptyPathAndLazilyReusesEmotionAndAppearanceReferences()=runBlocking {
@@ -105,6 +201,7 @@ class VisualGenerationPipelineRoomTest {
             client.release=release
             client.hold={it.referenceImages.isEmpty()&&it.prompt.contains("单人主体，画面仅此一人") }
             val card=f.room.cards.createCard(f.bookKey,"基准角色","核心","女","青年",0,emptyList())
+            ready(f, card.internalId)
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(card.internalId),
                 mapOf(card.internalId to listOf("平静","开心","愤怒","开心")))
             withTimeout(3_000) { client.entered!!.await() }
@@ -123,7 +220,9 @@ class VisualGenerationPipelineRoomTest {
             assertTrue(client.requests.filter{it.referenceImages.isNotEmpty()}.any{it.prompt.contains("愤怒")})
             assertTrue("calm must reuse base without another emotion request",rows.none{it.kind=="portrait_emotion"&&it.emotionBucket=="平静"})
 
-            val appearanceId=f.portraitVisual.evolveAppearance(f.bookKey,card.internalId,"换成银色外套",0)
+            assertEquals("本章没有可核实的外貌变化",runCatching { f.portraitVisual.evolveAppearance(f.bookKey,card.internalId,"换成银色外套",0) }.exceptionOrNull()?.message)
+            change(f,card.internalId,1,"左眉留下浅疤")
+            val appearanceId=f.portraitVisual.evolveAppearance(f.bookKey,card.internalId,"左眉留下浅疤",1)
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(card.internalId))
             awaitAssets(f) { it.any{row->row.id==appearanceId&&row.status=="READY"} }
             val appearance=f.visual.asset(appearanceId)!!
@@ -149,6 +248,7 @@ class VisualGenerationPipelineRoomTest {
             val row=requireNotNull(f.room.cards.card(card.internalId))
             f.db.characterCardDao.updateHead(row.internalId,row.displayName,row.roleType,row.gender,row.ageBand,row.aliasesJson,
                 row.hasOpenDoubts,f.room.cards.encode(initial),row.lastChapter,row.currentChapter,row.appearanceCount,System.currentTimeMillis())
+            ready(f, card.internalId)
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(card.internalId),mapOf(card.internalId to listOf("愤怒")))
             awaitAssets(f){it.any{asset->asset.internalCardId==card.internalId&&asset.kind=="portrait_base"&&asset.status=="READY"} &&
                 it.any{asset->asset.internalCardId==card.internalId&&asset.kind=="portrait_emotion"&&asset.status=="READY"}}
@@ -185,17 +285,13 @@ class VisualGenerationPipelineRoomTest {
             assertTrue(shot.prompt.contains("主体形态与外观材质严格保持对应参考图一致"))
             assertFalse(shot.prompt.contains("人物五官"))
 
-            val evolved = initial.copy(details = initial.details.copy(
-                appearance = initial.details.appearance + CardFact("银甲外壳", "进化"),
-            ))
-            f.db.characterCardDao.upsertVersion(RaCardVersionEntity(
-                "wolf-v1", f.bookKey, card.internalId, card.cardId, 1, "wolf-build", card.displayName,
-                card.roleType, card.gender, card.ageBand, cardDocumentJson = f.room.cards.encode(evolved),
-            ))
-            f.portraitVisual.onPublished(f.bookKey, f.sourceKey, 1, false)
+            change(f,card.internalId,1,"银甲外壳",initial)
+            f.portraitVisual.scheduleChapter(f.bookKey, 1, listOf(card.internalId), source = f.sourceKey)
             awaitAssets(f) { rows -> rows.any { it.kind == "portrait_appearance" && it.status == "READY" } }
             val evolution = f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_appearance" }
-            assertTrue(evolution.promptText.startsWith("保持参考图中的同一主体身份，仅调整外观变化：尾巴最大、绿眼睛、银甲外壳。"))
+            assertTrue(evolution.promptText.startsWith("保持参考图中的同一主体身份，仅调整外观变化。"))
+            assertTrue(evolution.promptText,"绿眼睛，尾巴最大，银甲外壳" in evolution.promptText)
+            assertTrue(evolution.changeSummary,"新增银甲外壳" in evolution.changeSummary)
             assertFalse(evolution.promptText.contains("人脸身份"))
         }
     }
@@ -213,6 +309,7 @@ class VisualGenerationPipelineRoomTest {
             val row=requireNotNull(f.room.cards.card(card.internalId))
             f.db.characterCardDao.updateHead(row.internalId,row.displayName,row.roleType,row.gender,row.ageBand,row.aliasesJson,
                 row.hasOpenDoubts,f.room.cards.encode(initial),row.lastChapter,row.currentChapter,row.appearanceCount,System.currentTimeMillis())
+            ready(f, card.internalId)
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(card.internalId),mapOf(card.internalId to listOf("愤怒","温柔")))
             awaitAssets(f){it.any{asset->asset.internalCardId==card.internalId&&asset.kind=="portrait_base"&&asset.status=="READY"}}
             withTimeout(8_000) { while (f.imageScheduler.taskCount(f.bookKey) > 0) delay(20) }
@@ -242,6 +339,7 @@ class VisualGenerationPipelineRoomTest {
                 human.lastChapter, human.currentChapter, human.appearanceCount, System.currentTimeMillis())
             f.room.cards.addLink(f.bookKey, wolf.internalId, human.internalId, "同体")
             assertEquals(human.internalId, f.portraitVisual.resolvePortraitOwnerCardId(f.bookKey, human.internalId, 0))
+            ready(f, wolf.internalId, human.internalId)
             f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(wolf.internalId, human.internalId))
             awaitAssets(f) { rows -> rows.size == 2 && rows.all { it.kind == "portrait_base" && it.status == "READY" } }
             val bases = f.visual.assetsOfBook(f.bookKey).associateBy { it.internalCardId }
@@ -267,6 +365,7 @@ class VisualGenerationPipelineRoomTest {
             f.room.cards.updatePortrait(card.internalId,f.visual.displayImagePath(saved.relativePath))
 
             assertEquals(card.internalId,f.portraitVisual.resolvePortraitOwnerCardId(f.bookKey,card.internalId))
+            ready(f, card.internalId)
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(card.internalId),mapOf(card.internalId to listOf("开心")))
             awaitAssets(f) { rows -> rows.any{it.internalCardId==card.internalId&&it.kind=="portrait_emotion"&&it.status=="READY"} }
             assertTrue(client.requests.isNotEmpty())
@@ -289,6 +388,7 @@ class VisualGenerationPipelineRoomTest {
             configure(f)
             val dialogue=f.room.cards.createCard(f.bookKey,"路人甲","路人","女","青年",0,emptyList())
             f.styles.update{it.copy(passerbyPortraitMode="dialogue")}
+            ready(f, dialogue.internalId)
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(dialogue.internalId),mapOf(dialogue.internalId to listOf("开心")))
             awaitAssets(f){rows->rows.any{it.internalCardId==dialogue.internalId&&it.status=="READY"}}
             assertEquals(1,f.visual.assetsOfBook(f.bookKey).count{it.internalCardId==dialogue.internalId})
@@ -297,6 +397,7 @@ class VisualGenerationPipelineRoomTest {
 
             val single=f.room.cards.createCard(f.bookKey,"路人乙","路人","男","青年",0,emptyList())
             f.styles.update{it.copy(passerbyPortraitMode="single")}
+            ready(f, single.internalId)
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(single.internalId),mapOf(single.internalId to listOf("开心","愤怒")))
             awaitAssets(f){rows->rows.any{it.internalCardId==single.internalId&&it.kind=="portrait_base"&&it.status=="READY"}}
             assertEquals(1,f.visual.assetsOfBook(f.bookKey).count{it.internalCardId==single.internalId})
@@ -304,6 +405,7 @@ class VisualGenerationPipelineRoomTest {
             val off=f.room.cards.createCard(f.bookKey,"路人丙","路人","女","青年",0,emptyList())
             f.styles.update{it.copy(passerbyPortraitMode="off")}
             val count=client.requests.size
+            ready(f, off.internalId)
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(off.internalId),mapOf(off.internalId to listOf("开心")))
             assertFalse(f.visual.assetsOfBook(f.bookKey).any{it.internalCardId==off.internalId})
             assertEquals(count,client.requests.size)
@@ -372,6 +474,7 @@ class VisualGenerationPipelineRoomTest {
         CardFirstIntegrationFixture(client).use { f ->
             configure(f)
             val card=f.room.cards.createCard(f.bookKey,"缓存角色","核心","女","青年",0,emptyList())
+            ready(f, card.internalId)
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(card.internalId),mapOf(card.internalId to listOf("开心")))
             awaitAssets(f){rows->rows.count{it.status=="READY"}==2}
             f.imageScheduler.cancelBook(f.bookKey)
@@ -461,6 +564,7 @@ class VisualGenerationPipelineRoomTest {
         CardFirstIntegrationFixture(client).use { f ->
             configure(f)
             val card=f.room.cards.createCard(f.bookKey,"删除角色","核心","女","青年",0,emptyList())
+            ready(f, card.internalId)
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(card.internalId))
             awaitAssets(f){rows->rows.any{it.status=="READY"&&it.filePath.isNotBlank()}}
             val dir=File(f.base,"data/visual/${f.bookKey}")
@@ -532,7 +636,7 @@ class VisualGenerationPipelineRoomTest {
             client.entered=kotlinx.coroutines.CompletableDeferred();client.release=kotlinx.coroutines.CompletableDeferred()
             client.hold={it.prompt.contains("单人主体，画面仅此一人")}
             val shot=cg(f,listOf(id,second,third));insertShotPlan(f,listOf(shot))
-            // The chapter dialogue list is empty: CG attendance, not speech, must schedule these anchors.
+            // Only the published lines count, not the (deliberately empty) scheduler hint.
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
             withTimeout(3_000){client.entered!!.await()}
             assertEquals("PLANNED",f.visual.shot(shot.id)?.status)
@@ -633,6 +737,7 @@ class VisualGenerationPipelineRoomTest {
         CardFirstIntegrationFixture(client).use { f ->
             configure(f)
             val id=characterWithAppearance(f,"重画角色")
+            ready(f, id)
             f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(id),mapOf(id to listOf("开心")))
             awaitAssets(f){it.count{row->row.status=="READY"}==2}
             withTimeout(3_000){while(f.imageScheduler.taskCount(f.bookKey)>0)delay(10)}
@@ -646,7 +751,8 @@ class VisualGenerationPipelineRoomTest {
             f.portraitVisual.regenerateAsset(emotion.id,"重画表情差分")
             awaitAssets(f){it.any{row->row.id==emotion.id&&row.status=="READY"&&row.filePath!=emotion.filePath}}
             assertEquals(1,client.requests.single{it.prompt=="重画表情差分"}.referenceImages.size)
-            val appearance=f.portraitVisual.evolveAppearance(f.bookKey,id,"换上红色披风",0)
+            change(f,id,1,"左眉留下浅疤")
+            val appearance=f.portraitVisual.evolveAppearance(f.bookKey,id,"新疤",1)
             awaitAssets(f){it.any{row->row.id==appearance&&row.status=="READY"}}
             val old=requireNotNull(f.visual.asset(appearance))
             f.portraitVisual.regenerateAsset(appearance,"重画外观差分")
@@ -691,6 +797,7 @@ class VisualGenerationPipelineRoomTest {
                 val before=withTimeout(8_000){vm.uiState.first{it.key==key}}
                 assertTrue(before.assets.isEmpty())
                 assertEquals("",before.portraits.single().path)
+                ready(f, id)
                 f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(id))
                 val after=withTimeout(8_000){vm.uiState.first{it.key==key&&it.assets.any{a->a.internalCardId==id&&a.status=="READY"}}}
                 assertEquals(2,after.key?.index)
@@ -716,13 +823,13 @@ class VisualGenerationPipelineRoomTest {
                 val key=ChapterKey(f.bookKey,f.book.bookUrl,f.sourceKey,null)
                 vm.onIntent(PlanIntent.Open(key))
                 withTimeout(8_000){vm.uiState.first{it.key==key}}
-                vm.onIntent(PlanIntent.GeneratePortrait(id))
-                awaitAssets(f){it.any{row->row.kind=="portrait_base"&&row.status=="READY"}}
-                vm.onIntent(PlanIntent.Evolve(id,"空章换装"))
-                awaitAssets(f){it.any{row->row.kind=="portrait_appearance"&&row.status=="READY"}}
-                val rows=f.visual.assetsOfBook(f.bookKey)
-                assertEquals(setOf("portrait_base","portrait_appearance"),rows.map{it.kind}.toSet())
-                assertTrue(rows.all{it.effectiveChapter==0})
+                for (intent in listOf(PlanIntent.GeneratePortrait(id),PlanIntent.Evolve(id,"空章换装"))) {
+                    val denial=async(start=CoroutineStart.UNDISPATCHED) { vm.effects.first() }
+                    vm.onIntent(intent)
+                    assertEquals("请先选择目标章节",withTimeout(8000){denial.await()})
+                    assertTrue(f.visual.assetsOfBook(f.bookKey).isEmpty())
+                    assertEquals(0,f.imageScheduler.taskCount(f.bookKey))
+                }
                 store.clear()
             }
         } finally {store.clear();Dispatchers.resetMain()}
@@ -746,23 +853,24 @@ class VisualGenerationPipelineRoomTest {
             CardFirstIntegrationFixture(client).use { f ->
                 configure(f)
                 val id = characterWithAppearance(f, "张三")
+                ready(f,id,chapter=1)
                 if (legacy) anchor(f, id, 0, 1, Color.RED)
                 else f.portraitVisual.scheduleChapter(f.bookKey, 1, listOf(id), priority = ImageTaskPriority.P0_MANUAL)
                 awaitAssets(f) { rows -> rows.any { it.status == "READY" } }
                 val base = f.visual.assetsOfBook(f.bookKey).single()
-                assertEquals(if (legacy) 1 else 0, base.effectiveChapter)
+                assertEquals(1, base.effectiveChapter)
                 assertEquals(0, base.appearanceVersion)
                 val bytes = requireNotNull(f.visualStorage.readAsReferenceJpeg(base.filePath))
                 anchor(f, id, 1, 2, Color.BLUE)
                 f.styles.update { it.copy(autoPortraitGenEnabled = false) }
-                assertEquals(f.visual.displayImagePath(base.filePath), f.portraitVisual.theaterPortrait(f.bookKey, 0, id,
+                assertEquals("", f.portraitVisual.theaterPortrait(f.bookKey, 0, id,
                     io.legado.app.domain.model.readaloud.visual.EmotionBucket.平静))
                 insertShotPlan(f, listOf(cg(f, listOf(id))))
                 f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0)
-                awaitShots(f) { it.single().status == "READY" }
+                awaitShots(f) { rows -> rows.single { it.chapterIndex==0 }.status == "READY" }
                 val request = client.requests.single { "收口CG" in it.prompt }
-                assertEquals(1, request.referenceImages.size)
-                assertArrayEquals(bytes, request.referenceImages.single())
+                assertEquals(0, request.referenceImages.size)
+                assertArrayEquals(bytes, f.visualStorage.readAsReferenceJpeg(base.filePath))
                 assertEquals(2, f.visual.assetsOfBook(f.bookKey).size)
             }
         }
@@ -780,6 +888,11 @@ class VisualGenerationPipelineRoomTest {
             f.styles.update { it.copy(autoStoryboardGenEnabled = false) }
             val outcome = f.pipeline.ensureScript(f.input(), io.legado.app.help.readaloud.analysis.AiPriority.P0_CURRENT)
             assertTrue(outcome.toString(), outcome is io.legado.app.help.readaloud.cardfirst.ScriptOutcome.Ready)
+            assertTrue(f.visual.assetsOfBook(f.bookKey).isEmpty())
+            assertTrue(client.requests.isEmpty())
+            val active = f.db.characterCardDao.activeCards(f.bookKey).single().internalId
+            insertShotPlan(f,listOf(cg(f,listOf(active))))
+            f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(active),mapOf(active to listOf("温柔")))
             awaitAssets(f) { rows -> rows.size == 2 && rows.all { it.status == "READY" } }
             val rows = f.visual.assetsOfBook(f.bookKey)
             assertEquals(setOf("portrait_base", "portrait_emotion"), rows.map { it.kind }.toSet())
@@ -808,8 +921,13 @@ class VisualGenerationPipelineRoomTest {
             f.styles.update { it.copy(autoStoryboardGenEnabled = false) }
             f.storyboardVisual.regenerateShot(shot.id, "手动重绘")
             awaitShots(f) { it.single().status == "READY" }
-            assertEquals(1, client.requests.single { "手动重绘" in it.prompt }.referenceImages.size)
-            assertEquals("READY", f.visual.assetsOfBook(f.bookKey).single().status)
+            assertEquals(0, client.requests.single { "手动重绘" in it.prompt }.referenceImages.size)
+            assertTrue(f.visual.assetsOfBook(f.bookKey).isEmpty())
+            f.portraitVisual.generateBasePortraitNow(f.bookKey,id,0,f.sourceKey).getOrThrow()
+            awaitAssets(f) { it.singleOrNull()?.status=="READY" }
+            f.storyboardVisual.regenerateShot(shot.id,"带锚再绘")
+            awaitShots(f) { it.single().status=="READY" }
+            assertEquals(1,client.requests.single { "带锚再绘" in it.prompt }.referenceImages.size)
         }
     }
 
@@ -831,6 +949,7 @@ class VisualGenerationPipelineRoomTest {
                     card.aliasesJson, false, json, index, index, 2, System.currentTimeMillis())
             }
             assertEquals(0, f.visual.cardVersion(f.bookKey, id, 3)?.chapterIndex)
+            ready(f, id)
             f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(id))
             awaitAssets(f) { rows -> rows.any { it.kind == "portrait_base" && it.status == "READY" } }
             val base = requireNotNull(f.visualStorage.readAsReferenceJpeg(f.visual.assetsOfBook(f.bookKey).single().filePath))
@@ -858,6 +977,7 @@ class VisualGenerationPipelineRoomTest {
             val negative = "禁止错画手指"
             val chosen = VisualStyleCard("new-style", "替换画风", "画风切换", "海蓝水粉", negativePrompt = negative)
             f.styles.save(chosen)
+            ready(f, *ids.toTypedArray())
             f.portraitVisual.scheduleChapter(f.bookKey, 0, ids)
             awaitAssets(f) { it.size == 3 && it.all { row -> row.status == "READY" } }
             val primary = f.visual.assetsOfBook(f.bookKey).single { it.internalCardId == ids.first() }
@@ -897,7 +1017,7 @@ class VisualGenerationPipelineRoomTest {
             f.styles.update { it.copy(autoPortraitGenEnabled = false, autoStoryboardGenEnabled = false) }
             val id = characterWithAppearance(f, "林音")
             val shot = cg(f, emptyList()).copy(shotType = "scene")
-            insertShotPlan(f, listOf(shot))
+            insertShotPlan(f, listOf(shot),listOf(id))
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, listOf(id))
             f.storyboardVisual.scheduleLive(f.bookKey, f.sourceKey, 0, 1, id)
             f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(id))
@@ -906,6 +1026,8 @@ class VisualGenerationPipelineRoomTest {
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, listOf(id),
                 mapOf(id to listOf("愤怒")), ImageTaskPriority.P0_MANUAL)
             awaitShots(f) { it.single().status == "READY" }
+            assertTrue(f.visual.assetsOfBook(f.bookKey).isEmpty())
+            f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(id),mapOf(id to listOf("愤怒")),ImageTaskPriority.P0_MANUAL)
             awaitAssets(f) { it.size == 2 && it.all { row -> row.status == "READY" } }
             val original = f.visual.assetsOfBook(f.bookKey)
             val base = original.single { it.kind == "portrait_base" }
@@ -917,15 +1039,9 @@ class VisualGenerationPipelineRoomTest {
                 val frozen = doc.copy(details = doc.details.copy(appearance = listOf(CardFact("睡裙", "依据"), CardFact(look, "依据"))))
                 assertEquals(look, faceSummary(frozen))
             }
-            val frozen = doc.copy(details = doc.details.copy(appearance = listOf(CardFact("银发，面色苍白，红色睡裙", "依据"))))
-            f.db.characterCardDao.upsertVersion(io.legado.app.data.entities.readaloud.RaCardVersionEntity(
-                "face-v1", f.bookKey, id, card.cardId, 2, "face-build", card.displayName, card.roleType,
-                card.gender, card.ageBand, cardDocumentJson = f.room.cards.encode(frozen)))
-            repeat(2) { f.portraitVisual.onPublished(f.bookKey, f.sourceKey, 2, false) }
-            val pending = f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_appearance" }
-            assertEquals(1, pending.appearanceVersion)
-            assertEquals("PENDING", pending.status)
-            assertEquals(base.id, pending.referenceAssetId)
+            change(f,id,2,"银发，面色苍白，红色睡裙")
+            repeat(2) { f.portraitVisual.scheduleChapter(f.bookKey, 2, listOf(id), source = f.sourceKey) }
+            assertEquals(original,f.visual.assetsOfBook(f.bookKey))
             assertEquals(3, client.requests.size)
             f.styles.update { it.copy(autoPortraitGenEnabled = true, autoStoryboardGenEnabled = true) }
             assertTrue(VisualStyleStore(f.app).load().autoPortraitGenEnabled)
@@ -935,6 +1051,10 @@ class VisualGenerationPipelineRoomTest {
             val rows = f.visual.assetsOfBook(f.bookKey)
             assertTrue(rows.containsAll(original))
             val emotion = rows.single { it.kind == "portrait_emotion" && it.appearanceVersion == 1 }
+            val pending=rows.single { it.kind=="portrait_appearance" }
+            assertEquals(1,pending.appearanceVersion)
+            assertEquals(base.id,pending.referenceAssetId)
+            assertEquals("READY",pending.status)
             assertEquals(pending.id, emotion.referenceAssetId)
             assertTrue(client.requests.takeLast(2).all { "纯大头照" in it.prompt && "睡裙" !in it.prompt && it.referenceImages.size == 1 })
             assertEquals(f.visual.displayImagePath(original.single { it.kind == "portrait_emotion" }.filePath),
@@ -1004,7 +1124,8 @@ class VisualGenerationPipelineRoomTest {
             awaitAssets(f) { it.any { row -> row.status == "READY" } }
             assertEquals(2, client.requests.size)
             client.requests.forEach { request ->
-                assertTrue("十几岁少女" in request.prompt)
+                if (request === client.requests.first()) assertTrue("十几岁少女" in request.prompt)
+                else { assertTrue("少女" in request.prompt); assertFalse("十几岁" in request.prompt) }
                 assertFalse("女、少年" in request.prompt)
             }
         }
@@ -1017,15 +1138,16 @@ class VisualGenerationPipelineRoomTest {
             val card = characterWithAppearance(f, "叶舟")
             val style = VisualStyleStore.defaults.first()
             f.visual.saveAiStyleUpdate(f.bookKey, 0, style.id, "北宋年间", "细雨落在青石上")
+            ready(f, card)
             f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(card))
             awaitAssets(f) { it.singleOrNull()?.status == "READY" }
             val request = client.requests.single()
             val prompt = request.prompt
             val offsets = listOf("单人主体，画面仅此一人", "年轻女子，银色长发", "时代背景：北宋年间",
-                "画风要求：${style.artPrompt}", "构图规范：", "纯大头照", "前侧柔和漫射光").map { prompt.indexOf(it) }
+                "画风要求：${io.legado.app.help.readaloud.cardfirst.CardDesign.clean(style.artPrompt)}", "构图规范：", "纯大头照", "前侧柔和漫射光").map { prompt.indexOf(it) }
             assertEquals(0, offsets.first())
             assertTrue(prompt, offsets.zipWithNext().all { (a, b) -> a < b })
-            assertFalse("半身" in prompt || "细雨落在青石上" in prompt || "外套" in prompt || "服饰" in prompt || "肩部" in prompt)
+            assertFalse("半身" in prompt || "细雨落在青石上" in prompt || "外套" in prompt || "服饰" in prompt || "无肩部衣着" !in prompt)
             assertEquals(style.negativePrompt, request.negativePrompt)
             assertTrue(request.referenceImages.isEmpty())
         }
@@ -1091,10 +1213,16 @@ class VisualGenerationPipelineRoomTest {
                 }
                 val priority = io.legado.app.help.readaloud.analysis.AiPriority.P0_CURRENT
                 assertTrue(f.pipeline.ensureCards(f.input(), priority) is io.legado.app.help.readaloud.cardfirst.CardsOutcome.Ready)
-                awaitAssets(f) { it.singleOrNull()?.status == "READY" }
-                assertTrue(client.requests.single().prompt.contains("乌发银瞳"))
+                assertTrue(client.requests.isEmpty())
+                assertTrue(f.visual.assetsOfBook(f.bookKey).isEmpty())
                 assertTrue(f.requests.none { it.optString("model") == "stage3" })
                 assertTrue(f.pipeline.ensureScript(f.input(), priority) is io.legado.app.help.readaloud.cardfirst.ScriptOutcome.Ready)
+                assertTrue(client.requests.isEmpty())
+                val id=f.db.characterCardDao.activeCards(f.bookKey).single().internalId
+                insertShotPlan(f,listOf(cg(f,listOf(id))))
+                f.portraitVisual.scheduleChapter(f.bookKey,0,listOf(id),mapOf(id to listOf("开心")))
+                awaitAssets(f) { rows -> rows.any { it.kind=="portrait_base" && it.status=="READY" } }
+                assertTrue(client.requests.first().prompt.contains("乌发银瞳"))
                 if (mode == "base_only") {
                     assertEquals("portrait_base", f.visual.assetsOfBook(f.bookKey).single().kind)
                     assertEquals(1, client.requests.size)
@@ -1113,17 +1241,18 @@ class VisualGenerationPipelineRoomTest {
             f.styles.update { it.copy(autoPortraitGenEnabled = false, autoPortraitMode = "base_only") }
             val id = f.room.cards.createCard(f.bookKey,"手动画像","核心","女","青年",0,emptyList()).internalId
             val service = f.portraitVisual
-            assertEquals("请先生成或上传基准大头照", service.generateEmotionPortraitsNow(f.bookKey, id).exceptionOrNull()?.message)
-            val asset = service.generateBasePortraitNow(f.bookKey, id).getOrThrow()
+            ready(f, id)
+            assertEquals("请先生成或上传基准大头照", service.generateEmotionPortraitsNow(f.bookKey, id, 0, f.sourceKey).exceptionOrNull()?.message)
+            val asset = service.generateBasePortraitNow(f.bookKey, id, 0, f.sourceKey).getOrThrow()
             awaitAssets(f) { it.singleOrNull()?.status == "READY" }
             val old = requireNotNull(f.visual.asset(asset))
             assertEquals(1, f.visual.markAssetUser(asset, old.filePath, old.width, old.height))
-            assertEquals(asset, service.generateBasePortraitNow(f.bookKey, id).getOrThrow())
+            assertEquals(asset, service.generateBasePortraitNow(f.bookKey, id, 0, f.sourceKey).getOrThrow())
             awaitAssets(f) { it.singleOrNull()?.let { a -> a.status == "READY" && a.source == "ai" && a.filePath != old.filePath } == true }
             assertEquals(f.visual.displayImagePath(requireNotNull(f.visual.asset(asset)).filePath), f.room.cards.card(id)?.portraitPath)
-            assertEquals(4, service.generateEmotionPortraitsNow(f.bookKey, id).getOrThrow())
+            assertEquals(4, service.generateEmotionPortraitsNow(f.bookKey, id, 0, f.sourceKey).getOrThrow())
             awaitAssets(f) { it.size == 5 && it.all { a -> a.status == "READY" } }
-            assertEquals(0, service.generateEmotionPortraitsNow(f.bookKey, id).getOrThrow())
+            assertEquals(0, service.generateEmotionPortraitsNow(f.bookKey, id, 0, f.sourceKey).getOrThrow())
             assertEquals(4, client.requests.count { it.referenceImages.size == 1 })
         }
     }
