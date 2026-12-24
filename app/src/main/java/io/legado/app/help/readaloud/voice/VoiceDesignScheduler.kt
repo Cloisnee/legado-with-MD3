@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
 class VoiceDesignScheduler {
-    data class Key(val book: String, val id: String)
+    data class Key(val book: String, val id: String, val generation: Long = 0, val target: String = "")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val active = mutableMapOf<Key, Deferred<Result<Unit>>>()
     private val limits = VoiceSynthLimiter()

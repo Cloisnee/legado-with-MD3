@@ -261,15 +261,15 @@ class CardAssetMaintenanceTest {
         for (status in listOf(200, 503)) CardFirstIntegrationFixture().use { f ->
             MockWebServer().use { server ->
                 server.start(); f.enableDesign(server.url("/v1").toString(), cloudMode = true)
-                server.enqueue(MockResponse.Builder().code(status).body("{}").build())
+                server.enqueue(MockResponse.Builder().code(status).body("""{"success":true}""").build())
                 val one = seed(f)
                 val two = f.room.cards.createCard(f.bookKey,"借声","核心","女","青年",0,emptyList())
                 for (row in listOf(one,two)) f.room.cards.bindVoice(RaCardVoiceEntity(row.internalId,f.bookKey,
-                    designProviderId="vd", voiceMode="design_cloud", cloudVoiceId="test-cloud-$status"))
+                    designProviderId="vd@" + f.models.load().providers.first { it.id == "vd" }.voiceEpoch, voiceMode="design_cloud", cloudVoiceId="test-cloud-$status"))
                 assertTrue(f.maintenance.deleteBook(f.bookKey, "测试"))
                 val hit = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
                 val payload = org.json.JSONObject(hit.body!!.utf8()).getJSONObject("input")
-                assertEquals("delete", payload.getString("action")); assertEquals("test-cloud-$status", payload.getString("voice"))
+                assertEquals("delete_voice", payload.getString("action")); assertEquals("test-cloud-$status", payload.getString("voice_id"))
                 val file = File(f.base, "_store/pending_cloud_voice_deletes.json")
                 if (status == 200) withTimeout(5000) { while (file.readText().contains("test-cloud-$status")) delay(20) }
                 else assertTrue(file.readText().contains("test-cloud-$status"))

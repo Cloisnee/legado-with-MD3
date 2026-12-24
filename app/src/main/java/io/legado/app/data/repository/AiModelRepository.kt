@@ -40,6 +40,9 @@ data class AiProvider(
     /** 该服务商的最大并发请求数（1..8；AiRequestScheduler 按此控制许可池） */
     val maxConcurrency: Int = 1,
     val supportsImg2Img: Boolean = true,
+    val voiceProtocol: String = "auto",
+    val voiceEpoch: String = "",
+    val voiceTemplate: VoiceTemplate? = null,
 )
 
 object AiThinkingMode {
@@ -132,6 +135,9 @@ data class AiModelsConfig(
     val providers: List<AiProvider> = emptyList(),
     val models: List<AiModelEntry> = emptyList(),
     val stages: AiStageAssignments = AiStageAssignments(),
+    val voiceTemplates: List<VoiceTemplate> = emptyList(),
+    val invalidVoiceStages: Set<String> = emptySet(),
+    val configRevision: String = "",
 )
 
 class AiModelRepository(private val app: Application) {
@@ -216,7 +222,7 @@ class AiModelRepository(private val app: Application) {
             val o = JSONObject(text.removePrefix("\uFEFF").trim())
             require(o.has("providers") || o.has("models") || o.has("stages")) { "不是有效的模型配置" }
             val cfg = parse(o)
-            val ok = save(cfg)
+            val ok = synchronized(fileLock) { writeConfig(cfg, importing = true) }
             if (ok) {
                 true to "已导入：服务商 ${cfg.providers.size} · 模型 ${cfg.models.size}"
             } else {
@@ -226,6 +232,10 @@ class AiModelRepository(private val app: Application) {
     }
 
     private fun parse(o: JSONObject): AiModelsConfig {
+        val templates = o.optJSONArray("voiceTemplates")?.let { a ->
+            List(a.length()) { VoiceTemplate.parse(a.getString(it).encodeToByteArray()) }
+        }.orEmpty()
+        require(templates.distinctBy { it.id }.size == templates.size)
         val providers = buildList {
             val arr = o.optJSONArray("providers") ?: JSONArray()
             for (i in 0 until arr.length()) {
@@ -240,6 +250,9 @@ class AiModelRepository(private val app: Application) {
                         enabled = p.optBoolean("enabled", true),
                         kind = p.optNonNullString("kind").ifBlank { "chat" },
                         platform = p.optNonNullString("platform"),
+                        voiceProtocol = p.optNonNullString("voiceProtocol").ifBlank { "auto" },
+                        voiceEpoch = p.optNonNullString("voiceEpoch"),
+                        voiceTemplate = templates.find { it.id == p.optNonNullString("voiceProtocol") },
                         supportsImg2Img = p.optBoolean("supportsImg2Img", true),
                         maxConcurrency = p.optInt("maxConcurrency", 1).coerceIn(1, 8),
                     )
@@ -295,6 +308,9 @@ class AiModelRepository(private val app: Application) {
             // 历史配置里 chat/audio 可能交错存放（旧版只做追加），读取时统一归位，
             // 使分组标题稳定且不重复；下次写入会持久化为有序形态。
             providers = normalizeProviderOrder(providers),
+            configRevision = o.optNonNullString("configRevision"),
+            voiceTemplates = templates,
+            invalidVoiceStages = o.optJSONArray("invalidVoiceStages")?.let { a -> List(a.length()) { a.getString(it) }.toSet() }.orEmpty(),
             models = models,
             stages = AiStageAssignments(
                 stage1 = ids("stage1"),
@@ -316,15 +332,23 @@ class AiModelRepository(private val app: Application) {
         synchronized(fileLock) { writeConfig(cfg) }
     }
 
-    private fun writeConfig(cfg: AiModelsConfig): Boolean =
+    private fun writeConfig(input: AiModelsConfig, importing: Boolean = false): Boolean =
         runCatching {
+            val f = file()
+            val previous = if (f.isFile) parse(JSONObject(f.readText().removePrefix("\uFEFF"))) else null
+            if (!importing && input.configRevision.isNotEmpty()) require(input.configRevision == previous?.configRevision)
+            val cfg = input.reconcileVoices(previous)
             val o = JSONObject()
+            o.put("configRevision", java.util.UUID.randomUUID().toString())
+            o.put("voiceTemplates", JSONArray(cfg.voiceTemplates.map { it.source }))
+            o.put("invalidVoiceStages", JSONArray(cfg.invalidVoiceStages.toList()))
             val pArr = JSONArray()
             cfg.providers.forEach { p ->
                 pArr.put(JSONObject().apply {
                     put("id", p.id); put("name", p.name); put("baseUrl", p.baseUrl)
                     put("apiKey", p.apiKey); put("protocol", p.protocol); put("enabled", p.enabled)
                     put("kind", p.kind); put("platform", p.platform)
+                    put("voiceProtocol", p.voiceProtocol); put("voiceEpoch", p.voiceEpoch)
                     put("supportsImg2Img", p.supportsImg2Img)
                     put("maxConcurrency", p.maxConcurrency.coerceIn(1, 8))
                 })
@@ -363,11 +387,13 @@ class AiModelRepository(private val app: Application) {
                 put("synthStoryboard", JSONArray(cfg.stages.synthStoryboard))
             })
             o.put("audioSeeded", true)
-            val f = file()
-            f.parentFile?.mkdirs()
-            val text = o.toString()
-            val previous = if (f.exists()) runCatching { parse(JSONObject(f.readText().removePrefix("\uFEFF"))) }.getOrNull() else null
-            f.writeText(text)
+            val parent = requireNotNull(f.parentFile)
+            parent.mkdirs()
+            val tmp = File.createTempFile(".models-", ".tmp", parent)
+            try {
+                tmp.outputStream().use { it.write(o.toString().encodeToByteArray()); it.fd.sync() }
+                check(tmp.renameTo(f))
+            } finally { tmp.delete() }
             if (previous?.cardConfiguration() != cfg.cardConfiguration()) {
                 _cardRevision.update { it + 1 }
             }
@@ -472,6 +498,29 @@ class AiModelRepository(private val app: Application) {
         )
     }
 
+    suspend fun readVoiceTemplate(uri: android.net.Uri, kind: String): VoiceTemplate = withContext(Dispatchers.IO) {
+        val bytes = requireNotNull(app.contentResolver.openInputStream(uri)).use { stream ->
+            val result = java.io.ByteArrayOutputStream()
+            val block = ByteArray(8192)
+            while (true) {
+                val n = stream.read(block)
+                if (n < 0) break
+                require(result.size()+n <= VoiceTemplate.MAX_BYTES) { "$：文件超过 256 KiB" }
+                result.write(block, 0, n)
+            }
+            result.toByteArray()
+        }
+        VoiceTemplate.parse(bytes).also { require(it.kind == kind) { "$.kind：模板类别不匹配" } }
+    }
+
+    suspend fun commitTemplate(snapshot: AiModelsConfig, template: VoiceTemplate, delete: Boolean): Boolean {
+        val old = snapshot.voiceTemplates.find { it.id == template.id }
+        if (old != null && old.kind != template.kind || delete && old != template) return false
+        if (!delete && old == template) return true
+        return save(snapshot.copy(voiceTemplates = snapshot.voiceTemplates.filterNot { it.id == template.id } +
+            if (delete) emptyList() else listOf(template)))
+    }
+
     // ---------------- 阶段分配 ----------------
 
     suspend fun updateStage(stageKey: String, ids: List<String>): Boolean {
@@ -497,7 +546,7 @@ class AiModelRepository(private val app: Application) {
             "synthStoryboard" -> s.copy(synthStoryboard = ids)
             else -> return false
         }
-        return save(cfg.copy(stages = newStages))
+        return save(cfg.copy(stages = newStages, invalidVoiceStages = cfg.invalidVoiceStages - stageKey))
     }
 
     // ---------------- 厂商模型拉取 / 测试 / 批量与排序 ----------------
@@ -508,7 +557,13 @@ class AiModelRepository(private val app: Application) {
             runCatching {
                 val base = p.baseUrl.trim().trimEnd('/')
                 require(base.isNotBlank()) { "BaseUrl 为空" }
-                val template = VoiceSynthPlatforms.templates(p.kind).find { it.id == p.platform }
+                val target = VoiceSynthPlatforms.resolve(p)
+                if (VoiceSynthPlatforms.isVoice(p.kind)) {
+                    require(target != null && target.user == null) { "请先选择协议，或手动填写模型 ID" }
+                    if (target.id == "fish_compat") return@runCatching io.legado.app.help.readaloud.voice.VoiceHttp
+                        .catalog(p.copy(baseUrl = target.base)).filter { VoiceSynthPlatforms.resolve(p, it) != null }.map { FetchedModel(it, "audio") }
+                }
+                val template = VoiceSynthPlatforms.templates(p.kind).find { it.id == target?.id }
                 if (template != null && template.models.isNotEmpty()) return@runCatching template.models.map { FetchedModel(it, "audio") }
                 val client = http()
                 val request = when (p.protocol.lowercase()) {
@@ -572,7 +627,7 @@ class AiModelRepository(private val app: Application) {
     }
 
     suspend fun testModel(m: AiModelEntry, p: AiProvider): TestResult = withContext(Dispatchers.IO) {
-        if (VoiceSynthPlatforms.isVoice(p.kind)) return@withContext VoiceSynthPlatforms.probeProvider(p)
+        if (VoiceSynthPlatforms.isVoice(p.kind)) return@withContext VoiceSynthPlatforms.probeProvider(p, m.modelId, m.timeoutMs)
         if (p.kind == "image") return@withContext ImageSynthPlatforms.probeProvider(p)
         val start = System.currentTimeMillis()
         try {
@@ -611,10 +666,10 @@ class AiModelRepository(private val app: Application) {
                 name = name.modelId,
                 modelId = name.modelId,
                 modality = name.modalityHint,
-                enabled = false,
+                enabled = cfg.providers.any { it.id == providerId && VoiceSynthPlatforms.isVoice(it.kind) },
             )
         }
-        save(cfg.copy(models = list))
+        if (!save(cfg.copy(models = list))) return 0
         return toAdd.size
     }
 
@@ -654,8 +709,10 @@ class AiModelRepository(private val app: Application) {
         latencyMs: Long,
         message: String,
         category: String = if (ok) AiModelTestCategory.PASS else AiModelTestCategory.classify(0, message),
+        expected: Pair<AiModelEntry, AiProvider>? = null,
     ): Boolean {
         val cfg = load()
+        if (expected != null && (expected.first !in cfg.models || expected.second !in cfg.providers)) return false
         return save(
             cfg.copy(
                 models = cfg.models.map {

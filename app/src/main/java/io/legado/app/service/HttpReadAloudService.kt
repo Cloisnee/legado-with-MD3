@@ -719,7 +719,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     val cueLabel = cueLabel(index, routedVoice)
                     if (speakText.isEmpty()) {
                         AppLog.putAudio("【音频缓存·${chapterTag()}】空文本→静音占位 $cueLabel | ${snippet(text)}")
-                    } else if (!cacheFile.isValidAudio()) {
+                    } else if (!cacheFile.isValidAudio() || !aiVoice.current(routedVoice)) {
                         val t0 = System.currentTimeMillis()
                         val failReason = runCatching {
                             io.legado.app.help.readaloud.playback.AudioCachePublisher.synthesize(
@@ -745,10 +745,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                                         ) null else "系统TTS合成失败"
                                     }
 
-                                    ReadAloudVoice.ENGINE_AI_VOICE -> synthesizeWithRetry(cueLabel, speakText) {
-                                        aiVoice.synthesize(routedVoice, speakText, cueEmotion, cue?.instruction.orEmpty(),
-                                            partFile, ttsSynthTimeoutMs).reason
-                                    }
+                                    ReadAloudVoice.ENGINE_AI_VOICE -> aiVoice.synthesize(routedVoice, speakText, cueEmotion,
+                                        cue?.instruction.orEmpty(), partFile, ttsMaxRetryCount).reason
                                     ReadAloudVoice.ENGINE_TTS_SERVER -> synthesizeWithRetry(cueLabel, speakText) {
                                         // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
                                         // 情绪按冻结计划下发（角色“平静”原样保留）；插件经 ttsrv.tts.emotion 读取
@@ -793,7 +791,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                         } else {
                             // 失败不落缓存（避免「失败」被当成「已合成」）；播放时用临时静音占位
                             AppLog.putAudio(
-                                "【音频缓存·${chapterTag()}】合成失败→静音占位 $cueLabel: $failReason | ${snippet(speakText)}"
+                                "【音频缓存·${chapterTag()}】合成失败→静音跳句 $cueLabel: $failReason"
                             )
                         }
                     } else {
@@ -806,7 +804,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     // B11 响度均衡：条目增益随 MediaItem 携带（切段时应用；未启用=0）
                     val cueGainMb = if (loudnessBalanceOn) loudness.gainMbFor(routedVoice) else 0
                     val mediaItem = MediaItem.fromUri(
-                        Uri.fromFile(if (cacheFile.isValidAudio()) cacheFile else silentFile)
+                        Uri.fromFile(if (cacheFile.isValidAudio() && aiVoice.current(routedVoice)) cacheFile else silentFile)
                     ).buildUpon().setMediaId(cueGainMb.toString()).build()
 
                     launch(Main) {
@@ -1027,7 +1025,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         val label = routedVoice.speakerId.ifBlank { routedVoice.displayName }
         var result = synthesizeSingleCue(routedVoice, cue, content, prepared, segIndex)
         if (result.outcome != CueSyncOutcome.Failed) return result.outcome
-        val maxRetry = ttsMaxRetryCount
+        val maxRetry = if (routedVoice.engineType == ReadAloudVoice.ENGINE_AI_VOICE) 0 else ttsMaxRetryCount
         var n = 0
         while (n < maxRetry) {
             n++
@@ -1073,14 +1071,14 @@ class HttpReadAloudService : BaseReadAloudService(),
             // 空文本不落缓存（播放侧用静音占位）
             return CueSyncResult(CueSyncOutcome.Skipped)
         }
-        if (cacheFile.isValidAudio()) return CueSyncResult(CueSyncOutcome.Cached)
+        if (cacheFile.isValidAudio() && aiVoice.current(routedVoice)) return CueSyncResult(CueSyncOutcome.Cached)
         val failReason = runCatching {
             io.legado.app.help.readaloud.playback.AudioCachePublisher.synthesize(
                 raBuild, prepared.bookKey, prepared.chapterIndex, prepared.generation, cacheFile,
             ) { partFile ->
                 when (routedVoice.engineType) {
                     ReadAloudVoice.ENGINE_AI_VOICE -> aiVoice.synthesize(routedVoice, speakText, cue?.emotion.orEmpty(),
-                        cue?.instruction.orEmpty(), partFile, ttsSynthTimeoutMs).reason
+                        cue?.instruction.orEmpty(), partFile, ttsMaxRetryCount).reason
                     ReadAloudVoice.ENGINE_TTS_SERVER -> {
                         // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
                         val outcome = ttsServerSynthesizer.synthesize(

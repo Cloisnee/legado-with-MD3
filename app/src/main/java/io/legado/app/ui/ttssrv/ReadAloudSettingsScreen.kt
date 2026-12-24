@@ -1,5 +1,8 @@
 package io.legado.app.ui.ttssrv
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.input.pointer.pointerInput
+
 import io.legado.app.help.readaloud.voice.VoiceDesignRouteResolver
 import io.legado.app.help.readaloud.voice.VoiceDesignRouteState
 import androidx.compose.material3.RadioButton
@@ -233,12 +236,12 @@ fun ReadAloudSettingsScreen(
                         checked = st.useMultiSpeaker,
                         onCheckedChange = { enabled -> update { it.copy(useMultiSpeaker = enabled) } },
                     )
-                    androidx.compose.animation.AnimatedVisibility(visible = st.useMultiSpeaker) {
-                        Column(Modifier.fillMaxWidth().padding(start = 16.dp)) {
+                    VoiceShutter(st.useMultiSpeaker) {
+                        Column(Modifier.fillMaxWidth()) {
                             TinySwitchSettingItem(title = "核心角色启用 AI 声音设计", checked = st.enableCoreVoiceDesign,
-                                description = "核心人形建卡后并发设计，非人形分配到台词时再设计。模型未配齐时回落核心音色池。",
+                                description = "核心人形建卡后预热，非人形有台词再设计。专属台词重试失败时跳过该句，不换声。",
                                 onCheckedChange = { enabled -> update { it.copy(enableCoreVoiceDesign = enabled) } })
-                            androidx.compose.animation.AnimatedVisibility(visible = st.enableCoreVoiceDesign) {
+                            VoiceShutter(st.enableCoreVoiceDesign) {
                                 VoiceRouteHint(route, true, onNavigateToAiModelManage)
                             }
                         }
@@ -373,15 +376,15 @@ fun ReadAloudSettingsScreen(
                 SplicedColumnGroup(title = "视听与画面") {
                     TinySwitchSettingItem(
                         title = "自动生成人物大头照", checked = visual.autoPortraitGenEnabled,
-                        description = "开启后按下方策略自动生成；关闭后仅手动生成，档案页手动操作不受影响。",
+                        description = "本章视听规划完成后，只为有台词的角色生成。关闭自动后仍可按相同条件手动生成。",
                         onCheckedChange = { enabled -> scope.launch { styles.update { it.copy(autoPortraitGenEnabled = enabled) } } },
                     )
-                    androidx.compose.animation.AnimatedVisibility(visible = visual.autoPortraitGenEnabled) {
-                        Column(Modifier.fillMaxWidth().padding(start = 16.dp)) {
+                    VoiceShutter(visual.autoPortraitGenEnabled) {
+                        Column(Modifier.fillMaxWidth()) {
                             listOf("base_only" to "仅生成基准大头照", "base_and_emotion" to "生成大头照及情绪差分图").forEach { (mode, label) ->
                                 TinyClickableSettingItem(title = label,
-                                    description = if (mode == "base_only") "S2 建卡后并发生成基准大头照，不生情绪差分。"
-                                        else "S2 建卡后画基准图；S3 剧本就绪后基于基准图生成情绪差分。",
+                                    description = if (mode == "base_only") "不自动生成情绪差分。"
+                                        else "根据本章台词表情补齐差分。",
                                     trailingContent = { RadioButton(selected = visual.autoPortraitMode == mode, onClick = null) },
                                     onClick = { scope.launch { styles.update { it.copy(autoPortraitMode = mode) } } })
                             }
@@ -774,4 +777,17 @@ private fun CloudWordnetConfigSheet(
             }
         }
     }
+}
+
+
+@androidx.compose.runtime.Composable
+internal fun VoiceShutter(open: Boolean, content: @androidx.compose.runtime.Composable () -> Unit) {
+    val guard = if (open) Modifier else Modifier.clearAndSetSemantics {}.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial).changes.forEach { it.consume() }
+        }
+    }
+    androidx.compose.animation.AnimatedVisibility(visible = open, modifier = Modifier.fillMaxWidth().then(guard),
+        enter = androidx.compose.animation.expandVertically(expandFrom = androidx.compose.ui.Alignment.Top),
+        exit = androidx.compose.animation.shrinkVertically(shrinkTowards = androidx.compose.ui.Alignment.Top)) { content() }
 }

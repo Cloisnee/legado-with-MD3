@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "id": "user.demo-clone",
+  "name": "示例 · 参考音克隆",
+  "kind": "voice_clone",
+  "auth": "x-api-key",
+  "request": {
+    "method": "POST",
+    "path": "/voice/speech",
+    "headers": {
+      "Accept": "audio/mpeg"
+    },
+    "body": {
+      "model": {
+        "$var": "model"
+      },
+      "input": {
+        "$var": "text"
+      },
+      "references": [
+        {
+          "audio": {
+            "$var": "refBase64"
+          },
+          "text": {
+            "$var": "refTranscript"
+          },
+          "mime": {
+            "$var": "refMime"
+          }
+        }
+      ],
+      "delivery": {
+        "notes": {
+          "$var": "instruction"
+        },
+        "emotion": {
+          "$var": "emotion"
+        }
+      },
+      "format": "mp3"
+    }
+  },
+  "response": {
+    "mode": "raw",
+    "paths": []
+  }
+}

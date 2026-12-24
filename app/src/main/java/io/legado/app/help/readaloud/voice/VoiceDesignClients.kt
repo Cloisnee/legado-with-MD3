@@ -1,88 +1,83 @@
 package io.legado.app.help.readaloud.voice
 
 import io.legado.app.data.repository.AiProvider
-import io.legado.app.data.repository.readCancellable
+import io.legado.app.data.repository.VoiceSynthPlatforms
 import io.legado.app.help.readaloud.analysis.AiSpeechClient.ModelRef
-import okhttp3.*
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.coroutines.delay
 import org.json.JSONArray
-import org.json.JSONObject
-import java.util.Base64
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 
-internal const val SAMPLE = "山雨欲来，风过竹林，石阶上落满枯叶。此事既已定下，便不必多言，且静观其变，看看他们究竟想做什么。"
-internal const val CUSTOMIZE = "/services/audio/tts/customization"
-internal fun json(vararg items: Pair<String, Any>) = JSONObject().apply { items.forEach { (k,v) -> put(k,v) } }
-internal fun AiProvider.request(path: String) = Request.Builder().url(baseUrl.trim().trimEnd('/') + path)
-    .header("Authorization", "Bearer $apiKey")
-internal fun Request.Builder.jsonPost(payload: JSONObject) = post(payload.toString().toRequestBody("application/json".toMediaType()))
-internal object VoiceHttp {
-    private val client by lazy { OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false).build() }
-    suspend fun fetch(req: Request.Builder, timeout: Long, deleting: Boolean = false): ByteArray =
-        client.newBuilder().readTimeout(timeout, TimeUnit.MILLISECONDS).build().newCall(req.build()).readCancellable { res ->
-            if (deleting && res.code == 404) return@readCancellable byteArrayOf()
-            check(res.isSuccessful) { "人声平台 HTTP ${res.code}" }
-            res.body.bytes()
-        }
-    suspend fun mimo(ref: ModelRef, text: String, directive: String, audio: ByteArray?, timeout: Long): ByteArray {
-        val messages = JSONArray()
-        if (directive.isNotBlank()) messages.put(json("role" to "user", "content" to directive))
-        messages.put(json("role" to "assistant", "content" to text))
-        val options = json("format" to "mp3")
-        if (audio != null) options.put("voice", "data:audio/mpeg;base64," + Base64.getEncoder().encodeToString(audio))
-        val body = json("model" to ref.model.modelId, "messages" to messages, "stream" to false, "audio" to options)
-        val raw = fetch(ref.provider.request("/chat/completions").jsonPost(body), timeout)
-        return decode(JSONObject(raw.decodeToString()).getJSONArray("choices").getJSONObject(0)
-            .getJSONObject("message").getJSONObject("audio").getString("data"))
-    }
-    fun decode(data: String) = Base64.getDecoder().decode(data.substringAfter("base64,"))
-}
+internal const val SAMPLE = "清晨的风吹过窗前，远处的街道渐渐热闹起来。等你准备好了，我们就一起出发吧。"
+internal const val SHORT_SAMPLE = "雨已经停了，窗外的树叶还挂着水珠。我们沿着这条小路慢慢走回去吧。"
+internal fun sampleFor(limit: Int) = listOf(SAMPLE, SHORT_SAMPLE).firstOrNull { it.length <= limit }
+    ?: throw VoiceFailure("样文超过平台限制，请更换模型")
 
-data class VoiceDesignResult(val audioBytes: ByteArray, val cloudVoiceId: String = "", val refTranscript: String = SAMPLE)
+data class VoiceDesignResult(val audioBytes: ByteArray, val cloudVoiceId: String, val refTranscript: String)
 
 class VoiceDesignClients {
-    suspend fun design(ref: ModelRef, prompt: String): VoiceDesignResult {
-        val p = ref.provider
+    suspend fun design(ref: ModelRef, prompt: String, existing: String? = null,
+        created: suspend (String) -> Unit = {}): VoiceDesignResult = ref.operation("声音设计") { target,p ->
+        if (p.kind != "voice_design" || prompt.isBlank()) throw VoiceFailure("未填写声音设计词或类别不匹配")
         val timeout = ref.model.timeoutMs
-        return when (p.platform) {
+        val model = ref.model.modelId
+        val text = sampleFor(when (target.id) { "fish_vd" -> 150; "moss_vd" -> 300; else -> 200 })
+        val bytes = when (target.id) {
             "dashscope_vd" -> {
-                val input = json("action" to "create", "target_model" to ref.model.modelId, "voice_prompt" to prompt,
-                    "preview_text" to SAMPLE, "preferred_name" to "ra" + UUID.randomUUID().toString().take(8), "language" to "zh")
-                val body = json("model" to "qwen-voice-design", "input" to input,
-                    "parameters" to json("sample_rate" to 24000, "response_format" to "mp3"))
-                val raw = VoiceHttp.fetch(p.request(CUSTOMIZE).jsonPost(body), timeout)
-                val out = JSONObject(raw.decodeToString()).getJSONObject("output")
-                val audio = out.optJSONObject("preview_audio")?.optString("data").orEmpty()
-                VoiceDesignResult(runCatching { VoiceHttp.decode(audio) }.getOrDefault(byteArrayOf()), out.getString("voice"))
+                if (prompt.codePointCount(0,prompt.length) > 500) throw VoiceFailure("百炼设计词超过 500 字")
+                var audio = byteArrayOf()
+                val id = existing ?: run {
+                    val input = json("action" to "create_voice", "target_model" to model, "voice_prompt" to prompt,
+                        "preview_text" to text, "prefix" to "ra" + UUID.randomUUID().toString().take(8), "language_hints" to JSONArray().put("zh"))
+                    val body = json("model" to "voice-enrollment", "input" to input,
+                        "parameters" to json("sample_rate" to 24000, "response_format" to "mp3"))
+                    val out = VoiceHttp.fetch(p.request(CUSTOMIZE).jsonPost(body),timeout).document().getJSONObject("output")
+                    val slot = (out.opt("voice_id") as? String)?.takeIf { it.isNotBlank() } ?: throw VoiceFailure("未返回云端声线编号")
+                    created(slot)
+                    out.optJSONObject("preview_audio")?.let { item ->
+                        if (item.has("transcript") && item.optString("transcript") != text) throw VoiceFailure("逐字稿不一致")
+                        val data = item.optString("data").orEmpty()
+                        if (data.isNotBlank()) audio = VoiceHttp.checked(VoiceHttp.decode(data)).bytes
+                    }
+                    slot
+                }
+                var wait = 500L
+                while (true) {
+                    val out = VoiceHttp.fetch(p.enroll(json("action" to "query_voice", "voice_id" to id)), timeout).document().getJSONObject("output")
+                    when (out.optString("status")) {
+                        "OK" -> break
+                        "DEPLOYING" -> { delay(wait); wait = (wait*2).coerceAtMost(8000) }
+                        else -> throw VoiceFailure("声线未部署，请检查平台状态")
+                    }
+                }
+                return@operation VoiceDesignResult(audio,id,if (audio.isEmpty()) "" else text)
+            }
+            "moss_vd" -> {
+                val payload = json("model" to model, "input" to text, "instruction" to prompt, "delivery_method" to "audio",
+                    "response_format" to "mp3", "sample_rate" to 48000)
+                val clip = VoiceHttp.fetch(p.request("/audio/voice/generations").jsonPost(payload),timeout).raw()
+                require(clip.ext == "mp3"); clip.bytes
             }
             "fish_vd" -> {
-                val body = json("model" to ref.model.modelId, "prompt" to prompt, "text" to SAMPLE, "format" to "mp3")
-                val raw = VoiceHttp.fetch(p.request("/voice-design").jsonPost(body), timeout)
-                if (raw.firstOrNull() == '{'.code.toByte()) {
-                    val obj = JSONObject(raw.decodeToString())
-                    val audio = obj.optJSONObject("audio")?.optString("data") ?: obj.optString("audio")
-                    VoiceDesignResult(VoiceHttp.decode(audio), obj.optString("reference_id"))
-                } else VoiceDesignResult(raw)
+                require(prompt.codePointCount(0,prompt.length) <= 2000)
+                val body = json("instruction" to prompt,"reference_text" to text,"language" to "zh","n" to 1)
+                val response = VoiceHttp.fetch(p.request("/voice-design").header("model",model).jsonPost(body),timeout).document()
+                val a = response.getJSONArray("candidates")
+                (0 until a.length()).mapNotNull { i ->
+                    val item = a.optJSONObject(i) ?: return@mapNotNull null
+                    if (listOf("transcript","reference_text").any { item.has(it) && item.optString(it) != text }) return@mapNotNull null
+                    runCatching { VoiceHttp.checked(VoiceHttp.decode(item.getString("audio_base64")),"audio/wav") }.getOrNull()
+                }.minByOrNull { maxOf(8-it.seconds, it.seconds-10,0.0) }?.bytes ?: throw VoiceFailure("没有与样文匹配的 WAV 候选")
             }
-            else -> VoiceDesignResult(VoiceHttp.mimo(ref, SAMPLE, prompt, null, timeout))
+            "mimo_vd" -> VoiceHttp.mimo(p,model,text,prompt,null,timeout).bytes
+            else -> VoiceHttp.execute(requireNotNull(target.user),p,model,text,prompt,"",null,"",timeout).bytes
         }
+        VoiceDesignResult(bytes,"",text)
     }
     suspend fun delete(p: AiProvider, id: String) {
-        val request = when (p.platform) {
-            "dashscope_vd" -> p.request(CUSTOMIZE).jsonPost(json("model" to "qwen-voice-design",
-                "input" to json("action" to "delete", "voice" to id)))
-            "fish_vd" -> {
-                require(id.matches(Regex("[A-Za-z0-9_-]+")))
-                p.request("/model/$id").delete()
-            }
-            else -> error("无法识别的云端音色平台")
-        }
-        val raw = VoiceHttp.fetch(request, 15000, deleting = true)
-        if (raw.isNotEmpty()) {
-            val out = JSONObject(raw.decodeToString())
-            check(!out.has("error") && out.optString("code") in listOf("", "200", "Success", "0"))
-        }
+        val t = VoiceSynthPlatforms.resolve(p)?.takeIf { it.cloud } ?: throw VoiceFailure("原云端平台不可用")
+        val request = p.copy(baseUrl = t.base).enroll(json("action" to "delete_voice", "voice_id" to id))
+        val response = VoiceHttp.fetch(request, 0, deleting = true).document()
+        if (!response.optBoolean("success") && response.optJSONObject("output") == null && response.optString("request_id").isBlank())
+            throw VoiceFailure("平台未确认删除")
     }
 }

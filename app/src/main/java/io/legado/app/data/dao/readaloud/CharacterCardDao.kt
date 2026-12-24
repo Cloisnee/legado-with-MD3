@@ -213,6 +213,9 @@ interface CharacterCardDao {
     @Query("select * from ra_card_voice where bookKey = :bookKey order by internalCardId")
     suspend fun voicesOfBook(bookKey: String): List<RaCardVoiceEntity>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM ra_card_voice WHERE designProviderId=:owner AND cloudVoiceId=:slot)")
+    suspend fun cloudOccupied(owner: String, slot: String): Boolean
+
     @Query("delete from ra_card_voice where internalCardId = :internalCardId")
     suspend fun deleteVoice(internalCardId: String)
 

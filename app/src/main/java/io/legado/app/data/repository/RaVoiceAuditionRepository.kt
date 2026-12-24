@@ -38,10 +38,11 @@ class RaVoiceAuditionRepository(
                 val voice = ai.route()?.let { ai.voice(row, it) } ?: return@withContext Outcome.Failed("请先配置原声音设计平台")
                 val target = java.io.File.createTempFile("voice_audition_", ".mp3", app.cacheDir)
                 try {
-                    val out = ai.synthesize(voice, defaultText, "", "", target, 30000)
+                    val out = ai.synthesize(voice, defaultText, "", "", target, 0)
                     return@withContext if (out.ok) play(target.absolutePath) else Outcome.Failed(out.reason ?: "合成失败")
                 } finally { target.delete() }
             }
+            return@withContext Outcome.Failed("参考音或逐字稿不可用，请重新设计")
         }
         audition(row.voiceTag, defaultText)
     }

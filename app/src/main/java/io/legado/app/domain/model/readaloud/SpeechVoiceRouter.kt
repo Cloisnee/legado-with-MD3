@@ -19,6 +19,8 @@ object SpeechVoiceRouter {
         supportedEngineTypes: Set<String>,
         defaultRoute: SpeechEngineRoute,
     ): RoutedSpeechVoice {
+        if (cue.voice?.engineType == ReadAloudVoice.ENGINE_AI_VOICE && !cue.isChapterTitle && cue.roleType == SpeechRoleType.Character)
+            return RoutedSpeechVoice(cue.voice, usedFallback = false)
         val candidates = buildList {
             add(cue.voice)
             addAll(cue.fallbackVoices)

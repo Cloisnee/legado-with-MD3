@@ -1,0 +1,135 @@
+{
+  "use": "描述性断言，不是 API 配置或真服务返回；测试按 01 构造桩 HTTP，同一行覆盖官方和对应 custom。",
+  "cases": [
+    {
+      "case": "WIRE-01",
+      "family": "mimo",
+      "operation": "design",
+      "method": "POST",
+      "officialPath": "/v1/chat/completions",
+      "assertions": "assistant=actualText,stream=false,audio.format=mp3,user=designPrompt",
+      "forbidden": "",
+      "response": "choices[0].message.audio.data -> MP3"
+    },
+    {
+      "case": "WIRE-02",
+      "family": "mimo",
+      "operation": "clone",
+      "method": "POST",
+      "officialPath": "/v1/chat/completions",
+      "assertions": "assistant=actualText,stream=false,audio.format=mp3,audio.voice=data:<realMime>;base64,...",
+      "forbidden": "",
+      "response": "choices[0].message.audio.data -> MP3"
+    },
+    {
+      "case": "WIRE-03",
+      "family": "moss",
+      "operation": "design",
+      "method": "POST",
+      "officialPath": "/v1/audio/voice/generations",
+      "assertions": "model=moss-voice-design-2.0,input=sample,instruction=designPrompt,delivery_method=audio,response_format=mp3,sample_rate=48000",
+      "forbidden": "text,create_voice,messages",
+      "response": "mp3"
+    },
+    {
+      "case": "WIRE-04",
+      "family": "fish",
+      "operation": "account",
+      "method": "GET",
+      "officialPath": "/apikey/self",
+      "assertions": "Bearer; official origin only",
+      "forbidden": "/v1/model",
+      "response": "401 != valid"
+    },
+    {
+      "case": "WIRE-05",
+      "family": "fish_compat",
+      "operation": "catalog",
+      "method": "GET",
+      "officialPath": "/compat/v1/models",
+      "assertions": "no proof of key",
+      "forbidden": "",
+      "response": "models only"
+    },
+    {
+      "case": "WIRE-06",
+      "family": "fish",
+      "operation": "design",
+      "method": "POST",
+      "officialPath": "/v1/voice-design",
+      "assertions": "Header model=voice-design-1,instruction,reference_text=sample,language=zh,n=1",
+      "forbidden": "body.model,prompt,text,format",
+      "response": "candidates[0].audio_base64 -> WAV"
+    },
+    {
+      "case": "WIRE-07",
+      "family": "fish_native",
+      "operation": "clone",
+      "method": "POST",
+      "officialPath": "/v1/tts",
+      "assertions": "Header model=s3-pro-free,application/msgpack,text=line,references[0].audio=bin,references[0].text=transcript,format=mp3",
+      "forbidden": "reference_id,fish-audio/ in model header",
+      "response": "mp3"
+    },
+    {
+      "case": "WIRE-08",
+      "family": "fish_compat",
+      "operation": "clone",
+      "method": "POST",
+      "officialPath": "/compat/v1/audio/speech",
+      "assertions": "model=fish-audio/s3-pro-free,input=line,response_format=mp3,provider.options.fish-audio.references[0]={audio:base64,text:transcript}",
+      "forbidden": "instructions,reference_id,voice,extra_body,unrecognized references",
+      "response": "mp3"
+    },
+    {
+      "case": "WIRE-09",
+      "family": "bailian",
+      "operation": "list_voice",
+      "method": "POST",
+      "officialPath": "/api/v1/services/audio/tts/customization",
+      "assertions": "model=voice-enrollment,input.action=list_voice,input.(page_index=0,page_size=1)",
+      "forbidden": "input.voice,qwen-voice-design",
+      "response": "list only"
+    },
+    {
+      "case": "WIRE-10",
+      "family": "bailian",
+      "operation": "create_voice",
+      "method": "POST",
+      "officialPath": "/api/v1/services/audio/tts/customization",
+      "assertions": "model=voice-enrollment,input.action=create_voice,input.(target_model,preview_text=sample,voice_prompt,prefix)",
+      "forbidden": "input.voice,qwen-voice-design",
+      "response": "output.voice_id and available preview_audio.data"
+    },
+    {
+      "case": "WIRE-11",
+      "family": "bailian",
+      "operation": "query_voice",
+      "method": "POST",
+      "officialPath": "/api/v1/services/audio/tts/customization",
+      "assertions": "model=voice-enrollment,input.action=query_voice,input.(voice_id)",
+      "forbidden": "input.voice,qwen-voice-design",
+      "response": "output.status=DEPLOYING/OK/UNDEPLOYED"
+    },
+    {
+      "case": "WIRE-12",
+      "family": "bailian",
+      "operation": "delete_voice",
+      "method": "POST",
+      "officialPath": "/api/v1/services/audio/tts/customization",
+      "assertions": "model=voice-enrollment,input.action=delete_voice,input.(voice_id)",
+      "forbidden": "input.voice,qwen-voice-design",
+      "response": "success or exact confirmed absence"
+    },
+    {
+      "case": "WIRE-13",
+      "family": "bailian",
+      "operation": "tts",
+      "method": "POST",
+      "officialPath": "/api/v1/services/audio/tts/SpeechSynthesizer",
+      "assertions": "model=target_model,input.voice=voice_id,input.text=line,input.format=mp3,input.instruction when supported",
+      "forbidden": "input.instructions,parameters.format",
+      "response": "output.audio.url or complete output.audio.data -> MP3"
+    }
+  ]
+}

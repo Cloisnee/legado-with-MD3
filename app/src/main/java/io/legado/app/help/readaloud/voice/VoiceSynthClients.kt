@@ -14,8 +14,10 @@ import java.util.concurrent.ConcurrentHashMap
 internal class VoiceSynthLimiter {
     private val slots = ConcurrentHashMap<String, Pair<Int, Semaphore>>()
     suspend fun <T> limited(p: AiProvider, block: suspend () -> T): T {
-        val n = p.maxConcurrency.coerceIn(1, 8)
-        val sem = slots.compute(p.id) { _, old ->
+        val moss = io.legado.app.data.repository.VoiceSynthPlatforms.resolve(p)?.id == "moss_vd"
+        val bucket = if (moss) "moss:single" else p.id
+        val n = if (moss) 1 else p.maxConcurrency.coerceIn(1, 8)
+        val sem = slots.compute(bucket) { _, old ->
             if (old == null || (old.first != n && old.second.availablePermits == old.first)) n to Semaphore(n) else old
         }!!.second
         return sem.withPermit { block() }
@@ -26,35 +28,50 @@ class VoiceSynthClients {
     private val limiter = VoiceSynthLimiter()
     suspend fun synthesize(ref: ModelRef, text: String, emotion: String, instruction: String,
         audio: ByteArray?, transcript: String, cloudId: String, timeout: Long): ByteArray = limiter.limited(ref.provider) {
-        val directive = instruction.trim().ifBlank { if (emotion.isBlank() || emotion == "平静") "" else "语气呈现${emotion}情绪" }
-        val p = ref.provider
-        val result = when {
-            cloudId.isNotBlank() -> {
-                require(p.platform == "dashscope_vd")
-                val input = json("voice" to cloudId, "text" to text)
-                if (directive.isNotBlank()) input.put("instructions", directive)
-                val body = json("model" to ref.model.modelId, "input" to input, "parameters" to json("format" to "mp3"))
-                val raw = VoiceHttp.fetch(p.request("/services/aigc/multimodal-generation/generation").jsonPost(body), timeout)
-                if (raw.firstOrNull() != '{'.code.toByte()) raw else {
-                    val out = JSONObject(raw.decodeToString()).getJSONObject("output").getJSONObject("audio")
-                    if (out.optString("data").isNotBlank()) VoiceHttp.decode(out.getString("data")) else {
-                        val download = Request.Builder().url(out.getString("url"))
-                        require(download.build().url.isHttps)
-                        VoiceHttp.fetch(download, timeout) // 临时 URL 不携带平台凭据
+        ref.operation("人声合成") { target, endpoint ->
+            val model = ref.model.modelId
+            val directive = instruction.trim().ifBlank { if (emotion.isBlank() || emotion == "平静") "" else "语气呈现${emotion}情绪" }
+            val clip = if (target.cloud && cloudId.isNotBlank()) {
+                val input = json("voice" to cloudId, "text" to text, "format" to "mp3", "sample_rate" to 24000)
+                if (directive.isNotBlank()) input.put("instruction", boundedInstruction(directive))
+                val result = VoiceHttp.fetch(endpoint.request("/services/audio/tts/SpeechSynthesizer")
+                    .jsonPost(json("model" to model, "input" to input)), timeout)
+                VoiceHttp.unpack(result,"auto",listOf("/output/audio/data", "/output/audio/url"),endpoint.baseUrl,timeout,text,true)
+            } else {
+                if (endpoint.kind != "voice_clone" || cloudId.isNotBlank() || audio == null || transcript.isBlank())
+                    throw VoiceFailure("没有可用的参考音与逐字稿，或克隆协议不匹配")
+                val sample = VoiceHttp.checked(audio)
+                when (target.id) {
+                    "fish_vc" -> {
+                        val payload = MinimalMsgpackEncoder.encode(mapOf("text" to text,
+                            "references" to listOf(mapOf("audio" to audio, "text" to transcript)), "format" to "mp3"))
+                        VoiceHttp.fetch(endpoint.request("/tts").header("model",model).header("Accept","audio/mpeg")
+                            .post(payload.toRequestBody("application/msgpack".toMediaType())),timeout).raw()
                     }
+                    "fish_compat" -> {
+                        val sampleRef = json("audio" to java.util.Base64.getEncoder().encodeToString(audio), "text" to transcript)
+                        val options = json("fish-audio" to json("references" to org.json.JSONArray().put(sampleRef)))
+                        val body = json("model" to model, "input" to text, "response_format" to "mp3", "provider" to json("options" to options))
+                        VoiceHttp.fetch(endpoint.request("/audio/speech").jsonPost(body), timeout).raw()
+                    }
+                    "mimo_vc" -> VoiceHttp.mimo(endpoint,model,text,directive,sample,timeout)
+                    else -> VoiceHttp.execute(requireNotNull(target.user),endpoint,model,text,instruction,emotion,sample,transcript,timeout)
                 }
             }
-            p.platform == "fish_vc" -> {
-                val final = if (directive.isBlank()) text else "[$directive] $text"
-                val payload = MinimalMsgpackEncoder.encode(mapOf("text" to final,
-                    "references" to listOf(mapOf("audio" to requireNotNull(audio), "text" to transcript)),
-                    "format" to "mp3", "latency" to "balanced"))
-                VoiceHttp.fetch(p.request("/tts").header("model", ref.model.modelId).header("Accept", "audio/mpeg")
-                    .post(payload.toRequestBody("application/msgpack".toMediaType())), timeout)
-            }
-            else -> VoiceHttp.mimo(ref, text, directive, requireNotNull(audio), timeout)
+            if (clip.ext != "mp3") throw VoiceFailure("逐句需 MP3，请检查平台返回格式")
+            clip.bytes
         }
-        require(result.isNotEmpty()) { "平台返回空音频" }
-        result
+    }
+}
+
+internal fun boundedInstruction(value: String): String = buildString {
+    var units = 0
+    var at = 0
+    while (at < value.length) {
+        val cp = value.codePointAt(at)
+        units += if (Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN) 2 else 1
+        if (units > 100) break
+        appendCodePoint(cp)
+        at += Character.charCount(cp)
     }
 }

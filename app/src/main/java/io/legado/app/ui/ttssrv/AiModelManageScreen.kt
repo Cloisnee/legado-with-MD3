@@ -207,6 +207,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
     var veKey by remember { mutableStateOf("") }
     var veProtocol by remember { mutableStateOf("openai") }
     var veKind by remember { mutableStateOf("chat") }
+    var veVoice by remember { mutableStateOf("auto") }
     var vePlatform by remember { mutableStateOf("custom") }
     var veImg2Img by remember { mutableStateOf(true) }
     var veManualModel by remember { mutableStateOf("") }
@@ -379,6 +380,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
         veBase = p?.baseUrl.orEmpty()
         veKey = p?.apiKey.orEmpty()
         veProtocol = p?.protocol ?: "openai"
+        veVoice = p?.voiceProtocol ?: "auto"
         veImg2Img = p?.supportsImg2Img ?: true
         veManualModel = ""
         veKind = p?.kind ?: "chat"
@@ -399,6 +401,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
             name = veName.trim(),
             baseUrl = veBase.trim(),
             apiKey = veKey.trim(),
+            voiceProtocol = veVoice,
             protocol = veProtocol,
             kind = veKind,
             supportsImg2Img = veImg2Img,
@@ -413,11 +416,11 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                 return@launch
             }
             if (VoiceSynthPlatforms.isVoice(draft.kind)) {
-                val builtIn = VoiceSynthPlatforms.templates(draft.kind).find { it.id == draft.platform }?.models.orEmpty()
+                val builtIn = VoiceSynthPlatforms.templates(draft.kind).find { it.id == VoiceSynthPlatforms.resolve(draft)?.id }?.models.orEmpty()
                 val names = (builtIn + manualModel).filter { it.isNotBlank() }.distinct().map { FetchedModel(it, "audio") }
                 val added = repo.addModelsFromProvider(id, names)
                 reload()
-                context.toastOnUi(if (added > 0) "已添加 $added 个模型，请先测试通过" else "已保存")
+                context.toastOnUi(if (added > 0) "已添加 $added 个候选 · 未验证合成" else "已保存")
                 return@launch
             }
             if (draft.kind == "image" && manualModel.isNotBlank()) {
@@ -469,7 +472,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                 val summary = "${p.name} · ${m.name} → $status（${result.latencyMs}ms）"
                 AppLog.putAudioVisual("【视听·引擎】测试：" + if (p.apiKey.isBlank()) summary else summary.replace(p.apiKey, "***"))
             }
-            repo.updateModelTest(m.id, result.ok, result.latencyMs, result.message, result.category)
+            repo.updateModelTest(m.id, result.ok, result.latencyMs, result.message, result.category, if (io.legado.app.data.repository.VoiceSynthPlatforms.isVoice(p.kind)) m to p else null)
             cfg = repo.load()
         } finally {
             testInflight.remove(m.id)
@@ -917,7 +920,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                     entryValues = providerKinds.keys.toTypedArray(),
                     onValueChange = { next ->
                         if (next != veKind) {
-                            veKind = next; vePlatform = "custom"; veManualModel = ""; veProtocol = "openai"
+                            veVoice = "auto"; veKind = next; vePlatform = "custom"; veManualModel = ""; veProtocol = "openai"
                             veKey = ""; veBase = ""; veName = ""
                         }
                     },
@@ -931,9 +934,15 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                         onValueChange = { id ->
                             val template = templates.first { it.id == id }
                             if (veBase != template.baseUrl) veKey = ""
-                            vePlatform = id; veBase = template.baseUrl; veName = template.name; veManualModel = ""
+                            veVoice = "auto"; vePlatform = id; veBase = template.baseUrl; veName = template.name; veManualModel = ""
                         },
                     )
+                    cfg?.let { snapshot ->
+                        VoiceTemplateEditor(snapshot, veKind, veBase, vePlatform, veManualModel, veVoice,
+                            onChoose = { veVoice = it },
+                            onRead = { repo.readVoiceTemplate(it, veKind) },
+                            onCommit = { value, remove -> repo.commitTemplate(snapshot, value, remove).also { reload() } })
+                    }
                 }
                 if (veKind == "image") {
                     val templates = ImageSynthPlatforms.templates
@@ -1014,7 +1023,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                 var any = false
                 c.providers.forEach { p ->
                     if (p.kind != kind) return@forEach
-                    val models = c.models.filter { it.providerId == p.id && it.testOk == true && AiModelModalityClassifier.matches(it, p) }
+                    val models = c.models.filter { it.providerId == p.id && (it.testOk == true || (io.legado.app.data.repository.VoiceSynthPlatforms.isVoice(p.kind) && it.testOk == null && it.enabled)) && AiModelModalityClassifier.matches(it, p) }
                     if (models.isNotEmpty()) {
                         any = true
                         AppText(
@@ -1738,14 +1747,15 @@ internal fun ModelTestErrorDialog(message: String?, onDismiss: () -> Unit, onCop
 @Composable
 internal fun VoiceRouteHint(state: VoiceDesignRouteState, inSettings: Boolean, navigate: () -> Unit) {
     val (title, description, tint) = when (state) {
+        VoiceDesignRouteState.Invalid -> Triple("模型分配已失效", "请检查协议与凭据后重新选择模型", Color(0xFFE9AC29))
         VoiceDesignRouteState.Disabled -> Triple("朗读设置中尚未开启 AI 声音设计", "当前使用核心音色池", Color.Gray)
-        VoiceDesignRouteState.MissingDesignModel -> Triple("尚未配置声音设计模型", "将回落核心音色池", Color(0xFFE9AC29))
+        VoiceDesignRouteState.MissingDesignModel -> Triple("尚未配置声音设计模型", "初次选角使用核心音色池；已绑定专属声线不换声", Color(0xFFE9AC29))
         is VoiceDesignRouteState.MissingCloneModel -> Triple("${state.designName} 仅产出本地参考音",
-            "请为「声音克隆」配一个克隆模型；未配齐前自动回落核心音色池", Color(0xFFE9AC29))
-        is VoiceDesignRouteState.LocalRefAndClone -> Triple("已就绪 · 本地参考音 + 克隆模式",
+            "请为「声音克隆」配一个克隆模型；已绑定专属声线不换声", Color(0xFFE9AC29))
+        is VoiceDesignRouteState.LocalRefAndClone -> Triple("协议已选 · 未验证合成 · 本地参考音 + 克隆模式",
             "${state.designName} 设计参考音，${state.cloneName} 克隆出声。核心人形建卡后设计，非人形有台词时才设计。", Color(0xFF348AF7))
-        is VoiceDesignRouteState.CloudIdDirect -> Triple("已就绪 · 云端 ID 直出",
-            "${state.designName} 设计并合成台词，无需另配克隆模型。删书时自动释放云端声线。", Color(0xFF9562E5))
+        is VoiceDesignRouteState.CloudIdDirect -> Triple("协议已选 · 未验证合成 · 云端 ID 直出",
+            "${state.designName} 设计并合成台词，无需另配克隆模型。删书后按占用情况释放云端声线。", Color(0xFF9562E5))
     }
     val link = when {
         !inSettings -> "前往朗读设置${if (state == VoiceDesignRouteState.Disabled) "开启" else ""} →"
@@ -1753,4 +1763,68 @@ internal fun VoiceRouteHint(state: VoiceDesignRouteState, inSettings: Boolean, n
         else -> "前往模型分配配置 →"
     }
     TinyClickableSettingItem(title = title, description = "$description\n$link", color = tint.copy(alpha = .18f), onClick = navigate)
+}
+
+
+@Composable
+internal fun VoiceTemplateEditor(
+    snapshot: AiModelsConfig, kind: String, base: String, platform: String, model: String, selected: String,
+    onChoose: (String) -> Unit,
+    onRead: suspend (android.net.Uri) -> io.legado.app.data.repository.VoiceTemplate,
+    onCommit: suspend (io.legado.app.data.repository.VoiceTemplate, Boolean) -> Boolean,
+) {
+    val scope = rememberCoroutineScope()
+    var pending by remember(kind, snapshot.configRevision) { mutableStateOf<io.legado.app.data.repository.VoiceTemplate?>(null) }
+    var removing by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var issue by remember { mutableStateOf("") }
+    val user = snapshot.voiceTemplates.filter { it.kind == kind }
+    val provider = AiProvider("", "", base, "", kind = kind, platform = platform, voiceProtocol = selected,
+        voiceTemplate = user.find { it.id == selected })
+    val detected = VoiceSynthPlatforms.resolve(provider, model.trim().ifBlank { null })
+    val options = listOf("auto" to "自动识别") + VoiceSynthPlatforms.templates(kind).filterNot { it.id == "custom" }.map { it.id to it.name } +
+        user.map { it.id to it.name }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !busy) scope.launch {
+            busy = true
+            try {
+                val t = onRead(uri)
+                require(snapshot.voiceTemplates.none { it.id == t.id && it.kind != kind }) { "$.kind：同 ID 模板类型冲突" }
+                issue = ""; removing = false; pending = t
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { issue = if (e is IllegalArgumentException) e.message.orEmpty() else "无法读取 JSON，请重新授权" }
+            finally { busy = false }
+        }
+    }
+    TinyDropdownSettingItem(title = "协议", selectedValue = selected,
+        displayEntries = options.map { it.second }.toTypedArray(), entryValues = options.map { it.first }.toTypedArray(),
+        description = detected?.let { "${it.label} · ${if (it.cloud) "支持云端复用" else "本地参考音"} · 未验证合成\n${it.base}" }
+            ?: "协议未识别或模型不匹配，请选择协议或导入 JSON", onValueChange = onChoose)
+    TinyClickableSettingItem(title = "协议模板 · 导入 JSON", description = issue.ifBlank { "仅预览，不连接平台。合成可能收费，列模型不代表已验证合成。" },
+        onClick = { if (!busy) picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) })
+    user.forEach { t -> TinyClickableSettingItem(title = "移除「${t.name}」", description = "${t.id} · ${t.method} ${t.path}",
+        onClick = { if (!busy) { removing = true; pending = t } }) }
+    pending?.let { t ->
+        val overwrite = snapshot.voiceTemplates.any { it.id == t.id && it != t }
+        val affected = snapshot.providers.filter { it.voiceProtocol == t.id }.joinToString("、") { it.name }.ifBlank { "无" }
+        val action = if (removing) "移除" else if (overwrite) "覆盖" else "保存"
+        val cancel = { if (!busy) pending = null }
+        AppAlertDialog(show = true, onDismissRequest = cancel, title = "${action}协议模板？",
+            text = "${t.name} · ${t.kind}\n${t.id}\n${t.method} ${t.path} · ${t.auth} → ${t.mode}\n探测：${t.probe ?: "无"}\n由绑定平台决定实际目标。" +
+                if (removing || overwrite) "相关分配将失效，请重新选择。影响平台：$affected" else "",
+            confirmText = action, dismissText = "取消", onDismiss = cancel, onConfirm = {
+                if (!busy) {
+                    busy = true
+                    scope.launch {
+                        try {
+                            issue = if (onCommit(t, removing)) {
+                                if (!removing) onChoose(t.id)
+                                ""
+                            } else "配置已变更或写入失败，请重试"
+                        } finally { busy = false; pending = null }
+                    }
+                }
+            })
+    }
 }

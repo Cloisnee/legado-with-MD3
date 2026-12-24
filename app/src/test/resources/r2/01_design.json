@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "id": "user.demo-design",
+  "name": "示例 · 同步设计",
+  "kind": "voice_design",
+  "auth": "bearer",
+  "request": {
+    "method": "POST",
+    "path": "/voice/design",
+    "headers": {
+      "Accept": "application/json",
+      "X-Model": {
+        "$var": "model"
+      }
+    },
+    "body": {
+      "model": {
+        "$var": "model"
+      },
+      "sample": {
+        "$var": "text"
+      },
+      "prompt": {
+        "$var": "instruction"
+      },
+      "n": 1,
+      "stream": false
+    }
+  },
+  "response": {
+    "mode": "auto",
+    "paths": [
+      "/result/items/0/audio",
+      "/output/audio/data",
+      "/output/audio/url"
+    ]
+  },
+  "probe": {
+    "method": "GET",
+    "path": "/models"
+  }
+}

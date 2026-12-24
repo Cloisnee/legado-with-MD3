@@ -227,12 +227,12 @@ fun AiAnalysisSettingsScreen(
                 SplicedColumnGroup(title = "取文") {
                     TinyClickableSettingItem(
                         title = "前情提要字数",
-                        description = "阶段1建卡与阶段3剧本取上一章结尾作只读前情 · ${cfg.prevLimit} 字（0=不取）",
+                        description = "阶段1建卡与阶段3剧本读取上一章结尾作为只读前情 · ${cfg.prevLimit} 字（0=不取）",
                         onClick = { showPrev = true },
                     )
                     TinyClickableSettingItem(
                         title = "后续剧情字数",
-                        description = "阶段1建卡与阶段3剧本取下一章开头作只读后续 · ${cfg.nextLimit} 字（0=不取）",
+                        description = "阶段1建卡与阶段3剧本读取下一章开头作为只读后续 · ${cfg.nextLimit} 字（0=不取）",
                         onClick = { showNext = true },
                     )
                 }
@@ -330,7 +330,7 @@ fun AiAnalysisSettingsScreen(
     ReadAloudNumberConfigSheet(
         show = showPrev,
         title = "前情提要字数",
-        description = "1B 台词导演取上一章结尾作前情（0=不取）",
+        description = "阶段1建卡与阶段3剧本读取上一章结尾作为只读前情（0＝不取）",
         value = cfg.prevLimit,
         defaultValue = 600,
         valueRange = 0f..3000f,
@@ -340,7 +340,7 @@ fun AiAnalysisSettingsScreen(
     ReadAloudNumberConfigSheet(
         show = showNext,
         title = "后续剧情字数",
-        description = "1B 台词导演取下一章开头作后续（0=不取）",
+        description = "阶段1建卡与阶段3剧本读取下一章开头作为只读后续（0＝不取）",
         value = cfg.nextLimit,
         defaultValue = 400,
         valueRange = 0f..3000f,

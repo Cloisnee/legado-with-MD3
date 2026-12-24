@@ -1,0 +1,888 @@
+[
+  {
+    "id": "REJECT-01",
+    "template": {
+      "version": 2,
+      "id": "user.demo-design",
+      "name": "示例 · 同步设计",
+      "kind": "voice_design",
+      "auth": "bearer",
+      "request": {
+        "method": "POST",
+        "path": "/voice/design",
+        "headers": {
+          "Accept": "application/json",
+          "X-Model": {
+            "$var": "model"
+          }
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "sample": {
+            "$var": "text"
+          },
+          "prompt": {
+            "$var": "instruction"
+          },
+          "n": 1,
+          "stream": false
+        }
+      },
+      "response": {
+        "mode": "auto",
+        "paths": [
+          "/result/items/0/audio",
+          "/output/audio/data",
+          "/output/audio/url"
+        ]
+      },
+      "probe": {
+        "method": "GET",
+        "path": "/models"
+      }
+    },
+    "rejectAt": "structure",
+    "reason": "未知版本"
+  },
+  {
+    "id": "REJECT-02",
+    "template": {
+      "version": 1,
+      "id": "fish_vd",
+      "name": "示例 · 同步设计",
+      "kind": "voice_design",
+      "auth": "bearer",
+      "request": {
+        "method": "POST",
+        "path": "/voice/design",
+        "headers": {
+          "Accept": "application/json",
+          "X-Model": {
+            "$var": "model"
+          }
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "sample": {
+            "$var": "text"
+          },
+          "prompt": {
+            "$var": "instruction"
+          },
+          "n": 1,
+          "stream": false
+        }
+      },
+      "response": {
+        "mode": "auto",
+        "paths": [
+          "/result/items/0/audio",
+          "/output/audio/data",
+          "/output/audio/url"
+        ]
+      },
+      "probe": {
+        "method": "GET",
+        "path": "/models"
+      }
+    },
+    "rejectAt": "structure",
+    "reason": "覆盖内置"
+  },
+  {
+    "id": "REJECT-03",
+    "template": {
+      "version": 1,
+      "id": "user.demo-design",
+      "name": "示例 · 同步设计",
+      "kind": "voice_design",
+      "auth": "bearer",
+      "request": {
+        "method": "POST",
+        "path": "https://else.invalid/run",
+        "headers": {
+          "Accept": "application/json",
+          "X-Model": {
+            "$var": "model"
+          }
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "sample": {
+            "$var": "text"
+          },
+          "prompt": {
+            "$var": "instruction"
+          },
+          "n": 1,
+          "stream": false
+        }
+      },
+      "response": {
+        "mode": "auto",
+        "paths": [
+          "/result/items/0/audio",
+          "/output/audio/data",
+          "/output/audio/url"
+        ]
+      },
+      "probe": {
+        "method": "GET",
+        "path": "/models"
+      }
+    },
+    "rejectAt": "structure",
+    "reason": "绝对地址"
+  },
+  {
+    "id": "REJECT-04",
+    "template": {
+      "version": 1,
+      "id": "user.demo-clone",
+      "name": "示例 · 参考音克隆",
+      "kind": "voice_clone",
+      "auth": "x-api-key",
+      "request": {
+        "method": "POST",
+        "path": "/voice/../tts",
+        "headers": {
+          "Accept": "audio/mpeg"
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "input": {
+            "$var": "text"
+          },
+          "references": [
+            {
+              "audio": {
+                "$var": "refBase64"
+              },
+              "text": {
+                "$var": "refTranscript"
+              },
+              "mime": {
+                "$var": "refMime"
+              }
+            }
+          ],
+          "delivery": {
+            "notes": {
+              "$var": "instruction"
+            },
+            "emotion": {
+              "$var": "emotion"
+            }
+          },
+          "format": "mp3"
+        }
+      },
+      "response": {
+        "mode": "raw",
+        "paths": []
+      }
+    },
+    "rejectAt": "structure",
+    "reason": "路径逃逸"
+  },
+  {
+    "id": "REJECT-05",
+    "template": {
+      "version": 1,
+      "id": "user.demo-design",
+      "name": "示例 · 同步设计",
+      "kind": "voice_design",
+      "auth": "bearer",
+      "request": {
+        "method": "GET",
+        "path": "/voice/design",
+        "headers": {
+          "Accept": "application/json",
+          "X-Model": {
+            "$var": "model"
+          }
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "sample": {
+            "$var": "text"
+          },
+          "prompt": {
+            "$var": "instruction"
+          },
+          "n": 1,
+          "stream": false
+        }
+      },
+      "response": {
+        "mode": "auto",
+        "paths": [
+          "/result/items/0/audio",
+          "/output/audio/data",
+          "/output/audio/url"
+        ]
+      },
+      "probe": {
+        "method": "GET",
+        "path": "/models"
+      }
+    },
+    "rejectAt": "structure",
+    "reason": "业务禁 GET"
+  },
+  {
+    "id": "REJECT-06",
+    "template": {
+      "version": 1,
+      "id": "user.demo-design",
+      "name": "示例 · 同步设计",
+      "kind": "voice_design",
+      "auth": "bearer",
+      "request": {
+        "method": "POST",
+        "path": "/voice/design",
+        "headers": {
+          "Accept": "application/json",
+          "X-Model": {
+            "$var": "model"
+          }
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "sample": {
+            "$var": "text"
+          },
+          "prompt": {
+            "$var": "instruction"
+          },
+          "n": 1,
+          "stream": false
+        }
+      },
+      "response": {
+        "mode": "auto",
+        "paths": [
+          "/result/items/0/audio",
+          "/output/audio/data",
+          "/output/audio/url"
+        ]
+      },
+      "probe": {
+        "method": "GET",
+        "path": "/models"
+      },
+      "script": "return x"
+    },
+    "rejectAt": "structure",
+    "reason": "脚本字段"
+  },
+  {
+    "id": "REJECT-07",
+    "template": {
+      "version": 1,
+      "id": "user.demo-clone",
+      "name": "示例 · 参考音克隆",
+      "kind": "voice_clone",
+      "auth": "x-api-key",
+      "request": {
+        "method": "POST",
+        "path": "/voice/speech",
+        "headers": {
+          "Accept": "audio/mpeg",
+          "Authorization": "Bearer demo"
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "input": {
+            "$var": "text"
+          },
+          "references": [
+            {
+              "audio": {
+                "$var": "refBase64"
+              },
+              "text": {
+                "$var": "refTranscript"
+              },
+              "mime": {
+                "$var": "refMime"
+              }
+            }
+          ],
+          "delivery": {
+            "notes": {
+              "$var": "instruction"
+            },
+            "emotion": {
+              "$var": "emotion"
+            }
+          },
+          "format": "mp3"
+        }
+      },
+      "response": {
+        "mode": "raw",
+        "paths": []
+      }
+    },
+    "rejectAt": "structure",
+    "reason": "凭据头"
+  },
+  {
+    "id": "REJECT-08",
+    "template": {
+      "version": 1,
+      "id": "user.demo-design",
+      "name": "示例 · 同步设计",
+      "kind": "voice_design",
+      "auth": "bearer",
+      "request": {
+        "method": "POST",
+        "path": "/voice/design",
+        "headers": {
+          "Accept": "application/json",
+          "X-Model": {
+            "$var": "model"
+          }
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "sample": {
+            "$var": "text"
+          },
+          "prompt": {
+            "$var": "apiKey"
+          },
+          "n": 1,
+          "stream": false
+        }
+      },
+      "response": {
+        "mode": "auto",
+        "paths": [
+          "/result/items/0/audio",
+          "/output/audio/data",
+          "/output/audio/url"
+        ]
+      },
+      "probe": {
+        "method": "GET",
+        "path": "/models"
+      }
+    },
+    "rejectAt": "structure",
+    "reason": "非法占位"
+  },
+  {
+    "id": "REJECT-09",
+    "template": {
+      "version": 1,
+      "id": "user.demo-design",
+      "name": "示例 · 同步设计",
+      "kind": "voice_design",
+      "auth": "bearer",
+      "request": {
+        "method": "POST",
+        "path": "/voice/design",
+        "headers": {
+          "Accept": "application/json",
+          "X-Model": {
+            "$var": "model"
+          },
+          "X-Note": "two\nlines"
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "sample": {
+            "$var": "text"
+          },
+          "prompt": {
+            "$var": "instruction"
+          },
+          "n": 1,
+          "stream": false
+        }
+      },
+      "response": {
+        "mode": "auto",
+        "paths": [
+          "/result/items/0/audio",
+          "/output/audio/data",
+          "/output/audio/url"
+        ]
+      },
+      "probe": {
+        "method": "GET",
+        "path": "/models"
+      }
+    },
+    "rejectAt": "structure",
+    "reason": "换行头"
+  },
+  {
+    "id": "REJECT-10",
+    "template": {
+      "version": 1,
+      "id": "user.demo-clone",
+      "name": "示例 · 参考音克隆",
+      "kind": "voice_clone",
+      "auth": "x-api-key",
+      "request": {
+        "method": "POST",
+        "path": "/voice/speech",
+        "headers": {
+          "Accept": "audio/mpeg"
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "input": {
+            "$var": "text"
+          },
+          "references": [
+            {
+              "audio": {
+                "$var": "refBase64"
+              },
+              "text": null,
+              "mime": {
+                "$var": "refMime"
+              }
+            }
+          ],
+          "delivery": {
+            "notes": {
+              "$var": "instruction"
+            },
+            "emotion": {
+              "$var": "emotion"
+            }
+          },
+          "format": "mp3"
+        }
+      },
+      "response": {
+        "mode": "raw",
+        "paths": []
+      }
+    },
+    "rejectAt": "semantic",
+    "reason": "未绑定逐字稿"
+  },
+  {
+    "id": "REJECT-11",
+    "template": {
+      "version": 1,
+      "id": "user.demo-clone",
+      "name": "示例 · 参考音克隆",
+      "kind": "voice_clone",
+      "auth": "x-api-key",
+      "request": {
+        "method": "POST",
+        "path": "/voice/speech",
+        "headers": {
+          "Accept": "audio/mpeg"
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "input": "${text}",
+          "references": [
+            {
+              "audio": {
+                "$var": "refBase64"
+              },
+              "text": {
+                "$var": "refTranscript"
+              },
+              "mime": {
+                "$var": "refMime"
+              }
+            }
+          ],
+          "delivery": {
+            "notes": {
+              "$var": "instruction"
+            },
+            "emotion": {
+              "$var": "emotion"
+            }
+          },
+          "format": "mp3"
+        }
+      },
+      "response": {
+        "mode": "raw",
+        "paths": []
+      }
+    },
+    "rejectAt": "semantic",
+    "reason": "伪变量"
+  },
+  {
+    "id": "REJECT-12",
+    "template": {
+      "version": 1,
+      "id": "user.demo-design",
+      "name": "示例 · 同步设计",
+      "kind": "voice_design",
+      "auth": "bearer",
+      "request": {
+        "method": "POST",
+        "path": "/voice/design",
+        "headers": {
+          "Accept": "application/json",
+          "X-Model": {
+            "$var": "model"
+          }
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "sample": {
+            "$var": "refTranscript"
+          },
+          "prompt": {
+            "$var": "instruction"
+          },
+          "n": 1,
+          "stream": false
+        }
+      },
+      "response": {
+        "mode": "auto",
+        "paths": [
+          "/result/items/0/audio",
+          "/output/audio/data",
+          "/output/audio/url"
+        ]
+      },
+      "probe": {
+        "method": "GET",
+        "path": "/models"
+      }
+    },
+    "rejectAt": "semantic",
+    "reason": "设计越类读取"
+  },
+  {
+    "id": "REJECT-13",
+    "template": {
+      "version": 1,
+      "id": "user.demo-design",
+      "name": "示例 · 同步设计",
+      "kind": "voice_design",
+      "auth": "bearer",
+      "request": {
+        "method": "POST",
+        "path": "/voice/design",
+        "headers": {
+          "Accept": "application/json",
+          "X-Model": {
+            "$var": "model"
+          },
+          "X-Api-Key": "DEMO"
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "sample": {
+            "$var": "text"
+          },
+          "prompt": {
+            "$var": "instruction"
+          },
+          "n": 1,
+          "stream": false
+        }
+      },
+      "response": {
+        "mode": "auto",
+        "paths": [
+          "/result/items/0/audio",
+          "/output/audio/data",
+          "/output/audio/url"
+        ]
+      },
+      "probe": {
+        "method": "GET",
+        "path": "/models"
+      }
+    },
+    "rejectAt": "semantic",
+    "reason": "手写保留头"
+  },
+  {
+    "id": "REJECT-14",
+    "template": {
+      "version": 1,
+      "id": "user.demo-clone",
+      "name": "示例 · 参考音克隆",
+      "kind": "voice_clone",
+      "auth": "x-api-key",
+      "request": {
+        "method": "POST",
+        "path": "/voice/speech",
+        "headers": {
+          "Accept": "audio/mpeg"
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "input": {
+            "$var": "text"
+          },
+          "references": [
+            {
+              "audio": {
+                "$var": "refBase64"
+              },
+              "text": {
+                "$var": "refTranscript"
+              },
+              "mime": {
+                "$var": "refMime"
+              }
+            }
+          ],
+          "delivery": {
+            "notes": {
+              "$var": "instruction"
+            },
+            "emotion": {
+              "$var": "emotion"
+            }
+          },
+          "format": "mp3"
+        }
+      },
+      "response": {
+        "mode": "raw",
+        "paths": [
+          "/audio"
+        ]
+      }
+    },
+    "rejectAt": "semantic",
+    "reason": "raw 与路径冲突"
+  },
+  {
+    "id": "REJECT-15",
+    "template": {
+      "version": 1,
+      "id": "user.demo-design",
+      "name": "示例 · 同步设计",
+      "kind": "voice_design",
+      "auth": "bearer",
+      "request": {
+        "method": "POST",
+        "path": "/voice/design",
+        "headers": {
+          "Accept": "application/json",
+          "X-Model": {
+            "$var": "model"
+          },
+          "accept": "application/json"
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "sample": {
+            "$var": "text"
+          },
+          "prompt": {
+            "$var": "instruction"
+          },
+          "n": 1,
+          "stream": false
+        }
+      },
+      "response": {
+        "mode": "auto",
+        "paths": [
+          "/result/items/0/audio",
+          "/output/audio/data",
+          "/output/audio/url"
+        ]
+      },
+      "probe": {
+        "method": "GET",
+        "path": "/models"
+      }
+    },
+    "rejectAt": "structure",
+    "reason": "大小写重名头"
+  },
+  {
+    "id": "REJECT-16",
+    "template": {
+      "version": 1,
+      "id": "user.demo-design",
+      "name": "示例 · 同步设计",
+      "kind": "voice_design",
+      "auth": "bearer",
+      "request": {
+        "method": "POST",
+        "path": "/voice/design",
+        "headers": {
+          "Accept": "application/json",
+          "X-Model": {
+            "$var": "model"
+          }
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "sample": {
+            "$var": "text"
+          },
+          "prompt": {
+            "$var": "instruction"
+          },
+          "n": 1,
+          "stream": false,
+          "api_key": "DEMO"
+        }
+      },
+      "response": {
+        "mode": "auto",
+        "paths": [
+          "/result/items/0/audio",
+          "/output/audio/data",
+          "/output/audio/url"
+        ]
+      },
+      "probe": {
+        "method": "GET",
+        "path": "/models"
+      }
+    },
+    "rejectAt": "semantic",
+    "reason": "请求体凭据键"
+  },
+  {
+    "id": "REJECT-17",
+    "template": {
+      "version": 1,
+      "id": "user.demo-clone",
+      "name": "示例 · 参考音克隆",
+      "kind": "voice_clone",
+      "auth": "x-api-key",
+      "request": {
+        "method": "POST",
+        "path": "/voice/speech",
+        "headers": {
+          "Accept": "audio/mpeg"
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "input": {
+            "$var": "text"
+          },
+          "references": [
+            {
+              "audio": {
+                "$var": "refBase64"
+              },
+              "text": {
+                "$var": "refTranscript"
+              },
+              "mime": {
+                "$var": "refMime"
+              }
+            }
+          ],
+          "delivery": {
+            "notes": {
+              "$var": "instruction"
+            },
+            "emotion": {
+              "$var": "emotion"
+            }
+          },
+          "format": "mp3"
+        }
+      },
+      "response": {
+        "mode": "base64",
+        "paths": []
+      }
+    },
+    "rejectAt": "semantic",
+    "reason": "缺取值路径"
+  },
+  {
+    "id": "REJECT-18",
+    "template": {
+      "version": 1,
+      "id": "user.demo-design",
+      "name": "示例 · 同步设计",
+      "kind": "voice_design",
+      "auth": "bearer",
+      "request": {
+        "method": "POST",
+        "path": "/voice/design",
+        "headers": {
+          "Accept": "application/json",
+          "X-Model": {
+            "$var": "model"
+          }
+        },
+        "body": {
+          "model": {
+            "$var": "model"
+          },
+          "sample": {
+            "$var": "text"
+          },
+          "prompt": {
+            "$var": "instruction"
+          },
+          "n": 1,
+          "stream": true
+        }
+      },
+      "response": {
+        "mode": "auto",
+        "paths": [
+          "/result/items/0/audio",
+          "/output/audio/data",
+          "/output/audio/url"
+        ]
+      },
+      "probe": {
+        "method": "GET",
+        "path": "/models"
+      }
+    },
+    "rejectAt": "semantic",
+    "reason": "不允许流式"
+  }
+]

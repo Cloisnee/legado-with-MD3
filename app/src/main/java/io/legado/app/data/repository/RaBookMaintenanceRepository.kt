@@ -92,9 +92,8 @@ class RaBookMaintenanceRepository(
         soundscape.cancelBook(bookKey)
         AudioSynthRegistry.cancelBook(bookKey)
         var failed = false
-        releaseCloud(cloud)
         runCatching { if (!raVisual.deleteBook(bookKey)) failed = true }.onFailure { failed = true }
-        runCatching { chapterCards.deleteBook(bookKey) }.onFailure { failed = true }
+        runCatching { chapterCards.deleteBook(bookKey); releaseCloud(cloud) }.onFailure { failed = true }
         runCatching { if (!audioCache.deleteBook(bookKey)) failed = true }.onFailure { failed = true }
         runCatching { if (!AudioPlanStore.deleteBook(bookKey)) failed = true }.onFailure { failed = true }
         urls.forEach { url -> runCatching { audioDownloads.deleteForBook(url) }.onFailure { failed = true } }

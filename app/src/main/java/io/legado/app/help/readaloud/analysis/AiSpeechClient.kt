@@ -547,7 +547,10 @@ fun io.legado.app.data.repository.AiModelsConfig.queueRefs(key: String): List<Ai
     return ids.mapNotNull { id -> cfg.models.firstOrNull { it.id == id && (it.enabled || it.testOk == true) && it.testOk != false } }
         .mapNotNull { m ->
             val p = cfg.providers.firstOrNull { it.id == m.providerId && it.enabled && it.kind == kind }
-            if (p == null) null else AiSpeechClient.ModelRef(m, p)
+            if (p == null || key in cfg.invalidVoiceStages ||
+                (io.legado.app.data.repository.VoiceSynthPlatforms.isVoice(kind) &&
+                    !io.legado.app.data.repository.VoiceSynthPlatforms.ready(p, m.modelId))) null
+            else AiSpeechClient.ModelRef(m, p)
         }
 }
 

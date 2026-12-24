@@ -77,7 +77,21 @@ object ReadAloudAudioCacheKeys {
  */
 fun File.isUsableCacheFile(): Boolean {
     if (!exists() || length() <= 0L) return false
-    return !isLegacyMisWrappedWav()
+    if (isLegacyMisWrappedWav()) return false
+    return runCatching {
+        val head = ByteArray(64)
+        val count = inputStream().use { it.read(head) }
+        when {
+            count < 4 -> false
+            head.asciiAt(0, "RIFF") || head.asciiAt(0, "ID3") ||
+                (head[0] == (-1).toByte() && head[1].toInt() and 6 == 2) -> {
+                io.legado.app.help.readaloud.voice.VoiceRefAudioProcessor.normalize(readBytes()); true
+            }
+            else -> count >= 8 && (head.asciiAt(0,"OggS") || head.asciiAt(0,"fLaC") || head.asciiAt(0,"#!AMR") ||
+                head.asciiAt(4,"ftyp") || head[0] == 0x1a.toByte() && head[1] == 0x45.toByte() && head[2] == 0xdf.toByte() && head[3] == 0xa3.toByte() ||
+                head[0] == (-1).toByte() && head[1].toInt() and 0xf6 == 0xf0)
+        }
+    }.getOrDefault(false)
 }
 
 private fun File.isLegacyMisWrappedWav(): Boolean = runCatching {

@@ -2,72 +2,67 @@ package io.legado.app.help.readaloud.voice
 
 import android.app.Application
 import com.github.jing332.compat.fs.TtsDirProvider
+import io.legado.app.data.AppDatabase
 import io.legado.app.data.repository.AiModelRepository
+import io.legado.app.data.repository.AiProvider
+import io.legado.app.constant.AppLog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
-/** 先记录再异步清槽。队列仅有平台标识和待释放 ID，不序列化任何鉴权资料。 */
+internal val AiProvider.owner get() = "$id@$voiceEpoch"
+
+/** Local-only journal. Provider ids may be reused, account epochs may not. */
 class CloudVoiceDeletes(private val app: Application, private val models: AiModelRepository,
-    private val client: VoiceDesignClients) {
+    private val client: VoiceDesignClients, private val db: AppDatabase) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     private val drain = Mutex()
     private val file get() = File(TtsDirProvider.baseDir(app), "_store/pending_cloud_voice_deletes.json")
-    private fun load() = if (file.isFile) JSONArray(file.readText()) else JSONArray()
-    private fun save(rows: JSONArray) {
-        val dest = file
-        dest.parentFile?.mkdirs()
-        val tmp = File(dest.path + ".part")
-        tmp.writeText(rows.toString())
-        check(tmp.renameTo(dest))
-    }
-    suspend fun enqueue(providerId: String, id: String, platform: String = "") {
-        if (id.isBlank()) return
-        withContext(NonCancellable + Dispatchers.IO) {
-            val kind = platform.ifBlank { models.load().providers.find { it.id == providerId }?.platform.orEmpty() }
-            runCatching {
-                lock.withLock {
-                    val rows = load()
-                    if ((0 until rows.length()).none { rows.getJSONObject(it).run {
-                            getString("providerId") == providerId && getString("cloudVoiceId") == id } }) {
-                        save(rows.put(json("providerId" to providerId, "platform" to kind, "cloudVoiceId" to id,
-                            "createdAt" to System.currentTimeMillis())))
-                    }
-                }
-            }.onFailure {
-                io.legado.app.constant.AppLog.putAnalysis("【云端清槽】待清理队列写入失败，请检查存储空间")
-            }
-            replay()
+    private fun load(): List<JSONObject> = if (file.isFile) JSONArray(file.readText()).let { a -> List(a.length()) { a.getJSONObject(it) } } else emptyList()
+    private fun save(rows: List<JSONObject>) = VoiceRefAudioProcessor.publish(file, JSONArray(rows).toString().encodeToByteArray())
+    private fun JSONObject.matches(owner: String, id: String) = getString("providerId") == owner && getString("cloudVoiceId") == id
+    private suspend fun record(owner: String, id: String, op: String?) = withContext(NonCancellable + Dispatchers.IO) {
+        lock.withLock {
+            val rows = load().filterNot { it.matches(owner,id) }
+            save(if (op == null) rows else rows + json("providerId" to owner, "cloudVoiceId" to id, "operation" to op))
         }
+    }
+    suspend fun pending(owner: String, operation: String): String? = lock.withLock {
+        load().find { it.getString("providerId") == owner && it.optString("operation") == operation }?.getString("cloudVoiceId")
+    }
+    suspend fun remember(owner: String, operation: String, id: String) = record(owner,id,operation)
+    suspend fun complete(owner: String, id: String, keep: Boolean) {
+        if (keep) record(owner,id,null) else enqueue(owner,id)
+    }
+    suspend fun enqueue(providerId: String, id: String) {
+        if (id.isBlank()) return
+        try { record(providerId,id,""); replay() }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { AppLog.putAnalysis("【云端清槽】记录失败，请检查存储空间") }
     }
     fun replay() {
         scope.launch {
-            if (!drain.tryLock()) return@launch
-            try {
-                val seen = mutableSetOf<Pair<String,String>>()
-                while (isActive) {
-                    val item = lock.withLock {
-                        val rows = load()
-                        (0 until rows.length()).map { rows.getJSONObject(it) }.firstOrNull {
-                            seen.add(it.getString("providerId") to it.getString("cloudVoiceId"))
-                        }
-                    } ?: break
-                    val provider = models.load().providers.find { it.id == item.getString("providerId") &&
-                        it.kind == "voice_design" && it.platform == item.getString("platform") } ?: continue
-                    val id = item.getString("cloudVoiceId")
-                    if (runCatching { client.delete(provider, id) }.isSuccess) lock.withLock {
-                        val rows = load()
-                        for (i in rows.length() - 1 downTo 0) if (rows.getJSONObject(i).run {
-                                getString("providerId") == provider.id && getString("cloudVoiceId") == id }) rows.remove(i)
-                        save(rows)
+            drain.withLock {
+                try {
+                    for (item in lock.withLock { load() }) {
+                        if (item.optString("operation").isNotBlank()) continue
+                        val owner = item.getString("providerId")
+                        val id = item.getString("cloudVoiceId")
+                        val provider = models.load().providers.find { it.owner == owner && it.enabled } ?: continue
+                        if (db.characterCardDao.cloudOccupied(owner,id)) continue
+                        try { client.delete(provider,id); record(owner,id,null) }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { /* Retain the exact owner and retry on the next explicit event. */ }
                     }
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { io.legado.app.constant.AppLog.putAnalysis("【云端清槽】读取待清理队列失败") }
-            finally { drain.unlock() }
+                    val remaining = lock.withLock { load().count { it.optString("operation").isBlank() } }
+                    if (remaining > 0) AppLog.putAnalysis("【云端清槽】$remaining 项待清理，请确认原账号和网络")
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { AppLog.putAnalysis("【云端清槽】读取待办失败") }
+            }
         }
     }
     internal fun close() = scope.cancel()

@@ -146,9 +146,9 @@ class SynthesizeChapterAudioUseCase(
             )
             val hash = ReadAloudAudioCacheKeys.contentHash(voiceKey, speechRate, text)
             val file = audioCache.cueFile(summary.bookKey, chapterIndex, index, hash)
-            if (file.isUsableCacheFile()) {
+            if (file.isUsableCacheFile() && aiVoice.current(voice)) {
                 if (!raBuild.canUseGeneration(summary.bookKey, chapterIndex, generation)) {
-                    runCatching { file.delete() }
+                    // A stale reader does not own a newer cache file.
                     return@withContext Result(done, failed, skipped, files, skippedOtherEngine)
                 }
                 done++
@@ -168,11 +168,11 @@ class SynthesizeChapterAudioUseCase(
             suspend fun synthesizeLine(): TtsServerSynthesizer.Outcome {
                 val directive = if (item.segment.roleType == SpeechRoleType.Narrator) "" else item.instruction
                 return if (voice.engineType == ReadAloudVoice.ENGINE_AI_VOICE) {
-                    aiVoice.synthesize(voice, text, emotion, directive, temp, timeoutMs)
+                    aiVoice.synthesize(voice, text, emotion, directive, temp, settings.ttsMaxRetry)
                 } else synthesizer.synthesize(voice.traitsJson, text, temp, timeoutMs, emotion, directive, settings.watermarkRetry)
             }
             var outcome = synthesizeLine()
-            val maxRetry = settings.ttsMaxRetry.coerceIn(0, 10)
+            val maxRetry = if (voice.engineType == ReadAloudVoice.ENGINE_AI_VOICE) 0 else settings.ttsMaxRetry.coerceIn(0, 10)
             var retried = 0
             while (!outcome.ok && retried < maxRetry) {
                 retried++
@@ -207,7 +207,7 @@ class SynthesizeChapterAudioUseCase(
                 runCatching { temp.delete() }
                 AppLog.putAudio(
                     "【音频缓存·$chLabel】批量合成失败 #$index ${voice.displayName}:" +
-                        " ${outcome.reason}（已重试 $retried 次） | ${text.take(24)}",
+                        " ${outcome.reason}",
                 )
             }
             onProgress(done + failed + skipped, total)

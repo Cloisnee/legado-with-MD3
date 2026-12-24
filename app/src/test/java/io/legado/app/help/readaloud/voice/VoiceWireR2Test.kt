@@ -1,0 +1,140 @@
+package io.legado.app.help.readaloud.voice
+
+import io.legado.app.data.repository.*
+import io.legado.app.help.readaloud.analysis.AiSpeechClient.ModelRef
+import kotlinx.coroutines.*
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okio.Buffer
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+
+class VoiceWireR2Test {
+    private fun fixture(file: String) = javaClass.getResourceAsStream("/r2/$file.json")!!.use { it.readBytes() }
+    private val frame = ByteArray(192).apply { this[0] = -1; this[1] = 0xf3.toByte(); this[2] = 0x84.toByte() }
+    private fun wav(seconds: Int = 1): ByteArray {
+        val size = 16000*seconds
+        return ByteBuffer.allocate(54 + size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".encodeToByteArray()); putInt(size+46); put("WAVEJUNK".encodeToByteArray()); putInt(1); putShort(0)
+            put("fmt ".encodeToByteArray()); putInt(16); putShort(1); putShort(1); putInt(8000); putInt(16000)
+            putShort(2); putShort(16); put("data".encodeToByteArray()); putInt(size)
+        }.array()
+    }
+    private val b64 = Base64.getEncoder().encodeToString(frame)
+    private fun MockWebServer.next(target: String) = requireNotNull(takeRequest(2,TimeUnit.SECONDS)).also { assertEquals(target, it.target) }
+    private fun MockWebServer.reply(bytes: ByteArray) = enqueue(MockResponse.Builder().body(Buffer().write(bytes)).build())
+    private fun MockWebServer.ref(id: String): ModelRef {
+        val design = id.endsWith("_vd")
+        val kind = if (design) "voice_design" else "voice_clone"
+        val template = VoiceSynthPlatforms.templates(kind).first { it.id == id }
+        val m = template.models.first()
+        val p = AiProvider(id,id,template.baseUrl+"/","local-demo",kind = kind,platform = "custom")
+        assertEquals(id,VoiceSynthPlatforms.resolve(p,m)?.id)
+        assertNull(VoiceSynthPlatforms.resolve(p.copy(baseUrl = "https://api.fish.audio.invalid/v1"),m))
+        return ModelRef(AiModelEntry(m,id,m,m,timeoutMs=0),p.copy(voiceProtocol=id,baseUrl=url(template.baseUrl.substringAfter(".com",template.baseUrl.substringAfter(".cn",template.baseUrl.substringAfter(".audio")))).toString()))
+    }
+    @Test fun knownRoutesAndWireRejections() = runBlocking {
+        MockWebServer().use { s ->
+            s.start()
+            val d = VoiceDesignClients(); val synth = VoiceSynthClients()
+            val moss = s.ref("moss_vd"); val fish = s.ref("fish_compat"); val native = s.ref("fish_vc")
+            val mimo = s.ref("mimo_vd"); val vc = s.ref("mimo_vc")
+            s.reply(frame)
+            assertEquals(SAMPLE,d.design(moss,"低沉").refTranscript)
+            val wire = s.next("/v1/audio/voice/generations")
+            assertEquals("POST", wire.method); assertEquals("Bearer local-demo",wire.headers["Authorization"])
+            val json = JSONObject(wire.body!!.utf8())
+            assertEquals(6,json.length()); assertEquals("audio",json.getString("delivery_method")); assertEquals(48000,json.getInt("sample_rate"))
+            assertEquals("低沉",json.getString("instruction")); assertEquals(SAMPLE,json.getString("input")); assertEquals("mp3",json.getString("response_format"))
+            assertEquals(moss.model.modelId,json.getString("model")); assertFalse(json.has("create_voice"))
+            assertTrue(runCatching { d.design(moss,"") }.isFailure)
+            listOf(401,403,422,429,503,200).forEach { code ->
+                s.enqueue(MockResponse.Builder().code(code).body("\uFEFF {\"error\":\"private\"}").build())
+                val failure = runCatching { d.design(moss,"非公开") }.exceptionOrNull()!!
+                assertFalse(failure.message.orEmpty().contains("private")); assertFalse(failure.message.orEmpty().contains("非公开"))
+                if (code != 200) assertTrue("HTTP $code" in failure.message.orEmpty())
+                s.next("/v1/audio/voice/generations")
+            }
+            s.reply("""{"data":[{"id":"fish-audio/s3-pro-free"}]}""".encodeToByteArray())
+            assertEquals(listOf(fish.model.modelId),VoiceHttp.catalog(fish.provider)); assertEquals("GET",s.next("/compat/v1/models").method)
+            s.enqueue(MockResponse.Builder().code(401).build()); assertFalse(VoiceSynthPlatforms.probeProvider(fish.provider).ok)
+            assertEquals("GET",s.next("/apikey/self").method)
+            val wav = wav(); val data = Base64.getEncoder().encodeToString(wav)
+            val fd = s.ref("fish_vd")
+            s.reply("""{"candidates":[{"audio_base64":"$data","transcript":"$SAMPLE"}]}""".encodeToByteArray())
+            val result = d.design(fd,"清朗"); assertEquals("",result.cloudVoiceId); assertArrayEquals(wav,result.audioBytes)
+            val f = s.next("/v1/voice-design"); assertEquals("voice-design-1",f.headers["model"])
+            val body = JSONObject(f.body!!.utf8()); assertEquals(4,body.length()); assertEquals("清朗",body.getString("instruction"))
+            assertEquals(SAMPLE,body.getString("reference_text")); assertEquals(1,body.getInt("n")); assertEquals("zh",body.getString("language"))
+            for (c in listOf("[]", """[{"audio_base64":"$data","transcript":"错误"}]""")) {
+                s.reply("""{"candidates":$c}""".encodeToByteArray()); assertTrue(runCatching { d.design(fd,"清朗") }.isFailure); s.next("/v1/voice-design")
+            }
+            suspend fun line(r: ModelRef) = synth.synthesize(r,"纯原文","惊喜","慢",wav,result.refTranscript,"",0)
+            assertTrue(runCatching { line(native.copy(model=fish.model)) }.isFailure)
+            assertTrue(runCatching { line(native.copy(model=native.model.copy(modelId="s3-pro-fre"))) }.isFailure)
+            s.reply(frame); assertArrayEquals(frame,line(fish))
+            val q = JSONObject(s.next("/compat/v1/audio/speech").body!!.utf8()); assertEquals(4,q.length()); assertEquals("mp3",q.getString("response_format"))
+            assertEquals("纯原文",q.getString("input")); assertEquals(fish.model.modelId,q.getString("model"))
+            val x = q.getJSONObject("provider").getJSONObject("options").getJSONObject("fish-audio").getJSONArray("references").getJSONObject(0)
+            assertEquals(data,x.getString("audio")); assertEquals(SAMPLE,x.getString("text"))
+            s.enqueue(MockResponse.Builder().addHeader("Fish-Ignored-Provider-Options","references").body(Buffer().write(frame)).build())
+            assertTrue(runCatching { line(fish) }.isFailure); s.next("/compat/v1/audio/speech")
+            repeat(2) { s.reply("""{"choices":[{"message":{"audio":{"data":"$b64"}}}]}""".encodeToByteArray()) }
+            assertArrayEquals(frame,d.design(mimo,"清朗").audioBytes); s.next("/v1/chat/completions")
+            assertArrayEquals(frame,line(vc)); assertEquals("data:audio/wav;base64,$data",JSONObject(s.next("/v1/chat/completions").body!!.utf8()).getJSONObject("audio").getString("voice"))
+            assertEquals(16,s.requestCount)
+        }
+    }
+    @Test fun rejectAllTemplatesAndBindOnce() {
+        val cases = JSONArray(fixture("J_模板拒绝集").decodeToString())
+        assertEquals(18,cases.length())
+        repeat(18) { i ->
+            val item = cases.getJSONObject(i)
+            val e = runCatching { VoiceTemplate.parse(item.getJSONObject("template").toString().encodeToByteArray()) }.exceptionOrNull()
+            assertTrue(item.getString("id"), e?.message?.startsWith("$") == true)
+        }
+        val source = fixture("01_design").decodeToString()
+        for (bad in listOf(source.replaceFirst("{", "{\"version\":1,"), source.replace("\"n\": 1", "\"n\": [".plus("[".repeat(20))+"0"+"]".repeat(21))," ".repeat(262145))) {
+            assertTrue(runCatching { VoiceTemplate.parse(bad.encodeToByteArray()) }.isFailure)
+        }
+        assertTrue(runCatching { VoiceTemplate.parse(byteArrayOf(-1)) }.isFailure)
+        val t = VoiceTemplate.parse(fixture("01_design"))
+        val line = "甲说：“{字}”\n{{model}}😀"
+        val body = JSONObject(t.body(mapOf("model" to "X", "text" to line, "instruction" to "\"")))
+        assertEquals(line,body.getString("sample")); assertEquals(false,body.get("stream")); assertEquals(1,body.get("n"))
+    }
+    @Test fun packagingMediaAndDownloadBoundary() = runBlocking {
+        val base = "https://relay.example/v1"
+        suspend fun read(text: String, mode: String="auto") = VoiceHttp.unpack(VoiceHttp.Reply(text.encodeToByteArray(),"application/json"),mode,
+            listOf("/a", "/~1~0/0/audio"),base,0,SAMPLE)
+        assertArrayEquals(frame,read("""{"a":"","/~":[{"audio":"$b64"}]}""","base64").bytes)
+        assertArrayEquals(frame,read("""{"error":false,"a":"data:audio/mpeg;base64,$b64"}""","data_url").bytes)
+        for (v in listOf("""{"a":1,"/~":[{"audio":"$b64"}]}""", """{"a":"$b64","success":false}""", """{"a":"data:audio/wav;base64,$b64"}""")) assertTrue(runCatching { read(v) }.isFailure)
+        for (v in listOf("http://relay.example/a","https://a@relay.example/a","https://relay.example.invalid","https://127.0.0.1/","file:///a"))
+            assertTrue(runCatching { read("""{"a":"$v"}""","audio_url") }.isFailure)
+        assertEquals("q=1",VoiceHttp.downloadUrl("https://relay.example/x?q=1",base,false).query)
+        for (ip in listOf("127.0.0.1", "::1", "10.1.2.3", "169.254.1.1", "192.168.0.2", "100.64.0.1")) assertFalse(VoiceHttp.publicAddress(java.net.InetAddress.getByName(ip)))
+        assertEquals("汉".repeat(49)+"😀a",boundedInstruction("汉".repeat(49)+"😀a饱"))
+        assertEquals(SHORT_SAMPLE,sampleFor(SHORT_SAMPLE.length)); assertTrue(runCatching { sampleFor(2) }.isFailure)
+        (7..11).forEach { n ->
+            val bytes = wav(n); val clip = VoiceRefAudioProcessor.normalize(bytes)
+            assertEquals(n.toDouble(),clip.seconds,0.0); assertArrayEquals(bytes,clip.bytes)
+            assertTrue(runCatching { VoiceRefAudioProcessor.normalize(bytes.copyOf(bytes.size-1)) }.isFailure)
+        }
+        for (h in listOf(0xf3,0xfb,0xe3)) {
+            val n = if (h == 0xfb) 384 else if (h == 0xe3) 384 else 192
+            val baseFrame = frame.copyOf(n).apply { this[1] = h.toByte(); if (h == 0xfb) this[2]=0x94.toByte() }
+            val intact = ByteArray(n*3) { baseFrame[it%n] }
+            val header = byteArrayOf(73,68,51,4,0,0,0,0,0,0)
+            assertArrayEquals(header+intact,VoiceRefAudioProcessor.normalize(header+intact).bytes)
+            ByteBuffer.wrap(intact).apply { position(if (h==0xfb) 36 else 21) }.put("Info".encodeToByteArray()).putInt(1).putInt(350)
+            assertTrue(runCatching { VoiceRefAudioProcessor.normalize(intact) }.isFailure)
+        }
+    }
+}

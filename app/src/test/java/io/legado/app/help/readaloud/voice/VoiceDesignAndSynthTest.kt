@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
 class VoiceDesignAndSynthTest {
-    private val mp3 = "ID3x".encodeToByteArray()
+    private val mp3 = ByteArray(192).apply { this[0] = -1; this[1] = 0xf3.toByte(); this[2] = 0x84.toByte() }
     private val b64 = Base64.getEncoder().encodeToString(mp3)
     private val design = VoiceDesignClients()
     private val synth = VoiceSynthClients()
@@ -28,11 +28,11 @@ class VoiceDesignAndSynthTest {
         val kind = if (platform.endsWith("_vd")) "voice_design" else "voice_clone"
         val model = VoiceSynthPlatforms.templates(kind).first { it.id == platform }.models.first()
         return ModelRef(AiModelEntry(model, platform, model, model),
-            AiProvider(platform, platform, url("/v1").toString(), java.util.UUID.randomUUID().toString(), kind = kind, platform = platform))
+            AiProvider(platform, platform, url(if (platform == "dashscope_vd") "/api/v1" else "/v1").toString(), java.util.UUID.randomUUID().toString(), kind = kind, platform = platform))
     }
     private fun MockWebServer.reply(body: String, code: Int = 200) = enqueue(MockResponse.Builder().code(code).body(body).build())
     private fun MockWebServer.next(path: String) = requireNotNull(takeRequest(3, TimeUnit.SECONDS)).also {
-        assertEquals("/v1$path", it.target)
+        assertEquals(if (path.startsWith("/services")) "/api/v1$path" else if (path == "/apikey/self") path else "/v1$path", it.target)
     }
     @Test fun fiveRoutesAndRepositoryRoundTripAndDelete() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
@@ -52,8 +52,12 @@ class VoiceDesignAndSynthTest {
                 assertTrue(f.models.updateStage("synthVoiceDesign", listOf(refs[2].model.id)))
                 assertEquals(VoiceDesignRouteState.LocalRefAndClone("dashscope_vd", "fish_vc"), status())
                 assertTrue(f.models.deleteModel(refs[0].model.id))
+                assertEquals(VoiceDesignRouteState.Invalid, status())
+                assertTrue(f.models.updateStage("synthVoiceClone", emptyList()))
                 assertEquals(VoiceDesignRouteState.CloudIdDirect("dashscope_vd"), status())
                 assertTrue(f.models.deleteProvider("dashscope_vd"))
+                assertEquals(VoiceDesignRouteState.Invalid, status())
+                assertTrue(f.models.updateStage("synthVoiceDesign", emptyList()))
                 assertEquals(VoiceDesignRouteState.MissingDesignModel, status())
             }
         }
@@ -85,38 +89,57 @@ class VoiceDesignAndSynthTest {
     }
     @Test fun fishBinaryMatchesReferenceEncoderExactly() = runBlocking {
         MockWebServer().use { s ->
-            s.start(); s.reply("ID3x")
+            s.start(); s.enqueue(MockResponse.Builder().body(okio.Buffer().write(mp3)).build())
             assertArrayEquals(mp3, synth.synthesize(s.ref("fish_vc"), "你好", "", "", mp3, "语音", "", 5000))
             val req = s.next("/tts")
             assertEquals("application/msgpack", req.headers["Content-Type"])
             assertEquals("s3-pro-free", req.headers["model"])
-            assertEquals("84a474657874a6e4bda0e5a5bdaa7265666572656e6365739182a5617564696fc40449443378a474657874a6e8afade99fb3a6666f726d6174a36d7033a76c6174656e6379a862616c616e636564", req.body!!.hex())
+            assertEquals("audio/mpeg", req.headers["Accept"])
+            val bytes = req.body!!.toByteArray()
+            val prefix = "83a474657874a6e4bda0e5a5bdaa7265666572656e6365739182a5617564696fc4c0"
+            val suffix = "a474657874a6e8afade99fb3a6666f726d6174a36d7033"
+            fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+            assertEquals(prefix + mp3.hex() + suffix, bytes.hex())
+            val offset = prefix.length / 2
+            assertEquals(0xc4,bytes[offset-2].toInt() and 255)
+            val length = bytes[offset-1].toInt() and 255
+            assertArrayEquals(mp3, bytes.copyOfRange(offset, offset+length))
         }
     }
     @Test fun cloudCreateSynthesizeDeleteAndReadOnlyProbes() = runBlocking {
         MockWebServer().use { s ->
             s.start()
             val ref = s.ref("dashscope_vd")
-            s.reply("""{"output":{"voice":"cloud-test","preview_audio":{"data":"$b64"}}}""")
+            s.reply("""{"output":{"voice_id":"cloud-test","preview_audio":{"data":"$b64"}}}""")
+            s.reply("""{"output":{"status":"DEPLOYING"}}""")
+            s.reply("""{"output":{"status":"OK"}}""")
             val created = design.design(ref, "洪亮")
             assertEquals("cloud-test", created.cloudVoiceId); assertArrayEquals(mp3, created.audioBytes)
-            fun input() = JSONObject(s.next(CUSTOMIZE).body!!.utf8()).getJSONObject("input")
+            fun input() = JSONObject(s.next(CUSTOMIZE).body!!.utf8()).also {
+                assertEquals("voice-enrollment", it.getString("model"))
+            }.getJSONObject("input")
             val create = input()
-            assertEquals("create", create.getString("action")); assertEquals(ref.model.modelId, create.getString("target_model"))
+            assertEquals("create_voice", create.getString("action")); assertEquals(ref.model.modelId, create.getString("target_model"))
             assertEquals("洪亮", create.getString("voice_prompt"))
+            assertEquals(SAMPLE,create.getString("preview_text"))
+            assertTrue(create.getString("prefix").matches(Regex("[a-zA-Z0-9]{1,10}")))
+            repeat(2) { val q = input(); assertEquals("query_voice",q.getString("action")); assertEquals("cloud-test",q.getString("voice_id")) }
             s.reply("""{"output":{"audio":{"data":"$b64"}}}""")
             assertArrayEquals(mp3, synth.synthesize(ref, "你好", "开心", "", null, "", "cloud-test", 5000))
-            val speech = JSONObject(s.next("/services/aigc/multimodal-generation/generation").body!!.utf8()).getJSONObject("input")
-            assertEquals("cloud-test", speech.getString("voice")); assertEquals("语气呈现开心情绪", speech.getString("instructions"))
-            s.reply("{}"); design.delete(ref.provider, created.cloudVoiceId)
+            val speech = JSONObject(s.next("/services/audio/tts/SpeechSynthesizer").body!!.utf8()).getJSONObject("input")
+            assertEquals("cloud-test", speech.getString("voice")); assertEquals("语气呈现开心情绪", speech.getString("instruction"))
+            assertEquals("mp3", speech.getString("format")); assertEquals("你好",speech.getString("text"))
+            assertFalse(speech.has("instructions"))
+            s.reply("""{"success":true}"""); design.delete(ref.provider, created.cloudVoiceId)
             val deleted = input()
-            assertEquals("delete", deleted.getString("action")); assertEquals(created.cloudVoiceId, deleted.getString("voice"))
+            assertEquals("delete_voice", deleted.getString("action")); assertEquals(created.cloudVoiceId, deleted.getString("voice_id"))
             s.reply("{}"); assertTrue(VoiceSynthPlatforms.probeProvider(ref.provider).ok)
-            assertEquals("list", input().getString("action"))
+            val list = input()
+            assertEquals("list_voice", list.getString("action")); assertEquals(0,list.getInt("page_index")); assertEquals(1,list.getInt("page_size"))
             s.reply("{}", 403); assertEquals(AiModelTestCategory.AUTH, VoiceSynthPlatforms.probeProvider(s.ref("mimo_vd").provider).category)
             assertEquals("GET", s.next("/models").method)
             s.reply("{}", 429); assertEquals(AiModelTestCategory.RATE_LIMIT, VoiceSynthPlatforms.probeProvider(s.ref("fish_vc").provider).category)
-            assertEquals("GET", s.next("/model?self=true&page_size=1").method)
+            assertEquals("GET", s.next("/apikey/self").method)
         }
     }
     @Test fun mpeg2FramesEndAtNineSeconds() {
@@ -124,11 +147,12 @@ class VoiceDesignAndSynthTest {
         val frame = ByteArray(192).also { it[0] = -1; it[1] = 0xf3.toByte(); it[2] = 0x84.toByte() }
         val input = ByteArray(192 * 600) { frame[it % 192] }
         val clip = VoiceRefAudioProcessor.normalize(input)
-        assertEquals(9.0, clip.seconds, 1e-9)
-        assertArrayEquals(input.copyOf(192 * 375), clip.bytes)
+        assertEquals(14.4, clip.seconds, 1e-9)
+        assertArrayEquals(input, clip.bytes)
+        assertArrayEquals(input.copyOf(192 * 375), clip.bytes.copyOf(192 * 375))
         assertArrayEquals(frame, clip.bytes.takeLast(192).toByteArray())
         assertArrayEquals(frame, VoiceRefAudioProcessor.normalize(frame).bytes)
-        assertTrue(runCatching { VoiceRefAudioProcessor.normalize(mp3) }.isFailure)
+        assertTrue(runCatching { VoiceRefAudioProcessor.normalize("ID3x".encodeToByteArray()) }.isFailure)
         assertTrue(runCatching { VoiceRefAudioProcessor.normalize(frame.copyOf(191)) }.isFailure)
     }
     @Test fun schedulerDeduplicatesLimitsAndCancelsOnlyTheDeletedBook() = runBlocking {

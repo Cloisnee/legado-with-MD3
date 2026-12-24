@@ -15,7 +15,7 @@ class VoiceDesignService(
     private val refs: VoiceRefAudioProcessor, private val deletes: CloudVoiceDeletes, val scheduler: VoiceDesignScheduler,
     private val planA: RaPlanARepository, private val characters: io.legado.app.domain.gateway.RaCharacterGateway,
 ) {
-    /** 读取已经保存的参考音；短样本可能未经截断，不应一律标作 9 秒。 */
+    /** 读取已经保存的参考音；按完整媒体计算实际时长。 */
     suspend fun referenceSeconds(book: String, relative: String): Int? = withContext(Dispatchers.IO) {
         val file = refs.file(book, relative) ?: return@withContext null
         runCatching { kotlin.math.round(VoiceRefAudioProcessor.normalize(file.readBytes()).seconds).toInt() }
@@ -50,7 +50,7 @@ class VoiceDesignService(
         }
         val jobs = roots.map { request(book, it, generation, route, false) }
         val failed = jobs.map { it.await() }.filter { it.isFailure }
-        if (failed.isNotEmpty()) AppLog.putAnalysis("【${if (preheat) "S2" else "S3"}·声音设计】${failed.size}/${jobs.size} 失败，回落音色池：${failed.first().exceptionOrNull()?.javaClass?.simpleName}")
+        if (failed.isNotEmpty()) AppLog.putAnalysis("【${if (preheat) "S2" else "S3"}·声音设计】${failed.size}/${jobs.size} 失败，已有绑定保留：${failed.first().exceptionOrNull()?.voiceReason()}")
     }
     /** 两个人物入口共用一个事务，先提交池绑定和跟随者，再释放没有使用者的旧音色。 */
     suspend fun usePool(book: String, id: String, tag: String, entry: String) = withContext(Dispatchers.IO) {
@@ -75,13 +75,9 @@ class VoiceDesignService(
         deletes.replay()
         request(book, id, gate.generation(), route, true).await()
     }
-    private fun RaCardVoiceEntity?.valid(book: String) = this != null && when (voiceMode) {
-        "design_local" -> refs.file(book, localRefPath) != null
-        "design_cloud" -> cloudVoiceId.isNotBlank()
-        else -> false
-    }
+    private fun RaCardVoiceEntity?.valid(book: String) = this != null && bookKey == book && voiceMode != "pool"
     private fun request(book: String, id: String, generation: Long, route: Route, manual: Boolean) =
-        scheduler.schedule(Key(book, id), route.design.provider) {
+        scheduler.schedule(Key(book, id, generation, route.stamp), route.design.provider) {
             check(gate.isCurrent(book, generation)) { "书籍已变更" }
             val card = requireNotNull(cards.card(id)?.takeIf { it.bookKey == book && it.roleType == "核心" }) { "仅核心角色可设计声线" }
             val doc = cards.document(card)
@@ -90,28 +86,33 @@ class VoiceDesignService(
             if (!manual && (old?.locked == true || old.valid(book))) return@schedule
             val prompt = VoiceDesignPromptBuilder.build(card, doc)
             val ref = route.design
-            val result = if (ref.model.timeoutMs == 0L) clients.design(ref, prompt) else
-                withTimeoutOrNull(ref.model.timeoutMs) { clients.design(ref, prompt) } ?: error("设计超时")
+            check(routes.current()?.stamp == route.stamp) { "模型分配已改变，请重新选择" }
+            val owner = ref.provider.owner
+            val operation = "$book:$id:${old?.voiceRevision ?: 0}:${ref.model.modelId}"
+            var slot = if (route.clone == null) deletes.pending(owner, operation) else null
             var published = false
             try {
+                val result = clients.design(ref, prompt, slot) { created ->
+                    slot = created
+                    deletes.remember(owner, operation, created)
+                }
                 val clip = result.audioBytes.takeIf { it.isNotEmpty() }?.let(VoiceRefAudioProcessor::normalize)
                 if (route.clone != null) require(clip != null) { "设计平台没有返回参考音" }
                 else require(result.cloudVoiceId.isNotBlank()) { "缺少云端音色 ID" }
                 currentCoroutineContext().ensureActive()
                 gate.withPublication(book, generation) {
                     withContext(NonCancellable) {
-                        val original = refs.file(book, old?.localRefPath.orEmpty())?.takeIf { it.name == "$id.mp3" }
-                        val backup = original?.readBytes()
-                        var wrote = false
+                        var path = ""
                         try {
+                            if (clip != null) path = refs.save(book, id, clip)
                             db.withTransaction {
                                 val dao = db.characterCardDao
                                 check(dao.voice(id) == old && dao.cardByInternalId(id)?.bookKey == book && gate.isCurrent(book, generation)) { "声线已变更" }
-                                val path = clip?.let { refs.save(book, id, it).also { wrote = true } }.orEmpty()
+                                check(routes.current()?.stamp == route.stamp) { "模型分配已改变，请重新选择" }
                                 val binding = (old ?: RaCardVoiceEntity(id, book)).copy(
                                     voiceMode = if (route.clone == null) "design_cloud" else "design_local",
-                                    designProviderId = ref.provider.id, designModelId = ref.model.modelId,
-                                    localRefPath = path, refTranscript = result.refTranscript, cloudVoiceId = result.cloudVoiceId,
+                                    designProviderId = owner, designModelId = ref.model.modelId,
+                                    localRefPath = path, refTranscript = result.refTranscript, cloudVoiceId = if (route.clone == null) result.cloudVoiceId else "",
                                     designPromptSnapshot = prompt, castingGender = card.gender, castingAge = card.ageBand,
                                     castingRoleType = card.roleType, voiceRevision = (old?.voiceRevision ?: 0) + 1,
                                     source = if (manual) "user-design" else "design", voiceFromCardId = null,
@@ -123,18 +124,15 @@ class VoiceDesignService(
                                 updateBorrowers(binding)
                             }
                             published = true
-                            if (old != null && old.cloudVoiceId != result.cloudVoiceId) releaseUnused(old)
+                            if (old != null) releaseUnused(old)
                         } catch (e: Exception) {
-                            if (!published && wrote) {
-                                if (backup == null) refs.file(book, VoiceRefAudioProcessor.path(book, id))?.delete()
-                                else refs.save(book, id, VoiceRefAudioProcessor.Clip(backup, 0.0))
-                            }
+                            if (!published && path.isNotBlank()) refs.file(book, path)?.delete()
                             throw e
                         }
                     }
                 } ?: error("书籍已删除")
             } finally {
-                if (!published && result.cloudVoiceId.isNotBlank()) deletes.enqueue(ref.provider.id, result.cloudVoiceId, ref.provider.platform)
+                slot?.let { deletes.complete(owner, it, published && route.clone == null) }
             }
         }
 

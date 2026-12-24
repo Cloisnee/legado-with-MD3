@@ -58,7 +58,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     val routes = VoiceDesignRouteResolver(aloud, models)
     val refs = VoiceRefAudioProcessor(app)
     val designClients = VoiceDesignClients()
-    val cloud = CloudVoiceDeletes(app, models, designClients)
+    val cloud = CloudVoiceDeletes(app, models, designClients, db)
     val planA = RaPlanARepository(db,db.raPlanADao)
     val designs = VoiceDesignService(db, room.cards, room.gate, routes, designClients, refs, cloud, VoiceDesignScheduler(), planA, RaCharacterRepository(room.cards))
     val aiVoice = AiVoiceLineSynthesizer(routes, room.cards, refs, VoiceSynthClients())
@@ -135,12 +135,12 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     }
     suspend fun enableDesign(url: String, cloudMode: Boolean = false) {
         val cfg = models.load()
-        val provider = AiProvider("vd", "设计", url, java.util.UUID.randomUUID().toString(), kind = "voice_design",
+        val provider = AiProvider("vd", "设计", if (cloudMode) url.removeSuffix("/v1") + "/api/v1" else url, java.util.UUID.randomUUID().toString(), kind = "voice_design",
             platform = if (cloudMode) "dashscope_vd" else "mimo_vd", maxConcurrency = 2)
         val clone = provider.copy(id = "vc", name = "克隆", kind = "voice_clone", platform = "mimo_vc")
-        val design = AiModelEntry("vd", "vd", "设计", "vd-tts", timeoutMs = 5000)
+        val design = AiModelEntry("vd", "vd", "设计", if (cloudMode) "cosyvoice-v3.5-plus" else "mimo-v2.5-tts-voicedesign", timeoutMs = 5000)
         check(models.save(cfg.copy(providers = cfg.providers + listOf(provider, clone),
-            models = cfg.models + listOf(design, design.copy(id = "vc", providerId = "vc", modelId = "vc-tts")),
+            models = cfg.models + listOf(design, design.copy(id = "vc", providerId = "vc", modelId = "mimo-v2.5-tts-voiceclone")),
             stages = cfg.stages.copy(synthVoiceDesign = listOf("vd"), synthVoiceClone = if (cloudMode) emptyList() else listOf("vc")))))
         aloud.update { it.copy(enableCoreVoiceDesign = true) }
     }
