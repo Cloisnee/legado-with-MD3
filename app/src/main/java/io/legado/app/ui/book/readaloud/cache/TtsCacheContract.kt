@@ -99,6 +99,13 @@ data class TtsLogEntryUi(
     val category: AppLog.Category,
 )
 
+internal fun TtsCacheUiState.displayedLogs() = logs.filter { entry ->
+    entry.category == activeTab.category && (searchKey.isBlank() || entry.fullContent.contains(searchKey, ignoreCase = true))
+}
+
+internal fun List<TtsLogEntryUi>.selectionText(ids: Set<Long>, time: (Long) -> String) =
+    filter { it.id in ids }.joinToString("\n\n") { "[${time(it.timestamp)}] ${it.fullContent}" }
+
 sealed interface TtsCacheIntent {
     // ---- 音频缓存 ----
     data object LoadAudioCache : TtsCacheIntent

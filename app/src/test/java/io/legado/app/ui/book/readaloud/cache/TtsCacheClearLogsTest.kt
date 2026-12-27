@@ -44,6 +44,50 @@ class TtsCacheClearLogsTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun onlyExplicitCopySeesTheTailAndNeitherLogSinkGetsTextOrException() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        AppLog.clear()
+        val vm = TtsCacheViewModel()
+        val store = ViewModelStore().apply { put("capture", vm) }
+        val logger = io.legado.app.utils.LogUtils.logger
+        val records = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val observer = object : java.util.logging.Handler() {
+            override fun publish(record: java.util.logging.LogRecord) { records.add(record.message) }
+            override fun flush() = Unit
+            override fun close() = Unit
+        }
+        logger.addHandler(observer)
+        try {
+            val body = "不要漏掉。".repeat(100) + "TailProbe489"
+            val short = "短句不截断。"
+            val secret = "test-only-private-stack"
+            vm.onIntent(TtsCacheIntent.SelectTab(TtsCacheTab.Audio))
+            AppLog.putAudio("短句摘要", detail = short)
+            AppLog.putAudio("长句摘要", IllegalStateException(secret), detail = body)
+            val (first, last) = vm.uiState.value.displayedLogs()
+            assertEquals("$short\n短句摘要", first.message)
+            assertEquals("$body\n长句摘要", last.fullContent)
+            vm.onIntent(TtsCacheIntent.ToggleExpand(last.id))
+            assertTrue(last.id in vm.uiState.value.expandedIds)
+            vm.onIntent(TtsCacheIntent.ToggleExpand(last.id))
+            assertTrue(vm.uiState.value.expandedIds.isEmpty())
+            vm.onIntent(TtsCacheIntent.SetSearchKey("tailprobe489"))
+            val filtered = vm.uiState.value.displayedLogs()
+            assertEquals(listOf(last), filtered)
+            assertEquals("[T] $body\n长句摘要", filtered.selectionText(setOf(first.id, last.id)) { "T" })
+            assertEquals("", filtered.selectionText(setOf(first.id)) { "T" })
+            assertTrue(records.containsAll(listOf("AppLog 短句摘要", "AppLog 长句摘要")))
+            val system = org.robolectric.shadows.ShadowLog.getLogs().map { it.msg.orEmpty() + it.throwable?.message.orEmpty() }
+            for (s in listOf(short, "TailProbe489", "不要漏掉", secret)) {
+                assertFalse(records.any { s in it }); assertFalse(system.any { s in it })
+            }
+        } finally {
+            logger.removeHandler(observer)
+            store.clear(); Dispatchers.resetMain(); AppLog.clear()
+        }
+    }
+
     @Test fun clearLogsConfirmDismissesDialogAndClearsBuffer() {
         val vm = TtsCacheViewModel()
         val store = ViewModelStore().apply { put("logs", vm) }

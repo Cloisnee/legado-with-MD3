@@ -294,6 +294,37 @@ class VoiceLifecycleR2Test {
         assertArrayEquals(silent,cache.readBytes());assertEquals(listOf("cue.mp3"),dir.list()!!.toList())
         assertEquals(0,s.requestCount)
     }
+    @Test fun missingCloudPreviewTranscriptFileAccountOrDesignNeverFallsBackOrPays() = local { f, s ->
+        f.enableDesign(s.url("/v1").toString(), true)
+        val k = f.bookKey
+        val id = f.room.cards.createCard(k, "林秋", "核心", "女", "青年", 0, emptyList()).internalId
+        val relative = VoiceRefAudioProcessor.path(k, id, "wav")
+        val cloud = io.legado.app.data.entities.readaloud.RaCardVoiceEntity(id, k, voiceMode = "design_cloud",
+            cloudVoiceId = "test-foreign-id", designProviderId = "not-this-account", refTranscript = SAMPLE)
+        val out = File(f.app.cacheDir, "$id-failed.mp3")
+        suspend fun rejected(row: io.legado.app.data.entities.readaloud.RaCardVoiceEntity, why: String) {
+            f.room.cards.bindVoice(row)
+            val voice = requireNotNull(f.aiVoice.voice(row, f.routes.current()))
+            assertEquals(ReadAloudVoice.ENGINE_AI_VOICE, voice.engineType)
+            assertFalse(f.aiVoice.current(voice))
+            val result = f.aiVoice.synthesize(voice, "绝不换池", "", "", out)
+            assertEquals("$why（未请求）", result.reason)
+            assertEquals(0, result.retries); assertEquals(0, s.requestCount)
+            assertFalse(out.exists()); assertEquals(row, f.room.cards.voice(id))
+        }
+        rejected(cloud, "原设计账号或区域不匹配")
+        assertTrue(f.models.updateStage("synthVoiceDesign", emptyList()))
+        rejected(cloud, "未配置声音设计模型，无法使用原云端声线")
+        assertTrue(f.models.updateStage("synthVoiceClone", listOf("vc")))
+        rejected(cloud, "需要本地参考音或重新设计")
+        val broken = cloud.copy(localRefPath = relative)
+        rejected(broken, "本地参考音文件缺失")
+        File(f.base, relative).apply { parentFile!!.mkdirs(); writeBytes(wav.copyOf(44)) }
+        rejected(broken, "本地参考音损坏或格式不支持")
+        File(f.base, relative).writeBytes(wav)
+        rejected(broken.copy(refTranscript = ""), "缺少参考音逐字稿")
+    }
+
     @Test fun cloudSampleSurvivesDesignRemovalPortableImportAndMixedModelRetries() = local { f,s ->
         f.enableDesign(s.url("/v1").toString(),true)
         val k = f.bookKey

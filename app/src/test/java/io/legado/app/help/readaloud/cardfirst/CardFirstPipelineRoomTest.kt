@@ -196,12 +196,20 @@ class CardFirstPipelineRoomTest {
             val old=f.response
             f.response={ request -> if(request.getString("model")=="stage1") f.newCardResponse("另一称呼",true) else old(request) }
             f.status={ if(it.getString("model")=="stage2") 401 else 200 }
+            fun summaries() = io.legado.app.constant.AppLog.logsFlow.value.map { it.message }
+                .filter { it.startsWith("【S1·") }
+            val priorSummaries = summaries().size
             assertTrue(f.pipeline.ensureCards(f.input(1,"可能改名的另一称呼从门口走来。"),AiPriority.P3_BACKGROUND) is CardsOutcome.WaitingForModel)
             val count=f.requests.count { it.getString("model")=="stage1" }
+            val firstSummary = summaries().drop(priorSummaries).single()
+            assertEquals("模型条目 1，结构通过 1，保留新卡 1、修订 0，丢卡 0，定位 1，仅理由 0，坏项 0，别名软修 0，校验重试 0",
+                firstSummary.substringAfter("建卡完成："))
+            assertFalse("另一称呼" in firstSummary)
             assertNotNull(f.room.chapters.checkpoint(f.bookKey,f.sourceKey,1,f.input(1,"可能改名的另一称呼从门口走来。").contentHash,CardFirstPipeline.STAGE_CARDS_DRAFT,f.room.gate.generation()))
             f.status={200}
             assertTrue(f.newPipeline().ensureCards(f.input(1,"可能改名的另一称呼从门口走来。"),AiPriority.P0_CURRENT) is CardsOutcome.Ready)
             assertEquals(count,f.requests.count { it.getString("model")=="stage1" })
+            assertEquals(listOf(firstSummary, firstSummary), summaries().drop(priorSummaries))
             assertEquals(1,f.room.cards.cards(f.bookKey).size)
             val s2=f.user(f.requests.last { it.getString("model")=="stage2" }).toString()
             assertFalse(s2.contains("\"ev\""));assertFalse(s2.contains("\"reason\""));assertFalse(s2.contains("sliceCount"))
@@ -322,6 +330,51 @@ class CardFirstPipelineRoomTest {
     @Test fun v21PromptSchemaUpgrade20ResetsOnlyStageOneAndTwoAndPreservesOtherSettings() = checkV21Upgrade(20)
 
     @Test fun schema23ResetsOnlyS1AndS3AndKeepsNewOverrides() = checkV21Upgrade(23)
+
+    @Test fun schema23CustomFingerprintsCannotSupplyEitherPublishedStageAfterReload() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val file = java.io.File(f.base, "_store/analysis_config.json")
+            val saved = JSONObject(file.readText()).put("promptSchemaVersion", 23)
+                .put("stage1Prompt", "旧建卡词").put("stage3Prompt", "旧归属词").put("stage2Prompt", "保留历史比对")
+                .put("audioDirectorPrompt", "保留视听").put("coreHistoryMaxCards", 7).put("prevLimit", 2).put("nextLimit", 3)
+            file.writeText(saved.toString())
+            val cfg = f.config.load()
+            assertEquals(listOf(7, 2, 3), listOf(cfg.coreHistoryMaxCards, cfg.prevLimit, cfg.nextLimit))
+            assertEquals(listOf("", "保留历史比对", "", "保留视听"),
+                listOf(cfg.stage1Prompt, cfg.stage2Prompt, cfg.stage3Prompt, cfg.audioDirectorPrompt))
+            val input = f.input()
+            fun hash(text: String) = java.security.MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray()).toHexString()
+            val front = hash(CardPromptBuilder.freezeContext(input.prevText, cfg.prevLimit, true))
+            val tail = hash(CardPromptBuilder.freezeContext(input.nextText, cfg.nextLimit, false))
+            val model = f.models.queueRefs("stage1").single().model
+            fun fingerprint(schema: Int, prompt: String, suffix: List<Any>) = hash((listOf(
+                CardFirstPipeline.PROTOCOL, schema, ChapterSlicer.VERSION, input.contentHash, front, tail, prompt,
+            ) + suffix).joinToString("|"))
+            val first = listOf(cfg.coreHistoryChapters, cfg.coreHistoryMaxCards, cfg.passerbyHistoryChapters,
+                cfg.passerbyHistoryMaxCards, hash("[]"), "", "${model.id}:${model.effectiveThinkingMode}")
+            val old1 = fingerprint(23, "旧建卡词", first)
+            val chapters = f.room.chapters
+            val g = f.room.gate.generation()
+            suspend fun old(stage: String, stale: String) = chapters.saveCheckpoint(f.bookKey, f.sourceKey, 0,
+                input.contentHash, CardCheckpoint(stage, stale, "{}"), g)
+            old(CardFirstPipeline.STAGE_CARDS_DRAFT, old1)
+            assertTrue(f.pipeline.ensureCards(input, AiPriority.P0_CURRENT) is CardsOutcome.Ready)
+            val roster = requireNotNull(chapters.chapterCards(f.bookKey, f.sourceKey, 0, input.contentHash))
+            assertNotEquals(old1, roster.s1Fingerprint)
+            assertEquals(fingerprint(24, CardPrompts.DEFAULT_S1, first), roster.s1Fingerprint)
+            val v = f.room.cards.versionsForBuild(f.bookKey, roster.cardBuildId).single()
+            val third = listOf("${v.cardId}:${v.displayName}:${hash(v.cardDocumentJson)}", "stage3")
+            val old3 = fingerprint(23, "旧归属词", third)
+            old(CardFirstPipeline.STAGE_SCRIPT_DRAFT, old3)
+            assertTrue(f.pipeline.ensureScript(input, AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            val script = requireNotNull(chapters.checkpoint(f.bookKey, f.sourceKey, 0, input.contentHash,
+                CardFirstPipeline.STAGE_SCRIPT_DRAFT, g))
+            assertNotEquals(old3, script.inputFingerprint)
+            assertEquals(fingerprint(24, CardPrompts.DEFAULT_S3, third), script.inputFingerprint)
+            assertEquals(listOf(CardPrompts.DEFAULT_S1, CardPrompts.DEFAULT_S3), f.requests.map(f::system))
+        }
+    }
+
 
     private fun checkV21Upgrade(fromVersion: Int) = runBlocking {
         CardFirstIntegrationFixture().use { f ->

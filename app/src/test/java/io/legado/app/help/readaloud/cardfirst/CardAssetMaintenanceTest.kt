@@ -320,6 +320,12 @@ class CardAssetMaintenanceTest {
             val generation = f.room.gate.generation()
             suspend fun preview() = repo.previewBooksZip(pack(mapOf("manifest.json" to RaJsonCodec.encode(
                 ExportPackageV7(books = listOf(ExportBookV7(k)))).toByteArray())))
+            val journal = File(f.base, "_store/pending_cloud_voice_deletes.json")
+            val journalBefore = journal.takeIf { it.isFile }?.readText()
+            val inFlight = f.designs.scheduler.schedule(
+                io.legado.app.help.readaloud.voice.VoiceDesignScheduler.Key(k, rows.first().internalId),
+                AiProvider("in-flight", "fixture", "http://127.0.0.1/", "fixture"),
+            ) { kotlinx.coroutines.awaitCancellation() }
             val p = preview()
             assertTrue(p.summary, p.summary.contains("参考音：将写入 0 个（其中覆盖 0 个），将移除 2 个"))
             assertTrue(p.summary.contains("甲角色") && p.summary.contains("乙角色"))
@@ -327,6 +333,10 @@ class CardAssetMaintenanceTest {
             assertTrue(archive(p.token).isFile)
             repo.cancelImportPreview(p.token)
             assertFalse(archive(p.token).exists()); assertFalse(repo.confirmImportBooksZip(p.token).first)
+            assertEquals(generation, f.room.gate.generation()); assertEquals(old, repo.snapshot(k))
+            assertEquals(listOf("原文件", "原文件"), paths.map { it.readText() })
+            assertEquals(journalBefore, journal.takeIf { it.isFile }?.readText())
+            assertTrue(inFlight.isActive); assertEquals(1, f.designs.count(k))
             val bad = preview(); archive(bad.token).appendText("篡改")
             assertFalse(repo.confirmImportBooksZip(bad.token).first)
             val stale = preview(); paths.first().writeText("新文件")
@@ -335,6 +345,8 @@ class CardAssetMaintenanceTest {
             assertEquals(listOf("新文件", "原文件"), paths.map { it.readText() })
             val ok = preview(); assertTrue(repo.confirmImportBooksZip(ok.token).first)
             assertFalse(repo.confirmImportBooksZip(ok.token).first); assertFalse(archive(ok.token).exists())
+            withTimeout(3_000) { inFlight.join() }
+            assertTrue(inFlight.isCancelled)
             assertEquals(generation+1, f.room.gate.generation()); assertTrue(paths.none { it.exists() })
             assertTrue(repo.snapshot(k).cards.isEmpty())
         }

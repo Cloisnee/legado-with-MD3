@@ -294,7 +294,19 @@ class VisualGenerationPipelineRoomTest {
             change(f,card.internalId,1,"银甲外壳",initial)
             f.portraitVisual.scheduleChapter(f.bookKey, 1, listOf(card.internalId), source = f.sourceKey)
             awaitAssets(f) { rows -> rows.any { it.kind == "portrait_appearance" && it.status == "READY" } }
+            withTimeout(3_000) { while (f.imageScheduler.taskCount(f.bookKey) > 0) delay(10) }
+            f.portraitVisual.scheduleChapter(f.bookKey, 1, listOf(card.internalId), source = f.sourceKey)
+            withTimeout(3_000) { while (f.imageScheduler.taskCount(f.bookKey) > 0) delay(10) }
+            assertEquals(1, client.requests.count { "银甲外壳" in it.prompt })
             val evolution = f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_appearance" }
+            val dated = f.visual.atChapter(requireNotNull(f.room.cards.card(card.internalId)), 1)
+            val datedDoc = requireNotNull(f.room.cards.decode(dated.cardDocumentJson))
+            val style = f.visual.effectiveStyleForChapter(f.bookKey, 1)
+            val rows = f.visual.assetsOfBook(f.bookKey)
+            assertEquals(evolution.id, f.portraitVisual.compatibleAnchors(card.internalId, 1,
+                dated.copy(displayName = "小六"), datedDoc, style, rows).first().id)
+            assertFalse(f.portraitVisual.compatibleAnchors(card.internalId, 1, dated, initial, style, rows)
+                .any { it.id == evolution.id })
             assertTrue(evolution.promptText.startsWith("保持参考图中的同一主体身份，仅调整外观变化。"))
             assertTrue(evolution.promptText,"绿眼睛，尾巴最大，银甲外壳" in evolution.promptText)
             assertTrue(evolution.changeSummary,"新增银甲外壳" in evolution.changeSummary)
@@ -640,7 +652,8 @@ class VisualGenerationPipelineRoomTest {
         }
     }
 
-    @Test fun cgPresentSilentCoreCharacterIsScheduledBeforeCgAndAllValidReferencesAreSent()=runBlocking {
+    // Historical test ID. R3 sends every eligible reference, not only the first two.
+    @Test fun cgPresentSilentCoreCharacterIsScheduledBeforeCgAndOnlyFirstTwoAreReferenced()=runBlocking {
         val client=ImageFixtureClient()
         CardFirstIntegrationFixture(client).use { f ->
             configure(f)
@@ -742,7 +755,9 @@ class VisualGenerationPipelineRoomTest {
             val failed=requireNotNull(f.visual.shot(shot.id))
             assertEquals(old.imagePath,failed.imagePath)
             assertEquals(old.modelId,failed.modelId)
-            assertEquals("fixture image synthesis failure",failed.failReason)
+            assertEquals("图像生成失败（IllegalStateException）", failed.failReason)
+            assertFalse("fixture image synthesis failure" in failed.failReason)
+            assertEquals(1, client.requests.count { "失败重绘" in it.prompt })
             assertTrue(file.isFile);assertArrayEquals(bytes,file.readBytes())
         }
     }
@@ -1049,6 +1064,35 @@ class VisualGenerationPipelineRoomTest {
         }
     }
 
+    @Test fun eraOnlyPortraitRefreshIsReusableAndCannotQueueAnotherPaidRefresh() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val id = characterWithAppearance(f, "跨时代角色")
+            suspend fun draw(chapter: Int) {
+                f.portraitVisual.scheduleChapter(f.bookKey, chapter, listOf(id), source = f.sourceKey)
+                withTimeout(3_000) { while (f.imageScheduler.taskCount(f.bookKey) > 0) delay(10) }
+            }
+            ready(f, id)
+            draw(0)
+            val base = f.visual.assetsOfBook(f.bookKey).single()
+            assertEquals("READY", base.status)
+            ready(f, id, chapter = 1)
+            f.visual.saveAiStyleUpdate(f.bookKey, 1, VisualStyleStore.DEFAULT, "北宋年间")
+            draw(1)
+            draw(1)
+            val refreshed = f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_appearance" }
+            assertEquals("READY", refreshed.status)
+            assertEquals(base.id, refreshed.referenceAssetId)
+            assertTrue("时代背景：北宋年间" in refreshed.promptText)
+            assertEquals(2, client.requests.size)
+            assertEquals(1, client.requests.last().referenceImages.size)
+            val calm = io.legado.app.domain.model.readaloud.visual.EmotionBucket.平静
+            assertEquals(f.visual.displayImagePath(refreshed.filePath), f.portraitVisual.theaterPortrait(f.bookKey, 1, id, calm))
+            assertEquals(f.visual.displayImagePath(base.filePath), f.portraitVisual.theaterPortrait(f.bookKey, 0, id, calm))
+        }
+    }
+
     @Test fun changedAppearanceCreatesDatedPortraitWithoutOverwritingHistoricalBase() = runBlocking {
         val client = ImageFixtureClient()
         CardFirstIntegrationFixture(client).use { f ->
@@ -1090,7 +1134,8 @@ class VisualGenerationPipelineRoomTest {
         }
     }
 
-    @Test fun manualRedrawUsesLockedStyleAndPreservesEveryCastReferenceInPromptOrder() = runBlocking {
+    // Historical test ID. R3 leaves truncation to the actual route, after sorting the entire cast.
+    @Test fun manualRedrawUsesLockedStyleAndCastNameOrderBeforeTruncatingToTwo() = runBlocking {
         val client = ImageFixtureClient()
         CardFirstIntegrationFixture(client).use { f ->
             configure(f)

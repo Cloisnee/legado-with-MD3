@@ -255,6 +255,32 @@ class ImageSynthSchedulerTest {
         }
     }
 
+    @Test fun longShotKeysStayDistinctAndBackupCanSendAllFiveImages() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            configure(f.models, f.server.address.port, 1)
+            val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val scheduler = ImageSynthScheduler(f.models, ImageSynthClient { _, model, request ->
+                calls += "${model.id}:${request.referenceImages.size}"
+                if (model.id == "img1") error("first unavailable")
+                ImageGenResult(png, "image/png", 1, "openai_edits", request.referenceImages.size, referenceLimit = "5")
+            })
+            try {
+                for (n in 1..2) {
+                    val key = "${f.bookKey}|0|shot|${"x".repeat(96)}-$n"
+                    val label = "镜$n·行${2*n-1}-${2*n}"
+                    assertTrue(scheduler.submit(key, f.bookKey, 0, ImageTaskPriority.P2_CHAPTER, "synthStoryboard",
+                        ImageGenRequest("正文不可记录", referenceImages = List(5) { png }, taskLabel = label), { _, _ -> }))
+                    val line = withTimeout(4_000) { io.legado.app.constant.AppLog.logsFlow
+                        .first { entries -> entries.any { key in it.message } }.single { key in it.message }.message }
+                    assertTrue(label in line); assertFalse("正文不可记录" in line)
+                    assertTrue("requested=5/available=5/sent=5/cap=5" in line)
+                    assertTrue("服务端计数=未知" in line); assertTrue("最终模型 image/model-img2" in line)
+                }
+                assertEquals(listOf("img1:5", "img2:5", "img1:5", "img2:5"), calls)
+            } finally { scheduler.close() }
+        }
+    }
+
     @Test fun taskLogUsesResolvedChapterLabelBeforeOrdinal() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             configure(f.models, f.server.address.port, 1)

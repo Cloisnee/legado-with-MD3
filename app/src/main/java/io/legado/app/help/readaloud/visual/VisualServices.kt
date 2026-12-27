@@ -168,7 +168,7 @@ class PortraitVisualService(
 
     private fun normalizedSnapshotPrompt(prompt: String, card: RaCardEntity, doc: CardDocument?): String {
         val nameStable = if (isNonHuman(card, doc)) prompt.replaceFirst(
-            Regex("^单一主体，画面仅此一个主体：[^，。]+，"), "单一主体，画面仅此一个主体：<主体>，",
+            Regex("单一主体，画面仅此一个主体：[^，。]+，"), "单一主体，画面仅此一个主体：<主体>，",
         ) else prompt
         return nameStable.replace(Regex("[\\p{Punct}\\p{P}\\p{Z}\\s]+"), "")
     }
@@ -176,17 +176,15 @@ class PortraitVisualService(
     private fun promptMatchesSnapshot(row: RaVisualAssetEntity, card: RaCardEntity, doc: CardDocument?,
         style: RaVisualRepository.EffectiveStyle): Boolean {
         val emotion = row.emotionBucket.takeUnless { it == "平静" }
-        val expected = if (row.kind == "portrait_appearance" &&
-            !row.changeSummary.startsWith("时代背景或画风更新")) {
-            val evolved = CardDesign.clean(doc?.details?.appearance.orEmpty().joinToString("，") { it.value }, isNonHuman(card, doc))
-                .ifBlank { doc?.portraitDesign.orEmpty().ifBlank { row.changeSummary.substringBefore(" · ") } }
-            headPrompt(card, doc, style, emotion, evolvedAppearance = evolved)
-        } else headPrompt(card, doc, style, emotion)
+        // Compare the same template used for generation. Non-human names also occur
+        // after the evolution/emotion preamble, not only at the start of a base prompt.
+        val expected = if (row.kind == "portrait_appearance")
+            appearancePrompt(card, doc, style, row.changeSummary) else headPrompt(card, doc, style, emotion)
         val actualText = normalizedSnapshotPrompt(row.promptText, card, doc)
         val expectedText = normalizedSnapshotPrompt(expected, card, doc)
         return when (row.kind) {
-            "portrait_base" -> actualText == expectedText
-            "portrait_appearance", "portrait_emotion" -> expectedText.isNotBlank() && expectedText in actualText
+            "portrait_base", "portrait_appearance" -> actualText == expectedText
+            "portrait_emotion" -> expectedText.isNotBlank() && actualText.endsWith(expectedText)
             else -> false
         }
     }
@@ -220,21 +218,15 @@ class PortraitVisualService(
             }
             if (!common(row)) continue
             when (row.kind) {
-                "portrait_base" -> if (row.status != "READY" || row.changeSummary == currentSummary) accepted += row
+                "portrait_base" -> if (row.status != "READY" || CardDesign.key(row.changeSummary) == CardDesign.key(currentSummary)) accepted += row
                 "portrait_appearance" -> {
                     val parentId = row.referenceAssetId ?: continue
                     // A deliberately generated current snapshot may evolve from an older face/style.
                     // The parent must still exist at that point in history; it need not itself match today's face.
-                    val parent = candidates.firstOrNull {
-                        it.id == parentId && it.kind != "portrait_emotion" && it.status == "READY" &&
-                            it.filePath.isNotBlank() && it.effectiveChapter <= row.effectiveChapter
-                    } ?: continue
-                    val evolved = CardDesign.clean(doc?.details?.appearance.orEmpty().joinToString("，") { it.value }, isNonHuman(card, doc))
-                        .ifBlank { doc?.portraitDesign.orEmpty().ifBlank { row.changeSummary.substringBefore(" · ") } }
-                    val currentPrompt = headPrompt(card, doc, style, evolvedAppearance = evolved)
-                    // The generated row, not its historical parent, must describe the exact current appearance/style.
-                    if (row.changeSummary.isNotBlank() && currentPrompt in row.promptText && parent.effectiveChapter <= row.effectiveChapter)
-                        accepted += row
+                    if (row.changeSummary.isNotBlank() && candidates.any {
+                            it.id == parentId && it.id != row.id && it.kind != "portrait_emotion" &&
+                                it.status == "READY" && it.effectiveChapter <= row.effectiveChapter
+                        }) accepted += row
                 }
             }
         }
@@ -358,8 +350,17 @@ class PortraitVisualService(
             // through to submit() so a cleared/deleted file can be generated again.
             val anchor = eligible.firstOrNull { it.kind != "portrait_emotion" && it.status == "READY" }
                 ?: userPath?.let { ensureUserBase(book,chapter,card,t.style,it) }
-            val again: suspend () -> Unit = {
-                if (gate.isCurrent(book, generation)) scheduleChapter(book, chapter, listOf(id), emotionTags, priority, t.snapshot.source, generation)
+            // Completion may enqueue expressions, never another paid base/evolution.
+            // Re-read the ticket because publishing the base can update the card's portraitPath.
+            val expressions = !single && !(card.roleType == "路人" && t.passerby == "single")
+            val afterAnchor: suspend () -> Unit = after@{
+                if (!expressions || buckets.none { it != "平静" } || !gate.isCurrent(book, generation)) return@after
+                val now = ticket(book, t.snapshot.source, chapter, id, manual, generation)
+                val published = card.copy(portraitPath = now.snapshot.card.portraitPath, updatedAt = now.snapshot.card.updatedAt)
+                if (now != t.copy(snapshot = t.snapshot.copy(card = published))) return@after
+                val current = compatibleAnchors(id, chapter, now.snapshot.card, doc, now.style, visual.assetsOfBook(book))
+                    .firstOrNull { it.kind != "portrait_emotion" && it.status == "READY" } ?: return@after
+                queueExpressions(now, current, buckets, priority)
             }
             if (anchor == null) {
                 val historicalAnchor = all.filter {
@@ -380,17 +381,13 @@ class PortraitVisualService(
                     val version = retryable?.appearanceVersion ?: (all.maxOfOrNull { it.appearanceVersion } ?: 0) + 1
                     val reason = change ?: if (styleChanged) "时代背景或画风更新 · ${visual.chapterLabel(book, chapter)}"
                         else "当前头像描述更新 · ${visual.chapterLabel(book, chapter)}"
-                    val prompt = if (change != null) appearancePrompt(t, doc, reason) else CardDesign.joinPromptSegments(
-                        if (isNonHuman(card, doc)) "保持参考图主体身份与当前形态，按当前时代背景和画风重新生成"
-                        else "保持参考图人脸身份与当前外貌，按当前时代背景和画风重新生成",
-                        headPrompt(card, doc, t.style),
-                    )
+                    val prompt = appearancePrompt(card, doc, t.style, reason)
                     val row = retryable?.copy(styleCardId = t.style.card.id, changeSummary = reason,
                         referenceAssetId = historicalAnchor.id, promptText = prompt)
                         ?: RaVisualAssetEntity(stable(book,id,"appearance_v$version"),book,"portrait_appearance",id,version,chapter,
                             styleCardId = t.style.card.id, changeSummary = reason, referenceAssetId = historicalAnchor.id,
                             promptText = prompt)
-                    submit(t, row, priority, historicalAnchor, again)
+                    submit(t, row, priority, historicalAnchor, afterAnchor)
                     continue
                 }
                 if (root?.status == "FAILED" && !manual || root?.source == "user" || root?.status == "READY" ||
@@ -400,7 +397,7 @@ class PortraitVisualService(
                 val row = root ?: RaVisualAssetEntity(stable(book,id,"base"),book,"portrait_base",id,0,chapter,
                     if (single) buckets.single() else "平静",t.style.card.id, changeSummary = card.visualSummary(doc), promptText = prompt)
                 if (row.effectiveChapter == chapter) submit(t, row.copy(promptText = prompt, styleCardId = t.style.card.id,
-                    changeSummary = card.visualSummary(doc)), priority, null, again, renderedSource = portraitPlan.renderedSource)
+                    changeSummary = card.visualSummary(doc)), priority, null, afterAnchor, renderedSource = portraitPlan.renderedSource)
                 continue
             }
             if (anchor.effectiveChapter < chapter && card.roleType != "特殊") {
@@ -411,27 +408,33 @@ class PortraitVisualService(
                     val retryable = previous?.takeIf { it.status in setOf("PENDING", "GENERATING", "FAILED") }
                     val version = retryable?.appearanceVersion ?: (all.maxOfOrNull { it.appearanceVersion } ?: 0) + 1
                     val row = retryable?.copy(styleCardId = t.style.card.id, changeSummary = change,
-                        referenceAssetId = anchor.id, promptText = appearancePrompt(t, doc, change))
+                        referenceAssetId = anchor.id, promptText = appearancePrompt(card, doc, t.style, change))
                         ?: RaVisualAssetEntity(stable(book,id,"appearance_v$version"),book,"portrait_appearance",id,version,chapter,
                             styleCardId = t.style.card.id, changeSummary = change, referenceAssetId = anchor.id,
-                            promptText = appearancePrompt(t, doc, change))
-                    submit(t, row, priority, anchor, again)
+                            promptText = appearancePrompt(card, doc, t.style, change))
+                    submit(t, row, priority, anchor, afterAnchor)
                     continue
                 }
             }
-            if (anchor.status == "READY" && anchor.filePath.isNotBlank() &&
-                !single && !(card.roleType == "路人" && t.passerby == "single"))
+            if (expressions)
                 queueExpressions(t, anchor, buckets, priority)
         }
     }
 
-    private fun appearancePrompt(t: Ticket, doc: CardDocument, change: String): String {
-        val card = t.snapshot.card
+    private fun appearancePrompt(card: RaCardEntity, doc: CardDocument?, style: RaVisualRepository.EffectiveStyle,
+        change: String): String {
         val animal = isNonHuman(card, doc)
-        val updated = CardDesign.clean(doc.details.appearance.joinToString("，") { it.value }, animal)
-        val description = updated.ifBlank { doc.portraitDesign.ifBlank { change.substringBefore(" · ") } }
+        if (change.startsWith("时代背景或画风更新") || change.startsWith("当前头像描述更新")) {
+            return CardDesign.joinPromptSegments(
+                if (animal) "保持参考图主体身份与当前形态，按当前时代背景和画风重新生成"
+                else "保持参考图人脸身份与当前外貌，按当前时代背景和画风重新生成",
+                headPrompt(card, doc, style),
+            )
+        }
+        val updated = CardDesign.clean(doc?.details?.appearance.orEmpty().joinToString("，") { it.value }, animal)
+        val description = updated.ifBlank { doc?.portraitDesign.orEmpty().ifBlank { change.substringBefore(" · ") } }
         return CardDesign.joinPromptSegments(if (animal) "保持参考图中的同一主体身份，仅调整外观变化" else "保持参考图人脸身份，仅调整面部特征",
-            headPrompt(card, doc, t.style, evolvedAppearance = description))
+            headPrompt(card, doc, style, evolvedAppearance = description))
     }
 
     private suspend fun appearanceChange(t: Ticket, anchor: RaVisualAssetEntity, doc: CardDocument): String? {
@@ -539,7 +542,7 @@ class PortraitVisualService(
         val change = appearanceChange(t, current, doc) ?: error("本章没有可核实的外貌变化")
         val version = all.maxOfOrNull { it.appearanceVersion }?.plus(1) ?: 1
         val row = RaVisualAssetEntity(stable(book, cardId, "appearance_v$version"), book, "portrait_appearance", cardId, version, chapter,
-            styleCardId = t.style.card.id, changeSummary = change, promptText = appearancePrompt(t, doc, change), referenceAssetId = current.id)
+            styleCardId = t.style.card.id, changeSummary = change, promptText = appearancePrompt(t.snapshot.card, doc, t.style, change), referenceAssetId = current.id)
         check(changeSummary.isNotBlank() && submit(t, row, ImageTaskPriority.P0_MANUAL, current)) { "无法生成演进图" }
         return row.id
     }
@@ -552,7 +555,7 @@ class PortraitVisualService(
         val doc = requireNotNull(cards.decode(card.cardDocumentJson))
         val next = prompt?.takeIf { it.isNotBlank() && it != old.promptText } ?: when (old.kind) {
             "portrait_base" -> headPrompt(card, doc, t.style, old.emotionBucket.takeUnless { it == "平静" })
-            "portrait_appearance" -> appearancePrompt(t, doc, old.changeSummary)
+            "portrait_appearance" -> appearancePrompt(card, doc, t.style, old.changeSummary)
             else -> old.promptText
         }
         val parent = old.referenceAssetId?.let { visual.asset(it) }
@@ -735,8 +738,6 @@ class StoryboardVisualService(
             for (id in present.distinct()) {
                 if (id !in speaking) continue
                 val head = heads[id] ?: continue
-                val card = visual.atChapter(head, chapter)
-                val doc = cardsDocument(card.cardDocumentJson)
                 val owner = portraits.resolvePortraitOwnerCardId(book, id, chapter)
                 val ownerCard = visual.atChapter(heads[owner] ?: head, chapter)
                 val ownerDoc = cardsDocument(ownerCard.cardDocumentJson)

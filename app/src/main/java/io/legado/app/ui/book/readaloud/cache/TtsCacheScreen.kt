@@ -111,12 +111,7 @@ fun TtsCacheScreen(
 
     val selectionActive = state.selectedIds.isNotEmpty()
     val displayed = remember(state.logs, state.activeTab, state.searchKey) {
-        state.logs.filter { entry ->
-            val tabMatched = entry.category == state.activeTab.category
-            val searchMatched = state.searchKey.isBlank() ||
-                entry.fullContent.contains(state.searchKey, ignoreCase = true)
-            tabMatched && searchMatched
-        }
+        state.displayedLogs()
     }
 
     fun listAtBottom(): Boolean {
@@ -159,11 +154,8 @@ fun TtsCacheScreen(
     val copiedMessage = stringResource(R.string.tts_log_copied_count, state.selectedIds.size)
 
     fun copySelected() {
-        val selected = displayed.filter { it.id in state.selectedIds }
-        if (selected.isEmpty()) return
-        val text = selected.joinToString("\n\n") { entry ->
-            "[${timeFormat.format(Date(entry.timestamp))}] ${entry.fullContent}"
-        }
+        val text = displayed.selectionText(state.selectedIds) { timeFormat.format(Date(it)) }
+        if (text.isEmpty()) return
         scope.launch {
             clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("readAloudLogs", text)))
             context.toastOnUi(copiedMessage)
