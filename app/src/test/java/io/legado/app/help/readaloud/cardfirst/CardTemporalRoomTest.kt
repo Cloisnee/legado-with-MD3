@@ -115,7 +115,7 @@ class CardTemporalRoomTest {
     @Test fun detailAndDoubtUpdatesMergeEvidenceReplaceReasonAndRemoveWithoutValue() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val five = "任星宜出门。任星宜是上班族。风吹过。大门开了。任星宜做互联网策划且有兼职。"
-            val eight = "任星宜是自由插画师。任星宜兼职画插画。下雨了。天很冷。她回到家。任星宜说画插画就是自由插画师的工作。窗开了。任星宜不再做互联网策划而是自由插画师。"
+            val eight = "任星宜是自由插画师。任星宜兼职画插画。下雨了。天很冷。她回到家。任星宜说画插画就是自由插画师的工作。窗开了。任星宜不再做互联网策划而是自由插画师并确认自己已有兼职工作旧疑点经原文澄清。"
             val initial = person(f, "任星宜").also { card ->
                 card.put("details", JSONObject().put("identity", JSONArray().put(fact("上班族").put("ev", JSONArray().put(2)))))
                 card.put("doubts", JSONArray().put(fact("疑似兼职").put("ev", JSONArray().put(2))))
@@ -140,10 +140,10 @@ class CardTemporalRoomTest {
             assertEquals(setOf(0, 1), updated.doubts.single().refs.map { it.chapterIndex }.toSet())
             val correction = JSONObject().put("id", card.cardId)
                 .put("detailUpdates", JSONObject().put("identity", JSONArray()
-                    .put(JSONObject().put("action", "remove").put("target", "互联网策划").put("reason", "事实被推翻").put("ev", JSONArray().put(8)))
+                    .put(JSONObject().put("action", "remove").put("target", "互联网策划").put("reason", "任星宜明确说不再做互联网策划").put("ev", JSONArray().put(8)))
                     .put(JSONObject().put("action", "add").put("value", "自由插画师").put("reason", "新职业已确认").put("ev", JSONArray().put(8)))))
                 .put("doubtUpdates", JSONArray().put(JSONObject().put("action", "remove").put("target", "确认兼职")
-                    .put("reason", "疑点已澄清").put("ev", JSONArray().put(8))))
+                    .put("reason", "任星宜已有兼职工作，之前关于确认兼职的疑点经原文澄清").put("ev", JSONArray().put(8))))
             ready(f, 2, revisions(correction), eight)
             val corrected = requireNotNull(f.room.cards.document(f.room.cards.card(card.internalId)!!))
             assertEquals(listOf("自由插画师"), corrected.details.identity.map { it.value })
@@ -267,9 +267,15 @@ class CardTemporalRoomTest {
                 .put("ability", JSONArray().put(JSONObject().put("action", "add").put("value", "医术")
                     .put("reason", "新增医术事实").put("ev", JSONArray()))))))
             assertEquals(listOf("剑术", "医术"), f.room.cards.document(f.room.cards.cards(f.bookKey).single())!!.details.ability.map { it.value })
-            ready(f, 3, revisions(seen("正式编号_1", "林砚").put("detailUpdates", JSONObject()
+            val unsupportedRemove = revisions(seen("正式编号_1", "林砚").put("detailUpdates", JSONObject()
                 .put("ability", JSONArray().put(JSONObject().put("action", "remove").put("target", "剑术")
-                    .put("reason", "原文推翻剑术").put("ev", JSONArray()))))))
+                    .put("reason", "林砚明确说明自己从未练过剑术").put("ev", JSONArray().put(1))))))
+            ready(f, 3, unsupportedRemove, "林砚练习剑术，手中长剑挥出一道寒光。")
+            assertEquals(listOf("剑术", "医术"), f.room.cards.document(f.room.cards.cards(f.bookKey).single())!!.details.ability.map { it.value })
+            val removeSword = revisions(seen("正式编号_1", "林砚").put("detailUpdates", JSONObject()
+                .put("ability", JSONArray().put(JSONObject().put("action", "remove").put("target", "剑术")
+                    .put("reason", "林砚明确说明自己从未练过剑术").put("ev", JSONArray().put(1))))))
+            ready(f, 4, removeSword, "林砚明确说自己从未练过剑术。")
             assertEquals(listOf("医术"), f.room.cards.document(f.room.cards.cards(f.bookKey).single())!!.details.ability.map { it.value })
         }
     }
@@ -277,10 +283,10 @@ class CardTemporalRoomTest {
     @Test fun oneSidedLinkAndTemporaryRelationPublishAsTwoDistinctCardsWithBidirectionalProjection() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val left = person(f, "张三").put("linkedCards", JSONArray().put(JSONObject().put("id", "临时编号_2")
-                .put("label", "幼年面貌").put("reason", "同人不同面貌").put("ev", JSONArray())))
+                .put("label", "幼年面貌").put("reason", "张三与幼年张三是同一身体的不同面貌").put("ev", JSONArray().put(1))))
                 .put("relations", JSONArray().put(JSONObject().put("targetId", "临时编号_2").put("targetName", "幼年张三")
-                    .put("relation", "幼年面貌").put("reason", "本章依据").put("ev", JSONArray())))
-            ready(f, 0, response(left, person(f, "幼年张三", 2)), "张三看见了幼年张三。")
+                    .put("relation", "幼年面貌").put("reason", "张三认出幼年张三是自己幼年时的面貌").put("ev", JSONArray().put(1))))
+            ready(f, 0, response(left, person(f, "幼年张三", 2)), "张三看见幼年张三认出那是自己幼年面貌。")
             val cards = f.room.cards.cards(f.bookKey)
             assertEquals(2, cards.size)
             assertEquals(1, f.room.cards.linksOfBook(f.bookKey).size)
@@ -375,32 +381,36 @@ class CardTemporalRoomTest {
     @Test fun mergeProjectsHistoricalRelationsAndLinksWithoutLosingOtherPeopleOrUndoOrigins() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             fun relation(id: String, name: String, word: String) = JSONObject().put("targetId", id)
-                .put("targetName", name).put("relation", word).put("reason", "原文关系").put("ev", JSONArray())
+                .put("targetName", name).put("relation", word).put("reason", "$name 与$word").put("ev", JSONArray().put(1))
             val source = person(f, "旧称", 2).put("relations", JSONArray().put(relation("临时编号_3", "同伴", "朋友")))
-                .put("linkedCards", JSONArray().put(JSONObject().put("id", "临时编号_3")
-                    .put("label", "关联面貌").put("reason", "同章关联").put("ev", JSONArray())))
-            val observer = person(f, "旁观者", 4).put("relations", JSONArray()
+                .put("linkedCards", JSONArray().put(JSONObject().put("id", "临时编号_4")
+                    .put("label", "旧称(魔化)").put("reason", "同一人物的魔化异态").put("ev", JSONArray().put(1))))
+            val altered = person(f, "旧称(魔化)", 4).put("linkedCards", JSONArray().put(JSONObject().put("id", "临时编号_2")
+                .put("label", "旧称").put("reason", "同一人物的魔化异态").put("ev", JSONArray().put(1))))
+            val observer = person(f, "旁观者", 5).put("relations", JSONArray()
                 .put(relation("临时编号_1", "林砚", "认识"))
                 .put(relation("临时编号_2", "旧称", "认识")))
-            ready(f, 0, response(person(f, "林砚"), source, person(f, "同伴", 3), observer), "林砚和旧称向同伴与旁观者走去。")
+            val body = "林砚旧称同伴旁观者同行旧称是同伴朋友旧称化为魔化面貌旧称(魔化)仍是旧称本人旁观者认识林砚与旧称"
+            ready(f, 0, response(person(f, "林砚"), source, person(f, "同伴", 3), altered, observer), body)
             val original = f.room.cards.allCards(f.bookKey)
             ready(f, 1, revisions(seen("正式编号_2", "旧称").put("mergeInto",
                 JSONObject().put("id", "正式编号_1").put("reason", "同一个人").put("ev", JSONArray().put(1)))), "旧称就是林砚。")
             val targetId = original[0].internalId
             val sourceId = original[1].internalId
             val friendId = original[2].internalId
-            val observerDoc = f.room.cards.document(requireNotNull(f.room.cards.card(original[3].internalId)))!!
+            val alteredId = original[3].internalId
+            val observerDoc = f.room.cards.document(requireNotNull(f.room.cards.card(original[4].internalId)))!!
             assertEquals(listOf(targetId), observerDoc.relations.map { it.targetId })
             val targetDoc = f.room.cards.document(requireNotNull(f.room.cards.card(targetId)))!!
             assertTrue(targetDoc.relations.any { it.targetId == friendId && it.relation == "朋友" })
             assertEquals(1, f.room.cards.linksOfCard(f.bookKey, targetId).size)
-            assertEquals(1, f.room.cards.linksOfCard(f.bookKey, friendId).size)
-            assertEquals(setOf(targetId, friendId), f.room.cards.linksOfBook(f.bookKey).single().let { setOf(it.lowCardId, it.highCardId) })
+            assertEquals(1, f.room.cards.linksOfCard(f.bookKey, alteredId).size)
+            assertEquals(setOf(targetId, alteredId), f.room.cards.linksOfBook(f.bookKey).single().let { setOf(it.lowCardId, it.highCardId) })
             val roster = requireNotNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1,"旧称就是林砚。").contentHash))
             assertEquals(listOf(targetId), JSONArray(roster.cardIdsJson).let { array -> (0 until array.length()).map { array.getString(it) } })
             f.room.cards.unmerge(f.bookKey, sourceId)
-            assertEquals(setOf(sourceId, friendId), f.room.cards.linksOfBook(f.bookKey).single().let { setOf(it.lowCardId, it.highCardId) })
-            assertEquals(2, f.room.cards.document(requireNotNull(f.room.cards.card(original[3].internalId)))!!.relations.size)
+            assertEquals(setOf(sourceId, alteredId), f.room.cards.linksOfBook(f.bookKey).single().let { setOf(it.lowCardId, it.highCardId) })
+            assertEquals(2, f.room.cards.document(requireNotNull(f.room.cards.card(original[4].internalId)))!!.relations.size)
         }
     }
 

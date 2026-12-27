@@ -170,16 +170,42 @@ class ImageSynthClientsTest {
                 referenceBindings = listOf("乙方（白发）", "丙方（兽形）"),
                 referenceKinds = listOf("human", "nonhuman"),
                 unreferencedDescriptions = listOf("甲方（黑衣）"))
-            val result = ImageSynthClients().synthesize(f.provider("siliconflow_image"), f.model(), request)
+            val result = ImageSynthClients().synthesize(f.provider("siliconflow_image"),
+                f.model().copy(modelId = "Qwen/Qwen-Image-Edit"), request)
             assertEquals(1, result.refsUsed)
             assertEquals("1", result.referenceLimit)
             val body = json(f.hits.single())
-            assertEquals(1, body.getValue("image").jsonArray.size)
+            val images = body.getValue("images").jsonArray
+            assertEquals(1, images.size)
+            assertEquals(setOf("url"), images.single().jsonObject.keys)
+            assertTrue(images.single().jsonObject.getValue("url").jsonPrimitive.content.startsWith("data:image/jpeg;base64,"))
             val prompt = body.getValue("prompt").jsonPrimitive.content
             assertTrue(prompt, "参考图1 = 乙方（白发）" in prompt)
             assertFalse(prompt, "参考图2" in prompt)
             assertTrue(prompt, "无参考图角色：甲方（黑衣）；丙方（兽形）" in prompt)
             assertTrue(prompt, "人物五官、脸型与发色" in prompt)
+        }
+    }
+
+    @Test fun siliconFlowUsesOnlyDocumentedModelReferenceCapacity() = runBlocking {
+        Fixture({ hit -> if (hit.path.endsWith("/images/generations")) 200 to imgJson() else 404 to "{}" }).use { f ->
+            val client = ImageSynthClients()
+            val refs = List(5) { byteArrayOf(it.toByte()) }
+            val cases = listOf(
+                "Qwen/Qwen-Image-Edit" to (1 to "1"),
+                "Qwen/Qwen-Image-Edit-2509" to (3 to "3"),
+                "SenseNova/SenseNova-U1.6-8B-MoT" to (4 to "4"),
+                "unlisted/edit-model" to (5 to "未知"),
+            )
+            for ((modelId, expected) in cases) {
+                val result = client.synthesize(f.provider("siliconflow_image").copy(supportsImg2Img = false),
+                    f.model().copy(modelId = modelId), ImageGenRequest("编辑", referenceImages = refs))
+                assertEquals(modelId, expected.first, result.refsUsed)
+                assertEquals(modelId, expected.second, result.referenceLimit)
+                val body = json(f.hits.last()).getValue("images").jsonArray
+                assertEquals(modelId, expected.first, body.size)
+                assertTrue(body.all { it.jsonObject.keys == setOf("url") })
+            }
         }
     }
 

@@ -94,17 +94,35 @@ class ImageSynthClients : ImageSynthClient {
     private inner class Session(val provider: AiProvider, val model: String, val input: ImageGenRequest, val timeoutMs: Long) {
         val base = provider.baseUrl.trim().trimEnd('/')
         val platform = ImageSynthPlatforms.effectivePlatform(provider)
-        val refs = input.referenceImages.filter { (provider.supportsImg2Img || platform in setOf("volc_seedream", "sensenova_image", "gemini_image")) && platform != "dashscope_wanx" }
+        private val knownSiliconFlowEditModel = model.trim().lowercase() in setOf(
+            "sensenova/sensenova-u1.6-8b-mot", "qwen/qwen-image-edit-2509",
+            "qwen/qwen-image-edit", "kwai-kolors/kolors",
+        )
+        val refs = input.referenceImages.filter {
+            (provider.supportsImg2Img || platform in setOf("volc_seedream", "sensenova_image", "gemini_image") ||
+                platform == "siliconflow_image" && knownSiliconFlowEditModel) && platform != "dashscope_wanx"
+        }
         private val asyncKey = Triple(provider.id, model, input.taskLabel.ifBlank { input.prompt.hashCode().toString() })
         val encoded by lazy { refs.map { Base64.getEncoder().encodeToString(it) } }
         val images by lazy { JsonArray(encoded.map { JsonPrimitive("data:image/jpeg;base64,$it") }) }
         val aspect = input.aspect
         val size = when (aspect) { "16:9" -> "1312x736"; "9:16" -> "736x1312"; else -> "1024x1024" }
         val imageSize = when (aspect) { "16:9" -> "1280x720"; "9:16" -> "720x1280"; else -> "1024x1024" }
+        private fun knownReferenceLimit(route: String): Int? = when (route) {
+            "openai_init_image" -> 1
+            "siliconflow_image" -> when {
+                !knownSiliconFlowEditModel -> null
+                model.trim().equals("sensenova/sensenova-u1.6-8b-mot", ignoreCase = true) -> 4
+                model.trim().equals("qwen/qwen-image-edit-2509", ignoreCase = true) -> 3
+                else -> 1
+            }
+            else -> null
+        }
+
         fun acceptedCount(route: String): Int {
             val usesRef = refs.isNotEmpty() && route !in setOf("openai_gen", "openai_size", "openai_chat", "wanx_native")
             if (!usesRef) return 0
-            return if (route in setOf("siliconflow_image", "openai_init_image")) minOf(1, refs.size) else refs.size
+            return knownReferenceLimit(route)?.let { minOf(it, refs.size) } ?: refs.size
         }
 
         fun prompt(accepted: Int): String {
@@ -231,7 +249,9 @@ class ImageSynthClients : ImageSynthClient {
                         }
                         "siliconflow_image" -> {
                             put("image_size", imageSize); put("negative_prompt", input.negativePrompt)
-                            if (usesRef) put("image", images.first())
+                            if (usesRef) putJsonArray("images") {
+                                images.take(accepted).forEach { uri -> addJsonObject { put("url", uri) } }
+                            }
                         }
                         "openai_init_image" -> {
                             put("size", size); put("image_url", images.first()); put("init_image", images.first())
@@ -252,8 +272,7 @@ class ImageSynthClients : ImageSynthClient {
             }
             val limit = when {
                 !usesRef -> "0"
-                route == "siliconflow_image" || route == "openai_init_image" -> "1"
-                else -> "未知"
+                else -> knownReferenceLimit(route)?.toString() ?: "未知"
             }
             return extract(result, route, timeoutMs).copy(refsUsed = accepted, referenceLimit = limit)
         }

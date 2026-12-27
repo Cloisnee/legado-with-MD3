@@ -8,11 +8,15 @@ import io.legado.app.data.entities.readaloud.RaStoryboardShotEntity
 import io.legado.app.data.entities.readaloud.RaVisualAssetEntity
 import io.legado.app.domain.model.readaloud.visual.EmotionBucket
 import io.legado.app.help.readaloud.audio.SoundscapeDirectorService
+import io.legado.app.help.readaloud.visual.headPrompt
+import io.legado.app.help.readaloud.visual.faceSummary
+import io.legado.app.help.readaloud.cardfirst.CardDesign
 import io.legado.app.help.readaloud.visual.VisualStyleStore
 import io.legado.app.support.CardFirstIntegrationFixture
 import io.legado.app.ui.book.readaloud.player.TheaterCoverStatus
 import io.legado.app.ui.book.readaloud.player.theaterCoverInfo
 import java.io.File
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
@@ -162,13 +166,36 @@ class AudioVisualTheaterTest {
             val other = f.room.cards.createCard(book, "嘉宾(叶濯)", "核心", "男", "青年", 0, emptyList()).internalId
             f.room.cards.addLink(book, owner, other, "同体")
             suspend fun put(name: String, version: Int, chapter: Int, emotion: String = "平静"): String {
-                val path = File(f.app.cacheDir, "$name.png")
-                path.outputStream().use { Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
-                    .compress(Bitmap.CompressFormat.PNG, 100, it) }
+                val bytes = ByteArrayOutputStream().use { out ->
+                    val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    bitmap.recycle()
+                    out.toByteArray()
+                }
+                val stored = f.visualStorage.saveImage(book, "portraits", "theater-$name", bytes, 768)
                 val kind = if (emotion != "平静") "portrait_emotion" else if (version == 0) "portrait_base" else "portrait_appearance"
+                val card = requireNotNull(f.room.cards.card(owner))
+                val doc = requireNotNull(f.room.cards.document(card))
+                val style = f.visual.effectiveStyleForChapter(book, chapter)
+                val prompt = when (kind) {
+                    "portrait_base" -> headPrompt(card, doc, style)
+                    "portrait_emotion" -> CardDesign.joinPromptSegments(
+                        "保持参考图中的同一人物、五官与发型，只调整面部表情与眼神氛围",
+                        headPrompt(card, doc, style, emotion),
+                    )
+                    else -> CardDesign.joinPromptSegments("保持参考图人脸身份，仅调整面部特征",
+                        headPrompt(card, doc, style, evolvedAppearance = "测试外貌变化"))
+                }
+                val summary = if (kind == "portrait_base") faceSummary(doc) else "测试外貌变化"
                 assertTrue(f.visual.insertAsset(RaVisualAssetEntity(name, book, kind, owner, version, chapter,
-                    emotion, VisualStyleStore.DEFAULT, status = "READY", source = "user", filePath = path.absolutePath)))
-                return path.absolutePath
+                    emotion, style.card.id, changeSummary = summary, promptText = prompt,
+                    referenceAssetId = when (kind) {
+                        "portrait_base" -> null
+                        "portrait_appearance" -> "base"
+                        else -> if (chapter >= 5) "coat" else "base"
+                    },
+                    status = "READY", source = "ai", filePath = stored.relativePath)))
+                return f.visual.displayImagePath(stored.relativePath)
             }
             val base = put("base", 0, 0)
             val angry = put("angry", 0, 0, "愤怒")

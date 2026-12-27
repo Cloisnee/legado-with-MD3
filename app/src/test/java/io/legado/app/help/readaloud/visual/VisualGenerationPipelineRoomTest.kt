@@ -280,7 +280,9 @@ class VisualGenerationPipelineRoomTest {
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,listOf(card.internalId))
             awaitShots(f){it.single().status=="READY"}
             val shot=client.requests.last()
-            assertTrue(shot.prompt.contains("天火狼"));assertTrue(shot.prompt.contains("幼年态"))
+            assertTrue(shot.referenceBindings.any { "天火狼" in it && "幼年态" in it })
+            assertFalse(shot.prompt.contains("天火狼"))
+            assertFalse(shot.prompt.contains("幼年态"))
             assertFalse(shot.prompt.contains("年幼男孩"))
             assertEquals(1, shot.referenceImages.size)
             assertTrue(shot.prompt.contains("主体形态与外观材质严格保持对应参考图一致"))
@@ -635,7 +637,7 @@ class VisualGenerationPipelineRoomTest {
         }
     }
 
-    @Test fun cgPresentSilentCoreCharacterIsScheduledBeforeCgAndOnlyFirstTwoAreReferenced()=runBlocking {
+    @Test fun cgPresentSilentCoreCharacterIsScheduledBeforeCgAndAllValidReferencesAreSent()=runBlocking {
         val client=ImageFixtureClient()
         CardFirstIntegrationFixture(client).use { f ->
             configure(f)
@@ -654,10 +656,11 @@ class VisualGenerationPipelineRoomTest {
             awaitShots(f){it.single().status=="READY"}
             assertEquals(setOf(id,second,third),f.visual.assetsOfBook(f.bookKey).map{it.internalCardId}.toSet())
             val request=client.requests.single{it.prompt.contains("收口CG相逢")}
-            assertEquals(2,request.referenceImages.size)
-            assertTrue(request.prompt.contains("无台词在场角色"))
-            assertTrue(request.prompt.contains("第二在场角色"))
-            assertFalse(request.prompt.contains("第三在场角色"))
+            assertEquals(3,request.referenceImages.size)
+            assertEquals(listOf("无台词在场角色", "第二在场角色", "第三在场角色"),
+                request.referenceBindings.map { it.substringBefore('（') })
+            assertEquals(listOf("参考图1（无台词在场角色）：", "参考图2（第二在场角色）：", "参考图3（第三在场角色）："),
+                request.referenceLabels)
         }
     }
 
@@ -761,8 +764,10 @@ class VisualGenerationPipelineRoomTest {
             awaitAssets(f){it.any{row->row.id==emotion.id&&row.status=="READY"&&row.filePath!=emotion.filePath}}
             assertEquals(1,client.requests.single{it.prompt=="重画表情差分"}.referenceImages.size)
             change(f,id,1,"左眉留下浅疤")
+            val priorAppearance = f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_appearance" && it.effectiveChapter == 1 }
             val appearance=f.portraitVisual.evolveAppearance(f.bookKey,id,"新疤",1)
             awaitAssets(f){it.any{row->row.id==appearance&&row.status=="READY"}}
+            assertEquals(priorAppearance.id, f.visual.asset(appearance)?.referenceAssetId)
             val old=requireNotNull(f.visual.asset(appearance))
             f.portraitVisual.regenerateAsset(appearance,"重画外观差分")
             awaitAssets(f){it.any{row->row.id==appearance&&row.status=="READY"&&row.filePath!=old.filePath}}
@@ -998,6 +1003,7 @@ class VisualGenerationPipelineRoomTest {
             val doc = requireNotNull(f.room.cards.document(original))
             val baseBytes = anchor(f, id, 0, 0, Color.BLUE)
             val originalBase = requireNotNull(f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_base" })
+            assertTrue(f.visual.setPortraitPathIfEmpty(id, f.visual.displayImagePath(originalBase.filePath)))
             f.visual.saveAiStyleUpdate(f.bookKey, 0, VisualStyleStore.DEFAULT, "古代背景", "时代更新")
             val style = f.visual.effectiveStyleForChapter(f.bookKey, 0)
             val renamed = original.copy(displayName = "改名后")
@@ -1021,10 +1027,17 @@ class VisualGenerationPipelineRoomTest {
             val changed = renamed.copy(cardDocumentJson = f.room.cards.encode(changedDoc))
             assertFalse("changed appearance summary excludes old AI base", f.portraitVisual.compatibleAnchors(id, 0, changed, changedDoc,
                 oldStyle, f.visual.assetsOfBook(f.bookKey)).any { it.id == originalBase.id })
-
+            // Playback must not revive an AI image via the legacy portraitPath fallback.
+            f.db.characterCardDao.updateHead(id, changed.displayName, changed.roleType, changed.gender, changed.ageBand,
+                changed.aliasesJson, changed.hasOpenDoubts, changed.cardDocumentJson, changed.lastChapter,
+                changed.currentChapter, changed.appearanceCount, System.currentTimeMillis())
+            assertFalse("stale AI base cannot fall back through portraitPath", f.portraitVisual.theaterPortrait(
+                f.bookKey, 0, id, io.legado.app.domain.model.readaloud.visual.EmotionBucket.平静).isNotBlank())
             assertEquals(1, f.visual.markAssetUser(originalBase.id, originalBase.filePath, originalBase.width, originalBase.height))
             assertTrue("user image remains eligible even when snapshot facts changed", f.portraitVisual.compatibleAnchors(id, 0, changed,
                 changedDoc, style, f.visual.assetsOfBook(f.bookKey)).any { it.id == originalBase.id })
+            assertEquals(f.visual.displayImagePath(originalBase.filePath), f.portraitVisual.theaterPortrait(
+                f.bookKey, 0, id, io.legado.app.domain.model.readaloud.visual.EmotionBucket.平静))
         }
     }
 
@@ -1055,6 +1068,7 @@ class VisualGenerationPipelineRoomTest {
             val rows = f.visual.assetsOfBook(f.bookKey)
             val evolved = rows.single { it.kind == "portrait_appearance" && it.effectiveChapter == 1 }
             assertEquals(2, client.requests.size)
+            assertNotNull(evolved.referenceAssetId)
             assertEquals(base.id, evolved.referenceAssetId)
             assertEquals("READY", f.visual.asset(base.id)?.status)
             assertTrue(oldFile.isFile)
@@ -1221,19 +1235,33 @@ class VisualGenerationPipelineRoomTest {
         CardFirstIntegrationFixture(client).use { f ->
             configure(f, portrait = false)
             val card = f.room.cards.createCard(f.bookKey, "林音", "核心", "女", "少年", 0, emptyList())
+            val initial = requireNotNull(f.room.cards.document(card))
+            val ageRef = CardRef(f.bookKey, f.sourceKey, 0, "hash", 1)
+            val evidenced = initial.copy(base = initial.base.copy(age = CardFact("少年", "本章正文", listOf(ageRef))))
+            f.db.characterCardDao.updateHead(card.internalId, card.displayName, card.roleType, card.gender, card.ageBand,
+                card.aliasesJson, card.hasOpenDoubts, f.room.cards.encode(evidenced), card.lastChapter,
+                card.currentChapter, card.appearanceCount, System.currentTimeMillis())
+            ready(f, card.internalId)
             insertShotPlan(f, listOf(cg(f, listOf(card.internalId))))
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, emptyList())
             awaitShots(f) { it.single().status == "READY" }
-            assertTrue("林音：十几岁少女" in client.requests.single().prompt)
+            val storyboard = client.requests.single()
+            assertTrue(storyboard.referenceBindings.any { "十几岁少女" in it } ||
+                storyboard.unreferencedDescriptions.any { "林音" in it && "十几岁少女" in it })
+            assertFalse("女、少年" in storyboard.prompt)
+            assertFalse(storyboard.referenceBindings.any { "女、少年" in it })
+            assertFalse(storyboard.unreferencedDescriptions.any { "女、少年" in it })
             configure(f)
             f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(card.internalId))
             awaitAssets(f) { it.any { row -> row.status == "READY" } }
             assertEquals(2, client.requests.size)
-            client.requests.forEach { request ->
-                if (request === client.requests.first()) assertTrue("十几岁少女" in request.prompt)
-                else { assertTrue("少女" in request.prompt); assertFalse("十几岁" in request.prompt) }
-                assertFalse("女、少年" in request.prompt)
-            }
+            val basePrompt = client.requests.single { it.referenceImages.isEmpty() }.prompt
+            assertTrue("十几岁少女" in basePrompt)
+            assertFalse("女、少年" in basePrompt)
+            val emotionPrompt = client.requests.single { it.referenceImages.isNotEmpty() }.prompt
+            assertTrue("少女" in emotionPrompt)
+            assertFalse("十几岁" in emotionPrompt)
+            assertFalse("女、少年" in emotionPrompt)
         }
     }
 

@@ -27,7 +27,7 @@ class PresenceR2Test {
         val answer = CardExtractionContract.decodeChapter(read("S1_完整标准答卷").toString(),slices,history).extraction
         assertEquals(3,answer.revisions.size); assertEquals(6,answer.newCards.size)
         assertEquals(9,answer.newCards.sumOf { it.appearanceEv.size } + answer.revisions.sumOf { it.appearanceEv.size })
-        assertEquals(answer,CardExtractionContract.decodeChapter(CardExtractionContract.encode(answer),slices,history).extraction)
+        assertEquals(answer, CardExtractionContract.decodeChapter(CardExtractionContract.encode(answer), slices, history).extraction)
         val plan = plan(answer,history)
         assertEquals(9,plan.cards.size); assertFalse("c12" in plan.chapterInternalIds)
         assertEquals(5,plan.cards.count { it.isNew && it.document.portraitDesign.isNotBlank() && it.document.portraitSource == "模型" })
@@ -44,6 +44,33 @@ class PresenceR2Test {
         assertEquals(2, plan.cards.count { it.document.base.name.value.startsWith("赵六") })
         assertEquals("张晓梅",plan.cards.single { it.internalId == "c1" }.document.base.name.value)
     }
+    @Test fun eraContextKeepsHistoricalWordsWhileDroppingPortraitClothing() {
+        assertEquals("古代背景", CardDesign.cleanContext("古代背景"))
+        assertEquals("北宋年间，海上城邦", CardDesign.cleanContext("北宋年间，海上城邦，穿针织衫"))
+    }
+
+    @Test fun fieldEvidenceDoesNotBorrowSharedKinshipButKeepsItsOwnCitedFact() {
+        val history = listOf(history(5, "程小雨"))
+        val slices = listOf(ChapterSlice(1, 0, 1, 0, 24, "程小雨的妹妹提到她要去上学，泪水滑落。"))
+        val raw = """{"revisions":[{"id":"正式编号_5","appearanceEv":[{"kind":"提及","slices":[1],"reason":"程小雨被妹妹提及"}],
+          "baseUpdates":{"age":{"value":"老年","reason":"妹妹提到她","ev":[1]}},
+          "detailUpdates":{"appearance":[{"action":"add","value":"悲伤","reason":"泪水滑落说明她很难过","ev":[1]}]}}]}"""
+        val revision = CardExtractionContract.decodeChapter(raw, slices, history).extraction.revisions.single()
+        assertNull("kinship-only overlap must not certify age", revision.baseUpdates?.age)
+        assertEquals("a concrete phrase in this fact's own slice remains supported", "悲伤",
+            revision.detailUpdates.appearance.single().value)
+
+        val newCard = """{"newCards":[{"tempId":"临时编号_1","appearanceEv":[{"kind":"出场","slices":[1],"reason":"顾言站在窗边"}],
+          "base":{"name":{"value":"顾言","reason":"独立姓名","ev":[1]},
+            "roleType":{"value":"核心","reason":"非泛称","ev":[]},
+            "gender":{"value":"女","reason":"妹妹提到她","ev":[1]},
+            "age":{"value":"老年","reason":"妹妹提到她","ev":[1]}}}],"revisions":[]}"""
+        val newSlice = listOf(ChapterSlice(1, 0, 1, 0, 8, "顾言站在窗边。"))
+        val fresh = CardExtractionContract.decodeChapter(newCard, newSlice, emptyList()).extraction.newCards.single()
+        assertTrue("presence/name evidence cannot be copied onto gender", fresh.base.gender.ev.isEmpty())
+        assertTrue("presence/name evidence cannot be copied onto age", fresh.base.age.ev.isEmpty())
+    }
+
     @Test fun changeDisplayJoinsOnlyOneSeparatorAndKeepsBusinessValuesUntouched() {
         assertEquals("左眉旧疤；新增身份：守桥人",CardDesign.joinChanges(listOf("；；左眉旧疤;;", "；新增身份：守桥人；")))
         assertEquals("左眉；旧疤",CardDesign.joinChanges(listOf("左眉；旧疤")))

@@ -52,10 +52,19 @@ internal object ChapterEvidence {
             val rivals = terms(id).flatMap { owners[it].orEmpty() }.distinct().minus(id)
             if (rivals.isEmpty() || terms(id).any { owners[it]?.size == 1 && it in reason }) return true
             val age = ages[id].orEmpty()
-            if (age.isNotEmpty() && age in reason && rivals.all { rival ->
+            fun ageMarkers(value: String): Set<String> = when (value) {
+                "幼年" -> setOf("幼年", "幼儿", "儿童", "小孩")
+                "少年" -> setOf("少年", "少女", "十几岁", "青少年")
+                "青年" -> setOf("青年", "成年", "成年人", "二十岁", "二十五岁", "三十岁")
+                "中年" -> setOf("中年", "四十岁", "五十岁")
+                "老年" -> setOf("老年", "老人", "年长", "苍老", "七十岁")
+                else -> setOf(value).filter(String::isNotBlank).toSet()
+            }
+            if (age.isNotEmpty() && rivals.all { rival ->
                     val prior = ages[rival].orEmpty()
-                    prior.isNotEmpty() && prior != age &&
-                        (rival in stagesLinked[id].orEmpty() || id in stagesLinked[rival].orEmpty())
+                    val linked = rival in stagesLinked[id].orEmpty() || id in stagesLinked[rival].orEmpty()
+                    prior.isNotEmpty() && prior != age && linked &&
+                        ageMarkers(age).any(reason::contains) && ageMarkers(prior).any(reason::contains)
                 }) return true
             val stage = labels[id].orEmpty()
             if (rivals.all { labels[it] != stage }) return true
@@ -117,6 +126,109 @@ internal object ChapterEvidence {
                     if (speaking) "$who 的发言引导语连接下一片对白" else "第${no}片明确点名$who")
             }.take(1)
         }
+        val genericEvidenceTerms = listOf(
+            "原文", "本章", "根据", "明确", "事实", "记录", "更新", "人物", "信息", "内容", "证明", "确认", "说明", "表明",
+            "出场", "提及", "出现", "关系", "妹妹", "姐姐", "哥哥", "弟弟", "母亲", "父亲", "儿子", "女儿", "丈夫", "妻子",
+            "发来", "消息", "短信", "电话", "联系", "提到", "说到", "说道", "表示", "她们", "他们", "自己", "她", "他", "它",
+        )
+        fun stripEvidenceNoise(text: String, id: String): String =
+            (genericEvidenceTerms + terms(id).distinct().sortedByDescending(String::length))
+                .fold(text) { rest, token -> rest.replace(token, "") }
+        fun corroboratesReason(id: String, reason: String, source: String): Boolean {
+            if (reason.isBlank()) return false
+            val candidate = stripEvidenceNoise(reason, id)
+            val evidence = stripEvidenceNoise(source, id)
+            if (candidate.length < 2) return false
+            val meaningful = candidate.windowed(2).filter { gram -> gram.any(Char::isLetterOrDigit) }.toSet()
+            return meaningful.count { it in evidence } >= 2
+        }
+        fun genderMarkers(value: String): List<String> = when (value) {
+            "男" -> listOf("男性", "男子", "男生", "男声", "男人", "先生", "男孩", "雄性")
+            "女" -> listOf("女性", "女子", "女生", "女声", "女人", "女士", "女孩", "雌性")
+            else -> emptyList()
+        }
+        fun citedOwnerRows(id: String, numbers: List<Int>) = numbers.distinct().mapNotNull { no ->
+            rows[no]?.text?.takeIf { it.isNotBlank() && direct(id, it) }
+        }
+        fun hasExactValueNearOwner(id: String, value: String, sources: List<String>): Boolean {
+            if (value.length < 2) return false
+            return sources.any { source ->
+                val ownerOffsets = terms(id).flatMap { term ->
+                    buildList { var at = source.indexOf(term); while (at >= 0) { add(at); at = source.indexOf(term, at + term.length) } }
+                }
+                var valueAt = source.indexOf(value)
+                var found = false
+                while (valueAt >= 0 && !found) {
+                    found = ownerOffsets.any { kotlin.math.abs(it - valueAt) <= 28 }
+                    valueAt = source.indexOf(value, valueAt + value.length)
+                }
+                found
+            }
+        }
+        fun supportedFact(id: String, value: String, reason: String, numbers: List<Int>, requireReason: Boolean = false): Boolean {
+            val sources = citedOwnerRows(id, numbers)
+            if (sources.isEmpty()) return false
+            val reasonSupported = sources.any { corroboratesReason(id, reason, it) }
+            if (requireReason) return reasonSupported
+            if (value in setOf("男", "女")) {
+                return genderMarkers(value).any { marker -> marker in reason && hasExactValueNearOwner(id, marker, sources) }
+            }
+            if (reasonSupported) return true
+            return hasExactValueNearOwner(id, value, sources)
+        }
+        val correctionMarkers = listOf(
+            "不再", "从未", "不曾", "没有", "并非", "不是", "未曾", "没再", "已失去", "失去", "离开", "辞职", "辞去", "脱离", "退出",
+            "改为", "变成", "转为", "取代", "错误", "更正", "纠正", "证伪", "澄清", "澄清了", "原来", "并未", "未有", "辍学",
+        )
+        fun hasCorrectionEvidence(id: String, numbers: List<Int>) = citedOwnerRows(id, numbers).any { source ->
+            correctionMarkers.any { marker -> marker in source }
+        }
+        fun supportedRemoval(id: String, target: String, reason: String, numbers: List<Int>): Boolean {
+            if (target.isBlank() || reason.isBlank() || inferred(reason) || !specific(reason)) return false
+            return citedOwnerRows(id, numbers).any { source ->
+                correctionMarkers.any { marker -> marker in source && marker in reason } &&
+                    (target in reason || corroboratesReason(id, reason, source))
+            }
+        }
+        fun supportedRelation(
+            id: String, targetName: String, relation: String, reason: String, numbers: List<Int>, removal: Boolean = false,
+        ): Boolean {
+            if (reason.isBlank() || inferred(reason) || !specific(reason)) return false
+            val targets = listOf(targetName).map(::root).filter { it.length > 1 }
+            if (targets.isEmpty()) return false
+            val sources = citedOwnerRows(id, numbers)
+            return sources.any { source ->
+                val targetPresent = targets.any { it in source }
+                val reasonSupported = corroboratesReason(id, reason, source) ||
+                    targetName in reason && relation.isNotBlank() && relation in reason
+                val relationSupported = reasonSupported && relation.isNotBlank() && relation in source
+                targetPresent && relationSupported && (!removal || correctionMarkers.any { it in source })
+            }
+        }
+        val sameEntityMarkers = listOf("同一人物", "同一个人", "同一身体", "同一具身体", "同一存在", "同体")
+        fun supportedLink(
+            id: String, target: String, label: String, reason: String, numbers: List<Int>, removal: Boolean = false,
+        ): Boolean {
+            if (reason.isBlank() || inferred(reason) || !specific(reason)) return false
+            val targetTerms = (names[target].orEmpty() + label).flatMap { name ->
+                listOf(CardTextUtils.baseName(name), root(name))
+            }.distinct().filter { it.length > 1 }
+            if (targetTerms.isEmpty()) return false
+            return citedOwnerRows(id, numbers).any { source ->
+                val identityReason = corroboratesReason(id, reason, source) || sameEntityMarkers.any(reason::contains) &&
+                    targetTerms.any { it in source }
+                targetTerms.any { it in source } && identityReason &&
+                    (!removal || correctionMarkers.any { it in source })
+            }
+        }
+        val identityMarkers = listOf("就是", "便是", "正是", "其实是", "原来是", "本名", "也叫", "即是", "同一人", "同一个人", "同一人物")
+        fun sameIdentityEvidence(id: String, target: String, numbers: List<Int>): Boolean {
+            val targetNames = names[target].orEmpty().map(::root).filter { it.length > 1 }
+            if (targetNames.isEmpty()) return false
+            return citedOwnerRows(id, numbers).any { source ->
+                targetNames.any { it in source } && identityMarkers.any { it in source }
+            }
+        }
         val valid = revisions.mapNotNull { item ->
             val update = item.baseUpdates
             val hints = listOfNotNull(update?.name?.let { ProofHint(it.value, it.reason, it.ev) }) +
@@ -126,28 +238,51 @@ internal object ChapterEvidence {
                     ?.let { ProofHint(it.text, "本章明确事件依据", it.ev) })
             val ev = prove(item.id, item.appearanceEv, hints)
             if (ev.isEmpty()) { dropped++; return@mapNotNull null }
-            val verified = ev.flatMap { it.slices }.toSet()
-            fun supported(numbers: List<Int>) = numbers.any { it in verified || rows[it]?.text?.let { t -> direct(item.id, t) } == true }
-            fun confirmed(f: ExtractionFact) = !inferred(f.reason) && supported(f.ev)
+            fun supported(numbers: List<Int>, value: String, reason: String, requireReason: Boolean = false) =
+                supportedFact(item.id, value, reason, numbers, requireReason)
+            fun confirmed(f: ExtractionFact) = !inferred(f.reason) && supported(f.ev, f.value, f.reason)
             val details = item.detailUpdates
-            // Removal is an explicit correction; it needs no positive slice proof, only a valid reason.
-            fun supportedItems(items: List<FactUpdate>) = items.filter {
-                (it.action == "remove" || supported(it.ev)) && !inferred(it.reason)
+            // Remove only when this card's own cited slice contains a concrete correction.
+            fun supportedItems(items: List<FactUpdate>) = items.filter { update ->
+                if (inferred(update.reason)) return@filter false
+                if (update.action == "remove") {
+                    hasCorrectionEvidence(item.id, update.ev) &&
+                        supportedRemoval(item.id, update.target, update.reason, update.ev)
+                } else supported(update.ev, update.value, update.reason)
             }
             item.copy(appearanceEv = ev,
                 baseUpdates = update?.copy(
                     age = update.age?.takeIf(::confirmed), gender = update.gender?.takeIf(::confirmed),
-                    bodyForm = update.bodyForm?.takeIf(::confirmed), roleType = update.roleType?.takeIf(::confirmed),
-                    name = update.name?.takeIf { supported(it.ev) && it.ev.any { n -> root(it.value) in rows[n]?.text.orEmpty() } },
+                    bodyForm = update.bodyForm?.takeIf(::confirmed),
+                    roleType = update.roleType?.takeIf { fact ->
+                        confirmed(fact) || fact.value == "核心" && !inferred(fact.reason) && update.name?.let { name ->
+                            name.ev.any { no -> root(name.value) in rows[no]?.text.orEmpty() }
+                        } == true
+                    },
+                    name = update.name?.takeIf { supported(it.ev, it.value, it.reason) && it.ev.any { n -> root(it.value) in rows[n]?.text.orEmpty() } },
                     addAliases = update.addAliases.filter(::confirmed), removeAliases = update.removeAliases.filter(::confirmed),
                 )?.takeUnless { it == BaseUpdates() },
                 detailUpdates = DetailUpdates(supportedItems(details.identity), supportedItems(details.faction),
                     supportedItems(details.ability), supportedItems(details.appearance), supportedItems(details.personality),
                     supportedItems(details.speech), supportedItems(details.behavior)),
-                mergeInto = item.mergeInto?.takeIf { supported(it.ev) },
+                relationAdds = item.relationAdds.filter {
+                    supportedRelation(item.id, it.targetName, it.relation, it.reason, it.ev)
+                },
+                relationRemoves = item.relationRemoves.filter {
+                    supportedRelation(item.id, it.targetName, it.relation, it.reason, it.ev, removal = true)
+                },
+                doubtUpdates = supportedItems(item.doubtUpdates),
+                linkedCardAdds = item.linkedCardAdds.filter { supportedLink(item.id, it.id, it.label, it.reason, it.ev) },
+                linkedCardRemoves = item.linkedCardRemoves.filter {
+                    supportedLink(item.id, it.id, it.label, it.reason, it.ev, removal = true)
+                },
+                mergeInto = item.mergeInto?.takeIf { merge ->
+                    !inferred(merge.reason) && (supported(merge.ev, merge.id, merge.reason, requireReason = true) ||
+                        sameIdentityEvidence(item.id, merge.id, merge.ev))
+                },
                 portraitDesign = item.portraitDesign?.takeIf { supportedItems(details.appearance).isNotEmpty() },
-                event = item.event?.takeIf { supported(it.ev) && !CardExtractionContract.isAbsentChapterText(it.text) },
-                summary = item.summary?.takeIf { supported(it.ev) && staticSummary(it.text, names[item.id].orEmpty()) },
+                event = item.event?.takeIf { supported(it.ev, it.text, "") && !CardExtractionContract.isAbsentChapterText(it.text) },
+                summary = item.summary?.takeIf { supported(it.ev, it.text, "") && staticSummary(it.text, names[item.id].orEmpty()) },
             )
         }
         val added = fresh.mapNotNull { item ->
@@ -159,14 +294,71 @@ internal object ChapterEvidence {
             val ev = prove(item.tempId, item.appearanceEv, hints,
                 item.base.roleType.value == "路人" && CardTextUtils.isGeneric(item.base.name.value))
             if (ev.isEmpty()) { dropped++; return@mapNotNull null }
-            fun checked(f: ExtractionFact) = f.copy(ev = f.ev.filter { no -> !inferred(f.reason) &&
-                rows[no]?.text?.let { direct(item.tempId,it) || ev.any { entry -> no in entry.slices } } == true })
+            fun checked(f: ExtractionFact) = f.copy(ev = f.ev.filter { no ->
+                !inferred(f.reason) && supportedFact(item.tempId, f.value, f.reason, listOf(no))
+            })
+            val role = item.base.roleType.takeIf { fact ->
+                fact.value == "核心" && item.base.name.ev.any { no ->
+                    root(item.base.name.value) in rows[no]?.text.orEmpty()
+                } || !inferred(fact.reason) && supportedFact(item.tempId, fact.value, fact.reason, fact.ev)
+            }?.let(::checked) ?: item.base.roleType.copy(ev = emptyList())
+            val supportedDetails = item.details.fields().mapValues { (_, facts) ->
+                facts.map(::checked).filter { it.ev.isNotEmpty() }
+            }
+            val supportedAliases = item.base.alias?.let(::checked)?.takeIf { it.ev.isNotEmpty() }
+            val supportedBodyForm = item.base.bodyForm?.let(::checked)
+                ?.takeIf { it.ev.isNotEmpty() || it.reason.startsWith("默认") }
+                ?: ExtractionFact("人形", "默认人形")
+            val supportedRelations = item.relations.filter {
+                supportedRelation(item.tempId, it.targetName, it.relation, it.reason, it.ev)
+            }
+            val supportedLinks = item.linkedCards.filter {
+                supportedLink(item.tempId, it.id, it.label, it.reason, it.ev)
+            }
+            val linkedHistory = supportedLinks.mapNotNull { link -> history.firstOrNull { it.cardId == link.id } }
+            val checkedAge = checked(item.base.age)
+            val checkedGender = checked(item.base.gender)
+            fun portraitForSupportedEvidence(): String? {
+                val raw = item.portraitDesign ?: return null
+                val animal = supportedBodyForm.value == "非人形"
+                val originalHostPortrait = linkedHistory.firstOrNull()?.document?.portraitDesign.orEmpty()
+                val borrowsHost = !animal && "宿主" in raw && originalHostPortrait.isNotBlank()
+                val hasDirectPortraitEvidence = supportedDetails.getValue("appearance").isNotEmpty() ||
+                    animal && (supportedDetails.getValue("identity").isNotEmpty() || supportedDetails.getValue("appearance").isNotEmpty()) ||
+                    checkedAge.ev.isNotEmpty() || checkedGender.ev.isNotEmpty() || linkedHistory.isNotEmpty()
+                if (!hasDirectPortraitEvidence) return null
+                val design = if (borrowsHost) "沿用宿主原有面貌，$originalHostPortrait" else raw
+                var clean = CardDesign.validPortrait(design, animal)
+                val genderFromIdentity = linkedHistory.any {
+                    it.document.base.gender.value == item.base.gender.value && it.document.base.gender.value in setOf("男", "女")
+                }
+                if (checkedGender.ev.isEmpty() && !genderFromIdentity) {
+                    clean = clean.replace(Regex("年轻(?:男子|女子)|青年(?:男子|女子)|中年(?:男子|女性)|年长(?:老者|老妇)|年幼(?:男孩|女孩)|十几岁(?:少年|少女)"), "")
+                        .replace(Regex("男性|女性|男子|女子|男孩|女孩|男童|女童|少男|少女"), "")
+                }
+                if (checkedAge.ev.isEmpty()) {
+                    clean = clean.replace(Regex("二十五岁|三十岁|四十岁|五十岁|七十岁|十几岁|幼年|少年|青年|中年|老年|年轻|年长"), "")
+                }
+                return CardDesign.validPortrait(clean, animal).takeIf(String::isNotBlank)
+            }
+            val summary = item.summary.takeIf { staticSummary(it.text, names[item.tempId].orEmpty()) &&
+                supportedFact(item.tempId, it.text, "", it.ev) } ?: ExtractionText(item.base.name.value, emptyList())
+            val event = item.event.takeIf { !CardExtractionContract.isAbsentChapterText(it.text) &&
+                supportedFact(item.tempId, it.text, "", it.ev) } ?: ExtractionText()
             item.copy(appearanceEv = ev,
-                base = item.base.copy(gender = checked(item.base.gender), age = checked(item.base.age)),
-                details = item.details.copy(appearance = item.details.appearance.map(::checked), personality = item.details.personality.map(::checked)),
-                summary = item.summary.takeIf { staticSummary(it.text, names[item.tempId].orEmpty()) && it.ev.isNotEmpty() }
-                    ?: ExtractionText(item.base.name.value, item.base.name.ev),
-                event = item.event.takeIf { it.ev.isNotEmpty() && !CardExtractionContract.isAbsentChapterText(it.text) } ?: ExtractionText())
+                base = item.base.copy(roleType = role, gender = checkedGender, age = checkedAge,
+                    alias = supportedAliases, bodyForm = supportedBodyForm),
+                details = ExtractionDetails(
+                    identity = supportedDetails.getValue("identity"), faction = supportedDetails.getValue("faction"),
+                    ability = supportedDetails.getValue("ability"), appearance = supportedDetails.getValue("appearance"),
+                    personality = supportedDetails.getValue("personality"), speech = supportedDetails.getValue("speech"),
+                    behavior = supportedDetails.getValue("behavior"),
+                ),
+                relations = supportedRelations, doubts = item.doubts.map(::checked).filter { it.ev.isNotEmpty() },
+                linkedCards = supportedLinks,
+                voiceFrom = item.voiceFrom?.takeIf { voice -> supportedLinks.any { it.id == voice } },
+                portraitDesign = portraitForSupportedEvidence(),
+                summary = summary, event = event)
         }
         val allowed = history.map { it.cardId }.toSet() + added.map { it.tempId }
         return input.copy(extraction = CardExtraction(valid, added.map { card ->

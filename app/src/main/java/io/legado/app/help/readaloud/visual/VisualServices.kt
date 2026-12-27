@@ -361,7 +361,9 @@ class PortraitVisualService(
             val userPath = card.portraitPath.takeIf { card.userEdited && root == null && it.isNotBlank() }
                 ?.let(visual::displayImagePath)?.takeIf { File(it).isFile }
             val eligible = compatibleAnchors(id, chapter, card, doc, t.style, all)
-            val anchor = eligible.firstOrNull { it.kind != "portrait_emotion" }
+            // Pending rows are work items, not usable image anchors. Let the root row fall
+            // through to submit() so a cleared/deleted file can be generated again.
+            val anchor = eligible.firstOrNull { it.kind != "portrait_emotion" && it.status == "READY" }
                 ?: userPath?.let { ensureUserBase(book,chapter,card,t.style,it) }
             val again: suspend () -> Unit = {
                 if (gate.isCurrent(book, generation)) scheduleChapter(book, chapter, listOf(id), emotionTags, priority, t.snapshot.source, generation)
@@ -524,22 +526,25 @@ class PortraitVisualService(
         val doc = requireNotNull(cards.decode(t.snapshot.card.cardDocumentJson))
         val all = visual.assetsOfBook(book).filter { it.internalCardId == cardId }
         val eligible = compatibleAnchors(cardId, chapter, t.snapshot.card, doc, t.style, all)
-        val readable = all.filter {
-            it.status == "READY" && it.filePath.isNotBlank() && it.effectiveChapter <= chapter &&
-                it.kind in setOf("portrait_base", "portrait_appearance") && storage.readAsReferenceJpeg(it.filePath) != null
-        }
-        val historical = readable.maxWithOrNull(compareBy<RaVisualAssetEntity> { it.effectiveChapter }
-            .thenBy { it.appearanceVersion })
-        val current = eligible.firstOrNull { it.kind != "portrait_emotion" } ?: historical
+            .filter { it.kind != "portrait_emotion" && it.status == "READY" }
+        val era = CardDesign.cleanContext(t.style.row?.eraNote.orEmpty())
+        // An older appearance image may be the intentional source for the next dated evolution,
+        // but it must still belong to this style/era. A base image must match the current snapshot.
+        val historical = all.filter {
+            it.source != "user" && it.status == "READY" && it.filePath.isNotBlank() &&
+                it.effectiveChapter <= chapter && it.kind in setOf("portrait_base", "portrait_appearance") &&
+                it.styleCardId == t.style.card.id && eraFromPrompt(it.promptText) == era
+        }.filter { row ->
+            storage.readAsReferenceJpeg(row.filePath) != null &&
+                (row.kind == "portrait_appearance" || promptMatchesSnapshot(row, t.snapshot.card, doc, t.style))
+        }.maxWithOrNull(compareBy<RaVisualAssetEntity> { it.effectiveChapter }.thenBy { it.appearanceVersion })
+        val current = eligible.firstOrNull() ?: historical
             ?: error("本章没有可用且适配的参考图")
-        val base = eligible.firstOrNull { it.kind == "portrait_base" }
-            ?: readable.filter { it.kind == "portrait_base" }.maxByOrNull { it.effectiveChapter }
-            ?: error("本章没有可用且适配的基准图")
         val change = appearanceChange(t, current, doc) ?: error("本章没有可核实的外貌变化")
-        val version = all.maxOf { it.appearanceVersion } + 1
+        val version = all.maxOfOrNull { it.appearanceVersion }?.plus(1) ?: 1
         val row = RaVisualAssetEntity(stable(book, cardId, "appearance_v$version"), book, "portrait_appearance", cardId, version, chapter,
-            styleCardId = t.style.card.id, changeSummary = change, promptText = appearancePrompt(t, doc, change), referenceAssetId = base.id)
-        check(changeSummary.isNotBlank() && submit(t, row, ImageTaskPriority.P0_MANUAL, base)) { "无法生成演进图" }
+            styleCardId = t.style.card.id, changeSummary = change, promptText = appearancePrompt(t, doc, change), referenceAssetId = current.id)
+        check(changeSummary.isNotBlank() && submit(t, row, ImageTaskPriority.P0_MANUAL, current)) { "无法生成演进图" }
         return row.id
     }
 
@@ -789,7 +794,7 @@ class StoryboardVisualService(
                 if (bytes != null) {
                     refBytes += bytes
                     val number = refBytes.size
-                    val binding = "$name（${card.features(doc, "，本章特征：")})"
+                    val binding = "$name（${card.features(doc, "，本章特征：")}）"
                     bindings += binding
                     kinds += if (isNonHuman(card, doc)) "nonhuman" else "human"
                     labels += "参考图$number（$name）："

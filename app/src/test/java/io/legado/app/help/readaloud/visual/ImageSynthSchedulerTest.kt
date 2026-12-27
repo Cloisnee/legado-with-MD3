@@ -232,7 +232,8 @@ class ImageSynthSchedulerTest {
             val scheduler = ImageSynthScheduler(f.models, ImageSynthClient { _, model, request ->
                 if (model.id == "img1") error("first unavailable")
                 val count = if (request.prompt == "edit") 2 else 0
-                ImageGenResult(png, "image/png", 1, if (count == 2) "openai_edits" else "openai_gen", count)
+                ImageGenResult(png, "image/png", 1, if (count == 2) "openai_edits" else "openai_gen", count,
+                    referenceLimit = if (count == 2) "未知" else "0")
             })
             try {
                 for (name in listOf("edit", "fallback")) {
