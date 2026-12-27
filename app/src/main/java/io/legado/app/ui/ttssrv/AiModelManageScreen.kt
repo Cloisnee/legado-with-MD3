@@ -1181,7 +1181,6 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                             }
                             val timeoutMs = seconds * 1000L
                             val thinkingMode = AiThinkingMode.normalize(qThinkingMode)
-                            quotaTarget = null
                             scope.launch {
                                 val newM = if (isAudio) {
                                     m.copy(requestAttempts = attempts, validateRetries = validate, timeoutMs = timeoutMs)
@@ -1193,9 +1192,13 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                                         thinkingMode = thinkingMode,
                                     )
                                 }
-                                repo.upsertModel(newM)
-                                context.toastOnUi("已保存")
-                                reload()
+                                if (repo.upsertModel(newM)) {
+                                    if (quotaTarget == m) quotaTarget = null
+                                    context.toastOnUi("已保存")
+                                    reload()
+                                } else {
+                                    context.toastOnUi("保存失败，请检查存储后重试")
+                                }
                             }
                         }
                     },

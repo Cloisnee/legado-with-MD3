@@ -191,7 +191,7 @@ class CardAssetMaintenanceTest {
             val line = "data/audio/$k/1/0001_demo.mp3"
             val paths = listOf(voice, photo, legacy, scene, line)
             paths.forEach { File(f.base, it).apply { parentFile!!.mkdirs(); writeText(it) } }
-            val silentFrames = ByteArray(417*12) { when (it%417) { 0 -> -1; 1 -> -5; 2 -> -112; else -> 0 } }
+            val silentFrames = requireNotNull(javaClass.getResourceAsStream("/r3/quiet.mp3")).use { it.readBytes() }
             File(f.base,voice).writeBytes(silentFrames)
             File(f.base,line).writeBytes(silentFrames)
             f.room.cards.updatePortrait(cloud.internalId, File(f.base,legacy).absolutePath)
@@ -289,7 +289,7 @@ class CardAssetMaintenanceTest {
             val cache = ReadAloudAudioCacheRepository(f.app)
             val key = f.bookKey
             val id = seed(f).internalId
-            val frames = ByteArray(417*12) { when (it%417) { 0 -> -1; 1 -> -5; 2 -> -112; else -> 0 } }
+            val frames = requireNotNull(javaClass.getResourceAsStream("/r3/quiet.mp3")).use { it.readBytes() }
             val ref = File(cache.bookDir(key), "voices/$id.mp3").apply { parentFile!!.mkdirs(); writeBytes(frames) }
             val path = "data/audio/$key/voices/$id.mp3"
             f.room.cards.bindVoice(RaCardVoiceEntity(id, key, voiceMode = "design_local", localRefPath = path, refTranscript="人物声线"))

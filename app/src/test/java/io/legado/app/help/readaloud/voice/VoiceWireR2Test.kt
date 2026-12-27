@@ -1,6 +1,7 @@
 package io.legado.app.help.readaloud.voice
 
 import io.legado.app.data.repository.*
+import io.legado.app.help.readaloud.playback.isUsableCacheFile
 import io.legado.app.help.readaloud.analysis.AiSpeechClient.ModelRef
 import kotlinx.coroutines.*
 import mockwebserver3.MockResponse
@@ -19,7 +20,7 @@ import java.util.concurrent.TimeUnit
 @org.robolectric.annotation.Config(application = android.app.Application::class, sdk = [35])
 class VoiceWireR2Test {
     private fun fixture(file: String) = javaClass.getResourceAsStream("/r2/$file.json")!!.use { it.readBytes() }
-    private val frame = ByteArray(192).apply { this[0] = -1; this[1] = 0xf3.toByte(); this[2] = 0x84.toByte() }
+    private val frame = requireNotNull(javaClass.getResourceAsStream("/r3/quiet.mp3")).use { it.readBytes() }
     private fun wav(seconds: Int = 1): ByteArray {
         val size = 16000*seconds
         return ByteBuffer.allocate(54 + size).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -132,7 +133,7 @@ class VoiceWireR2Test {
         }
         for (h in listOf(0xf3,0xfb,0xe3)) {
             val n = if (h == 0xfb) 384 else if (h == 0xe3) 384 else 192
-            val baseFrame = frame.copyOf(n).apply { this[1] = h.toByte(); if (h == 0xfb) this[2]=0x94.toByte() }
+            val baseFrame = ByteArray(n).apply { this[0] = -1; this[1] = h.toByte(); this[2] = (if (h == 0xfb) 0x94 else 0x84).toByte() }
             val intact = ByteArray(n*3) { baseFrame[it%n] }
             val header = byteArrayOf(73,68,51,4,0,0,0,0,0,0)
             assertArrayEquals(header+intact,VoiceRefAudioProcessor.normalize(header+intact).bytes)
@@ -295,4 +296,58 @@ class VoiceWireR2Test {
             assertEquals(2, s.requestCount)
         }
     }
+
+    @Test fun layerThreeFramesAreCheckedInsideCacheAndBookImport() {
+        val file = java.io.File.createTempFile("r3-audio-", ".mp3")
+        try {
+            val tone = requireNotNull(javaClass.getResourceAsStream("/r3/calibration.mp3")).use { it.readBytes() }
+            for (bytes in listOf(frame, tone)) {
+                assertArrayEquals(bytes, VoiceRefAudioProcessor.normalize(bytes).bytes)
+                file.writeBytes(bytes); BookMedia.inspectReference(file); assertTrue(file.isUsableCacheFile())
+            }
+            val pseudo = ByteArray(192 * 8) { if (it % 192 < 4) frame[it % 192] else -1 }.apply {
+                for (i in 3 until size step 192) this[i] = 0
+            }
+            // V2 stereo: 8 reservoir bits, 2 private, 12 part2_3_length, then 9 big_values.
+            val tooManyPairs = frame.copyOf().apply { this[6] = 3; this[7] = 0xfe.toByte() }
+            for (bytes in listOf(pseudo, tooManyPairs, frame.copyOf().apply { this[4] = 1 },
+                frame.copyOf().apply { this[5] = 0x3f; this[6] = 0xfc.toByte() }, tone.copyOf(tone.size - 1))) {
+                assertThrows(IllegalArgumentException::class.java) { VoiceRefAudioProcessor.normalize(bytes) }
+                file.writeBytes(bytes); assertFalse(file.isUsableCacheFile())
+                assertTrue(runCatching { BookMedia.inspectReference(file) }.isFailure)
+            }
+        } finally { file.delete() }
+    }
+
+    @Test fun deletionNeedsFinalPositiveReceiptAndPreviewCannotSwitchOwner() = runBlocking {
+        MockWebServer().use { s ->
+            s.start()
+            val service = VoiceDesignClients()
+            val ref = s.ref("dashscope_vd")
+            val id = "this-slot"
+            val bodies = listOf("""{"output":{}}""", """{"request_id":"r"}""", """{"output":{"code":"DeleteFailed"}}""",
+                """{"success":true,"output":{"error":{"code":"PermissionDenied"}}}""", """{"success":true,"voice_id":"other"}""",
+                """{"success":"true"}""", """{"success":true,"output":{"success":false}}""") +
+                listOf("PROCESSING", "DELETING", "PENDING", "FAILED").map { """{"success":true,"output":{"status":"$it"}}""" }
+            for (body in bodies) {
+                s.reply(body.encodeToByteArray())
+                assertTrue(body, runCatching { service.delete(ref.provider, id) }.isFailure)
+            }
+            s.enqueue(MockResponse.Builder().code(404).body("""{"code":"VoiceNotFound","voice_id":"other"}""").build())
+            assertTrue(runCatching { service.delete(ref.provider, id) }.isFailure)
+            for (body in listOf("""{"success":true}""", """{"output":{"success":true,"voice_id":"$id"}}""")) {
+                s.reply(body.encodeToByteArray()); service.delete(ref.provider, id)
+            }
+            var callbacks = 0
+            for ((out, preview) in listOf("other" to id, id to "other", id to id)) {
+                s.reply("""{"output":{"status":"OK","voice_id":"$out","preview_audio":{"voice_id":"$preview","data":"$b64"}}}""".encodeToByteArray())
+                val result = runCatching { service.design(ref, "回环", id, onPreview = { owner, bytes ->
+                    assertEquals(id, owner); assertArrayEquals(frame, bytes); callbacks++
+                }) }
+                assertEquals(out == id && preview == id, result.isSuccess)
+            }
+            assertEquals(1, callbacks); assertEquals(bodies.size + 6, s.requestCount)
+        }
+    }
+
 }

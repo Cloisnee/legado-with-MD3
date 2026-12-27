@@ -35,7 +35,7 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
 class VoiceLifecycleR2Test {
-    private val silent = ByteArray(192*32) { when (it % 192) { 0 -> -1; 1 -> -13; 2 -> -124; else -> 0 } }
+    private val silent = requireNotNull(javaClass.getResourceAsStream("/r3/quiet.mp3")).use { it.readBytes() }
     private val wav = ByteBuffer.allocate(44+144000).order(ByteOrder.LITTLE_ENDIAN).apply {
         put("RIFF".encodeToByteArray()); putInt(36+144000); put("WAVEfmt ".encodeToByteArray()); putInt(16)
         putShort(1); putShort(1); putInt(8000); putInt(16000); putShort(2); putShort(16)

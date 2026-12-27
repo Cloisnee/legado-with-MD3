@@ -45,6 +45,71 @@ class VoiceRefAudioProcessor(private val app: Application) {
         private val mpeg1 = intArrayOf(0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0)
         private val mpeg2 = intArrayOf(0,8,16,24,32,40,48,56,64,80,96,112,128,144,160,0)
         private val rates = intArrayOf(44100,48000,32000)
+        /** ISO Layer III side information, independent of platform codecs. Track only bytes
+         * still available for the next frame, never count headers/side data as reservoir. */
+        private class Layer3(private val bytes: ByteArray) {
+            private var available = 0
+            private var bit = 0
+            private fun read(count: Int): Int {
+                var result = 0
+                repeat(count) {
+                    val at = bit++
+                    result = (result shl 1) or ((bytes[at ushr 3].toInt() ushr (7 - (at and 7))) and 1)
+                }
+                return result
+            }
+
+            fun validate(pos: Int, size: Int, mpeg1: Boolean, mono: Boolean, protected: Boolean): Int {
+                val channels = if (mono) 1 else 2
+                val start = pos + if (protected) 6 else 4
+                val data = start + if (mpeg1) (if (mono) 17 else 32) else (if (mono) 9 else 17)
+                require(data <= pos + size)
+                if (protected) {
+                    var crc = 0xffff
+                    fun feed(i: Int) {
+                        val value = bytes[i].toInt()
+                        for (shift in 7 downTo 0) {
+                            val input = ((crc ushr 15) xor (value ushr shift)) and 1
+                            crc = ((crc shl 1) and 0xffff) xor (if (input != 0) 0x8005 else 0)
+                        }
+                    }
+                    feed(pos + 2); feed(pos + 3)
+                    for (i in start until data) feed(i)
+                    bit = (pos + 4) * 8
+                    require(crc == read(16))
+                }
+                bit = start * 8
+                val back = read(if (mpeg1) 9 else 8)
+                require(back <= available)
+                bit += if (mpeg1) (if (mono) 5 else 3) + 4 * channels else channels
+                var used = 0
+                repeat(channels * if (mpeg1) 2 else 1) {
+                    val length = read(12)
+                    val pairs = read(9)
+                    require(pairs <= 288 && (pairs == 0 || length > 0))
+                    used += length
+                    bit += 8 + if (mpeg1) 4 else 9 // gain, scalefac_compress
+                    val switched = read(1) == 1
+                    if (switched) {
+                        val type = read(2)
+                        require(type != 0)
+                        bit++ // mixed_block_flag
+                    }
+                    repeat(if (switched) 2 else 3) {
+                        val table = read(5)
+                        require(table != 4 && table != 14)
+                    }
+                    if (switched) bit += 9 else require(read(4) + read(3) <= 20)
+                    bit += if (mpeg1) 3 else 2
+                }
+                require(bit == data * 8)
+                val capacity = back + pos + size - data
+                require(used <= capacity * 8)
+                available = (capacity - (used + 7) / 8).coerceAtMost(if (mpeg1) 511 else 255)
+                return data
+            }
+        }
+
         fun normalize(bytes: ByteArray): Clip = try {
             val buf = ByteBuffer.wrap(bytes)
             fun tag(i: Int, n: Int = 4) = String(bytes, i, n, Charsets.US_ASCII)
@@ -91,6 +156,8 @@ class VoiceRefAudioProcessor(private val app: Application) {
                     if (u(3) == 4 && u(5) and 16 != 0) { require(tag(pos,3) == "3DI"); pos += 10 }
                 }
                 val start = pos
+                val sideInfo = Layer3(bytes)
+                var infoFrame = false
                 var frames = 0
                 var expected = 0
                 var total = 0
@@ -110,10 +177,10 @@ class VoiceRefAudioProcessor(private val app: Application) {
                     samples = if (v == 3) 1152 else 576
                     val n = samples * 125 * kbps / rate + ((b shr 1) and 1)
                     require(kbps > 0 && n <= bytes.size - pos)
+                    val x = sideInfo.validate(pos, n, v == 3, u(pos+3) shr 6 == 3, h and 1 == 0)
                     if (frames == 0) {
-                        val mono = u(pos+3) shr 6 == 3
-                        val x = pos + 4 + (if (v == 3) { if (mono) 17 else 32 } else if (mono) 9 else 17)
                         if (x+8 <= pos+n && tag(x) in listOf("Xing", "Info")) {
+                            infoFrame = true
                             val flags = buf.getInt(x+4)
                             var i = x+8
                             if (flags and 1 != 0) { expected = buf.getInt(i); i += 4 }
@@ -125,7 +192,7 @@ class VoiceRefAudioProcessor(private val app: Application) {
                     }
                     frames++; pos += n
                 }
-                require(frames > 0 && (expected == 0 || expected > 0 && frames-expected in 0..1))
+                require(frames > (if (infoFrame) 1 else 0) && (expected == 0 || expected > 0 && frames-expected in 0..1))
                 require(total == 0 || total == pos-start || total == bytes.size)
                 Clip(bytes, (if (expected > 0) expected else frames).toDouble()*samples/hz, "mp3")
             }

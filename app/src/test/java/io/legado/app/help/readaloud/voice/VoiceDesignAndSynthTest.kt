@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
 class VoiceDesignAndSynthTest {
-    private val mp3 = ByteArray(192).apply { this[0] = -1; this[1] = 0xf3.toByte(); this[2] = 0x84.toByte() }
+    private val mp3 = requireNotNull(javaClass.getResourceAsStream("/r3/quiet.mp3")).use { it.readBytes() }.copyOf(192)
     private val b64 = Base64.getEncoder().encodeToString(mp3)
     private val design = VoiceDesignClients()
     private val synth = VoiceSynthClients()

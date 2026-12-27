@@ -5,6 +5,7 @@ import io.legado.app.data.repository.VoiceSynthPlatforms
 import io.legado.app.help.readaloud.analysis.AiSpeechClient.ModelRef
 import kotlinx.coroutines.delay
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.UUID
 
 internal const val SAMPLE = "清晨的风吹过窗前，远处的街道渐渐热闹起来。等你准备好了，我们就一起出发吧。"
@@ -15,6 +16,18 @@ internal fun sampleFor(limit: Int) = listOf(SAMPLE, SHORT_SAMPLE).firstOrNull { 
 data class VoiceDesignResult(val audioBytes: ByteArray, val cloudVoiceId: String, val refTranscript: String)
 
 class VoiceDesignClients {
+    private fun JSONObject.verifyOwner(expected: String) {
+        if (has("voice_id") && opt("voice_id") != expected) throw VoiceFailure("云端声线回执与请求不符")
+    }
+
+    private fun JSONObject.checkResult() {
+        if (!isNull("error") && opt("error") != false && optString("error") !in setOf("", "{}", "[]") ||
+            has("success") && opt("success") != true ||
+            has("code") && optString("code").uppercase() !in setOf("0", "200", "OK", "SUCCESS")) {
+            throw VoiceFailure("云端声线操作未成功")
+        }
+    }
+
     suspend fun design(ref: ModelRef, prompt: String, existing: String? = null,
         beforeCreate: suspend () -> Unit = {}, onPreview: suspend (String, ByteArray) -> Unit = { _, _ -> },
         created: suspend (String) -> Unit = {}): VoiceDesignResult = ref.operation("声音设计") { target,p ->
@@ -32,10 +45,14 @@ class VoiceDesignClients {
                     val body = json("model" to "voice-enrollment", "input" to input,
                         "parameters" to json("sample_rate" to 24000, "response_format" to "mp3"))
                     beforeCreate()
-                    val out = VoiceHttp.fetch(p.request(CUSTOMIZE).jsonPost(body),timeout,stepName = "创建 POST").document().getJSONObject("output")
+                    val receipt = VoiceHttp.fetch(p.request(CUSTOMIZE).jsonPost(body), timeout, stepName = "创建 POST").document()
+                    val out = receipt.getJSONObject("output")
                     val slot = (out.opt("voice_id") as? String)?.takeIf { it.isNotBlank() } ?: throw VoiceFailure("未返回云端声线编号")
+                    receipt.verifyOwner(slot)
                     created(slot)
+                    out.checkResult()
                     out.optJSONObject("preview_audio")?.let { item ->
+                        item.verifyOwner(slot)
                         if (item.has("transcript") && item.optString("transcript") != text) throw VoiceFailure("逐字稿不一致")
                         val data = item.optString("data").orEmpty()
                         if (data.isNotBlank()) {
@@ -47,7 +64,13 @@ class VoiceDesignClients {
                 }
                 var wait = 500L
                 while (true) {
-                    val out = VoiceHttp.fetch(p.enroll(json("action" to "query_voice", "voice_id" to id)), timeout, stepName = "查询 POST").document().getJSONObject("output")
+                    val receipt = VoiceHttp.fetch(p.enroll(json("action" to "query_voice", "voice_id" to id)), timeout,
+                        stepName = "查询 POST").document()
+                    receipt.verifyOwner(id)
+                    val out = receipt.getJSONObject("output")
+                    out.verifyOwner(id)
+                    out.checkResult()
+                    out.optJSONObject("preview_audio")?.verifyOwner(id)
                     when (out.optString("status")) {
                         "OK" -> {
                             val item = out.optJSONObject("preview_audio")
@@ -89,12 +112,17 @@ class VoiceDesignClients {
     suspend fun delete(p: AiProvider, id: String) {
         val t = VoiceSynthPlatforms.resolve(p)?.takeIf { it.cloud } ?: throw VoiceFailure("原云端平台不可用")
         val request = p.copy(baseUrl = t.base).enroll(json("action" to "delete_voice", "voice_id" to id))
-        val response = VoiceHttp.fetch(request, 0, deleting = true).document()
+        val response = VoiceHttp.fetch(request, 0, deleteId = id).document()
         val output = response.optJSONObject("output")
-        if (output != null && (output.has("success") && !output.optBoolean("success") ||
-                output.optString("status").lowercase() in setOf("error", "failed", "pending") ||
-                output.has("voice_id") && output.optString("voice_id") != id)) throw VoiceFailure("平台未确认删除")
-        if (!response.optBoolean("success") && output == null && response.optString("request_id").isBlank())
+        if (response.has("output") && output == null) throw VoiceFailure("平台未确认删除")
+        val replies = listOfNotNull(response, output)
+        for (part in replies) {
+            part.verifyOwner(id)
+            part.checkResult()
+            if (part.has("status") && part.optString("status").uppercase() !in setOf("OK", "SUCCESS", "SUCCEEDED", "DELETED"))
+                throw VoiceFailure("平台未确认删除")
+        }
+        if (replies.none { it.opt("success") == true || it.optString("status").equals("DELETED", true) })
             throw VoiceFailure("平台未确认删除")
     }
 }

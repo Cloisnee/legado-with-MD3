@@ -87,7 +87,7 @@ internal object VoiceHttp {
             throw VoiceFailure("音频 MIME 与容器不匹配", invalid = true)
         return clip
     }
-    suspend fun fetch(req: Request.Builder, timeout: Long, download: Boolean = false, deleting: Boolean = false, stepName: String = ""): Reply {
+    suspend fun fetch(req: Request.Builder, timeout: Long, download: Boolean = false, deleteId: String? = null, stepName: String = ""): Reply {
         val builder = client.newBuilder().readTimeout(timeout, TimeUnit.MILLISECONDS)
             .connectTimeout(0, TimeUnit.MILLISECONDS).writeTimeout(0, TimeUnit.MILLISECONDS)
         if (download) builder.proxy(Proxy.NO_PROXY).dns(object : Dns {
@@ -97,8 +97,13 @@ internal object VoiceHttp {
         })
         return builder.build().newCall(req.build()).readCancellable { res ->
             if (res.code !in 200..299 || res.code == 206) {
-                if (deleting && res.code == 404 && runCatching {
-                        JSONObject(res.peekBody(8192).string()).optString("code") in setOf("VoiceNotFound", "VoiceNotExist")
+                if (deleteId != null && res.code == 404 && runCatching {
+                        val body = JSONObject(res.peekBody(8192).string())
+                        val out = body.optJSONObject("output")
+                        body.optString("code") in setOf("VoiceNotFound", "VoiceNotExist") &&
+                            (!body.has("output") || out != null) && listOfNotNull(body, out).all {
+                                !it.has("voice_id") || it.opt("voice_id") == deleteId
+                            }
                     }.getOrDefault(false)) return@readCancellable Reply("{\"success\":true}".encodeToByteArray(),"application/json")
                 val detail = res.peekBody(8192).string()
                 val step = if (download) "下载 GET" else stepName.ifBlank { "逐句 ${req.build().method}" }
