@@ -37,14 +37,6 @@ import io.legado.app.help.readaloud.cardfirst.ChapterEvidence
 import io.legado.app.data.repository.RaBuildGenerationGate
 
 /** Portrait generation, CG references and playback share this chapter boundary. */
-private fun List<RaVisualAssetEntity>.anchors(owner: String, chapter: Int) = filter {
-    it.internalCardId == owner && it.status == "READY" && it.filePath.isNotBlank() &&
-        ((it.kind == "portrait_base" && it.appearanceVersion == 0 && (it.source == "user" || it.effectiveChapter <= chapter)) ||
-            (it.kind == "portrait_appearance" && it.appearanceVersion > 0 && it.effectiveChapter <= chapter))
-}.sortedWith(compareByDescending<RaVisualAssetEntity> { it.kind == "portrait_appearance" }
-    .thenByDescending { it.effectiveChapter <= chapter }.thenByDescending { it.effectiveChapter }
-    .thenByDescending { it.appearanceVersion })
-
 internal data class PortraitPromptPlan(val text: String, val renderedSource: String)
 
 internal fun singleSubjectPhrase(gender: String, ageBand: String): String {
@@ -528,18 +520,21 @@ class PortraitVisualService(
         val eligible = compatibleAnchors(cardId, chapter, t.snapshot.card, doc, t.style, all)
             .filter { it.kind != "portrait_emotion" && it.status == "READY" }
         val era = CardDesign.cleanContext(t.style.row?.eraNote.orEmpty())
-        // An older appearance image may be the intentional source for the next dated evolution,
-        // but it must still belong to this style/era. A base image must match the current snapshot.
-        val historical = all.filter {
-            it.source != "user" && it.status == "READY" && it.filePath.isNotBlank() &&
-                it.effectiveChapter <= chapter && it.kind in setOf("portrait_base", "portrait_appearance") &&
-                it.styleCardId == t.style.card.id && eraFromPrompt(it.promptText) == era
-        }.filter { row ->
-            storage.readAsReferenceJpeg(row.filePath) != null &&
-                (row.kind == "portrait_appearance" || promptMatchesSnapshot(row, t.snapshot.card, doc, t.style))
-        }.maxWithOrNull(compareBy<RaVisualAssetEntity> { it.effectiveChapter }.thenBy { it.appearanceVersion })
-        val current = eligible.firstOrNull() ?: historical
-            ?: error("本章没有可用且适配的参考图")
+        // The old face is never a current display/CG anchor. For an evolution only, validate
+        // it against its own dated card, and require the target style and era to match too.
+        val current = eligible.firstOrNull() ?: run {
+            val head = requireNotNull(database.characterCardDao.cardByInternalId(cardId))
+            val dated = all.filter { row ->
+                row.status == "READY" && row.effectiveChapter < chapter && row.styleCardId == t.style.card.id &&
+                    row.kind in setOf("portrait_base", "portrait_appearance") && eraFromPrompt(row.promptText) == era
+            }.sortedWith(compareByDescending<RaVisualAssetEntity> { it.effectiveChapter }.thenByDescending { it.appearanceVersion })
+            dated.firstOrNull { row ->
+                val prior = visual.atChapter(head, row.effectiveChapter)
+                val priorDoc = cards.decode(prior.cardDocumentJson)
+                isNonHuman(prior, priorDoc) == isNonHuman(t.snapshot.card, doc) &&
+                    compatibleAnchors(cardId, row.effectiveChapter, prior, priorDoc, t.style, all).any { it.id == row.id }
+            }
+        } ?: error("本章没有可用且适配的参考图")
         val change = appearanceChange(t, current, doc) ?: error("本章没有可核实的外貌变化")
         val version = all.maxOfOrNull { it.appearanceVersion }?.plus(1) ?: 1
         val row = RaVisualAssetEntity(stable(book, cardId, "appearance_v$version"), book, "portrait_appearance", cardId, version, chapter,
@@ -596,8 +591,7 @@ class PortraitVisualService(
         parent: RaVisualAssetEntity?, after: suspend () -> Unit = {}, redraw: Boolean = false,
         renderedSource: String = CardDesign.FALLBACK): Boolean {
         val task = key(row)
-        if (parent != null && !models.queueRefs("synthPortrait").any { it.provider.supportsImg2Img ||
-                it.provider.platform in setOf("volc_seedream", "sensenova_image") }) {
+        if (parent != null && !models.queueRefs("synthPortrait").any { it.provider.canSendImageReferences() }) {
             if (t.manual) error("请先分配支持图生图的人物生图模型")
             return false
         }

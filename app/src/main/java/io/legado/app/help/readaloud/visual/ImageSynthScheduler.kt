@@ -112,7 +112,7 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
                     val output = budget.run {
                         task.beforeRequest()
                         if (task.slot == "synthPortrait" && task.request.referenceImages.isNotEmpty()) {
-                            check(ref.provider.supportsImg2Img || ref.provider.platform in setOf("volc_seedream", "sensenova_image", "gemini_image")) { "不支持参考图" }
+                            check(ref.provider.canSendImageReferences()) { "不支持参考图" }
                         }
                         clients.synthesize(ref.provider,ref.model,task.request)
                     }

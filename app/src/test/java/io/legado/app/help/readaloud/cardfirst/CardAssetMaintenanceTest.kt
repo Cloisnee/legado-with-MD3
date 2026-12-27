@@ -340,4 +340,61 @@ class CardAssetMaintenanceTest {
         }
     }
 
+
+    @Test fun reasonOnlyPresenceRoundTripsAndRejectsOrphanHeadBatchSourceAndRefs() = runBlocking {
+        for ((kind, op) in listOf("出场" to "APPEAR", "提及" to "MENTION")) {
+            CardFirstIntegrationFixture().use { f ->
+                val actor = seed(f)
+                val id = actor.internalId
+                f.witnessed(0, actor)
+                val reason = if (kind == "出场") "林砚在门口停留并露出旧疤" else "门卫回忆林砚曾经在此驻守"
+                f.response = { req -> if (req.getString("model") == "stage1")
+                    """{"revisions":[{"id":"${actor.cardId}","appearanceEv":[{"kind":"$kind","reason":"$reason","slices":[99]}]}]}"""
+                    else f.defaultResponse(req) }
+                val result = f.pipeline.ensureCards(f.input(1, "$reason。"), AiPriority.P3_BACKGROUND)
+                assertTrue(result.toString(), result is CardsOutcome.Ready)
+                val out = ByteArrayOutputStream()
+                assertEquals(1, f.maintenance.exportBooksZip(listOf(f.bookKey), out))
+                val pkg = out.manifest()
+                val book = pkg.books.single()
+                val version = book.cardVersions.single { it.chapterIndex == 1 }
+                val doc = requireNotNull(f.room.cards.decode(version.cardDocumentJson))
+                val p = doc.chapterPresence.single()
+                assertEquals("S1", p.source); assertEquals(kind, p.kind); assertEquals(reason, p.reason); assertTrue(p.refs.isEmpty())
+                val change = book.cardChanges.single { it.op == op }
+                assertEquals("[]", change.refsJson); assertEquals(version.cardBuildId, change.requestKey)
+                assertEquals("$kind · $reason（未定位切片）", change.reason)
+                val others = book.cardChanges - change
+                fun altered(c: RaCardChangeEntity) = book.copy(cardChanges = others + c)
+                fun alteredDoc(json: String) = book.copy(cardVersions = book.cardVersions - version + version.copy(cardDocumentJson = json))
+                val current = book.cards.single()
+                val forged = f.room.cards.encode(doc.copy(chapterPresence = listOf(p.copy(reason = "不同理由的伪造登记"))))
+                val otherBatch = book.cardVersions.single { it.chapterIndex == 0 }
+                val badRefs = requireNotNull(f.room.cards.decode(otherBatch.cardDocumentJson)).chapterPresence.single().refs
+                val invalid = listOf(
+                    book.copy(cardChanges = others), altered(change.copy(requestKey = otherBatch.cardBuildId)),
+                    altered(change.copy(reason = "伪造")), altered(change.copy(source = "manual")),
+                    altered(change.copy(refsJson = RaJsonCodec.encode(badRefs))),
+                    book.copy(cards = listOf(current.copy(cardDocumentJson = forged))), alteredDoc(forged),
+                    alteredDoc(f.room.cards.encode(doc.copy(chapterPresence = emptyList()))),
+                    alteredDoc(f.room.cards.encode(doc.copy(chapterPresence = listOf(p.copy(source = "S3"))))),
+                    alteredDoc(f.room.cards.encode(doc.copy(chapterPresence = listOf(p.copy(refs = badRefs))))),
+                )
+                invalid.forEachIndexed { i, bad ->
+                    assertNotNull("$kind/$i", bad.validateForImport())
+                    assertFalse("$kind/$i", import(f, pkg.copy(books = listOf(bad))).first)
+                    assertEquals(current, f.room.cards.card(id))
+                }
+                assertTrue(f.maintenance.deleteBook(f.bookKey, "隔离回导"))
+                assertNull(f.room.cards.card(id))
+                val restored = f.maintenance.importBooksZip(out.toByteArray().inputStream())
+                assertTrue(restored.second, restored.first)
+                val after = requireNotNull(f.room.cards.versionAt(f.bookKey, id, 1))
+                assertEquals(doc, f.room.cards.decode(after.cardDocumentJson))
+                assertEquals(change, f.room.cards.changesOfCard(f.bookKey, id).single { it.op == op })
+                val history = f.room.cards.historyCorpus(f.bookKey, 2).single()
+                assertEquals(0, history.lastAppearanceChapter); assertEquals(1, history.appearanceCount)
+            }
+        }
+    }
 }

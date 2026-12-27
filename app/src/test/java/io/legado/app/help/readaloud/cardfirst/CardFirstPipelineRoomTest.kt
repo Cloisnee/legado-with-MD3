@@ -196,11 +196,11 @@ class CardFirstPipelineRoomTest {
             val old=f.response
             f.response={ request -> if(request.getString("model")=="stage1") f.newCardResponse("另一称呼",true) else old(request) }
             f.status={ if(it.getString("model")=="stage2") 401 else 200 }
-            assertTrue(f.pipeline.ensureCards(f.input(1,"另一称呼从门口走来。"),AiPriority.P3_BACKGROUND) is CardsOutcome.WaitingForModel)
+            assertTrue(f.pipeline.ensureCards(f.input(1,"可能改名的另一称呼从门口走来。"),AiPriority.P3_BACKGROUND) is CardsOutcome.WaitingForModel)
             val count=f.requests.count { it.getString("model")=="stage1" }
-            assertNotNull(f.room.chapters.checkpoint(f.bookKey,f.sourceKey,1,f.input(1,"另一称呼从门口走来。").contentHash,CardFirstPipeline.STAGE_CARDS_DRAFT,f.room.gate.generation()))
+            assertNotNull(f.room.chapters.checkpoint(f.bookKey,f.sourceKey,1,f.input(1,"可能改名的另一称呼从门口走来。").contentHash,CardFirstPipeline.STAGE_CARDS_DRAFT,f.room.gate.generation()))
             f.status={200}
-            assertTrue(f.newPipeline().ensureCards(f.input(1,"另一称呼从门口走来。"),AiPriority.P0_CURRENT) is CardsOutcome.Ready)
+            assertTrue(f.newPipeline().ensureCards(f.input(1,"可能改名的另一称呼从门口走来。"),AiPriority.P0_CURRENT) is CardsOutcome.Ready)
             assertEquals(count,f.requests.count { it.getString("model")=="stage1" })
             assertEquals(1,f.room.cards.cards(f.bookKey).size)
             val s2=f.user(f.requests.last { it.getString("model")=="stage2" }).toString()
@@ -406,12 +406,15 @@ class CardFirstPipelineRoomTest {
                     val row = JSONObject(f.newCardResponse(name)).getJSONArray("newCards").getJSONObject(0)
                     row.put("tempId", "临时编号_${i + 1}").put("voiceDesign", "声线$name")
                     val base = row.getJSONObject("base")
-                    if (i == 1 || i == 2) base.put("bodyForm", JSONObject().put("value", "非人形"))
+                    if (i == 1 || i == 2) base.put("bodyForm", JSONObject().put("value", "非人形")
+                        .put("reason", "原文明示非人形$name").put("ev", JSONArray().put(1)))
                     if (i == 3 || i == 4) base.getJSONObject("roleType").put("value", if (i == 3) "路人" else "特殊")
                     val quote = listOf("青年沈渊站在一旁", "白灵问", "小五", "老汉挥手", "播报器", "沈渊(魔化)答")[i]
                     row.put("appearanceEv", JSONArray().put(JSONObject().put("kind", "出场")
                         .put("slices", JSONArray().put(if (i == 5) 3 else 1)).put("reason", quote)))
-                    if (i == 5) row.put("voiceFrom", "临时编号_1")
+                    if (i == 5) row.put("voiceFrom", "临时编号_1").put("linkedCards", JSONArray().put(JSONObject()
+                        .put("id", "临时编号_1").put("label", "沈渊").put("reason", "沈渊魔化前后为同一人物")
+                        .put("ev", JSONArray().put(3))))
                     row
                 }
                 f.response = { req -> when (req.getString("model")) {
@@ -423,7 +426,7 @@ class CardFirstPipelineRoomTest {
                     }).toString()
                     else -> f.defaultResponse(req)
                 } }
-                val input = f.input(text = "青年沈渊站在一旁（小五看着播报器，老汉挥手）而白灵问：“你好？”沈渊(魔化)答：“好。”")
+                val input = f.input(text = "青年沈渊站在一旁（非人形小五看着播报器，老汉挥手）而非人形白灵问：“你好？”沈渊(魔化)答：“好。”")
                 val cuts = ChapterSlicer.slice(input.paragraphs)
                 for ((i, row) in newCards.withIndex()) {
                     val ev = row.getJSONArray("appearanceEv").getJSONObject(0)
@@ -435,6 +438,10 @@ class CardFirstPipelineRoomTest {
                 }
                 assertTrue(f.pipeline.ensureCards(input, AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
                 assertEquals(6, f.room.cards.cards(f.bookKey).size)
+                val people = f.room.cards.cards(f.bookKey).associateBy { it.displayName }
+                for (who in listOf("白灵", "小五")) assertEquals("非人形",
+                    f.room.cards.document(people.getValue(who))!!.base.bodyForm.value)
+                assertEquals(people.getValue("沈渊").internalId, f.room.cards.document(people.getValue("沈渊(魔化)"))!!.voiceFrom)
                 fun prompt() = JSONObject(requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body!!.utf8())
                     .getJSONArray("messages").getJSONObject(0).getString("content")
                 assertEquals("声线沈渊", prompt())
@@ -457,6 +464,34 @@ class CardFirstPipelineRoomTest {
                 assertEquals("design_local", rows.getValue(ids.getValue("白灵")).voiceMode)
                 f.designs.ensureDesigned(f.bookKey, rows.keys.toList(), input.generation)
                 assertEquals(2, server.requestCount)
+            }
+        }
+    }
+
+    @Test fun coreHumanWithoutLocationsWarmsOnceButDoesNotRefreshHistory() = runBlocking {
+        mockwebserver3.MockWebServer().use { server ->
+            server.start()
+            CardFirstIntegrationFixture().use { f ->
+                f.enableDesign(server.url("/v1").toString())
+                val data = java.util.Base64.getEncoder().encodeToString(ByteArray(192).apply {
+                    this[0] = -1; this[1] = 0xf3.toByte(); this[2] = 0x84.toByte()
+                })
+                server.enqueue(mockwebserver3.MockResponse.Builder().body("""{"choices":[{"message":{"audio":{"data":"$data"}}}]}""").build())
+                val input = f.input(text = "顾言立在窗边。他向门口招了招手。")
+                f.response = { request -> if (request.getString("model") == "stage1")
+                    """{"newCards":[{"tempId":"临时编号_1","appearanceEv":[{"kind":"出场","slices":[99],"reason":"顾言站在窗边，朝门口来人招手"}],"base":{"name":{"value":"顾言","reason":"出现的独立姓名","ev":[]},"roleType":{"value":"核心","reason":"非泛称","ev":[]},"gender":{"value":"男","reason":"推断","ev":[]},"age":{"value":"青年","reason":"默认","ev":[]},"bodyForm":{"value":"人形","reason":"人类角色","ev":[]}},"summary":{"text":"顾言。","ev":[]},"voiceFrom":null,"voiceDesign":"音质温润，吐字清楚，语速从容，短句收得干净，气口平稳，常态语气自然。","portraitDesign":null}],"revisions":[]}"""
+                    else f.defaultResponse(request) }
+                assertTrue(f.pipeline.ensureCards(input, AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
+                val actor = f.room.cards.cards(f.bookKey).single()
+                val doc = requireNotNull(f.room.cards.document(actor))
+                assertEquals("顾言", actor.displayName); assertEquals("", doc.portraitDesign)
+                assertTrue(doc.chapterPresence.single().refs.isEmpty())
+                assertEquals(0, f.room.cards.historyCorpus(f.bookKey, 1).single().appearanceCount)
+                withTimeout(8000) { while (f.room.cards.voice(actor.internalId) == null) delay(20) }
+                val voice = requireNotNull(f.room.cards.voice(actor.internalId))
+                assertEquals("design_local", voice.voiceMode); assertTrue(f.aiVoice.preview(voice)!!.isFile)
+                f.designs.ensureDesigned(f.bookKey, listOf(actor.internalId), input.generation)
+                assertEquals(1, server.requestCount)
             }
         }
     }

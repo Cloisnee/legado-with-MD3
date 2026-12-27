@@ -57,4 +57,60 @@ class TtsCacheClearLogsTest {
             assertTrue(AppLog.logsFlow.value.isEmpty())
         } finally { store.clear() }
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun evictingEntry801AndClearingRemoveDetailsAndOnlyExpiredSelection() {
+        AppLog.clear()
+        AppLog.putAudio("首条", detail = "将被淘汰的完整正文")
+        repeat(799) { AppLog.putAudio("结果 $it", detail = "保留的第 $it 句") }
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val vm = TtsCacheViewModel()
+        val store = ViewModelStore().apply { put("logs", vm) }
+        try {
+            val prior = vm.uiState.value.logs
+            assertEquals(800, prior.size)
+            val ids = prior.take(2).map { it.id }
+            ids.forEach { vm.onIntent(TtsCacheIntent.ToggleExpand(it)) }
+            vm.onIntent(TtsCacheIntent.SetSelection(ids.toSet()))
+            assertEquals(ids.toSet(), vm.uiState.value.expandedIds)
+            assertEquals(ids.toSet(), vm.uiState.value.selectedIds)
+            AppLog.putAudio("最新", detail = "新正文")
+            val state = vm.uiState.value
+            assertEquals(800, state.logs.size)
+            assertEquals(setOf(ids.last()), state.expandedIds); assertEquals(setOf(ids.last()), state.selectedIds)
+            assertFalse(state.logs.any { "将被淘汰" in it.fullContent }); assertEquals("新正文\n最新", state.logs.last().fullContent)
+            vm.onIntent(TtsCacheIntent.ClearLogs)
+            assertTrue(vm.uiState.value.logs.isEmpty()); assertTrue(vm.uiState.value.selectedIds.isEmpty())
+            assertTrue(vm.uiState.value.expandedIds.isEmpty()); assertTrue(AppLog.logs.isEmpty())
+        } finally { store.clear(); Dispatchers.resetMain(); AppLog.clear() }
+    }
+
+    @Test fun pluginRetriesAloneAndEmitsOneFinalRowWithoutExceptionEcho() = kotlinx.coroutines.test.runTest {
+        AppLog.clear()
+        try {
+            for (max in listOf(0, 2)) {
+                var sent = 0
+                val attempt = io.legado.app.help.readaloud.playback.CueSynthesis()
+                val failure = attempt.synthesizeWithRetry(max) {
+                    sent++
+                    com.github.jing332.tts.readaloud.TtsServerSynthesizer.Outcome(false, "合成异常: 回显正文 mock-private")
+                }
+                assertEquals(max + 1, sent)
+                assertEquals("插件合成失败，请检查配置与网络", failure)
+                assertTrue(AppLog.logs.isEmpty())
+                attempt.log("第1章", "预合成", "林砚", "回显正文", failure, 0)
+                val row = AppLog.logs.single()
+                assertEquals("回显正文", row.detail); assertTrue(row.message.contains("重试 $max 次"))
+                assertFalse("回显正文" in row.message || "mock-private" in row.message); assertNull(row.throwable)
+                AppLog.clear()
+            }
+            var writes = 0
+            val attempt = io.legado.app.help.readaloud.playback.CueSynthesis()
+            assertEquals("音频落盘失败", attempt.synthesizeWithRetry(2) {
+                writes++
+                com.github.jing332.tts.readaloud.TtsServerSynthesizer.Outcome(false, "音频写入失败")
+            })
+            assertEquals(1, writes)
+        } finally { AppLog.clear() }
+    }
 }

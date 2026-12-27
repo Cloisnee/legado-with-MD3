@@ -21,6 +21,7 @@ import io.legado.app.data.entities.readaloud.RaVisualAssetEntity
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import io.legado.app.domain.model.readaloud.cards.*
+import io.legado.app.help.readaloud.cardfirst.ChapterEvidence
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -164,13 +165,15 @@ data class ExportBookV7(
             return keys.any { sourceSlices[it to ref.sliceNo]?.let { s -> s.contentHash == ref.contentHash &&
                 s.chapterIndex == ref.chapterIndex && s.text.isNotBlank() && s.end > s.start } == true }
         }
+        val batchChanges = cardChanges.filter { it.source == "ai" && it.requestKey.isNotBlank() }
+            .groupBy { Triple(it.requestKey, it.chapterIndex, it.internalCardId) }
         if (cardChanges.any { change ->
             JSONObject(change.beforeJson); JSONObject(change.afterJson)
             val refs = RaJsonCodec.decode<List<io.legado.app.domain.model.readaloud.cards.CardRef>>(change.refsJson)
             val presenceOp = change.op in setOf("APPEAR", "MENTION")
             if (refs.any { !valid(it) }) return@any true
             if (!presenceOp) return@any false
-            if (change.reason.isBlank() || change.requestKey.isBlank()) return@any true
+            if (change.source != "ai" || change.reason.isBlank() || change.requestKey.isBlank()) return@any true
             val kind = if (change.op == "APPEAR") "出场" else "提及"
             val row = chapterCards.singleOrNull { it.cardBuildId == change.requestKey && it.bookKey == bookKey &&
                 it.chapterIndex == change.chapterIndex && it.status == "CARDS_READY" } ?: return@any true
@@ -178,16 +181,14 @@ data class ExportBookV7(
                 it.chapterIndex == row.chapterIndex && it.isCurrent } ?: return@any true
             val document = runCatching { RaJsonCodec.decode<CardDocument>(version.cardDocumentJson) }.getOrNull()
                 ?: return@any true
-            val matching = document.chapterPresence.filter { it.source in setOf("S1", "S3") && it.kind == kind }
-            if (refs.isEmpty()) {
-                // The only empty-reference exception is one exact S1 registration from this same published batch.
-                return@any matching.none { p -> p.source == "S1" && p.refs.isEmpty() && p.reason.isNotBlank() &&
-                    change.reason == "$kind · ${p.reason}（未定位切片）" }
-            }
+            if (document.chapterPresence.isEmpty()) return@any true
+            val selected = ChapterEvidence.selected(document.chapterPresence)
+            if (selected.kind != kind || ChapterEvidence.describe(selected) != change.reason) return@any true
+            if (refs.isEmpty()) return@any selected.source != "S1" || selected.refs.isNotEmpty() ||
+                !ChapterEvidence.specific(selected.reason)
             if (refs.any { it.bookKey != bookKey || it.sourceKey != row.sourceKey || it.chapterIndex != row.chapterIndex ||
                     it.contentHash != row.contentHash }) return@any true
-            matching.none { p -> p.refs.isNotEmpty() && p.refs.distinct() == refs.distinct() &&
-                change.reason == "$kind · ${p.reason}" }
+            selected.refs.distinct() != refs.distinct()
         }) return "变更引用非法"
         if (userOverrides.any { (it.fieldKey.startsWith("different") || it.fieldKey.startsWith("cannot") || it.fieldKey=="voiceFrom") &&
             !it.deleted && it.value.isNotBlank() && it.value !in ids && cards.none { c -> c.cardId == it.value } }) return "手工关系悬空"
@@ -208,7 +209,16 @@ data class ExportBookV7(
                 if (p.kind !in setOf("出场", "提及") || p.reason.isBlank() || p.source !in setOf("S1", "S3")) return@all false
                 val row = chapterRow ?: return@all false
                 if (p.source == "S3" && (p.kind != "出场" || p.refs.isEmpty())) return@all false
-                if (p.source == "S1" && p.refs.isEmpty()) return@all true
+                if (p.source == "S1" && p.refs.isEmpty()) {
+                    if (!ChapterEvidence.specific(p.reason) || !version.isCurrent) return@all false
+                    // The head may lack a later S3 confirmation, but may not invent an S1 registration.
+                    if (ownerVersion == null && p !in RaJsonCodec.decode<CardDocument>(version.cardDocumentJson).chapterPresence)
+                        return@all false
+                    // One change per person and batch. CREATE/MERGE/UPDATE take precedence, then
+                    // the selected APPEAR/MENTION (checked against the version above, not every secondary reason).
+                    val change = batchChanges[Triple(row.cardBuildId, row.chapterIndex, ownerId)]?.singleOrNull()
+                    return@all change?.op in setOf("CREATE", "MERGE", "UPDATE", "APPEAR", "MENTION")
+                }
                 p.refs.isNotEmpty() && p.refs.all(::valid) && p.refs.all { ref -> ref.sourceKey == row.sourceKey &&
                     ref.chapterIndex == row.chapterIndex && ref.contentHash == row.contentHash }
             }

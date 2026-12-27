@@ -223,7 +223,7 @@ class CardFirstCoordinatorRoomTest {
             f.cacheChapters(0..3)
             f.config.save(f.config.load().copy(backgroundAheadChapters=1))
             for (n in 0..3) BookHelp.saveText(f.book, requireNotNull(f.db.bookChapterDao.getChapter(f.book.bookUrl, n)),
-                "旧卡甲和旧卡乙一起说道：“你好。”")
+                if (n == 3) "旧卡甲自称本名就是旧卡乙。" else "旧卡甲和旧卡乙一起说道：“你好。”")
             val firstChapter = org.json.JSONObject().put("newCards", org.json.JSONArray(listOf("旧卡甲","旧卡乙").mapIndexed { i, name ->
                 org.json.JSONObject(f.newCardResponse(name)).getJSONArray("newCards").getJSONObject(0).put("tempId", "临时编号_${i+1}")
             })).toString()
@@ -241,7 +241,7 @@ class CardFirstCoordinatorRoomTest {
                 when {
                     request.getString("model") != "stage1" -> f.defaultResponse(request)
                     chapter.contains("第1章") -> firstChapter
-                    chapter.contains("第4章") -> """{"revisions":[{"id":"${first.cardId}","appearanceEv":[{"kind":"出场","slices":[1],"reason":"旧卡甲在本章说话"}],"mergeInto":{"id":"${second.cardId}","reason":"错误合并","ev":[1]}}]}"""
+                    chapter.contains("第4章") -> """{"revisions":[{"id":"${first.cardId}","appearanceEv":[{"kind":"出场","slices":[1],"reason":"旧卡甲在本章说话"}],"mergeInto":{"id":"${second.cardId}","reason":"自称本名就是旧卡乙","ev":[1]}}]}"""
                     else -> """{"revisions":[{"id":"${first.cardId}","appearanceEv":[{"kind":"出场","slices":[1],"reason":"旧卡甲在本章说话"}]},{"id":"${second.cardId}","appearanceEv":[{"kind":"出场","slices":[1],"reason":"旧卡乙在本章说话"}]}]}"""
                 }
             }
@@ -255,6 +255,7 @@ class CardFirstCoordinatorRoomTest {
             val count=f.requests.size
             delay(1_800)
             assertEquals("CardsOutcome.Failed 必须休眠等待明确唤醒",count,f.requests.size)
+            assertTrue(f.db.characterCardDao.redirectsOfBook(f.bookKey).isEmpty())
             assertEquals(1, f.requests.count { it.getString("model")=="stage1" && f.user(it).optString("chapter").contains("第1章") })
             assertEquals(2, f.room.cards.cards(f.bookKey).size)
             val logs=AppLog.logs.filter { it.category==AppLog.Category.ANALYSIS }.map { it.message }

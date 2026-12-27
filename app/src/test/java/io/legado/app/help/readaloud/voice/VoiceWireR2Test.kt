@@ -279,4 +279,20 @@ class VoiceWireR2Test {
         }
     }
 
+
+    @Test fun stalledReadTimesOutAndZeroIdleStillHonorsCancellation() = runBlocking {
+        MockWebServer().use { s ->
+            s.start()
+            fun slow() = MockResponse.Builder().body(Buffer().write(frame)).bodyDelay(1200, TimeUnit.MILLISECONDS).build()
+            s.enqueue(slow()); s.enqueue(slow())
+            val req = okhttp3.Request.Builder().url(s.url("/stall"))
+            val failure = runCatching { VoiceHttp.fetch(req, 250) }.exceptionOrNull()
+            assertTrue(failure.toString(), failure is java.io.IOException)
+            s.next("/stall")
+            val pending = async(Dispatchers.IO) { VoiceHttp.fetch(okhttp3.Request.Builder().url(s.url("/cancel")), 0) }
+            s.next("/cancel"); delay(300); assertTrue(pending.isActive)
+            pending.cancelAndJoin(); assertTrue(pending.isCancelled)
+            assertEquals(2, s.requestCount)
+        }
+    }
 }

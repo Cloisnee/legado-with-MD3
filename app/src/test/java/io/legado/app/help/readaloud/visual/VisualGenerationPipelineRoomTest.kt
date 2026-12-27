@@ -285,8 +285,11 @@ class VisualGenerationPipelineRoomTest {
             assertFalse(shot.prompt.contains("幼年态"))
             assertFalse(shot.prompt.contains("年幼男孩"))
             assertEquals(1, shot.referenceImages.size)
-            assertTrue(shot.prompt.contains("主体形态与外观材质严格保持对应参考图一致"))
+            assertEquals(listOf("nonhuman"), shot.referenceKinds)
+            val sent = shot.renderPrompt(shot.referenceImages.size)
+            assertTrue(sent.contains("主体形态与外观材质严格保持对应参考图一致"))
             assertFalse(shot.prompt.contains("人物五官"))
+            assertFalse(sent.contains("人物五官"))
 
             change(f,card.internalId,1,"银甲外壳",initial)
             f.portraitVisual.scheduleChapter(f.bookKey, 1, listOf(card.internalId), source = f.sourceKey)
@@ -764,8 +767,13 @@ class VisualGenerationPipelineRoomTest {
             awaitAssets(f){it.any{row->row.id==emotion.id&&row.status=="READY"&&row.filePath!=emotion.filePath}}
             assertEquals(1,client.requests.single{it.prompt=="重画表情差分"}.referenceImages.size)
             change(f,id,1,"左眉留下浅疤")
+            f.portraitVisual.scheduleChapter(f.bookKey, 1, listOf(id))
+            awaitAssets(f) { rows -> rows.any { it.kind == "portrait_appearance" && it.effectiveChapter == 1 && it.status == "READY" } }
             val priorAppearance = f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_appearance" && it.effectiveChapter == 1 }
-            val appearance=f.portraitVisual.evolveAppearance(f.bookKey,id,"新疤",1)
+            assertEquals(base.id, priorAppearance.referenceAssetId)
+            val priorDoc = requireNotNull(f.room.cards.decode(requireNotNull(f.visual.cardVersion(f.bookKey, id, 1)).cardDocumentJson))
+            change(f, id, 2, "右眉再添新疤", priorDoc)
+            val appearance=f.portraitVisual.evolveAppearance(f.bookKey,id,"新疤",2)
             awaitAssets(f){it.any{row->row.id==appearance&&row.status=="READY"}}
             assertEquals(priorAppearance.id, f.visual.asset(appearance)?.referenceAssetId)
             val old=requireNotNull(f.visual.asset(appearance))
@@ -1255,13 +1263,22 @@ class VisualGenerationPipelineRoomTest {
             f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(card.internalId))
             awaitAssets(f) { it.any { row -> row.status == "READY" } }
             assertEquals(2, client.requests.size)
-            val basePrompt = client.requests.single { it.referenceImages.isEmpty() }.prompt
-            assertTrue("十几岁少女" in basePrompt)
-            assertFalse("女、少年" in basePrompt)
+            val base = client.requests.single { it !== storyboard }
+            assertTrue(base.referenceImages.isEmpty())
+            assertEquals(1, Regex("十几岁少女").findAll(storyboard.renderPrompt(0)).count())
+            assertEquals(1, Regex("十几岁少女").findAll(base.prompt).count())
+            assertFalse("女、少年" in base.prompt)
+            f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(card.internalId), mapOf(card.internalId to listOf("开心")), ImageTaskPriority.P0_MANUAL)
+            awaitAssets(f) { rows -> rows.any { it.kind == "portrait_emotion" && it.status == "READY" } }
+            assertEquals(3, client.requests.size)
             val emotionPrompt = client.requests.single { it.referenceImages.isNotEmpty() }.prompt
-            assertTrue("少女" in emotionPrompt)
-            assertFalse("十几岁" in emotionPrompt)
+            assertEquals(1, Regex("十几岁少女").findAll(emotionPrompt).count())
+            assertFalse("十几岁" in emotionPrompt.replace("十几岁少女", ""))
             assertFalse("女、少年" in emotionPrompt)
+            val provided = headPrompt(card, evidenced.copy(portraitDesign = "少女，黑发圆眼"),
+                f.visual.effectiveStyleForChapter(f.bookKey, 0), "开心")
+            assertTrue("少女" in provided)
+            assertFalse("十几岁" in provided)
         }
     }
 
@@ -1343,14 +1360,17 @@ class VisualGenerationPipelineRoomTest {
                     val text = f.defaultResponse(request)
                     if (request.getString("model") != "stage1") text else org.json.JSONObject(text).apply {
                         getJSONArray("newCards").getJSONObject(0).put("portraitDesign", "乌发银瞳，眉间红痣")
+                            .put("details", org.json.JSONObject().put("appearance", org.json.JSONArray().put(
+                                org.json.JSONObject().put("value", "乌发银瞳").put("reason", "林砚乌发银瞳").put("ev", org.json.JSONArray().put(1)))))
                     }.toString()
                 }
+                val input = f.input(text = "林砚乌发银瞳且眉间红痣醒目地说道：“你好。”")
                 val priority = io.legado.app.help.readaloud.analysis.AiPriority.P0_CURRENT
-                assertTrue(f.pipeline.ensureCards(f.input(), priority) is io.legado.app.help.readaloud.cardfirst.CardsOutcome.Ready)
+                assertTrue(f.pipeline.ensureCards(input, priority) is io.legado.app.help.readaloud.cardfirst.CardsOutcome.Ready)
                 assertTrue(client.requests.isEmpty())
                 assertTrue(f.visual.assetsOfBook(f.bookKey).isEmpty())
                 assertTrue(f.requests.none { it.optString("model") == "stage3" })
-                assertTrue(f.pipeline.ensureScript(f.input(), priority) is io.legado.app.help.readaloud.cardfirst.ScriptOutcome.Ready)
+                assertTrue(f.pipeline.ensureScript(input, priority) is io.legado.app.help.readaloud.cardfirst.ScriptOutcome.Ready)
                 assertTrue(client.requests.isEmpty())
                 val id=f.db.characterCardDao.activeCards(f.bookKey).single().internalId
                 insertShotPlan(f,listOf(cg(f,listOf(id))))

@@ -1,6 +1,5 @@
 package io.legado.app.help.readaloud.voice
 
-import com.github.jing332.tts.readaloud.TtsServerSynthesizer.Outcome as SynthOutcome
 import io.legado.app.data.entities.readaloud.RaCardVoiceEntity
 import io.legado.app.data.repository.CharacterCardRepository
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
@@ -61,8 +60,13 @@ class AiVoiceLineSynthesizer(private val routes: VoiceDesignRouteResolver, priva
         val route = routes.current() ?: return false
         return target(row,route) != null && row.voiceRevision == voice.revision && voice(row,route)?.traitsJson == voice.traitsJson
     }
+    class LineResult(val reason: String? = null, val retries: Int = 0, val bytes: Int = 0) {
+        val ok get() = reason == null
+    }
+
+    /** AI 逐句唯一重试与超时责任方；宿主仅记录最终结果。 */
     suspend fun synthesize(voice: ReadAloudVoice, text: String, emotion: String, instruction: String,
-        outFile: File): SynthOutcome = withContext(Dispatchers.IO) {
+        outFile: File): LineResult = withContext(Dispatchers.IO) {
         var budget: ModelAttempts? = null
         try {
             val row = cards.voice(voice.speakerId) ?: throw VoiceFailure("原声线已失效")
@@ -80,10 +84,10 @@ class AiVoiceLineSynthesizer(private val routes: VoiceDesignRouteResolver, priva
             currentCoroutineContext().ensureActive()
             try { VoiceRefAudioProcessor.publish(outFile,bytes) }
             catch (_: java.io.IOException) { throw VoiceFailure("音频落盘失败，请检查可用空间") }
-            SynthOutcome(true, bytes = bytes.size)
+            LineResult(retries = attempts.repeats, bytes = bytes.size)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            SynthOutcome(false, "${e.voiceReason()}（${budget?.summary() ?: "未请求"}）")
+            LineResult("${e.voiceReason()}（${budget?.summary() ?: "未请求"}）", budget?.repeats ?: 0)
         }
     }
 }

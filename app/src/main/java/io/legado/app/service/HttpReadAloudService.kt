@@ -1,5 +1,6 @@
 package io.legado.app.service
 
+import io.legado.app.help.readaloud.playback.CueSynthesis
 import io.legado.app.help.readaloud.voice.AiVoiceLineSynthesizer
 
 import android.annotation.SuppressLint
@@ -504,7 +505,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             }
         }.onError {
             if (it !is CancellationException) {
-                AppLog.put("听书音频下载失败\n${it.localizedMessage}", it)
+                AppLog.putAudio("听书音频下载失败：${it.javaClass.simpleName}")
             }
             ReadAloudAudioStore.finishProgress()
             notificationManager.cancel(NotificationId.ReadAloudAudioDownload)
@@ -716,11 +717,11 @@ class HttpReadAloudService : BaseReadAloudService(),
                     val segIndex = index - playbackQueue.leadingTitleCueCount
                     val cacheFile = cueCacheFile(segIndex, text, voiceKey)
                     val speakText = text.replace(AppPattern.notReadAloudRegex, "")
-                    val cueLabel = cueLabel(index, routedVoice)
+                    val cueLabel = "#$index " + cue?.characterDisplayName.orEmpty().ifBlank { routedVoice.displayName }
                     if (speakText.isEmpty()) {
                         AppLog.putAudio("【音频缓存·${chapterTag()}】空文本→静音占位 $cueLabel | ${snippet(text)}")
                     } else if (!cacheFile.isValidAudio() || !aiVoice.current(routedVoice)) {
-                        val t0 = System.currentTimeMillis()
+                        val attempt = CueSynthesis()
                         val failReason = runCatching {
                             io.legado.app.help.readaloud.playback.AudioCachePublisher.synthesize(
                                 raBuild, audioBookKey, audioChapter, audioGeneration, cacheFile,
@@ -746,12 +747,12 @@ class HttpReadAloudService : BaseReadAloudService(),
                                         ) null else "系统TTS合成失败"
                                     }
 
-                                    ReadAloudVoice.ENGINE_AI_VOICE -> aiVoice.synthesize(routedVoice, speakText, cueEmotion,
-                                        cue?.instruction.orEmpty(), partFile).reason
-                                    ReadAloudVoice.ENGINE_TTS_SERVER -> synthesizeWithRetry(cueLabel, speakText) {
+                                    ReadAloudVoice.ENGINE_AI_VOICE -> attempt.ai(aiVoice.synthesize(routedVoice, speakText, cueEmotion,
+                                        cue?.instruction.orEmpty(), partFile))
+                                    ReadAloudVoice.ENGINE_TTS_SERVER -> attempt.synthesizeWithRetry(ttsMaxRetryCount) {
                                         // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
                                         // 情绪按冻结计划下发（角色“平静”原样保留）；插件经 ttsrv.tts.emotion 读取
-                                        val outcome = ttsServerSynthesizer.synthesize(
+                                        ttsServerSynthesizer.synthesize(
                                             routedVoice.traitsJson,
                                             speakText,
                                             partFile,
@@ -760,7 +761,6 @@ class HttpReadAloudService : BaseReadAloudService(),
                                             instruction = cue?.instruction.orEmpty(),
                                             maxWatermarkRetry = readAloudSettings.watermarkRetry,
                                         )
-                                        if (outcome.ok) null else (outcome.reason ?: "未知原因")
                                     }
 
                                     else -> "不支持的引擎类型: ${routedVoice.engineType}"
@@ -770,32 +770,23 @@ class HttpReadAloudService : BaseReadAloudService(),
                             when (it) {
                                 is CancellationException -> Unit
                                 else -> {
-                                    AppLog.putAudio("【音频缓存·${chapterTag()}】合成异常，已暂停朗读: ${it.localizedMessage}", it)
+                                    attempt.log(chapterTag(), "实时合成", cueLabel, speakText, "合成异常，已暂停朗读", 0)
                                     pauseReadAloud()
                                 }
                             }
                             return@execute
                         }.getOrNull()
+                        attempt.log(chapterTag(), "实时合成", cueLabel, speakText,
+                            failReason?.let { "静音跳句 · $it" }, cacheFile.length())
                         if (failReason == null) {
                             raBuild.publishIfGeneration(audioBookKey, audioChapter, audioGeneration) {
                                 ReadBook.book?.let { audioCache.ensureMeta(audioBookKey, it.bookUrl, it.name, it.author) }
                                 true
                             }
                             chapterNew++
-                            AppLog.putAudio(
-                                "【音频缓存·${chapterTag()}】已缓存 $cueLabel " +
-                                    "${cacheFile.length() / 1024}KB " +
-                                    "${System.currentTimeMillis() - t0}ms | ${snippet(speakText)}",
-                                detail = speakText,
-                            )
                             // B11.1 响度均衡：当前章即时合成完成 → 异步测量并学习（原缺口）
                             loudness.measureAsync(routedVoice, cacheFile)
-                        } else {
-                            // 失败不落缓存（避免「失败」被当成「已合成」）；播放时用临时静音占位
-                            AppLog.putAudio(
-                                "【音频缓存·${chapterTag()}】合成失败→静音跳句 $cueLabel: $failReason"
-                            )
-                        }
+                        } else chapterFail++
                     } else {
                         chapterHit++
                         // B11 响度均衡：缓存命中且该声线样本不足 → 异步补测（失败静默）
@@ -840,7 +831,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 launchPreDownload()
             }
         }.onError {
-            AppLog.putAudio("朗读下载出错\n${it.localizedMessage}", it, toast = true)
+            AppLog.putAudio("朗读下载出错：${it.javaClass.simpleName}", toast = true)
         }
     }
 
@@ -959,15 +950,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         } catch (e: CancellationException) {
             // P1.4：服务停止/任务取消属正常路径，静默（不再记「异常」）
         } catch (e: Exception) {
-            AppLog.putAudio("听书预下载异常: ${e.localizedMessage}", e)
+            AppLog.putAudio("听书预下载异常：${e.javaClass.simpleName}")
         }
     }
 
     /** 预合成单条结果（逐章汇总日志用） */
     private enum class CueSyncOutcome { Stored, Cached, Skipped, Failed }
-
-    /** 预合成单条尝试结果（含失败原因，供重试与日志统一输出） */
-    private data class CueSyncResult(val outcome: CueSyncOutcome, val reason: String? = null)
 
     /**
      * 并行合成一个章节的所有 cue，通过 Semaphore 控制并发。
@@ -992,7 +980,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     }
                     val cue = prepared.queue.cues.getOrNull(index)
                     val segIndex = index - prepared.queue.leadingTitleCueCount
-                    synthesizeSingleCueWithRetry(
+                    synthesizeSingleCue(
                         routedVoice, cue, content, prepared, segIndex, label,
                     )
                 } finally {
@@ -1012,11 +1000,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         failedCount > totalCues / 2
     }
 
-    /**
-     * 单个 cue 合成 + 失败后按「最大重试次数」重试（500ms 间隔；B8.6）。
-     * 每次失败与最终放弃都会写入音频缓存日志。
-     */
-    private suspend fun synthesizeSingleCueWithRetry(
+    /** 预合成与实时共用插件重试；缓存提交失败不会重新调用平台。 */
+    private suspend fun synthesizeSingleCue(
         routedVoice: ReadAloudVoice,
         cue: io.legado.app.domain.model.readaloud.ReadAloudPlaybackCue?,
         content: String,
@@ -1024,38 +1009,6 @@ class HttpReadAloudService : BaseReadAloudService(),
         segIndex: Int,
         chapterLabel: String,
     ): CueSyncOutcome {
-        val label = routedVoice.speakerId.ifBlank { routedVoice.displayName }
-        var result = synthesizeSingleCue(routedVoice, cue, content, prepared, segIndex)
-        if (result.outcome != CueSyncOutcome.Failed) return result.outcome
-        val maxRetry = if (routedVoice.engineType == ReadAloudVoice.ENGINE_TTS_SERVER) ttsMaxRetryCount else 0
-        var n = 0
-        while (n < maxRetry) {
-            n++
-            AppLog.putAudio(
-                "【音频缓存·$chapterLabel】预合成失败，第 $n/$maxRetry 次重试 $label: ${result.reason}"
-            )
-            delay(500)
-            result = synthesizeSingleCue(routedVoice, cue, content, prepared, segIndex)
-            if (result.outcome != CueSyncOutcome.Failed) return result.outcome
-        }
-        AppLog.putAudio(
-            "【音频缓存·$chapterLabel】预合成失败 $label：${result.reason}" +
-                if (n > 0) "（已重试 $n 次）" else "",
-            detail = content,
-        )
-        return result.outcome
-    }
-
-    /**
-     * 单个 cue 合成核心方法（只做单次尝试与结果分类；失败日志由带重试的上层统一输出）
-     */
-    private suspend fun synthesizeSingleCue(
-        routedVoice: ReadAloudVoice,
-        cue: io.legado.app.domain.model.readaloud.ReadAloudPlaybackCue?,
-        content: String,
-        prepared: PreDownloadChapter,
-        segIndex: Int,
-    ): CueSyncResult {
         val voiceKey = ReadAloudAudioCacheKeys.voiceKey(
             voice = routedVoice,
             emotion = cue?.emotion.orEmpty(),
@@ -1072,20 +1025,21 @@ class HttpReadAloudService : BaseReadAloudService(),
         val speakText = content.replace(AppPattern.notReadAloudRegex, "")
         if (speakText.isEmpty()) {
             // 空文本不落缓存（播放侧用静音占位）
-            return CueSyncResult(CueSyncOutcome.Skipped)
+            return CueSyncOutcome.Skipped
         }
-        if (cacheFile.isValidAudio() && aiVoice.current(routedVoice)) return CueSyncResult(CueSyncOutcome.Cached)
+        if (cacheFile.isValidAudio() && aiVoice.current(routedVoice)) return CueSyncOutcome.Cached
+        val attempt = CueSynthesis()
         val failReason = runCatching {
             io.legado.app.help.readaloud.playback.AudioCachePublisher.synthesize(
                 raBuild, prepared.bookKey, prepared.chapterIndex, prepared.generation, cacheFile,
                 stillCurrent = { aiVoice.current(routedVoice) },
             ) { partFile ->
                 when (routedVoice.engineType) {
-                    ReadAloudVoice.ENGINE_AI_VOICE -> aiVoice.synthesize(routedVoice, speakText, cue?.emotion.orEmpty(),
-                        cue?.instruction.orEmpty(), partFile).reason
-                    ReadAloudVoice.ENGINE_TTS_SERVER -> {
+                    ReadAloudVoice.ENGINE_AI_VOICE -> attempt.ai(aiVoice.synthesize(routedVoice, speakText, cue?.emotion.orEmpty(),
+                        cue?.instruction.orEmpty(), partFile))
+                    ReadAloudVoice.ENGINE_TTS_SERVER -> attempt.synthesizeWithRetry(ttsMaxRetryCount) {
                         // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
-                        val outcome = ttsServerSynthesizer.synthesize(
+                        ttsServerSynthesizer.synthesize(
                             routedVoice.traitsJson,
                             speakText,
                             partFile,
@@ -1094,7 +1048,6 @@ class HttpReadAloudService : BaseReadAloudService(),
                             instruction = cue?.instruction.orEmpty(),
                             maxWatermarkRetry = readAloudSettings.watermarkRetry,
                         )
-                        if (outcome.ok) null else (outcome.reason ?: "未知原因")
                     }
 
                     else -> "不支持的引擎类型: ${routedVoice.engineType}"
@@ -1103,12 +1056,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         }.getOrElse {
             when (it) {
                 is CancellationException -> throw it
-                else -> "合成异常: ${it.localizedMessage}"
+                else -> "合成或落盘异常"
             }
         }
-        if (failReason != null) {
-            return CueSyncResult(CueSyncOutcome.Failed, failReason)
-        }
+        val label = "#$segIndex " + cue?.characterDisplayName.orEmpty().ifBlank { routedVoice.displayName }
+        attempt.log(chapterLabel, "预合成", label, speakText, failReason, cacheFile.length())
+        if (failReason != null) return CueSyncOutcome.Failed
         raBuild.publishIfGeneration(prepared.bookKey, prepared.chapterIndex, prepared.generation) {
             val book = ReadBook.book
             audioCache.ensureMeta(prepared.bookKey, book?.bookUrl.orEmpty(), prepared.book, book?.author.orEmpty())
@@ -1116,7 +1069,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
         // B11 响度均衡：合成完成 → 异步测量并学习（按声线聚合；失败静默）
         loudness.measureAsync(routedVoice, cacheFile)
-        return CueSyncResult(CueSyncOutcome.Stored)
+        return CueSyncOutcome.Stored
     }
 
     // ---------------- 音频缓存文件（B8） ----------------
@@ -1150,10 +1103,6 @@ class HttpReadAloudService : BaseReadAloudService(),
     /** 缓存文件有效判定：存在、非空，且非旧版「误包 WAV 头」坏文件（白噪音自愈，见 [isUsableCacheFile]） */
     private fun File.isValidAudio(): Boolean = isUsableCacheFile()
 
-    /** 音频日志中的 cue 标识：#序号 + 声线标签 */
-    private fun cueLabel(index: Int, voice: ReadAloudVoice): String =
-        "#$index " + voice.speakerId.ifBlank { voice.displayName }
-
     /** B33.3c-附3 · M2：音频缓存日志章节前缀（整书目录解析的短号，回退第N章）。 */
     private fun chapterTag(): String =
         preparedChapterShortLabel.ifBlank {
@@ -1161,31 +1110,6 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
 
     private fun snippet(text: String) = "${text.codePointCount(0, text.length)} 字"
-
-    /**
-     * 文件型引擎合成 + 失败后按「最大重试次数」重试（500ms 间隔；B8.6）。
-     * [attempt] 返回失败原因（null = 成功），失败原因会写入音频缓存日志。
-     */
-    private suspend fun synthesizeWithRetry(
-        label: String,
-        text: String,
-        attempt: suspend () -> String?,
-    ): String? {
-        var reason = attempt()
-        if (reason == null) return null
-        val maxRetry = ttsMaxRetryCount
-        var n = 0
-        while (n < maxRetry) {
-            n++
-            AppLog.putAudio(
-                "【音频缓存·${chapterTag()}】合成失败，第 $n/$maxRetry 次重试 $label: $reason"
-            )
-            delay(500)
-            reason = attempt()
-            if (reason == null) return null
-        }
-        return reason
-    }
 
     /** 声线路由（两档：系统 TTS / 内置引擎）；无 cue 时回落到协调器默认路由。 */
     private fun voiceForCue(

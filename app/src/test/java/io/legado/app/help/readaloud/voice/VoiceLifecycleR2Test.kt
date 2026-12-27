@@ -203,7 +203,11 @@ class VoiceLifecycleR2Test {
         val cache=ReadAloudAudioCacheRepository(f.app)
         val batch=SynthesizeChapterAudioUseCase(cache,f.catalog,f.textProvider,f.room.builds,RaDirectionRepository(f.db.raDirectionDao),build,f.aloud,LoudnessNormalizer(f.app),f.aiVoice)
         repeat(rows.size*2) { s.answer("{}",503) }
+        val priorId = io.legado.app.constant.AppLog.logs.lastOrNull()?.id ?: 0L
         val result=batch(key,0)
+        val logged = io.legado.app.constant.AppLog.logs.filter { it.id > priorId && it.detail != null }
+        assertEquals(plan.map { it.segment.text }, logged.map { it.detail })
+        assertTrue(logged.all { "批量合成" in it.message && "重试 1 次" in it.message && it.detail!! !in it.message })
         assertEquals(rows.size,result.failed);assertEquals(0,result.done);assertEquals(0,result.skipped);assertTrue(result.files.isEmpty())
         assertEquals(1+rows.size*2,s.requestCount);assertEquals(binding,f.room.cards.voice(actor.internalId))
         assertFalse(cache.bookDir(key).walk().any { it.name.contains(".part_") || it.extension=="mp3" })
@@ -319,7 +323,8 @@ class VoiceLifecycleR2Test {
         val dest = File(f.app.cacheDir,"cloned-line.mp3")
         val encoded = Base64.getEncoder().encodeToString(silent)
         s.answer("{}",429); repeat(2) { s.answer("{}") }; s.answer("""{"choices":[{"message":{"audio":{"data":"$encoded"}}}]}""")
-        assertTrue(f.aiVoice.synthesize(next,"台词","平静","",dest).ok)
+        val delivered = f.aiVoice.synthesize(next,"台词","平静","",dest)
+        assertTrue(delivered.ok); assertEquals(3, delivered.retries)
         repeat(4) { assertTrue(s.wire("/api/v1/chat/completions").body!!.utf8().contains("base64")) }
         repeat(2) { s.answer("{}",429) }; assertFalse(f.aiVoice.synthesize(next,"限流","","",dest).ok)
         for (status in listOf(401,403,429,200)) {

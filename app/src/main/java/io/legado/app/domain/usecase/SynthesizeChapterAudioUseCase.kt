@@ -18,7 +18,7 @@ import io.legado.app.help.readaloud.playback.isUsableCacheFile
 import com.github.jing332.tts.readaloud.TtsServerSynthesizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
+import io.legado.app.help.readaloud.playback.CueSynthesis
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -158,30 +158,22 @@ class SynthesizeChapterAudioUseCase(
             }
             // 先写临时文件，发布前重验代次；删书/换版后的迟到写入绝不落成正式缓存。
             val temp = File(file.parentFile, "${file.name}.part_${System.nanoTime()}")
-            val t0 = System.currentTimeMillis()
-            val timeoutMs = settings.ttsSynthTimeoutSec.coerceIn(5, 120) * 1000L
+            val attempt = CueSynthesis()
+            val label = "#$index " + item.characterDisplayName.ifBlank { voice.displayName }
             val emotion = if (item.segment.roleType == SpeechRoleType.Narrator) {
                 ""
             } else {
                 ReadAloudEmotion.forPlugin(item.emotionTag)
             }
-            suspend fun synthesizeLine(): TtsServerSynthesizer.Outcome {
-                val directive = if (item.segment.roleType == SpeechRoleType.Narrator) "" else item.instruction
-                return if (voice.engineType == ReadAloudVoice.ENGINE_AI_VOICE) {
-                    aiVoice.synthesize(voice, text, emotion, directive, temp)
-                } else synthesizer.synthesize(voice.traitsJson, text, temp, timeoutMs, emotion, directive, settings.watermarkRetry)
-            }
             try {
-                var outcome = synthesizeLine()
-                val maxRetry = if (voice.engineType == ReadAloudVoice.ENGINE_AI_VOICE) 0 else settings.ttsMaxRetry.coerceIn(0, 10)
-                var retried = 0
-                while (!outcome.ok && retried < maxRetry) {
-                    retried++
-                    AppLog.putAudio("【音频缓存·$chLabel】批量合成失败，第 $retried/$maxRetry 次重试 #$index")
-                    delay(500)
-                    outcome = synthesizeLine()
+                val directive = if (item.segment.roleType == SpeechRoleType.Narrator) "" else item.instruction
+                val failure = if (voice.engineType == ReadAloudVoice.ENGINE_AI_VOICE) {
+                    attempt.ai(aiVoice.synthesize(voice, text, emotion, directive, temp))
+                } else attempt.synthesizeWithRetry(settings.ttsMaxRetry) {
+                    val timeoutMs = settings.ttsSynthTimeoutSec.coerceIn(5, 120) * 1000L
+                    synthesizer.synthesize(voice.traitsJson, text, temp, timeoutMs, emotion, directive, settings.watermarkRetry)
                 }
-                if (outcome.ok) {
+                if (failure == null) {
                     if (!raBuild.canUseGeneration(summary.bookKey, chapterIndex, generation)) {
                         return@withContext Result(done, failed, skipped, files, skippedOtherEngine)
                     }
@@ -193,23 +185,17 @@ class SynthesizeChapterAudioUseCase(
                     }
                     if (!published) {
                         failed++
-                        AppLog.putAudio("【音频缓存·$chLabel】批量合成发布失败 #$index（声线已变更或缓存未落位）")
+                        attempt.log(chLabel, "批量合成", label, text, "声线已变更或缓存未落位", 0)
+                        onProgress(done + failed + skipped, total)
                         return@forEachIndexed
                     }
                     done++
                     files.add(file)
-                    AppLog.putAudio(
-                        "【音频缓存·$chLabel】批量合成 #$index ${voice.displayName} ${file.length() / 1024}KB" +
-                            " ${System.currentTimeMillis() - t0}ms",
-                        detail = text,
-                    )
+                    attempt.log(chLabel, "批量合成", label, text, null, file.length())
                     loudness.measureAsync(voice, file)
                 } else {
                     failed++
-                    AppLog.putAudio(
-                        "【音频缓存·$chLabel】批量合成失败 #$index ${voice.displayName}: ${outcome.reason}",
-                        detail = text,
-                    )
+                    attempt.log(chLabel, "批量合成", label, text, failure, 0)
                 }
             } finally {
                 temp.delete()

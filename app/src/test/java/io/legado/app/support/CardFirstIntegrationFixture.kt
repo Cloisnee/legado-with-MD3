@@ -197,7 +197,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
             .put("base",JSONObject().put("name",fact(name).put("ev",JSONArray().put(1))).put("roleType",fact("核心")).put("gender",fact("男")).put("age",fact("青年")))
             .put("event",JSONObject().put("text","本章出场").put("ev",JSONArray()))
             .put("summary",JSONObject().put("text","人物经历").put("ev",JSONArray()))
-            .put("doubts",JSONArray().apply { if(doubt) put(fact("可能改名")) }))).toString()
+            .put("doubts",JSONArray().apply { if(doubt) put(fact("可能改名").put("ev",JSONArray().put(1))) }))).toString()
     }
     /** Give a manually created history card an actual published version and a matching slice.
      * Setting lastChapter alone must never make it into the next S1 window. */

@@ -45,6 +45,37 @@ data class ImageGenRequest(
     val referenceKinds: List<String> = emptyList(),
 )
 
+/** The same capability gate applies to scheduling, retries and the final wire request. */
+internal fun AiProvider.canSendImageReferences(): Boolean = when (ImageSynthPlatforms.effectivePlatform(this)) {
+    "dashscope_wanx" -> false
+    "volc_seedream", "sensenova_image", "gemini_image", "siliconflow_image" -> true
+    else -> supportsImg2Img
+}
+
+internal fun ImageGenRequest.renderPrompt(accepted: Int): String {
+    val out = StringBuilder(prompt)
+    val names = referenceBindings.take(accepted)
+    val kinds = referenceKinds.take(accepted)
+    if (accepted > 0 && names.isNotEmpty()) {
+        out.append("。【参考图绑定】")
+        names.forEachIndexed { index, value ->
+            if (index > 0) out.append("；")
+            out.append("参考图").append(index + 1).append(" = ").append(value)
+        }
+        out.append("。")
+        if (kinds.any { it == "nonhuman" }) out.append("主体形态与外观材质严格保持对应参考图一致。")
+        if (kinds.any { it == "human" }) out.append("人物五官、脸型与发色严格保持对应参考图一致。")
+    }
+    val omitted = buildList {
+        addAll(unreferencedDescriptions)
+        if (accepted < referenceBindings.size) addAll(referenceBindings.drop(accepted))
+    }.distinct()
+    if (omitted.isNotEmpty()) out.append("无参考图角色：").append(omitted.joinToString("；")).append("。")
+    if (accepted == 0 && referenceImages.isNotEmpty())
+        out.append("严格按上述外貌档案固定五官与发色，保持同一人物。")
+    return out.toString()
+}
+
 data class ImageGenResult(val bytes: ByteArray, val mimeType: String, val latencyMs: Long, val routeUsed: String,
     val refsUsed: Int = 0, val referenceLimit: String = "未知",
     /** Provider-side adoption is normally not exposed by the API; never infer it from our request. */
@@ -94,14 +125,7 @@ class ImageSynthClients : ImageSynthClient {
     private inner class Session(val provider: AiProvider, val model: String, val input: ImageGenRequest, val timeoutMs: Long) {
         val base = provider.baseUrl.trim().trimEnd('/')
         val platform = ImageSynthPlatforms.effectivePlatform(provider)
-        private val knownSiliconFlowEditModel = model.trim().lowercase() in setOf(
-            "sensenova/sensenova-u1.6-8b-mot", "qwen/qwen-image-edit-2509",
-            "qwen/qwen-image-edit", "kwai-kolors/kolors",
-        )
-        val refs = input.referenceImages.filter {
-            (provider.supportsImg2Img || platform in setOf("volc_seedream", "sensenova_image", "gemini_image") ||
-                platform == "siliconflow_image" && knownSiliconFlowEditModel) && platform != "dashscope_wanx"
-        }
+        val refs = if (provider.canSendImageReferences()) input.referenceImages else emptyList()
         private val asyncKey = Triple(provider.id, model, input.taskLabel.ifBlank { input.prompt.hashCode().toString() })
         val encoded by lazy { refs.map { Base64.getEncoder().encodeToString(it) } }
         val images by lazy { JsonArray(encoded.map { JsonPrimitive("data:image/jpeg;base64,$it") }) }
@@ -110,11 +134,11 @@ class ImageSynthClients : ImageSynthClient {
         val imageSize = when (aspect) { "16:9" -> "1280x720"; "9:16" -> "720x1280"; else -> "1024x1024" }
         private fun knownReferenceLimit(route: String): Int? = when (route) {
             "openai_init_image" -> 1
-            "siliconflow_image" -> when {
-                !knownSiliconFlowEditModel -> null
-                model.trim().equals("sensenova/sensenova-u1.6-8b-mot", ignoreCase = true) -> 4
-                model.trim().equals("qwen/qwen-image-edit-2509", ignoreCase = true) -> 3
-                else -> 1
+            "siliconflow_image" -> when (model.trim().lowercase()) {
+                "sensenova/sensenova-u1.6-8b-mot" -> 4
+                "qwen/qwen-image-edit-2509" -> 3
+                "qwen/qwen-image-edit", "kwai-kolors/kolors" -> 1
+                else -> null // The array protocol is known, but the model's limit isn't.
             }
             else -> null
         }
@@ -123,30 +147,6 @@ class ImageSynthClients : ImageSynthClient {
             val usesRef = refs.isNotEmpty() && route !in setOf("openai_gen", "openai_size", "openai_chat", "wanx_native")
             if (!usesRef) return 0
             return knownReferenceLimit(route)?.let { minOf(it, refs.size) } ?: refs.size
-        }
-
-        fun prompt(accepted: Int): String {
-            val out = StringBuilder(input.prompt)
-            val names = input.referenceBindings.take(accepted)
-            val kinds = input.referenceKinds.take(accepted)
-            if (accepted > 0 && names.isNotEmpty()) {
-                out.append("。【参考图绑定】")
-                names.forEachIndexed { index, value ->
-                    if (index > 0) out.append("；")
-                    out.append("参考图").append(index + 1).append(" = ").append(value)
-                }
-                out.append("。")
-                if (kinds.any { it == "nonhuman" }) out.append("主体形态与外观材质严格保持对应参考图一致。")
-                if (kinds.any { it == "human" }) out.append("人物五官、脸型与发色严格保持对应参考图一致。")
-            }
-            val omitted = buildList {
-                addAll(input.unreferencedDescriptions)
-                if (accepted < input.referenceBindings.size) addAll(input.referenceBindings.drop(accepted))
-            }.distinct()
-            if (omitted.isNotEmpty()) out.append("无参考图角色：").append(omitted.joinToString("；")).append("。")
-            if (accepted == 0 && input.referenceImages.isNotEmpty())
-                out.append("严格按上述外貌档案固定五官与发色，保持同一人物。")
-            return out.toString()
         }
 
         fun builder(path: String) = Request.Builder().url("$base/$path").apply {
@@ -209,7 +209,7 @@ class ImageSynthClients : ImageSynthClient {
         suspend fun attempt(route: String): ImageGenResult {
             val accepted = acceptedCount(route)
             val usesRef = accepted > 0
-            val prompt = prompt(accepted)
+            val prompt = input.renderPrompt(accepted)
             val result = when (route) {
                 "openai_edits_json_objs", "openai_edits_json_strs" -> request(builder("images/edits"), buildJsonObject {
                     put("model", model); put("prompt", prompt); put("size", size)
@@ -290,7 +290,7 @@ class ImageSynthClients : ImageSynthClient {
                             put("mimeType", "image/jpeg"); put("data", data)
                         } }
                     }
-                    addJsonObject { put("text", prompt(refs.size)) }
+                    addJsonObject { put("text", input.renderPrompt(refs.size)) }
                 } } }
                 putJsonObject("generationConfig") {
                     putJsonArray("responseModalities") { add("IMAGE"); add("TEXT") }
@@ -307,7 +307,7 @@ class ImageSynthClients : ImageSynthClient {
                 val response = try {
                     request(submit, buildJsonObject {
                         put("model", model)
-                        putJsonObject("input") { put("prompt", prompt(0)); put("negative_prompt", input.negativePrompt) }
+                        putJsonObject("input") { put("prompt", input.renderPrompt(0)); put("negative_prompt", input.negativePrompt) }
                         putJsonObject("parameters") { put("size", imageSize.replace('x', '*')); put("n", 1) }
                     })
                 } catch (e: ImageSynthException) {
@@ -323,7 +323,7 @@ class ImageSynthClients : ImageSynthClient {
                 delay(3000)
                 val output = request(builder("tasks/$id").get()).getValue("output").jsonObject
                 when (output["task_status"]?.jsonPrimitive?.content) {
-                    "SUCCEEDED" -> { asyncIds.remove(asyncKey); return extract(output, "dashscope_wanx", timeoutMs) }
+                    "SUCCEEDED" -> { asyncIds.remove(asyncKey); return extract(output, "dashscope_wanx", timeoutMs).copy(referenceLimit = "0") }
                     "PENDING", "RUNNING" -> Unit
                     else -> { asyncIds.remove(asyncKey); throw ImageSynthException(AiModelTestCategory.classify(0, output.toString())) }
                 }

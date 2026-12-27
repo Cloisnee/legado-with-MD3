@@ -56,22 +56,27 @@ class TtsCacheViewModel : ViewModel() {
         // 实时日志：AppLog 每次写入都会推送新快照（升序），日志页边播边刷
         viewModelScope.launch {
             AppLog.logsFlow.collect { entries ->
+                val liveIds = entries.mapTo(HashSet()) { it.id }
                 val mapped = entries.map { entry ->
+                    val content = entry.detail?.let { "$it\n${entry.message}" } ?: entry.message
                     TtsLogEntryUi(
                         id = entry.id,
                         timestamp = entry.timestamp,
                         // 正文优先，避免摘要占掉折叠卡片前三行；详情仍只存在内存日志。
-                        message = entry.detail?.let { "$it\n${entry.message}" } ?: entry.message,
+                        message = content,
                         hasError = entry.throwable != null,
                         // 异常正文/堆栈不进入搜索、复制或展开内容。
-                        fullContent = buildString {
-                            entry.detail?.let { append(it).append("\n") }
-                            append(entry.message)
-                        },
+                        fullContent = content,
                         category = entry.category,
                     )
                 }
-                _uiState.update { it.copy(logs = mapped.toImmutableList()) }
+                _uiState.update { state ->
+                    state.copy(
+                        logs = mapped.toImmutableList(),
+                        selectedIds = state.selectedIds.intersect(liveIds).toImmutableSet(),
+                        expandedIds = state.expandedIds.intersect(liveIds).toImmutableSet(),
+                    )
+                }
             }
         }
     }

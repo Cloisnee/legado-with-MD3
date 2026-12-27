@@ -82,7 +82,7 @@ class CardSourceAndDeletionRoomTest {
     @Test fun s2AndS3ResponsesAfterBookDeletionCannotRestoreAnyRowsOrAudioDirectory() = runBlocking {
         for (stage in listOf("stage2", "stage3")) CardFirstIntegrationFixture().use { f ->
             assertTrue(f.pipeline.ensureCards(f.input(), AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
-            val input = if (stage == "stage2") f.input(1, "另一称呼从门口走来。") else f.input()
+            val input = if (stage == "stage2") f.input(1, "可能改名的另一称呼从门口走来。") else f.input()
             if (stage == "stage2") f.config.save(f.config.load().copy(coreHistoryChapters = 0))
             val arrived = CountDownLatch(1)
             val release = CountDownLatch(1)

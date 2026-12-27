@@ -88,19 +88,17 @@ object AppLog {
         if (toast) {
             appCtx.toastOnUi(message)
         }
-        if (throwable == null) {
-            LogUtils.d("AppLog", message)
-        } else {
-            LogUtils.d("AppLog", "$message\n${throwable.stackTraceToString()}")
-        }
+        // Audio exceptions can contain an echoed sentence, a signed URL or a plugin script.
+        val safeThrowable = throwable.takeUnless { category == Category.AUDIO }
+        LogUtils.d("AppLog", if (safeThrowable == null) message else "$message\n${safeThrowable.stackTraceToString()}")
         if (mLogs.size >= MAX_LOGS) {
             repeat(mLogs.size - MAX_LOGS + 1) { mLogs.removeAt(0) }
         }
-        mLogs.add(LogEntry(++nextId, System.currentTimeMillis(), message, throwable, category, detail?.takeIf(String::isNotEmpty)))
+        mLogs.add(LogEntry(++nextId, System.currentTimeMillis(), message, safeThrowable, category, detail?.takeIf(String::isNotEmpty)))
         _logsFlow.value = mLogs.toList()
         if (BuildConfig.DEBUG) {
             val stackTrace = Thread.currentThread().stackTrace
-            Log.e(stackTrace[3].className, message, throwable)
+            Log.e(stackTrace[3].className, message, safeThrowable)
         }
     }
 

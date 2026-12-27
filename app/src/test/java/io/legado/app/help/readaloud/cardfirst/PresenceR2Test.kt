@@ -181,4 +181,12 @@ class PresenceR2Test {
         assertEquals(listOf(listOf(1,2), emptyList(), listOf(2)),card.document.chapterPresence.map { it.refs.map { r -> r.sliceNo } })
     }
 
+
+    @Test fun oneStageSummaryCountsEntriesAndEvidenceSeparatelyWithoutText() {
+        val ev = listOf(AppearanceEvidence("提及", listOf(2, 3), "早年的事迹"), AppearanceEvidence("出场", emptyList(), "在门口停留"))
+        val raw = CardExtraction(revisions = listOf(CardRevision("正式编号_1", appearanceEv = ev)))
+        val draft = S1Draft(raw, "不可输出的答卷", submitted = 3, structurallyValid = 2,
+            aliasDropped = 1, blankFactsDropped = 3, retries = 2)
+        assertEquals("模型条目 3，结构通过 2，保留新卡 0、修订 1，丢卡 1，定位 1，仅理由 1，坏项 3，别名软修 1，校验重试 2", draft.counts())
+    }
 }

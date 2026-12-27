@@ -114,7 +114,7 @@ class CardTemporalRoomTest {
 
     @Test fun detailAndDoubtUpdatesMergeEvidenceReplaceReasonAndRemoveWithoutValue() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
-            val five = "任星宜出门。任星宜是上班族。风吹过。大门开了。任星宜做互联网策划且有兼职。"
+            val five = "任星宜出门。任星宜是上班族且疑似兼职。风吹过。大门开了。任星宜做互联网策划并确认兼职。"
             val eight = "任星宜是自由插画师。任星宜兼职画插画。下雨了。天很冷。她回到家。任星宜说画插画就是自由插画师的工作。窗开了。任星宜不再做互联网策划而是自由插画师并确认自己已有兼职工作旧疑点经原文澄清。"
             val initial = person(f, "任星宜").also { card ->
                 card.put("details", JSONObject().put("identity", JSONArray().put(fact("上班族").put("ev", JSONArray().put(2)))))
@@ -184,7 +184,9 @@ class CardTemporalRoomTest {
                 val old = f.room.cards.cards(f.bookKey).single()
                 if (nameLocked) f.planA.setOverride(f.bookKey, old.internalId, "name", "叶濯", false, true)
                 val next = person(f, "叶濯").also { card ->
-                    card.getJSONObject("base").put("age", fact("青年"))
+                    card.getJSONObject("base").put("age", fact("青年").put("ev", JSONArray().put(1)))
+                    card.getJSONArray("appearanceEv").getJSONObject(0)
+                        .put("reason", "少年叶濯已长成青年叶濯并回到故乡")
                     card.put("linkedCards", JSONArray().put(JSONObject().put("id", old.cardId).put("label", "叶濯")
                         .put("reason", "同一人物成长为新阶段").put("ev", JSONArray().put(1))))
                 }
@@ -202,7 +204,7 @@ class CardTemporalRoomTest {
                         else -> f.defaultResponse(request)
                     }
                 }
-                val result = f.pipeline.ensureCards(f.input(1,"青年叶濯回来了。"), AiPriority.P3_BACKGROUND)
+                val result = f.pipeline.ensureCards(f.input(1,"少年叶濯已长成青年叶濯并回到故乡。"), AiPriority.P3_BACKGROUND)
                 assertTrue(result.toString(), result is CardsOutcome.Ready)
                 val cards = f.room.cards.cards(f.bookKey)
                 assertEquals(2, cards.size)
@@ -226,7 +228,7 @@ class CardTemporalRoomTest {
             val next = person(f, "叶濯(老年幻象)").also { card ->
                 card.getJSONObject("base").put("age", fact("老年"))
                 card.put("linkedCards", JSONArray().put(JSONObject().put("id", old.cardId).put("label", "叶濯")
-                    .put("reason", "同人不同时期").put("ev", JSONArray().put(1))))
+                    .put("reason", "同一人物叶濯在老年幻象中归来").put("ev", JSONArray().put(1))))
             }
             f.response = { request ->
                 when (request.getString("model")) {
@@ -256,8 +258,10 @@ class CardTemporalRoomTest {
 
     @Test fun revisionWithOnlyIdAndEmptyDeltasKeepFactsButExplicitRemoveDeletesOnlyNamedValue() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
-            val original = person(f, "林砚").put("details", JSONObject().put("ability", JSONArray().put(fact("剑术")).put(fact("医术"))))
-            ready(f, 0, response(original))
+            val original = person(f, "林砚").put("details", JSONObject().put("ability", JSONArray()
+                .put(fact("剑术").put("ev", JSONArray().put(1)))
+                .put(fact("医术").put("ev", JSONArray().put(1)))))
+            ready(f, 0, response(original), "林砚精通剑术和医术。")
             ready(f, 1, revisions(JSONObject().put("id", "正式编号_1")))
             val row = requireNotNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1).contentHash))
             assertEquals(0, JSONArray(row.cardIdsJson).length())
@@ -330,7 +334,7 @@ class CardTemporalRoomTest {
             assertEquals("用户主名", f.room.cards.card(cards[0].internalId)?.displayName)
             f.planA.setOverride(f.bookKey, cards[0].internalId, "cannotMerge", "正式编号_2", false, true)
             val result = publish(f, 2, revisions(seen("正式编号_1", "用户主名").put("mergeInto",
-                JSONObject().put("id", "正式编号_2").put("reason", "AI误合").put("ev", JSONArray().put(1)))), "用户主名见到了另一人。")
+                JSONObject().put("id", "正式编号_2").put("reason", "自述本名表明是同一人").put("ev", JSONArray().put(1)))), "用户主名自述本名就是另一人。")
             assertTrue(result.toString(), result is CardsOutcome.Failed)
             assertTrue(f.db.characterCardDao.redirectsOfBook(f.bookKey).isEmpty())
             assertEquals(2, f.room.cards.cards(f.bookKey).size)
@@ -343,13 +347,15 @@ class CardTemporalRoomTest {
             ready(f, 0, response(person(f, "林砚")))
             val identity = f.room.cards.cards(f.bookKey).single().internalId
             f.config.save(f.config.load().copy(coreHistoryChapters = 0))
-            val left = person(f, "林公子").put("doubts", JSONArray().put(fact("是否为旧称"))).put("linkedCards", JSONArray().put(JSONObject().put("id", "临时编号_2")
-                .put("label", "另一称呼").put("reason", "可能同人").put("ev", JSONArray())))
-            val body = "林公子也叫小林。"
-            ready(f, 1, response(left, person(f, "小林", 2).put("doubts", JSONArray().put(fact("是否为旧称")))), body)
+            val left = person(f, "林公子").put("doubts", JSONArray().put(fact("是否为旧称").put("ev", JSONArray().put(1)))).put("linkedCards", JSONArray().put(JSONObject().put("id", "临时编号_2")
+                .put("label", "小林").put("reason", "林公子也叫小林，疑为同一人物").put("ev", JSONArray().put(1))))
+            val body = "林公子也叫小林但不知是否为旧称。"
+            ready(f, 1, response(left, person(f, "小林", 2).put("doubts", JSONArray().put(fact("是否为旧称").put("ev", JSONArray().put(1))))), body)
             assertEquals(1, f.room.cards.cards(f.bookKey).size)
             val row = requireNotNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1,body).contentHash))
             assertEquals(listOf(identity), JSONArray(row.cardIdsJson).let { array -> (0 until array.length()).map { array.getString(it) } })
+            val groups = f.user(f.requests.single { it.getString("model") == "stage2" }).getJSONArray("groups")
+            assertEquals(2, groups.length())
             val maps = JSONObject(row.tempMapJson)
             assertEquals(identity, maps.getJSONObject("临时编号_1").getString("internalId"))
             assertEquals(identity, maps.getJSONObject("临时编号_2").getString("internalId"))

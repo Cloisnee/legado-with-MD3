@@ -608,4 +608,19 @@ class CardContractTest {
         assertEquals("正式编号_1",CardContractJson.resolveOfficial("正式编号_1（甲）",ids,emptyMap()))
         assertEquals("正式编号_1",CardContractJson.resolveOfficial("正式编号_1",ids,emptyMap()))
     }
+
+    @Test fun nineLinePromptAnswerRequiresSameClosedRosterAndWholeSentenceDirections() {
+        val sample = CardPrompts.DEFAULT_S3.lineSequence().single { it.startsWith("{\"lines\":") }
+        val roster = (1..3).map { "正式编号_$it" }.toSet()
+        val parsed = ClosedScriptContract.decode(sample, 9, roster)
+        assertEquals(listOf(null, "正式编号_1", "正式编号_3", null, null, null, null, "正式编号_2", "正式编号_1"),
+            parsed.lines.map { it.cardId })
+        assertEquals(0, parsed.softEmotion); assertEquals(0, parsed.softInstruction)
+        assertEquals(4, parsed.lines.count { it.cardId != null })
+        for (line in parsed.lines.filter { it.cardId != null }) {
+            assertTrue(line.instruction.codePointCount(0, line.instruction.length) in 1..40)
+            assertFalse(line.instruction.any { it in "[]<>" })
+        }
+        assertThrows(CardContractException::class.java) { ClosedScriptContract.decode(sample, 9, roster - "正式编号_2") }
+    }
 }

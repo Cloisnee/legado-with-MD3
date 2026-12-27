@@ -15,6 +15,7 @@ data class ReadAloudPlaybackCue(
     /** 这一段的变声器预设名（空 = 跟随角色全局）。 */
     val voiceEffect: String = "",
     val isChapterTitle: Boolean = false,
+    val characterDisplayName: String = "",
 ) {
     init {
         require(chapterStart >= 0)
@@ -139,6 +140,7 @@ class ReadAloudPlaybackQueue private constructor(
                     emotion = item.emotionTag,
                     instruction = item.instruction,
                     voiceEffect = segment.voiceEffect,
+                    characterDisplayName = item.characterDisplayName,
                 )
             }.sortedWith(compareBy(ReadAloudPlaybackCue::chapterStart, ReadAloudPlaybackCue::chapterEnd))
             require(cues.zipWithNext().none { (left, right) -> left.chapterEnd > right.chapterStart }) {

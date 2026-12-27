@@ -188,4 +188,97 @@ class PresenceFlowRoomTest {
             println("C02 rows=14 revisions=3 added=${added.size} verified=${published.size}")
         }
     }
+
+    @Test fun messageSenderInPublishedRosterIsSelectableButAnOmittedSpeakerCannotBeInvented() = runBlocking {
+        for (includeSender in listOf(true, false)) CardFirstIntegrationFixture().use { f ->
+            val book = f.bookKey
+            f.room.cards.rememberCardNumber(book, 3)
+            val lin = f.room.cards.createCard(book, "林溪", "核心", "女", "青年", 0, emptyList())
+            val cheng = f.room.cards.createCard(book, "程小雨", "核心", "女", "少年", 0, emptyList())
+            assertEquals("正式编号_4", lin.cardId); assertEquals("正式编号_5", cheng.cardId)
+            f.witnessed(0, lin, cheng)
+            val rows = (1..51).map { n -> when (n) {
+                1 -> "林溪打开手机。"
+                14 -> "她想起妹妹程小雨。"
+                20 -> "“姐，到了吗？”"
+                21 -> "“林溪，等等！”"
+                37 -> "妹妹又发来一条消息："
+                38 -> "“别忘了带伞。”"
+                41 -> "“我带好了。”"
+                51 -> "“那就好。”"
+                else -> "窗前亮起第${n}盏灯。"
+            } }
+            val input = f.body(rows)
+            assertEquals(rows, ChapterSlicer.slice(input.paragraphs).map { it.text })
+            val revisions = mutableListOf(CardRevision(lin.cardId, appearanceEv = listOf(AppearanceEvidence("出场", listOf(1), "林溪打开手机"))))
+            if (includeSender) revisions += CardRevision(cheng.cardId, appearanceEv = listOf(AppearanceEvidence("提及", listOf(14), "妹妹程小雨被想起")))
+            val answer = JSONObject().put("lines", JSONObject().apply {
+                for (n in 1..51) put(n.toString(), when (n) {
+                    20, 38, 51 -> JSONArray(listOf(cheng.cardId, "关切", "放柔语气，句尾稍停"))
+                    41 -> JSONArray(listOf(lin.cardId, "平静", "轻声回应"))
+                    else -> JSONArray(listOf("旁白"))
+                })
+            }).toString()
+            f.response = { req -> if (req.getString("model") == "stage1")
+                CardExtractionContract.encode(CardExtraction(revisions)) else answer }
+            val script = f.pipeline.ensureScript(input, AiPriority.P0_CURRENT)
+            val req = f.requests.last { it.getString("model") == "stage3" }
+            assertEquals(CardPrompts.DEFAULT_S3, f.system(req))
+            val options = f.user(req).getJSONArray("cards")
+            assertEquals(revisions.map { it.id }.toSet(), List(options.length()) { options.getJSONObject(it).getString("id") }.toSet())
+            val segments = f.room.builds.segmentsOfChapter(book, f.sourceKey, 1)
+            assertEquals(2, f.room.cards.cards(book).size)
+            if (includeSender) {
+                assertTrue(script.toString(), script is ScriptOutcome.Ready)
+                assertEquals(51, segments.size)
+                val bySlice = segments.associateBy { it.sliceNoStart }
+                for (n in listOf(20, 38, 51)) assertEquals(cheng.internalId, bySlice.getValue(n).characterId)
+                for (n in listOf(21, 37)) {
+                    assertNull(bySlice.getValue(n).characterId); assertEquals("narrator", bySlice.getValue(n).roleType)
+                }
+                assertEquals(lin.internalId, bySlice.getValue(41).characterId)
+            } else {
+                assertFalse(script is ScriptOutcome.Ready); assertTrue(segments.isEmpty())
+                assertNull(f.room.cards.versionAt(book, cheng.internalId, 1))
+            }
+        }
+    }
+
+    @Test fun spokenProofCanBeRevokedWithoutErasingTheReasonOrEarlierHistory() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val book = f.bookKey
+            val actor = f.room.cards.createCard(book, "程小雨", "核心", "女", "少年", 0, emptyList())
+            f.witnessed(0, actor)
+            val input = f.body(listOf("林溪的手机响了。", "妹妹又发来一条消息：", "“姐，到家了没有？”", "灯灭了。"))
+            val reason = "妹妹主动发来消息，称林溪为姐，符合妹妹身份"
+            f.response = { req -> if (req.getString("model") == "stage1")
+                """{"revisions":[{"id":"${actor.cardId}","appearanceEv":[{"kind":"出场","reason":"$reason"}]}]}"""
+                else """{"lines":{"1":["旁白"],"2":["旁白"],"3":["${actor.cardId}","关切","轻声唤她，稍停，问句放柔"],"4":["旁白"]}}""" }
+            suspend fun checkSnapshot(confirmed: Boolean) {
+                val history = f.room.cards.historyCorpus(book, 2).single()
+                assertEquals(if (confirmed) 1 else 0, history.lastAppearanceChapter)
+                assertEquals(if (confirmed) 2 else 1, history.appearanceCount)
+                val version = requireNotNull(f.room.cards.versionAt(book, actor.internalId, 1))
+                val evidence = requireNotNull(f.room.cards.decode(version.cardDocumentJson)).chapterPresence
+                assertEquals(ChapterPresence("出场", "S1", emptyList(), reason), evidence.single { it.source == "S1" })
+                assertEquals(if (confirmed) listOf(3) else emptyList<Int>(),
+                    evidence.filter { it.source == "S3" }.flatMap { it.refs }.map { it.sliceNo })
+                val single = f.room.cards.changesOfCard(book, actor.internalId).single { it.chapterIndex == 1 && it.source == "ai" }
+                assertEquals("APPEAR", single.op); assertEquals(version.cardBuildId, single.requestKey)
+                assertTrue(single.reason.contains(reason)); assertEquals("[]", single.refsJson)
+            }
+            assertTrue(f.pipeline.ensureCards(input, priority) is CardsOutcome.Ready)
+            checkSnapshot(false)
+            assertTrue(f.pipeline.ensureScript(input, AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            checkSnapshot(true)
+            val spoken = f.room.builds.segmentsOfChapter(book, f.sourceKey, 1).single { it.sliceNoStart == 3 }
+            repeat(2) { f.room.builds.assignSegments(book, 1, listOf(spoken.id), actor.internalId, "程小雨"); checkSnapshot(true) }
+            f.room.builds.assignSegments(book, 1, listOf(spoken.id), null, "旁白")
+            checkSnapshot(false)
+            f.room.builds.assignSegments(book, 1, listOf(spoken.id), actor.internalId, "程小雨")
+            checkSnapshot(true)
+            f.room.builds.deleteChapters(book, f.sourceKey, listOf(1))
+            checkSnapshot(false)
+        }
+    }
 }

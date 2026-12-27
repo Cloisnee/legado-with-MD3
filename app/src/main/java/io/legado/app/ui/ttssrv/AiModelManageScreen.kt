@@ -1842,8 +1842,7 @@ internal fun VoiceTemplateEditor(
 internal fun voiceAssignmentLabel(platform: String, protocol: String, model: String): String {
     val candidates = listOf(platform.trim(), protocol.trim()).filter(String::isNotBlank).distinctBy { it.lowercase() }
     val labels = candidates.filter { part -> candidates.none { other -> other != part && other.contains(part, true) } }
-    return (labels.filter { part -> labels.none { it != part && it.contains(part, ignoreCase = true) } } + model)
-        .joinToString(" · ")
+    return (labels + model).joinToString(" · ")
 }
 
 internal fun io.legado.app.data.repository.AiModelEntry.quotaLabel() =

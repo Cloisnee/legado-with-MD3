@@ -5,6 +5,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.sun.net.httpserver.HttpServer
 import io.legado.app.data.repository.*
 import io.legado.app.help.readaloud.analysis.queueRefs
+import io.legado.app.ui.ttssrv.quotaLabel
+import io.legado.app.ui.ttssrv.voiceAssignmentLabel
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -260,5 +262,38 @@ class V12AiModelRepositoryTest {
             assertTrue(runBlocking { repo.testModel(a, platform.copy(protocol = "google")) }.ok)
             assertEquals(listOf("GET /v1/models", "GET /v1/models"), calls)
         } finally { server.stop(0) }
+    }
+
+    @Test fun allModelKindsPersistIndependentResponseValidationAndIdleBudgets() = runBlocking {
+        val kinds = listOf("chat", "voice_design", "voice_clone", "image", "audio", "audio")
+        val providers = kinds.mapIndexed { i, kind -> provider.copy(id = "r3p$i", kind = kind) }
+        val models = providers.mapIndexed { i, p -> a.copy(id = "r3m$i", providerId = p.id, modelId = "model-$i",
+            requestAttempts = 1 + (i % 5), validateRetries = i, timeoutMs = listOf(0L, 5000L, 3600000L, 7000L, 12000L, 19000L)[i]) }
+        assertTrue(repo.save(AiModelsConfig(providers, models)))
+        val exported = repo.exportJson()
+        repeat(2) {
+            val fresh = AiModelRepository(ApplicationProvider.getApplicationContext<Application>()).load()
+            models.forEachIndexed { i, expected ->
+                val actual = fresh.models.single { it.id == expected.id }
+                assertEquals(kinds[i], fresh.providers.single { it.id == actual.providerId }.kind)
+                assertEquals(expected.requestAttempts, actual.requestAttempts)
+                assertEquals(expected.validateRetries, actual.validateRetries)
+                assertEquals(expected.timeoutMs, actual.timeoutMs)
+                val idle = if (i == 0) "不限时" else "${expected.timeoutMs / 1000}s"
+                assertEquals("尝试${1 + i % 5}/校验$i · 空闲$idle", actual.quotaLabel())
+            }
+            if (it == 0) {
+                assertTrue(repo.save(AiModelsConfig(listOf(provider), listOf(a))))
+                assertTrue(repo.importJson(exported).first)
+            }
+        }
+    }
+
+    @Test fun voiceLabelKeepsModelAndDistinctProtocolWithoutDuplicatingPlatform() {
+        assertEquals("MiMo · mimo-v2", voiceAssignmentLabel(" MiMo ", "mimo", "mimo-v2"))
+        assertEquals("Fish Audio · s3", voiceAssignmentLabel("Fish Audio", "Fish", "s3"))
+        assertEquals("Fish Audio · s3", voiceAssignmentLabel("Fish", "Fish Audio", "s3"))
+        assertEquals("中转 · Fish · s3", voiceAssignmentLabel("中转", "Fish", "s3"))
+        assertEquals("mimo", voiceAssignmentLabel("", "", "mimo"))
     }
 }
