@@ -44,4 +44,14 @@ class PortraitPromptR2Test {
             }
         }
     }
+
+    @Test fun storyboardDoesNotTurnDefaultEmployeeFieldsIntoAConfirmedYoungMan() {
+        val card = RaCardEntity("id", "b", "正式编号_1", 1, "员工", gender = "男", ageBand = "青年", cardDocumentJson = "{}")
+        fun doc(reason: String) = CardDocument(CardBase(CardFact("员工", "原文"), CardFact("路人", "原文"),
+            CardFact("男", reason), CardFact("青年", reason)), summary = CardText("员工"))
+        assertEquals("单人角色", card.features(doc("默认")))
+        assertEquals("单人角色", card.features(null))
+        assertEquals("年轻男子", card.features(doc("用户手动修改")))
+    }
+
 }

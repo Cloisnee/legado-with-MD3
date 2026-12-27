@@ -74,15 +74,20 @@ private fun CardDocument?.identities() = this?.details?.identity.orEmpty().visua
 private fun RaCardEntity.visualSummary(doc: CardDocument?) =
     if (isNonHuman(this, doc)) appearanceSummary(doc) else faceSummary(doc)
 
-private fun RaCardEntity.features(doc: CardDocument?, separator: String = "、"): String {
+private fun RaCardEntity.reliable(fact: CardFact?) = fact?.takeIf {
+    it.reason in setOf("用户手动修改", "用户手动添加") ||
+        it.refs.any { ref -> ref.bookKey == bookKey && ref.sliceNo > 0 } && !ChapterEvidence.inferred(it.reason)
+}
+
+internal fun RaCardEntity.features(doc: CardDocument?, separator: String = "、"): String {
+    val age = reliable(doc?.base?.age)?.value
+    val looks = doc?.details?.appearance.orEmpty().mapNotNull { reliable(it) }.visualValues()
     if (isNonHuman(this, doc)) {
-        val identities = doc.identities()
-        val looks = doc?.details?.appearance.orEmpty().visualValues()
-        return (identities + broadStagePhrase(doc?.base?.age?.value ?: ageBand) + looks).joinToString(separator)
+        val identities = doc?.details?.identity.orEmpty().mapNotNull { reliable(it) }.visualValues().take(2)
+        return (identities + listOfNotNull(age?.let(::broadStagePhrase)) + looks).joinToString(separator)
     }
-    val traits = doc?.details?.appearance.orEmpty().joinToString("、") { it.value }
-    val profile = singleSubjectPhrase(doc?.base?.gender?.value ?: gender, doc?.base?.age?.value ?: ageBand)
-    return listOf(profile, traits).filter { it.isNotBlank() }.joinToString(separator)
+    val profile = singleSubjectPhrase(reliable(doc?.base?.gender)?.value.orEmpty(), age.orEmpty())
+    return listOf(profile, looks.joinToString("、")).filter { it.isNotBlank() }.joinToString(separator)
 }
 
 private val faceWords = setOf("眼", "目", "眸", "瞳", "眉", "额", "口", "唇", "嘴", "发", "毛", "脸", "鼻", "耳", "面", "颊", "颧", "颌", "下巴", "疤", "痣", "纹", "妆", "胡", "须", "鬓", "刘海", "寸头", "光头", "眼镜", "伤", "血")
@@ -104,12 +109,8 @@ internal fun headPromptPlan(card: RaCardEntity, doc: CardDocument?, style: RaVis
     val art = CardDesign.cleanContext(style.card.artPrompt)
     val rawProvided = evolvedAppearance ?: doc?.portraitDesign.orEmpty()
     val provided = CardDesign.validPortrait(rawProvided, animal)
-    fun reliable(fact: CardFact?) = fact?.takeIf {
-        it.reason in setOf("用户手动修改", "用户手动添加") ||
-            it.refs.any { ref -> ref.bookKey == card.bookKey && ref.sliceNo > 0 } && !ChapterEvidence.inferred(it.reason)
-    }
-    val reliableAge = reliable(doc?.base?.age)?.value.orEmpty()
-    val reliableGender = reliable(doc?.base?.gender)?.value.orEmpty()
+    val reliableAge = card.reliable(doc?.base?.age)?.value.orEmpty()
+    val reliableGender = card.reliable(doc?.base?.gender)?.value.orEmpty()
     val identityFacts = doc?.details?.identity.orEmpty().filter { it.refs.isNotEmpty() }.map { it.value.trim() }
         .filter(String::isNotBlank).distinct().take(2)
     val facts = doc?.details?.appearance.orEmpty().filter { it.refs.isNotEmpty() }.flatMap { fact ->

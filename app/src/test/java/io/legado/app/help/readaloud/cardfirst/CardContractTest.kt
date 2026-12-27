@@ -623,4 +623,25 @@ class CardContractTest {
         }
         assertThrows(CardContractException::class.java) { ClosedScriptContract.decode(sample, 9, roster - "正式编号_2") }
     }
+
+    @Test fun optionalMatchTypesAreIsolatedButCandidateAndLabelRemainMandatory() {
+        val groups = listOf(S2GroupExpectation("临时编号_1", setOf("正式编号_5")))
+        fun decode(fields: String) = HistoryMatchContract.decode("""{"results":[{"tempId":"临时编号_1",$fields}]}""", groups)
+        val a = decode(""""decision":"A","reason":{},"linkedLabel":[1],"targetId":{}""")
+        assertEquals(3, a.cleaned); assertNull(a.results.single().targetId)
+        assertEquals("历史比对判定", a.results.single().reason)
+        val c = decode(""""decision":"C","targetId":"正式编号_5","linkedLabel":{}""")
+        assertEquals(1, c.cleaned); assertEquals("正式编号_5", c.results.single().targetId)
+        for (bad in listOf(""""decision":"C","targetId":{}""", """"decision":"B","targetId":"正式编号_5","linkedLabel":{}""")) {
+            assertThrows(CardContractException::class.java) { decode(bad) }
+        }
+    }
+
+    @Test fun contradictingOrNegativeParenthesesDoNotOverrideTheRoster() {
+        val roster = mapOf("程小雨" to "正式编号_5", "林溪" to "正式编号_4")
+        fun resolve(label: String) = CardContractJson.resolveOfficial("正式编号_5（$label）", roster.values.toSet(), roster)
+        assertEquals("正式编号_5", resolve("程小雨"))
+        for (bad in listOf("林溪", "不是她", "并非程小雨", "绝非本人", "女主或林溪", "正式编号_4")) assertNull(bad, resolve(bad))
+    }
+
 }

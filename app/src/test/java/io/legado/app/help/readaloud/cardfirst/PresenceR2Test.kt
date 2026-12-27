@@ -29,6 +29,21 @@ class PresenceR2Test {
         assertEquals(9,answer.newCards.sumOf { it.appearanceEv.size } + answer.revisions.sumOf { it.appearanceEv.size })
         assertEquals(answer, CardExtractionContract.decodeChapter(CardExtractionContract.encode(answer), slices, history).extraction)
         val plan = plan(answer,history)
+        val standard = read("S1_完整标准答卷")
+        val submitted = listOf("revisions", "newCards").flatMap { key ->
+            val array = standard.getJSONArray(key)
+            List(array.length()) { array.getJSONObject(it) }.filter { it.has("summary") }
+        }
+        assertEquals(7, submitted.size)
+        for (row in submitted) {
+            val summary = row.getJSONObject("summary")
+            val event = row.getJSONObject("event")
+            fun evidence(obj: JSONObject) = obj.getJSONArray("ev").let { refs -> List(refs.length()) { refs.getInt(it) } }
+            val doc = plan.cards.single { it.document.summary.text == summary.getString("text") }.document
+            assertEquals(evidence(summary), doc.summary.refs.map { it.sliceNo })
+            assertEquals(event.getString("text"), doc.events.single().text)
+            assertEquals(evidence(event), doc.events.single().refs.map { it.sliceNo })
+        }
         assertEquals(9,plan.cards.size); assertFalse("c12" in plan.chapterInternalIds)
         assertEquals(5,plan.cards.count { it.isNew && it.document.portraitDesign.isNotBlank() && it.document.portraitSource == "模型" })
         val employee = plan.cards.single { it.document.base.name.value.substringBefore('【') == "员工" }.document
@@ -189,4 +204,43 @@ class PresenceR2Test {
             aliasDropped = 1, blankFactsDropped = 3, retries = 2)
         assertEquals("模型条目 3，结构通过 2，保留新卡 0、修订 1，丢卡 1，定位 1，仅理由 1，坏项 3，别名软修 1，校验重试 2", draft.counts())
     }
+
+    @Test fun newNamesAndActionsCannotSelfCertifyMergesRenamesOrAge() {
+        val people = listOf(history(5, "程小雨"), history(4, "林溪"))
+        fun check(text: String, why: String = "程小雨端着茶走进房间") : CardRevision? {
+            val fact = ExtractionFact("方晴", "端着茶走进房间", listOf(1))
+            val rev = CardRevision("正式编号_5", BaseUpdates(name = fact, addAliases = listOf(fact), age = fact.copy(value = "老年")),
+                mergeInto = CardMerge("正式编号_4", "端着茶走进房间", listOf(1)),
+                appearanceEv = listOf(AppearanceEvidence("出场", listOf(1), why)))
+            val json = CardExtractionContract.encode(CardExtraction(listOf(rev)))
+            return CardExtractionContract.decodeChapter(json, listOf(ChapterSlice(1,0,1,0,text.length,text)), people)
+                .extraction.revisions.singleOrNull()
+        }
+        val stranger = requireNotNull(check("方晴端着茶走进房间。"))
+        assertNull(stranger.baseUpdates); assertTrue(stranger.appearanceEv.single().slices.isEmpty())
+        for (line in listOf("程小雨端着茶走进房间。", "程小雨端着茶走进房间，林溪正等她。", "程小雨并不是林溪。")) {
+            val result = requireNotNull(check(line))
+            assertNull(result.baseUpdates); assertNull(result.mergeInto)
+        }
+        assertEquals("方晴", check("程小雨本名方晴。")?.baseUpdates?.name?.value)
+        assertEquals("正式编号_4", check("程小雨就是林溪。")?.mergeInto?.id)
+        for (age in listOf("65岁", "七十岁", "老年")) assertEquals("老年", check("程小雨已经$age。")?.baseUpdates?.age?.value)
+        assertNull(check("程小雨已经64岁。")?.baseUpdates)
+        listOf("本章有出现", "出现过", "本章有出场", "登场", "程小雨本章有出现").forEach { why ->
+            assertNull(why, check("灯灭了。", why))
+        }
+    }
+
+    @Test fun paraphrasedProseNeedsAttributedCitationsButNotLiteralOverlap() {
+        val text = "程小雨在学校教了八年数学。"
+        val slices = listOf(text, "林溪在医院值班。").mapIndexed { i, value -> ChapterSlice(i+1, i, 1, 0, value.length, value) }
+        val summary = "程小雨是一位有八年教龄的数学教师。"
+        fun read(n: Int) = CardExtractionContract.decodeChapter(
+            """{"revisions":[{"id":"正式编号_5","appearanceEv":[{"kind":"出场","slices":[1],"reason":"程小雨从事数学教学"}],
+                "summary":{"text":"$summary","ev":[$n]},"event":{"text":"在校执教已八年。","ev":[$n]}}]}""",
+            slices, listOf(history(5,"程小雨"), history(4,"林溪"))).extraction.revisions.single()
+        assertEquals(summary, read(1).summary?.text); assertEquals("在校执教已八年。", read(1).event?.text)
+        assertNull(read(2).summary); assertNull(read(2).event)
+    }
+
 }

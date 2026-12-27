@@ -118,9 +118,16 @@ internal object CardContractJson {
         val id = when {
             official.matches(value) -> value
             !official.containsMatchIn(value) -> names[value]
-            else -> Regex("""(?:\[(正式编号_\d+)]|【(正式编号_\d+)】|(正式编号_\d+)(?:（[^（）]+）|\([^()]+\)))""")
-                .matchEntire(value)?.groupValues?.drop(1)?.singleOrNull { it.isNotEmpty() }
-                ?.takeIf { official.findAll(value).count() == 1 }
+            else -> {
+                val wrapped = Regex("""(?:\[(正式编号_\d+)]|【(正式编号_\d+)】|(正式编号_\d+)(?:（([^()（）]+)）|\(([^()（）]+)\)))""")
+                    .matchEntire(value)?.groupValues ?: return null
+                val number = wrapped.slice(1..3).single { it.isNotEmpty() }
+                val note = (wrapped[4] + wrapped[5]).trim()
+                if (wrapped[3].isNotEmpty() && (note.isEmpty() || official.containsMatchIn(note) ||
+                        Regex("不是|并非|绝非|不对|不选|否定|排除|^非|^不|[或与、/]").containsMatchIn(note) ||
+                        names.any { (name, other) -> other != number && name in note && names[note] != number })) return null
+                number
+            }
         }
         return id?.takeIf { it in allowed && CardIds.isOfficial(it) }
     }

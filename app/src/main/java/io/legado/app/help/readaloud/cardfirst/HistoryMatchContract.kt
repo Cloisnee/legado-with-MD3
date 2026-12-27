@@ -1,8 +1,9 @@
 package io.legado.app.help.readaloud.cardfirst
 
-import io.legado.app.domain.model.readaloud.cards.HistoryMatch
 import io.legado.app.domain.model.readaloud.cards.MatchDecision
-import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** 每组独立校验 target：targetId 只能来自该组 candidates。 */
 data class S2GroupExpectation(
@@ -25,16 +26,24 @@ object HistoryMatchContract {
 
     fun decode(raw: String, groups: List<S2GroupExpectation>): ValidatedMatch {
         val json = CardContractJson.decodeStrict(raw)
-        val parsed = try {
-            CardJson.decodeFromString<HistoryMatch>(json)
-        } catch (e: SerializationException) {
-            throw CardContractException("$", "字段类型/必填项非法：${e.message}")
-        }
+        val parsed = (CardJson.parseToJsonElement(json) as? JsonObject)?.get("results") as? JsonArray
+            ?: throw CardContractException("results", "缺少结果数组")
         val expected = groups.associateBy { it.tempId }
         val seen = HashSet<String>()
         var cleaned = 0
-        val results = parsed.results.mapIndexed { index, result ->
+        val results = parsed.mapIndexed { index, node ->
             val path = "results[$index]"
+            val obj = node as? JsonObject ?: throw CardContractException(path, "结果必须是对象")
+            fun text(key: String): String? {
+                val value = obj[key] ?: return null
+                if (value is JsonPrimitive && value.isString) return value.content
+                if (value !is kotlinx.serialization.json.JsonNull) cleaned++
+                return null
+            }
+            // Mandatory values are checked by branch below. Malformed optional values never
+            // poison another group; B's label and B/C's target cannot be defaulted to success.
+            val result = MatchDecision(text("tempId").orEmpty(), text("decision").orEmpty(), text("targetId"),
+                text("linkedLabel").orEmpty(), text("reason").orEmpty())
             val group = expected[result.tempId]
                 ?: throw CardContractException("$path.tempId", "未知分组：${result.tempId}")
             if (!seen.add(result.tempId)) {

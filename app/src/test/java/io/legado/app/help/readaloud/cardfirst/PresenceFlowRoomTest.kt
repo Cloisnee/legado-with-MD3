@@ -3,6 +3,7 @@ package io.legado.app.help.readaloud.cardfirst
 import android.app.Application
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.SpeechIdentity
+import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.cards.*
 import io.legado.app.help.readaloud.analysis.AiPriority
 import io.legado.app.support.CardFirstIntegrationFixture
@@ -234,7 +235,7 @@ class PresenceFlowRoomTest {
                 val bySlice = segments.associateBy { it.sliceNoStart }
                 for (n in listOf(20, 38, 51)) assertEquals(cheng.internalId, bySlice.getValue(n).characterId)
                 for (n in listOf(21, 37)) {
-                    assertNull(bySlice.getValue(n).characterId); assertEquals("narrator", bySlice.getValue(n).roleType)
+                    assertNull(bySlice.getValue(n).characterId); assertEquals(SpeechRoleType.Narrator, bySlice.getValue(n).roleType)
                 }
                 assertEquals(lin.internalId, bySlice.getValue(41).characterId)
             } else {

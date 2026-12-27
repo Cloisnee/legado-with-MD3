@@ -9,7 +9,7 @@ import org.json.JSONArray
 internal object ChapterEvidence {
     private val vague = setOf("他们", "她们", "有人", "众人", "大家", "对方", "此人", "一些人", "人群", "那人")
     private val speak = listOf("道", "说", "问", "答", "喊", "叫", "喝", "开口", "出声", "低语", "斥")
-    private val emptyReasons = vague + setOf("他","她","它","我","你","本章","出现","出现了","出场","提及","见原文","根据原文","根据上下文","同上","在场","无","未知","原文","无变化","有出场","被提及","null")
+    private val emptyReasons = vague + setOf("他","她","它","我","你","本章","出现","出现了","出场","提及","见原文","根据原文","根据上下文","同上","在场","无","未知","原文","无变化","有出场","有出现","有被提及","出现过","出场过","有登场","登场","登场了","登场过","出场了","有提及","被提及","null")
     fun specific(reason: String): Boolean {
         val key = CardDesign.key(reason).removePrefix("本章")
         return key.isNotBlank() && key !in emptyReasons && !key.startsWith("前情") && !key.startsWith("后续") &&
@@ -25,17 +25,48 @@ internal object ChapterEvidence {
         return if (CardTextUtils.isGeneric(valueName)) CardTextUtils.genericBaseName(valueName) else valueName
     }
 
+    private val ageMarkers = mapOf(
+        "幼年" to listOf("幼年", "幼儿", "稚童", "学龄前", "幼兽", "幼崽", "幼犬"),
+        "少年" to listOf("少年", "少女", "小学生", "初中生"),
+        "青年" to listOf("青年", "成年", "高中生", "大学生"),
+        "中年" to listOf("中年", "年过三十五"),
+        "老年" to listOf("老年", "老人", "年长", "苍老", "老翁", "老妪", "白发苍苍"),
+    )
+    private val statedAge = Regex("""(?<![0-9零一二三四五六七八九十百])([0-9]{1,3}|[一二三四五六七八九]?十[一二三四五六七八九]?|[零一二三四五六七八九])\s*岁""")
+    private fun ageBand(raw: String): String {
+        fun digit(c: Char?) = c?.let { "零一二三四五六七八九".indexOf(it) } ?: 0
+        val years = raw.toIntOrNull() ?: if ('十' in raw) {
+            (if (raw.startsWith('十')) 1 else digit(raw.first())) * 10 + digit(raw.substringAfter('十').firstOrNull())
+        } else digit(raw.single())
+        return when (years) {
+            in 0..6 -> "幼年"
+            in 7..15 -> "少年"
+            in 16..35 -> "青年"
+            in 36..64 -> "中年"
+            else -> "老年"
+        }
+    }
+
     fun verify(input: ValidatedExtraction, slices: List<ChapterSlice>, history: List<CardHistoryView>): ValidatedExtraction {
         val rows = slices.associateBy { it.sliceNo }
         val (revisions, fresh) = input.extraction
-        val updates = revisions.associateBy { it.id }
-        val names = history.associate { old ->
-            val update = updates[old.cardId]?.baseUpdates
-            old.cardId to (listOfNotNull(update?.name?.value, old.displayName) + old.aliases +
-                update?.addAliases.orEmpty().map { it.value })
-        } + fresh.associate { it.tempId to listOfNotNull(it.base.name.value, it.base.alias?.value) }
+        // Only already established names can identify an old card. A proposed rename or alias
+        // must not supply the very evidence needed to approve it.
+        val names = history.associate { it.cardId to (listOf(it.displayName) + it.aliases) } +
+            fresh.associate { it.tempId to listOfNotNull(it.base.name.value, it.base.alias?.value) }
         val owners = names.flatMap { (id, values) -> values.map { root(it) to id } }.distinct().groupBy({it.first}, {it.second})
-        val labels = names.mapValues { (_, values) -> CardTextUtils.baseName(values.first()).substringAfter('(', "").substringBefore(')') }
+        // A retirement label in the same answer can separate old/new stages without
+        // introducing a new lookup name (e.g. 赵六 → 赵六(少年)).
+        val staged = revisions.mapNotNull { revision ->
+            val fact = revision.baseUpdates?.name ?: return@mapNotNull null
+            val original = names[revision.id]?.firstOrNull()?.let(::root) ?: return@mapNotNull null
+            val label = fact.value.substringAfter('(', "").substringBefore(')')
+            if (label.isNotEmpty() && original == root(fact.value) && !inferred(fact.reason) && fact.ev.any {
+                    val text = rows[it]?.text.orEmpty(); original in text && label in text
+                }) revision.id to label else null
+        }.toMap()
+        val labels = names.mapValues { (id, values) -> staged[id] ?:
+            CardTextUtils.baseName(values.first()).substringAfter('(', "").substringBefore(')') }
         val claimed = fresh.flatMap { it.appearanceEv.flatMap { e -> e.slices }.distinct() }.groupingBy { it }.eachCount()
         fun terms(id: String) = names[id].orEmpty().map(::root).filter { it.length > 1 && it !in vague }
         fun direct(id: String, text: String) = terms(id).any { term ->
@@ -52,19 +83,11 @@ internal object ChapterEvidence {
             val rivals = terms(id).flatMap { owners[it].orEmpty() }.distinct().minus(id)
             if (rivals.isEmpty() || terms(id).any { owners[it]?.size == 1 && it in reason }) return true
             val age = ages[id].orEmpty()
-            fun ageMarkers(value: String): Set<String> = when (value) {
-                "幼年" -> setOf("幼年", "幼儿", "儿童", "小孩")
-                "少年" -> setOf("少年", "少女", "十几岁", "青少年")
-                "青年" -> setOf("青年", "成年", "成年人", "二十岁", "二十五岁", "三十岁")
-                "中年" -> setOf("中年", "四十岁", "五十岁")
-                "老年" -> setOf("老年", "老人", "年长", "苍老", "七十岁")
-                else -> setOf(value).filter(String::isNotBlank).toSet()
-            }
             if (age.isNotEmpty() && rivals.all { rival ->
                     val prior = ages[rival].orEmpty()
                     val linked = rival in stagesLinked[id].orEmpty() || id in stagesLinked[rival].orEmpty()
                     prior.isNotEmpty() && prior != age && linked &&
-                        ageMarkers(age).any(reason::contains) && ageMarkers(prior).any(reason::contains)
+                        ageMarkers[age].orEmpty().any(reason::contains) && ageMarkers[prior].orEmpty().any(reason::contains)
                 }) return true
             val stage = labels[id].orEmpty()
             if (rivals.all { labels[it] != stage }) return true
@@ -84,7 +107,7 @@ internal object ChapterEvidence {
         fun prove(id: String, entries: List<AppearanceEvidence>, hints: List<ProofHint>, anonymous: Boolean = false): List<AppearanceEvidence> {
             val verified = entries.mapNotNull { ev ->
                 val reason = ev.reason
-                if (!specific(reason) || !distinguish(id, reason) || terms(id).any { CardDesign.key(reason).removePrefix(it) in emptyReasons || reason == it }) return@mapNotNull null
+                if (!specific(reason) || !distinguish(id, reason) || terms(id).any { !specific(CardDesign.key(reason).removePrefix(it)) }) return@mapNotNull null
                 val refs = ev.slices.mapNotNull(rows::get).filter { it.text.isNotBlank() }
                 val own = terms(id).flatMap(::anchors).toSet()
                 val clue = anchors(reason).minus(setOf("本章","切片","原文","出场","提及"))
@@ -165,16 +188,29 @@ internal object ChapterEvidence {
                 found
             }
         }
-        fun supportedFact(id: String, value: String, reason: String, numbers: List<Int>, requireReason: Boolean = false): Boolean {
+        fun supportedFact(id: String, value: String, reason: String, numbers: List<Int>): Boolean {
             val sources = citedOwnerRows(id, numbers)
             if (sources.isEmpty()) return false
-            val reasonSupported = sources.any { corroboratesReason(id, reason, it) }
-            if (requireReason) return reasonSupported
+            if (value in ageMarkers) return sources.any { text ->
+                val agesInText = statedAge.findAll(text).filter { ageBand(it.groupValues[1]) == value }.map { it.value }
+                (ageMarkers.getValue(value).asSequence() + agesInText).any { marker ->
+                    hasExactValueNearOwner(id, marker, listOf(text)) &&
+                        listOf("不是", "并非", "还不到", "未满").none { it + marker in text }
+                }
+            }
             if (value in setOf("男", "女")) {
                 return genderMarkers(value).any { marker -> marker in reason && hasExactValueNearOwner(id, marker, sources) }
             }
-            if (reasonSupported) return true
-            return hasExactValueNearOwner(id, value, sources)
+            return hasExactValueNearOwner(id, value, sources) || sources.any { corroboratesReason(id, reason, it) }
+        }
+        // Summaries and events are paraphrases, often spanning several non-adjacent rows.
+        // Require an independently attributable citation in the group, not a verbatim quote.
+        fun prose(id: String, evidence: List<AppearanceEvidence>, field: ExtractionText?, summary: Boolean): ExtractionText? {
+            if (field == null || field.text.isBlank() || CardExtractionContract.isAbsentChapterText(field.text)) return null
+            if (summary && !staticSummary(field.text, names[id].orEmpty())) return null
+            val cited = field.ev.distinct().filter { !rows[it]?.text.isNullOrBlank() }
+            val located = evidence.flatMap { it.slices }.toSet()
+            return field.copy(ev = cited).takeIf { cited.any { no -> no in located || direct(id, rows.getValue(no).text) } }
         }
         val correctionMarkers = listOf(
             "不再", "从未", "不曾", "没有", "并非", "不是", "未曾", "没再", "已失去", "失去", "离开", "辞职", "辞去", "脱离", "退出",
@@ -221,13 +257,24 @@ internal object ChapterEvidence {
                     (!removal || correctionMarkers.any { it in source })
             }
         }
-        val identityMarkers = listOf("就是", "便是", "正是", "其实是", "原来是", "本名", "也叫", "即是", "同一人", "同一个人", "同一人物")
-        fun sameIdentityEvidence(id: String, target: String, numbers: List<Int>): Boolean {
-            val targetNames = names[target].orEmpty().map(::root).filter { it.length > 1 }
-            if (targetNames.isEmpty()) return false
+        val identityMarkers = listOf("就是", "便是", "正是", "其实是", "原来是", "本名", "原名", "真名", "又名", "也叫", "又叫",
+            "改名", "更名", "名叫", "名为", "化名", "即是", "同一人", "同一个人", "同一人物")
+        fun identityClaim(id: String, target: String, numbers: List<Int>): Boolean {
+            if (target.isBlank() || target in terms(id)) return false
             return citedOwnerRows(id, numbers).any { source ->
-                targetNames.any { it in source } && identityMarkers.any { it in source }
+                source.split('。', '！', '？', '；').any { clause ->
+                    direct(id, clause.replace(target, "")) && hasExactValueNearOwner(id, target, listOf(clause)) &&
+                        identityMarkers.any(clause::contains) && listOf("不是", "并非", "绝非", "不叫", "并不", "不是同一").none(clause::contains)
+                }
             }
+        }
+        fun rename(id: String, fact: ExtractionFact): Boolean {
+            if (inferred(fact.reason)) return false
+            val newName = root(fact.value)
+            if (newName !in terms(id)) return identityClaim(id, newName, fact.ev)
+            // Stage disambiguation (e.g. 赵六 → 赵六(少年)) is not a new identity.
+            val label = fact.value.substringAfter('(', "").substringBefore(')')
+            return citedOwnerRows(id, fact.ev).any { newName in it && (label.isEmpty() || label in it) }
         }
         val valid = revisions.mapNotNull { item ->
             val update = item.baseUpdates
@@ -238,8 +285,8 @@ internal object ChapterEvidence {
                     ?.let { ProofHint(it.text, "本章明确事件依据", it.ev) })
             val ev = prove(item.id, item.appearanceEv, hints)
             if (ev.isEmpty()) { dropped++; return@mapNotNull null }
-            fun supported(numbers: List<Int>, value: String, reason: String, requireReason: Boolean = false) =
-                supportedFact(item.id, value, reason, numbers, requireReason)
+            fun supported(numbers: List<Int>, value: String, reason: String) = supportedFact(item.id, value, reason, numbers)
+            val verifiedName = update?.name?.takeIf { rename(item.id, it) }
             fun confirmed(f: ExtractionFact) = !inferred(f.reason) && supported(f.ev, f.value, f.reason)
             val details = item.detailUpdates
             // Remove only when this card's own cited slice contains a concrete correction.
@@ -255,12 +302,11 @@ internal object ChapterEvidence {
                     age = update.age?.takeIf(::confirmed), gender = update.gender?.takeIf(::confirmed),
                     bodyForm = update.bodyForm?.takeIf(::confirmed),
                     roleType = update.roleType?.takeIf { fact ->
-                        confirmed(fact) || fact.value == "核心" && !inferred(fact.reason) && update.name?.let { name ->
-                            name.ev.any { no -> root(name.value) in rows[no]?.text.orEmpty() }
-                        } == true
+                        confirmed(fact) || fact.value == "核心" && !inferred(fact.reason) && verifiedName != null
                     },
-                    name = update.name?.takeIf { supported(it.ev, it.value, it.reason) && it.ev.any { n -> root(it.value) in rows[n]?.text.orEmpty() } },
-                    addAliases = update.addAliases.filter(::confirmed), removeAliases = update.removeAliases.filter(::confirmed),
+                    name = verifiedName,
+                    addAliases = update.addAliases.filter { alias -> !inferred(alias.reason) &&
+                        citedOwnerRows(item.id, alias.ev).any { alias.value in it } }, removeAliases = update.removeAliases.filter(::confirmed),
                 )?.takeUnless { it == BaseUpdates() },
                 detailUpdates = DetailUpdates(supportedItems(details.identity), supportedItems(details.faction),
                     supportedItems(details.ability), supportedItems(details.appearance), supportedItems(details.personality),
@@ -277,12 +323,11 @@ internal object ChapterEvidence {
                     supportedLink(item.id, it.id, it.label, it.reason, it.ev, removal = true)
                 },
                 mergeInto = item.mergeInto?.takeIf { merge ->
-                    !inferred(merge.reason) && (supported(merge.ev, merge.id, merge.reason, requireReason = true) ||
-                        sameIdentityEvidence(item.id, merge.id, merge.ev))
+                    !inferred(merge.reason) && terms(merge.id).any { identityClaim(item.id, it, merge.ev) }
                 },
                 portraitDesign = item.portraitDesign?.takeIf { supportedItems(details.appearance).isNotEmpty() },
-                event = item.event?.takeIf { supported(it.ev, it.text, "") && !CardExtractionContract.isAbsentChapterText(it.text) },
-                summary = item.summary?.takeIf { supported(it.ev, it.text, "") && staticSummary(it.text, names[item.id].orEmpty()) },
+                event = prose(item.id, ev, item.event, summary = false),
+                summary = prose(item.id, ev, item.summary, summary = true),
             )
         }
         val added = fresh.mapNotNull { item ->
@@ -341,10 +386,8 @@ internal object ChapterEvidence {
                 }
                 return CardDesign.validPortrait(clean, animal).takeIf(String::isNotBlank)
             }
-            val summary = item.summary.takeIf { staticSummary(it.text, names[item.tempId].orEmpty()) &&
-                supportedFact(item.tempId, it.text, "", it.ev) } ?: ExtractionText(item.base.name.value, emptyList())
-            val event = item.event.takeIf { !CardExtractionContract.isAbsentChapterText(it.text) &&
-                supportedFact(item.tempId, it.text, "", it.ev) } ?: ExtractionText()
+            val summary = prose(item.tempId, ev, item.summary, summary = true) ?: ExtractionText(item.base.name.value, emptyList())
+            val event = prose(item.tempId, ev, item.event, summary = false) ?: ExtractionText()
             item.copy(appearanceEv = ev,
                 base = item.base.copy(roleType = role, gender = checkedGender, age = checkedAge,
                     alias = supportedAliases, bodyForm = supportedBodyForm),
