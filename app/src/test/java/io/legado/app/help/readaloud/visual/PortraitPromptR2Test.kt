@@ -54,4 +54,29 @@ class PortraitPromptR2Test {
         assertEquals("年轻男子", card.features(doc("用户手动修改")))
     }
 
+    @Test fun renderingUsesOnlyEvidenceAvailableAtThisStepAndNeverPersistsItsAggregation() {
+        val card = RaCardEntity("id", "b", "正式编号_5", 5, "程小雨", gender="女", ageBand="少年", cardDocumentJson = "{}")
+        val style = RaVisualRepository.EffectiveStyle(VisualStyleCard("w","水彩","","清透水彩"),
+            RaBookVisualStyleEntity("s","b",0,"w","近现代"),"","","")
+        fun fact(text: String, ch: Int) = CardFact(text,"原文", listOf(CardRef("b","s",ch,"hash",1)))
+        val earlier = CardDocument(CardBase(fact("程小雨",0), fact("核心",0), fact("女",0), CardFact("少年", "默认")),
+            summary = CardText("林溪的妹妹。"))
+        val later = earlier.copy(base = earlier.base.copy(age = fact("少年",1)),
+            details = CardDetails(appearance = listOf(fact("黑发、吊坠、注释",1)), personality = listOf(fact("沉静",1))))
+        val a = headPromptPlan(card, earlier, style)
+        assertEquals("本地聚合", a.renderedSource); assertTrue("女性人物" in a.text)
+        assertFalse("少女" in a.text || "黑发" in a.text || "沉静" in a.text)
+        for (value in listOf("", "资料不足，无法生成")) {
+            val b = headPromptPlan(card, later.copy(portraitDesign = value), style)
+            assertEquals("本地聚合", b.renderedSource)
+            assertTrue(b.text, "十几岁少女" in b.text && "沉静" in b.text && "黑发" in b.text)
+            assertFalse("吊坠" in b.text || "注释" in b.text)
+        }
+        val model = headPromptPlan(card, later.copy(portraitDesign = "圆脸，浅色眼瞳", portraitSource = "模型"), style)
+        assertEquals("模型", model.renderedSource); assertTrue("浅色眼瞳" in model.text)
+        assertFalse("少女" in model.text || "沉静" in model.text || "黑发" in model.text)
+        val cleared = headPromptPlan(card, later.copy(portraitSource = "手动"), style)
+        assertEquals("保守兜底", cleared.renderedSource); assertTrue("人形主体" in cleared.text)
+        assertEquals("", earlier.portraitDesign); assertEquals("", later.portraitDesign)
+    }
 }

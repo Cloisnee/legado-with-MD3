@@ -38,6 +38,9 @@ internal class ModelAttempts(private val responses: Int, private val validations
 }
 
 internal open class ModelFailure(message: String, val kind: FailureKind, val statusCode: Int = 0) : IOException(message)
+/** An asynchronous creation may have been accepted. Switching provider is not a safe retry. */
+internal class UnconfirmedMediaTask : ModelFailure("任务创建结果未确认，已停止以免重复扣费", FailureKind.TERMINAL)
+
 internal fun failureKind(e: Exception) = when (e) {
     is ModelFailure -> e.kind
     is IOException -> FailureKind.RESPONSE
@@ -48,13 +51,20 @@ internal fun failureKind(e: Exception) = when (e) {
 internal object ModelErrors {
     private val quota = Regex("insufficient|quota|balance|credit|arrear|overdue|billing|欠费|余额|额度|配额|资源包耗尽", RegexOption.IGNORE_CASE)
     fun exhausted(text: String) = quota.containsMatchIn(text)
+    fun businessFailure(obj: JSONObject): Boolean {
+        val error = obj.opt("error")
+        val failed = error != null && error !== JSONObject.NULL && error != false && error.toString() !in setOf("", "{}", "[]")
+        val badCode = !obj.isNull("code") && obj.optString("code").uppercase() !in setOf("", "0", "200", "SUCCESS", "OK")
+        return failed || badCode || obj.opt("success") == false ||
+            obj.optString("status").uppercase() in setOf("FAILED", "ERROR", "DENIED", "REJECTED", "CANCELED", "CANCELLED")
+    }
     fun businessKind(text: String): FailureKind {
         val root = runCatching { JSONObject(text) }.getOrNull() ?: return FailureKind.TERMINAL
         val error = root.optJSONObject("error") ?: root
-        val code = error.optString("code").ifBlank { error.optString("status") }
+        val code = error.optString("code").ifBlank { error.optString("status") }.ifBlank { error.optString("type") }
         val message = error.optString("message") + root.optString("error")
-        if (exhausted("$code $message")) return FailureKind.TERMINAL
-        if (Regex("rate.?limit|too many requests|临时限流|服务繁忙|overloaded", RegexOption.IGNORE_CASE).containsMatchIn("$code $message"))
+        if (code in setOf("401", "402", "403") || exhausted("$code $message")) return FailureKind.TERMINAL
+        if (Regex("resource_exhausted|rate.?limit|too many requests|临时限流|服务繁忙|overloaded", RegexOption.IGNORE_CASE).containsMatchIn("$code $message"))
             return FailureKind.RESPONSE
         return kind(code.toIntOrNull() ?: 200, message)
     }

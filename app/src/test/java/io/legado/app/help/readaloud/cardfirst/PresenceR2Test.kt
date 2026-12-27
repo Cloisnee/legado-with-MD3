@@ -243,4 +243,23 @@ class PresenceR2Test {
         assertNull(read(2).summary); assertNull(read(2).event)
     }
 
+    @Test fun kinshipDoesNotLocateAnotherFamilyAndUniqueAnonymousSpeechDoesNotNameTheAddressee() {
+        val why = "程小雨是林溪的妹妹，她给姐姐发了一条消息"
+        val old = history(5, "程小雨").let { it.copy(document = it.document.copy(summary = CardText("林溪唯一的妹妹。"))) }
+        fun check(text: String): List<Int> {
+            val rev = CardRevision(old.cardId, appearanceEv = listOf(AppearanceEvidence("出场", listOf(1), why)))
+            val raw = CardExtractionContract.encode(CardExtraction(listOf(rev)))
+            return CardExtractionContract.decodeChapter(raw, listOf(ChapterSlice(1,0,1,0,text.length,text)),
+                listOf(old, history(4,"林溪"))).extraction.revisions.single().appearanceEv.single().slices
+        }
+        assertEquals(emptyList<Int>(), check("张三的妹妹正在修车。"))
+        assertEquals(listOf(1), check("林溪的妹妹发来消息。"))
+        val line = "“程小雨，等等！”"
+        val witness = NewCard("临时编号_1", ExtractionBase(ExtractionFact("同学"), ExtractionFact("路人"),
+            ExtractionFact("女"), ExtractionFact("少年")), appearanceEv = listOf(AppearanceEvidence("出场", listOf(1), "追赶时开口喊住程小雨")))
+        val raw = CardExtractionContract.encode(CardExtraction(newCards = listOf(witness)))
+        val result = CardExtractionContract.decodeChapter(raw, listOf(ChapterSlice(1,0,1,0,line.length,line,true)), listOf(old)).extraction
+        assertEquals(listOf(1), result.newCards.single().appearanceEv.single().slices)
+        assertTrue(result.revisions.isEmpty())
+    }
 }

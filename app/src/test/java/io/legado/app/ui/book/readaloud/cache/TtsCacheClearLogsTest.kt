@@ -113,4 +113,31 @@ class TtsCacheClearLogsTest {
             assertEquals(1, writes)
         } finally { AppLog.clear() }
     }
+
+    @Test fun systemAndAiInvocationsDoNotConsumePluginAttemptsOrRepeatFinalLogs() = kotlinx.coroutines.test.runTest {
+        AppLog.clear()
+        try {
+            for (ok in listOf(true, false)) {
+                var calls = 0
+                val system = io.legado.app.help.readaloud.playback.CueSynthesis()
+                assertEquals(if (ok) null else "系统TTS合成失败", system.system { calls++; ok })
+                assertEquals(1, calls)
+                for (stage in listOf("实时合成", "预合成", "批量合成")) {
+                    val cue = io.legado.app.help.readaloud.playback.CueSynthesis()
+                    var hostCalls = 0
+                    val reason = cue.ai {
+                        hostCalls++
+                        io.legado.app.help.readaloud.voice.AiVoiceLineSynthesizer.LineResult(
+                            if (ok) null else "已拒绝", 3, if (ok) 192 else 0, "响应失败 1、校验失败 2、重试 3 次")
+                    }
+                    assertEquals(1, hostCalls); assertEquals(if (ok) null else "已拒绝", reason)
+                    cue.log("第1章", stage, "妹妹", "别忘了带伞。", reason, if (ok) 192L else 0L)
+                    val row = AppLog.logs.single()
+                    assertEquals("别忘了带伞。", row.detail); assertFalse("带伞" in row.message)
+                    assertTrue(stage in row.message && "响应失败 1、校验失败 2、重试 3 次" in row.message)
+                    assertEquals(ok, "成功" in row.message); AppLog.clear()
+                }
+            }
+        } finally { AppLog.clear() }
+    }
 }

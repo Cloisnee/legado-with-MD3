@@ -188,4 +188,37 @@ class AiModelThinkingProbeTest {
             assertEquals(4, server.requestCount)
         }
     }
+
+    @Test fun textQuotaDenialAndTemporaryLimitsUseModelBudgetWithoutLeakingPayload() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val p = server.provider()
+            val noRetry = model.copy(validateRetries = 2)
+            val refusal = """{"error":{"code":"insufficient_quota","message":"private-echo"},"request_id":"quota-id"}"""
+            for (status in listOf(403, 429, 200, 503)) {
+                val before = server.requestCount
+                server.enqueue(MockResponse.Builder().code(status).body(refusal).build())
+                var diagnostic = ""
+                assertNull(complete(noRetry.copy(requestAttempts = 3), p) { diagnostic = it })
+                assertEquals(before + 1, server.requestCount)
+                for (part in listOf("HTTP $status", "code=insufficient_quota", "request_id=quota-id", "校验失败 0"))
+                    assertTrue(diagnostic, part in diagnostic)
+                assertFalse("private-echo" in diagnostic)
+            }
+            server.enqueue(MockResponse.Builder().body("data: $refusal\n\n").build())
+            assertNull(complete(noRetry.copy(requestAttempts = 3), p))
+            assertEquals(5, server.requestCount)
+            var diagnostic = ""
+            server.enqueue(MockResponse.Builder().body("""data: {"choices":[{"delta":{"content":"答"},"finish_reason":"private-echo"}]}
+
+""").build())
+            assertNull(complete(noRetry, p) { diagnostic = it })
+            assertTrue(diagnostic, "未识别的终止标记" in diagnostic); assertFalse("private-echo" in diagnostic)
+            assertEquals(6, server.requestCount)
+            server.reply("{}", code = 429)
+            assertNull(complete(noRetry, p) { diagnostic = it })
+            assertTrue(diagnostic, "响应失败 1、校验失败 0、限流 1" in diagnostic)
+            assertEquals(7, server.requestCount)
+        }
+    }
 }

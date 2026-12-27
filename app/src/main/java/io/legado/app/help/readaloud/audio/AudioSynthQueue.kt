@@ -6,6 +6,10 @@ import com.github.jing332.compat.fs.TtsDirProvider
 import io.legado.app.data.repository.AiModelRepository
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.help.readaloud.analysis.queueRefs
+import io.legado.app.help.readaloud.analysis.ModelFailure
+import io.legado.app.help.readaloud.analysis.UnconfirmedMediaTask
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,7 +92,7 @@ class AudioSynthQueue(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    markFailed(entry, e.localizedMessage ?: e.javaClass.simpleName)
+                    markFailed(entry, "音频任务处理失败")
                 }
             }
         }
@@ -182,7 +186,8 @@ class AudioSynthQueue(
                     AudioNetStore.fetchAsset(appContext, AudioNetStore.rollVariant(appContext, it))
                 }
             }
-        }.getOrNull()
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        currentCoroutineContext().ensureActive()
         if (remoteFile != null) {
             val rel = runCatching {
                 remoteFile.relativeTo(TmDemoAssets.libRoot(appContext)).path.replace(File.separatorChar, '/')
@@ -196,27 +201,26 @@ class AudioSynthQueue(
             return
         }
         var lastError = ""
-        refs.forEachIndexed { index, ref ->
+        for (ref in refs) {
+            currentCoroutineContext().ensureActive()
             val provider = ref.provider
             val model = ref.model
-            val gen = try { AudioSynthClients.generate(provider, model, task.lane, task.keyword, task.desc).getOrThrow() }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { lastError = e.localizedMessage ?: "未知错误"; return@forEachIndexed }
-            if (gen != null) {
-                try {
-                    val rel = saveGeneratedAudio(
-                        appContext, task.lane, task.keyword, gen.bytes,
-                        source = "${provider.name}/${model.name}",
-                    )
-                    markDone(task, rel, "${provider.name}/${model.name}")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    val msg = e.localizedMessage ?: "入库失败"
-                    markFailed(task, msg)
-                }
-                return
+            val gen = try {
+                AudioSynthClients.generate(provider, model, task.lane, task.keyword, task.desc).getOrThrow()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                lastError = (e as? ModelFailure)?.message ?: "音频合成失败"
+                if (e is UnconfirmedMediaTask) break
+                continue
             }
+            currentCoroutineContext().ensureActive()
+            try {
+                val rel = saveGeneratedAudio(appContext, task.lane, task.keyword, gen.bytes,
+                    source = "${provider.name}/${model.name}")
+                markDone(task, rel, "${provider.name}/${model.name}")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { markFailed(task, "音频入库失败，请检查存储") }
+            return
         }
         val failMsg = lastError.ifBlank { "全部合成模型失败" }
         markFailed(task, failMsg)
@@ -447,12 +451,8 @@ internal suspend fun saveGeneratedAudio(
     val out = File(root, rel)
     out.parentFile?.mkdirs()
     if (!out.isFile || out.length() == 0L) {
-        val tmp = File(out.parentFile, "$name.mp3.part")
-        tmp.writeBytes(bytes)
-        if (!tmp.renameTo(out)) {
-            tmp.copyTo(out, overwrite = true)
-            tmp.delete()
-        }
+        currentCoroutineContext().ensureActive()
+        io.legado.app.help.readaloud.voice.VoiceRefAudioProcessor.publish(out, bytes)
     }
     // B33.2c：不再写 sidecar；来源由登记入口统一写入 _meta/<类>.json
     runCatching { AudioLibrary.notifyFileAdded(context, out, AudioLibrary.SOURCE_GENERATED) }

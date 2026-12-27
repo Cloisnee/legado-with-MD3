@@ -272,4 +272,29 @@ class ImageSynthSchedulerTest {
             } finally { scheduler.close() }
         }
     }
+
+    @Test fun uncertainCreationDoesNotInvokeBackupOrExposeUnexpectedExceptionText() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            configure(f.models, f.server.address.port, 1)
+            val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val scheduler = ImageSynthScheduler(f.models, ImageSynthClient { _, model, request ->
+                calls += model.id + ":" + request.taskKey
+                if (request.prompt == "lost") throw io.legado.app.help.readaloud.analysis.UnconfirmedMediaTask()
+                error("private-echo")
+            })
+            try {
+                for (name in listOf("lost", "invalid")) {
+                    val failed = CompletableDeferred<String>()
+                    val key = "${f.bookKey}|1|$name"
+                    assertTrue(scheduler.submit(key, f.bookKey, 1, ImageTaskPriority.P2_CHAPTER, "synthStoryboard",
+                        ImageGenRequest(name), { _, _ -> fail("unexpected publication") }, { failed.complete(it) }))
+                    val message = withTimeout(5_000) { failed.await() }
+                    assertFalse("private-echo" in message)
+                    assertEquals(name == "lost", "未确认" in message)
+                    val expected = if (name == "lost") listOf("img1") else listOf("img1", "img2")
+                    assertEquals(expected.map { "$it:$key" }, calls.toList()); calls.clear()
+                }
+            } finally { scheduler.close() }
+        }
+    }
 }

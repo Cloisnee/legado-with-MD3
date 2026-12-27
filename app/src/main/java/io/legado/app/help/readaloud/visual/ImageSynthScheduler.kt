@@ -5,6 +5,8 @@ import io.legado.app.data.repository.AiModelRepository
 import io.legado.app.help.readaloud.analysis.AiSpeechClient.ModelRef
 import io.legado.app.help.readaloud.analysis.queueRefs
 import io.legado.app.help.readaloud.analysis.ModelAttempts
+import io.legado.app.help.readaloud.analysis.ModelFailure
+import io.legado.app.help.readaloud.analysis.UnconfirmedMediaTask
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -39,7 +41,7 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
                 return@withLock true
             }
             terminalStates.remove(taskKey)
-            pending+=Task(taskKey,bookKey,chapterIndex,priority,slot,request,onComplete,onFailure,onStarted,serial.incrementAndGet(),chapterLabel,beforeRequest)
+            pending+=Task(taskKey,bookKey,chapterIndex,priority,slot,request.copy(taskKey = taskKey),onComplete,onFailure,onStarted,serial.incrementAndGet(),chapterLabel,beforeRequest)
             _events.tryEmit(ImageTaskEvent(taskKey,bookKey,chapterIndex,"QUEUED"))
             pump();true
         }
@@ -121,7 +123,9 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
                 } catch(e:CancellationException){throw e}
                 catch(e:Exception){
                     attempts += "${ref.provider.name}/${ref.model.modelId}（${budget.summary()}）"
-                    reason=e.message.orEmpty().take(200);null
+                    reason = (e as? ModelFailure)?.message ?: "图像生成失败（${e.javaClass.simpleName}）"
+                    if (e is UnconfirmedMediaTask) break
+                    null
                 } finally {withContext(NonCancellable) {lock.withLock {heldProvider?.let(::releasePermit);heldProvider=null;pump()}}}
                 if(result==null)continue
                 output = result

@@ -49,6 +49,12 @@ class AiSpeechClient(
     private class AuthFailedException(message: String) : Exception(message)
     private class ParamRejectedException(message: String) : Exception(message)
 
+    private fun safeFinish(value: String): String = when {
+        value.isBlank() -> "缺少正常终止标记"
+        isNormalFinish(value) || value.lowercase() in setOf("length", "max_tokens", "content_filter", "safety") -> value.trim()
+        else -> "未识别的终止标记"
+    }
+
     private class ThinkingOnly(finish: String) : IOException("模型仅输出思考过程、正文为空（finish=$finish）")
 
     internal fun streamClient(idleTimeoutMs: Long): OkHttpClient = aiModels.http().streamClient(idleTimeoutMs)
@@ -80,10 +86,7 @@ class AiSpeechClient(
             var ref = original
             var probed = false
             var calls = 0
-            val respMax = ref.model.requestAttempts.coerceIn(1, 5)
-            val validMax = ref.model.validateRetries.coerceIn(0, 5)
-            var respFails = 0
-            var validFails = 0
+            val budget = ModelAttempts(ref.model)
             var failHint = ""
             var rateLimits = 0
             var lastReason = ""
@@ -99,7 +102,7 @@ class AiSpeechClient(
                 )
                 val raw = call.raw
                 if (raw == null) {
-                    val reason = if (call.rateLimited) "429 限流" else call.failReason.ifBlank { "未知原因" }
+                    val reason = call.failReason.ifBlank { "未知原因" }
                     if (call.authFailed) {
                         lastReason = reason
                         onFailure?.invoke(reason)
@@ -117,14 +120,14 @@ class AiSpeechClient(
                         } catch (e: Exception) {
                             currentCoroutineContext().ensureActive()
                             context?.fence?.reason?.let { throw CancellationException(it) }
-                            lastReason = "$reason；探测失败：${e.localizedMessage}"
+                            lastReason = "$reason；探测失败：${e.javaClass.simpleName}"
                             null
                         }
                         if (detection != null && detection.test.ok) {
                             ref = ref.copy(model = ref.model.copy(detectedThinkingParam = detection.param))
                             continue
                         }
-                        if (detection != null) lastReason = "$reason；探测失败：${detection.test.message}"
+                        if (detection != null) lastReason = "$reason；思考参数探测未通过"
                         onFailure?.invoke(lastReason)
                         break
                     }
@@ -132,32 +135,31 @@ class AiSpeechClient(
                     lastReason = reason
                     if (call.paramRejected) break
                     if (call.rateLimited) rateLimits++
-                    respFails++
-                    if (respFails >= respMax) break
-                    if (!call.rateLimited) delay(2000L * respFails)
+                    if (!budget.retry(FailureKind.RESPONSE)) break
+                    if (!call.rateLimited) delay(2000L * budget.respFails)
                     continue
                 }
                 // 先记录实际产出响应的模型：流式闭合槽在 validate/返回前就会提交，不能等成功回调。
                 onModelUsed?.invoke(ref.model.name)
                 val outcome = runCatching { validate(raw) }.getOrElse {
-                    ValidateOutcome(null, "解析异常：${it.localizedMessage ?: it.javaClass.simpleName}")
+                    if (it is CancellationException) throw it
+                    ValidateOutcome(null, "解析异常：${it.javaClass.simpleName}")
                 }
                 if (outcome.data == null && onFailure?.invoke(outcome.failReason) == true) {
                     return@withContext null
                 }
                 if (outcome.data != null) {
-                    summaries.add("${ref.model.name} 通过（响应重试 $respFails、校验重试 $validFails、限流 $rateLimits）")
+                    summaries.add("${ref.model.name} 通过（响应重试 ${budget.respFails}、校验重试 ${budget.validFails}、限流 $rateLimits）")
                     if (logSuccess && context?.kind != AiTaskKind.DIRECTOR) AppLog.putAnalysis("【$logTag】${summaries.joinToString(" → ")}")
                     return@withContext outcome.data
                 }
-                validFails++
                 lastReason = outcome.failReason
-                if (validFails > validMax) break
+                if (!budget.retry(FailureKind.VALIDATION)) break
                 failHint = outcome.failReason
                 delay(1000)
             }
             val safeReason = lastReason.replace(ref.provider.apiKey.ifBlank { "\u0000" }, "***").replace('\n', ' ')
-            summaries.add("${ref.model.name} 失败（尝试 $calls、响应失败 $respFails、校验失败 $validFails、限流 $rateLimits）：$safeReason")
+            summaries.add("${ref.model.name} 失败（尝试 $calls、响应失败 ${budget.respFails}、校验失败 ${budget.validFails}、限流 $rateLimits）：$safeReason")
         }
         val summary = "${summaries.joinToString(" → ")}，队列耗尽"
         onExhausted?.invoke(summary)
@@ -236,7 +238,7 @@ class AiSpeechClient(
                 else -> openAiRequest(ref, base, system, user)
             }
             val text = executeCall(ref, request, context, rateLimitAttempt) { response ->
-                readStreamBody(protocol, response, onProgress)?.takeIf(String::isNotBlank) ?: error("空响应")
+                readStreamBody(protocol, response, onProgress)?.takeIf(String::isNotBlank) ?: throw ModelFailure("空响应", FailureKind.RESPONSE)
             }
             CallOutcome(text)
         } catch (e: RateLimitedException) {
@@ -252,8 +254,11 @@ class AiSpeechClient(
             // 协程取消时 OkHttp 抛出 IOException("Canceled")：转成取消，不当作失败。
             currentCoroutineContext().ensureActive()
             context?.fence?.reason?.let { throw CancellationException(it) }
-            val reason = if (e.isTimeoutError()) "模型连接或读写超时（空闲设置：${ref.model.timeoutLabel}）"
-            else (e.localizedMessage ?: e.javaClass.simpleName)
+            val reason = when {
+                e.isTimeoutError() -> "模型连接或读写超时（空闲设置：${ref.model.timeoutLabel}）"
+                e is ModelFailure -> e.message.orEmpty()
+                else -> "文本请求或读取失败（${e.javaClass.simpleName}）"
+            }
             CallOutcome(null, reason)
         }
     }
@@ -305,19 +310,16 @@ class AiSpeechClient(
                                 if (!cont.isActive || call.isCanceled()) throw CancellationException(gate?.reason)
                                 call.execute().use { response ->
                                     if (probe) return@use read(response)
-                                    if (response.code == 429) {
-                                        if (ModelErrors.exhausted(response.peekBody(4096).string())) throw AuthFailedException("HTTP 429 额度不足或欠费")
-                                        throw RateLimitedException("HTTP 429")
-                                    }
-                                    if (response.code == 401 || response.code == 403) {
-                                        throw AuthFailedException("HTTP ${response.code} 鉴权失败")
-                                    }
-                                    if (response.code == 400 || response.code == 422) {
-                                        throw ParamRejectedException("HTTP ${response.code}")
-                                    }
                                     if (!response.isSuccessful) {
-                                        if (response.code in 400..499) throw AuthFailedException("HTTP ${response.code} 请求被拒绝")
-                                        error("HTTP ${response.code}")
+                                        val detail = response.peekBody(4096).string()
+                                        val safe = ModelErrors.describe("文本 POST", response.code, detail)
+                                        when {
+                                            ModelErrors.exhausted(detail) -> throw AuthFailedException(safe)
+                                            response.code == 429 -> throw RateLimitedException(safe)
+                                            response.code == 400 || response.code == 422 -> throw ParamRejectedException(safe)
+                                            ModelErrors.kind(response.code, detail) == FailureKind.RESPONSE -> throw ModelFailure(safe, FailureKind.RESPONSE)
+                                            else -> throw AuthFailedException(safe)
+                                        }
                                     }
                                     read(response)
                                 }
@@ -370,7 +372,6 @@ class AiSpeechClient(
         var mode = -1 // -1 未知 / 0 普通JSON / 1 SSE
         val plain = StringBuilder()
         val sse = StringBuilder()
-        var errMsg: String? = null
         var finishReason = ""
         var normalEnd = false
         var abnormalFinish = false
@@ -407,18 +408,7 @@ class AiSpeechClient(
                             else { abnormalFinish = true; normalEnd = false }
                         }
                     if (chunk.optNonNullString("type") == "message_stop" && !abnormalFinish) normalEnd = true
-                    if (chunk.has("error") && !chunk.isNull("error")) {
-                        val detail = chunk.optJSONObject("error")
-                        val errorCode = listOf(detail?.optNonNullString("code"), detail?.optNonNullString("type"),
-                            detail?.optNonNullString("status"), detail?.optNonNullString("message")).joinToString(" ").lowercase()
-                        if (ModelErrors.exhausted(errorCode)) throw AuthFailedException("平台额度不足")
-                        if (detail?.optInt("code") == 429 || detail?.optInt("status") == 429 ||
-                            listOf("rate_limit", "rate limit", "resource_exhausted", "too many requests").any { it in errorCode }
-                        ) throw RateLimitedException("流式限流")
-                        errMsg = chunk.optJSONObject("error")?.optNonNullString("message")
-                            ?.takeIf { it.isNotBlank() } ?: chunk.opt("error")?.toString().orEmpty()
-                        continue
-                    }
+                    if (ModelErrors.businessFailure(chunk) || chunk.optString("type") == "error") rejectBusiness(chunk)
                     reasoning = reasoning || hasThought(protocol, chunk)
                     when (protocol) {
                         "google" -> {
@@ -430,8 +420,6 @@ class AiSpeechClient(
                                     val t = chunk.optJSONObject("delta")?.optNonNullString("text").orEmpty()
                                     sse.append(t)
                                 }
-                                "error" -> errMsg = chunk.optJSONObject("error")?.optNonNullString("message")
-                                    ?.takeIf { it.isNotBlank() } ?: "stream error"
                             }
                         }
                         else -> {
@@ -447,17 +435,14 @@ class AiSpeechClient(
                 }
             }
         }
-        if (mode == 1 && errMsg == null && sse.isBlank() && reasoning) throw ThinkingOnly(finishReason)
+        if (mode == 1 && sse.isBlank() && reasoning) throw ThinkingOnly(safeFinish(finishReason))
         if (mode == 1 && finishReason.lowercase() in setOf("length", "max_tokens")) {
-            throw java.io.IOException("流达到长度上限（$finishReason）")
+            throw ModelFailure("流达到长度上限（$finishReason）", FailureKind.RESPONSE)
         }
         return if (mode == 1) {
-            if (errMsg != null) {
-                throw AuthFailedException("流式业务请求被拒绝")
-            }
             // 02 §1：流式成功必须见到协议正常终止（stop/end_turn/[DONE] 等），
             // 裸 EOF 不能当成正常完成，否则末槽/单章会被抢先提交。
-            if (abnormalFinish || !normalEnd) throw java.io.IOException("流式响应异常终止：${finishReason.ifBlank { "缺少正常终止标记" }}")
+            if (abnormalFinish || !normalEnd) throw ModelFailure("流式响应异常终止：${safeFinish(finishReason)}", FailureKind.RESPONSE)
             sse.toString().takeIf { it.isNotBlank() }
         } else {
             extractContent(protocol, plain.toString())
@@ -505,14 +490,22 @@ class AiSpeechClient(
         else -> AiThinkingProbe.thinking(root.optJSONArray("choices")?.optJSONObject(0))
     }
 
+    private fun rejectBusiness(root: JSONObject): Nothing {
+        val body = root.toString()
+        val reason = ModelErrors.describe("文本 POST", 200, body)
+        val code = root.optJSONObject("error") ?: root
+        if (ModelErrors.businessKind(body) == FailureKind.RESPONSE) {
+            if (code.optInt("code") in 500..599 || code.optInt("status") in 500..599)
+                throw ModelFailure(reason, FailureKind.RESPONSE)
+            throw RateLimitedException(reason)
+        }
+        throw AuthFailedException(reason)
+    }
+
     /** 普通 JSON 与流式只取可见文本，不能将思考块当正文。 */
     private fun extractContent(protocol: String, body: String): String? {
         val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
-        val error = root.opt("error")?.toString().orEmpty()
-        if (error !in setOf("", "false", "null", "{}", "[]") || root.opt("success") == false) {
-            if (!ModelErrors.exhausted(error) && ("429" in error || "rate_limit" in error)) throw RateLimitedException("HTTP 429")
-            throw AuthFailedException(ModelErrors.describe("文本", 200, body))
-        }
+        if (ModelErrors.businessFailure(root)) rejectBusiness(root)
         val text = StringBuilder()
         val finish = when (protocol) {
             "google" -> {
@@ -530,7 +523,7 @@ class AiSpeechClient(
                 root.optJSONArray("choices")?.optJSONObject(0)?.optNonNullString("finish_reason")
             }
         }
-        if (text.isBlank() && hasThought(protocol, root)) throw ThinkingOnly(finish.orEmpty())
+        if (text.isBlank() && hasThought(protocol, root)) throw ThinkingOnly(safeFinish(finish.orEmpty()))
         return text.toString().takeIf { it.isNotBlank() }
     }
 }

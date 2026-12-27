@@ -168,7 +168,7 @@ class SynthesizeChapterAudioUseCase(
             try {
                 val directive = if (item.segment.roleType == SpeechRoleType.Narrator) "" else item.instruction
                 val failure = if (voice.engineType == ReadAloudVoice.ENGINE_AI_VOICE) {
-                    attempt.ai(aiVoice.synthesize(voice, text, emotion, directive, temp))
+                    attempt.ai { aiVoice.synthesize(voice, text, emotion, directive, temp) }
                 } else attempt.synthesizeWithRetry(settings.ttsMaxRetry) {
                     val timeoutMs = settings.ttsSynthTimeoutSec.coerceIn(5, 120) * 1000L
                     synthesizer.synthesize(voice.traitsJson, text, temp, timeoutMs, emotion, directive, settings.watermarkRetry)

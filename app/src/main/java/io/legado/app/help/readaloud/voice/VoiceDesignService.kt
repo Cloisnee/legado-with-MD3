@@ -99,6 +99,7 @@ class VoiceDesignService(
             var slot = deletes.pending(owner, operation)
             var published = false
             var deployed = false
+            var failedDeployment = false
             val attempts = ModelAttempts(ref.model)
             try {
                 val result = attempts.run {
@@ -164,11 +165,13 @@ class VoiceDesignService(
                     }
                 } ?: error("书籍已删除")
             } catch (e: VoiceFailure) {
+                failedDeployment = e.deploymentFailed
                 throw VoiceFailure("${e.message}（${attempts.summary()}）", e.status, e.retry, e.invalid)
             } finally {
                 withContext(NonCancellable) {
                     slot?.let {
                         when {
+                            failedDeployment -> deletes.retireFailed(owner, operation, it)
                             published && route.clone == null -> deletes.complete(owner, it, true)
                             deployed || !gate.isCurrent(book,generation) || routes.current()?.stamp != route.stamp -> deletes.enqueue(owner, it)
                             else -> deletes.complete(owner, it, false)

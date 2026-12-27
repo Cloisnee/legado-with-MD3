@@ -40,6 +40,7 @@ class CloudVoiceDeletes(private val app: Application, private val models: AiMode
         val rows = load()
         val row = rows.find { it.getString("providerId") == owner && it.optString("operation") == operation }
             ?: return@withLock null
+        if (row.optString("status") == "DEPLOY_FAILED") throw VoiceFailure("声线部署失败，请手动重新设计")
         if (row.optString("status") == "SUBMITTED_UNKNOWN" || row.optString("cloudVoiceId").isBlank())
             throw VoiceFailure("创建结果未确认，已停止以免重复扣费")
         row.put("session",session)
@@ -76,10 +77,21 @@ class CloudVoiceDeletes(private val app: Application, private val models: AiMode
             !occupied
         }
     }
+    // Keep the failed operation blocked across S2 → S3 and restarts, but release
+    // its unused ID separately. Manual redesign alone can clear this marker.
+    suspend fun retireFailed(owner: String, operation: String, id: String) {
+        lock.withLock {
+            val rows = load()
+            val row = rows.singleOrNull { it.matches(owner, id) && it.optString("operation") == operation } ?: return
+            row.put("operation", "").put("status", "DELETE_PENDING")
+            save(rows + json("providerId" to owner, "cloudVoiceId" to "", "operation" to operation, "status" to "DEPLOY_FAILED"))
+        }
+        replay()
+    }
     suspend fun markSubmitted(owner: String, operation: String) = record(owner, "", operation)
     suspend fun clearUnaccepted(owner: String, operation: String) = withContext(NonCancellable + Dispatchers.IO) {
         lock.withLock { save(load().filterNot { it.optString("providerId") == owner && it.optString("operation") == operation &&
-            it.optString("status") == "SUBMITTED_UNKNOWN" }) }
+            it.optString("status") in setOf("SUBMITTED_UNKNOWN", "DEPLOY_FAILED") }) }
     }
     suspend fun remember(owner: String, operation: String, id: String) = record(owner,id,operation)
     private fun previewFile(owner: String, id: String): File {
@@ -120,7 +132,7 @@ class CloudVoiceDeletes(private val app: Application, private val models: AiMode
                 }
                 val pending = lock.withLock { load() }
                 val cleanup = pending.count { it.optString("operation").isBlank() }
-                val unknown = pending.count { it.optString("status") == "SUBMITTED_UNKNOWN" || it.optString("cloudVoiceId").isBlank() }
+                val unknown = pending.count { it.optString("status") == "SUBMITTED_UNKNOWN" }
                 if (cleanup > 0) AppLog.putAnalysis("【云端清槽】$cleanup 项待清理，请确认原账号和网络")
                 if (unknown > 0) AppLog.putAnalysis("【声音设计】$unknown 项创建结果未确认，已阻止重复创建")
             } catch (e: CancellationException) { throw e }

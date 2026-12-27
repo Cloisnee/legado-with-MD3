@@ -12,7 +12,17 @@ internal class CueSynthesis {
     private val started = System.nanoTime()
     private var retries = 0
 
-    fun ai(result: AiVoiceLineSynthesizer.LineResult): String? {
+    private var modelSummary: String? = null
+
+    suspend fun system(attempt: suspend () -> Boolean): String? {
+        currentCoroutineContext().ensureActive()
+        return if (attempt()) null else "系统TTS合成失败"
+    }
+
+    suspend fun ai(attempt: suspend () -> AiVoiceLineSynthesizer.LineResult): String? {
+        currentCoroutineContext().ensureActive()
+        val result = attempt()
+        modelSummary = result.summary
         retries = result.retries
         return result.reason
     }
@@ -40,7 +50,11 @@ internal class CueSynthesis {
     fun log(chapter: String, stage: String, role: String, text: String, failure: String?, bytes: Long) {
         val status = if (failure == null) "成功 ${bytes}B" else "失败：$failure"
         val elapsed = (System.nanoTime() - started) / 1_000_000
-        val retrySummary = if (failure?.contains("重试 $retries 次") == true) "" else " · 重试 $retries 次"
+        val retrySummary = when {
+            failure?.contains("重试 $retries 次") == true -> ""
+            modelSummary != null -> " · $modelSummary"
+            else -> " · 重试 $retries 次"
+        }
         AppLog.putAudio("【音频缓存·$chapter】$stage $role $status · ${elapsed}ms$retrySummary", detail = text)
     }
 }

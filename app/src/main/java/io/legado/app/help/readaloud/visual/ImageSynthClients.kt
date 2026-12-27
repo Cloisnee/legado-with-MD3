@@ -6,6 +6,9 @@ import io.legado.app.data.repository.AiProvider
 import io.legado.app.data.repository.ImageSynthPlatforms
 import io.legado.app.help.readaloud.analysis.FailureKind
 import io.legado.app.help.readaloud.analysis.ModelFailure
+import io.legado.app.help.readaloud.analysis.ModelErrors
+import io.legado.app.help.readaloud.analysis.UnconfirmedMediaTask
+import org.json.JSONObject
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import okhttp3.Call
@@ -43,6 +46,8 @@ data class ImageGenRequest(
     val unreferencedDescriptions: List<String> = emptyList(),
     /** parallel to referenceBindings; "nonhuman" or "human" for prompt rules. */
     val referenceKinds: List<String> = emptyList(),
+    /** Book-scoped scheduler identity; the human-readable label is not unique. Never sent. */
+    val taskKey: String = "",
 )
 
 /** The same capability gate applies to scheduling, retries and the final wire request. */
@@ -84,19 +89,26 @@ data class ImageGenResult(val bytes: ByteArray, val mimeType: String, val latenc
 /** 外部响应、下载链接、请求头和异常 cause 均不带出网络层。 */
 internal class ImageSynthException(
     val category: String, val code: Int = 0, val needsImageSize: Boolean = false,
+    val protocolMismatch: Boolean = false,
     kind: FailureKind = when {
         code > 0 -> io.legado.app.help.readaloud.analysis.ModelErrors.kind(code, category)
         category == AiModelTestCategory.NETWORK || category == AiModelTestCategory.RATE_LIMIT -> FailureKind.RESPONSE
         category == AiModelTestCategory.OTHER -> FailureKind.VALIDATION
         else -> FailureKind.TERMINAL
     },
-) : ModelFailure(AiModelTestCategory.label(category) + if (code > 0) " (HTTP $code)" else "", kind)
+    safeReason: String = AiModelTestCategory.label(category) + if (code > 0) " (HTTP $code)" else "",
+) : ModelFailure(safeReason, kind, code)
 
 fun interface ImageSynthClient {
     suspend fun synthesize(provider: AiProvider, model: AiModelEntry, input: ImageGenRequest): ImageGenResult
 }
 
-class ImageSynthClients : ImageSynthClient {
+/** Optional model metadata can narrow an array route, never exceed its protocol limit. */
+class ImageSynthClients internal constructor(
+    private val modelLimit: (route: String, model: String) -> Int?,
+) : ImageSynthClient {
+    constructor() : this({ _, _ -> null })
+
     private val http = OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(0, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS)
         .writeTimeout(0, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS).build().apply { dispatcher.maxRequestsPerHost = 8 }
@@ -117,7 +129,7 @@ class ImageSynthClients : ImageSynthClient {
                 val result = session.generate()
                 result.copy(latencyMs = (System.nanoTime() - start) / 1_000_000)
             } catch (e: CancellationException) { throw e }
-            catch (e: ImageSynthException) { throw e }
+            catch (e: ModelFailure) { throw e }
             catch (_: IOException) { throw ImageSynthException(AiModelTestCategory.NETWORK) }
             catch (_: Exception) { throw ImageSynthException(AiModelTestCategory.OTHER) }
         }
@@ -126,13 +138,24 @@ class ImageSynthClients : ImageSynthClient {
         val base = provider.baseUrl.trim().trimEnd('/')
         val platform = ImageSynthPlatforms.effectivePlatform(provider)
         val refs = if (provider.canSendImageReferences()) input.referenceImages else emptyList()
-        private val asyncKey = Triple(provider.id, model, input.taskLabel.ifBlank { input.prompt.hashCode().toString() })
+        private val asyncKey by lazy {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            val fields = listOf(base, provider.apiKey, input.taskKey, input.taskLabel, input.aspect,
+                input.renderPrompt(0), input.negativePrompt)
+            Triple(provider.id, model, digest.digest(JsonArray(fields.map(::JsonPrimitive)).toString().encodeToByteArray()).toHexString())
+        }
         val encoded by lazy { refs.map { Base64.getEncoder().encodeToString(it) } }
         val images by lazy { JsonArray(encoded.map { JsonPrimitive("data:image/jpeg;base64,$it") }) }
         val aspect = input.aspect
         val size = when (aspect) { "16:9" -> "1312x736"; "9:16" -> "736x1312"; else -> "1024x1024" }
         val imageSize = when (aspect) { "16:9" -> "1280x720"; "9:16" -> "720x1280"; else -> "1024x1024" }
-        private fun knownReferenceLimit(route: String): Int? = when (route) {
+        private fun knownReferenceLimit(route: String): Int? {
+            val cap = modelLimit(route, model)?.coerceAtLeast(0)
+            val documented = documentedLimit(route) ?: return cap
+            return minOf(documented, cap ?: documented)
+        }
+
+        private fun documentedLimit(route: String): Int? = when (route) {
             "openai_init_image" -> 1
             "siliconflow_image" -> when (model.trim().lowercase()) {
                 "sensenova/sensenova-u1.6-8b-mot" -> 4
@@ -158,10 +181,12 @@ class ImageSynthClients : ImageSynthClient {
             if (body != null) builder.post(body.toString().toRequestBody(json))
             val raw = read(builder.build(), timeoutMs = timeoutMs).decodeToString()
             val obj = Json.parseToJsonElement(raw).jsonObject
-            val error=obj["error"]
-            if(error!=null&&error!=JsonNull&&error !is JsonObject||error is JsonObject&&error.isNotEmpty()) {
-                val detail=error.toString().replace(provider.apiKey,"***").take(2048)
-                throw ImageSynthException(AiModelTestCategory.classify(0,detail))
+            for (part in listOfNotNull(obj, obj["output"] as? JsonObject)) {
+                if (part.keys.none { it in setOf("error", "success", "status", "code") }) continue
+                val text = part.toString()
+                if (ModelErrors.businessFailure(JSONObject(text))) {
+                    throw ModelFailure(ModelErrors.describe("生图 ${builder.build().method}", 200, text), ModelErrors.businessKind(text), 200)
+                }
             }
             return obj
         }
@@ -184,8 +209,7 @@ class ImageSynthClients : ImageSynthClient {
                 try {
                     return attempt(route).also { learned[key] = route }
                 } catch (e: ImageSynthException) {
-                    if (e.category in setOf(AiModelTestCategory.QUOTA, AiModelTestCategory.RATE_LIMIT, AiModelTestCategory.AUTH) ||
-                        e.code !in setOf(400, 404, 405, 415, 422, 501)) throw e
+                    if (!e.protocolMismatch) throw e
                     learned.remove(key, route)
                     if (route == "openai_gen" && e.code == 400) {
                         if (!e.needsImageSize) throw e
@@ -209,14 +233,15 @@ class ImageSynthClients : ImageSynthClient {
         suspend fun attempt(route: String): ImageGenResult {
             val accepted = acceptedCount(route)
             val usesRef = accepted > 0
+            val selected = JsonArray(images.take(accepted))
             val prompt = input.renderPrompt(accepted)
             val result = when (route) {
                 "openai_edits_json_objs", "openai_edits_json_strs" -> request(builder("images/edits"), buildJsonObject {
                     put("model", model); put("prompt", prompt); put("size", size)
                     if (route == "openai_edits_json_objs") {
                         put("n", 1); put("watermark", false); put("response_format", "url")
-                        putJsonArray("images") { images.forEach { uri -> addJsonObject { put("image_url", uri) } } }
-                    } else put("image", images)
+                        putJsonArray("images") { selected.forEach { uri -> addJsonObject { put("image_url", uri) } } }
+                    } else put("image", selected)
                 })
                 "openai_edits", "openai_edits_array" -> {
                     val field = if (route == "openai_edits_array") "image[]" else "image"
@@ -231,7 +256,7 @@ class ImageSynthClients : ImageSynthClient {
                         put("role", "user")
                         putJsonArray("content") {
                             addJsonObject { put("type", "text"); put("text", prompt) }
-                            if (usesRef) images.take(accepted).forEach { uri -> addJsonObject {
+                            if (usesRef) selected.forEach { uri -> addJsonObject {
                                 put("type", "image_url"); putJsonObject("image_url") { put("url", uri) }
                             } }
                         }
@@ -244,17 +269,18 @@ class ImageSynthClients : ImageSynthClient {
                             put("size", "1K"); put("ratio", aspect)
                             putJsonObject("extra_body") {
                                 put("response_format", "url")
-                                if (usesRef) put("image", images)
+                                if (usesRef) put("image", selected)
                             }
                         }
                         "siliconflow_image" -> {
                             put("image_size", imageSize); put("negative_prompt", input.negativePrompt)
                             if (usesRef) putJsonArray("images") {
-                                images.take(accepted).forEach { uri -> addJsonObject { put("url", uri) } }
+                                selected.forEach { uri -> addJsonObject { put("url", uri) } }
                             }
                         }
                         "openai_init_image" -> {
-                            put("size", size); put("image_url", images.first()); put("init_image", images.first())
+                            put("size", size)
+                            if (usesRef) { put("image_url", selected.first()); put("init_image", selected.first()) }
                         }
                         "openai_size" -> put("image_size", imageSize)
                         else -> {
@@ -263,9 +289,8 @@ class ImageSynthClients : ImageSynthClient {
                                 put("watermark", false); put("response_format", "url")
                             }
                             if (usesRef && route == "openai_extra") putJsonObject("extra_body") {
-                                putJsonArray("image") { images.take(accepted).forEach { add(it) } }
-                            } else if (usesRef || route=="volc_seedream"&&refs.isNotEmpty())
-                                putJsonArray("image") { images.take(accepted).forEach { add(it) } }
+                                put("image", selected)
+                            } else if (usesRef) put("image", selected)
                         }
                     }
                 })
@@ -278,10 +303,11 @@ class ImageSynthClients : ImageSynthClient {
         }
 
         suspend fun gemini(): ImageGenResult {
+            val accepted = acceptedCount("gemini_native")
             val id = URLEncoder.encode(model.removePrefix("models/"), "UTF-8").replace("+", "%20")
             val result = request(builder("models/$id:generateContent"), buildJsonObject {
                 putJsonArray("contents") { addJsonObject { putJsonArray("parts") {
-                    encoded.forEachIndexed { index, data ->
+                    encoded.take(accepted).forEachIndexed { index, data ->
                         val actor = input.referenceBindings.getOrNull(index).orEmpty()
                         val label = if (actor.isNotBlank()) "参考图${index + 1} = $actor" else
                             input.referenceLabels.getOrNull(index).orEmpty().ifBlank { "参考图${index + 1}：" }
@@ -290,14 +316,15 @@ class ImageSynthClients : ImageSynthClient {
                             put("mimeType", "image/jpeg"); put("data", data)
                         } }
                     }
-                    addJsonObject { put("text", input.renderPrompt(refs.size)) }
+                    addJsonObject { put("text", input.renderPrompt(accepted)) }
                 } } }
                 putJsonObject("generationConfig") {
                     putJsonArray("responseModalities") { add("IMAGE"); add("TEXT") }
                     putJsonObject("imageConfig") { put("aspectRatio", aspect) }
                 }
             })
-            return extract(result, "gemini_native", timeoutMs).copy(refsUsed = refs.size)
+            return extract(result, "gemini_native", timeoutMs).copy(refsUsed = accepted,
+                referenceLimit = if (accepted == 0) "0" else knownReferenceLimit("gemini_native")?.toString() ?: "未知")
         }
 
         suspend fun wanx(): ImageGenResult {
@@ -310,22 +337,34 @@ class ImageSynthClients : ImageSynthClient {
                         putJsonObject("input") { put("prompt", input.renderPrompt(0)); put("negative_prompt", input.negativePrompt) }
                         putJsonObject("parameters") { put("size", imageSize.replace('x', '*')); put("n", 1) }
                     })
-                } catch (e: ImageSynthException) {
-                    if (e.code in 500..599 || e.code == 0) throw ModelFailure("图像任务创建结果不确定，已停止以免重复提交", FailureKind.TERMINAL)
-                    throw e
-                }
-                id = response["output"]?.jsonObject?.get("task_id")?.jsonPrimitive?.contentOrNull
-                if (id.isNullOrBlank() || !id.matches(Regex("[A-Za-z0-9_-]+")))
-                    throw ModelFailure("图像任务创建结果不确定，未取得任务编号", FailureKind.TERMINAL)
+                } catch (e: CancellationException) { throw e }
+                catch (e: ModelFailure) {
+                    val status = e.statusCode
+                    if (status == 200 || status in 400..499 && status != 408) throw e
+                    throw UnconfirmedMediaTask()
+                } catch (_: Exception) { throw UnconfirmedMediaTask() }
+                id = ((response["output"] as? JsonObject)?.get("task_id") as? JsonPrimitive)
+                    ?.takeIf { it.isString }?.content?.takeIf { it.matches(Regex("[A-Za-z0-9_-]+")) }
+                    ?: throw UnconfirmedMediaTask()
                 asyncIds[asyncKey] = id
             }
             while (true) {
                 delay(3000)
                 val output = request(builder("tasks/$id").get()).getValue("output").jsonObject
-                when (output["task_status"]?.jsonPrimitive?.content) {
-                    "SUCCEEDED" -> { asyncIds.remove(asyncKey); return extract(output, "dashscope_wanx", timeoutMs).copy(referenceLimit = "0") }
+                if (output.containsKey("task_id") && (output["task_id"] as? JsonPrimitive)?.contentOrNull != id)
+                    throw ModelFailure("图像查询返回了不同的任务编号", FailureKind.TERMINAL)
+                when ((output["task_status"] as? JsonPrimitive)?.contentOrNull) {
+                    "SUCCEEDED" -> {
+                        val image = extract(output, "dashscope_wanx", timeoutMs).copy(referenceLimit = "0")
+                        asyncIds.remove(asyncKey, id)
+                        return image
+                    }
                     "PENDING", "RUNNING" -> Unit
-                    else -> { asyncIds.remove(asyncKey); throw ImageSynthException(AiModelTestCategory.classify(0, output.toString())) }
+                    "CANCELED", "CANCELLED", "FAILED" -> {
+                        asyncIds.remove(asyncKey, id)
+                        throw ModelFailure("图像任务执行失败", FailureKind.TERMINAL)
+                    }
+                    else -> throw ModelFailure("图像查询未返回可识别的状态", FailureKind.VALIDATION)
                 }
             }
         }
@@ -344,6 +383,11 @@ class ImageSynthClients : ImageSynthClient {
             // 下载新建匿名请求，凭据不跟随跨域 URL。
             val bytes = read(Request.Builder().url(url).build(), download = true, timeoutMs = timeoutMs)
             require(bytes.isNotEmpty())
+            if (bytes.copyOfRange(0, minOf(64, bytes.size)).decodeToString().trimStart().startsWith('{')) {
+                val body = bytes.decodeToString()
+                if (ModelErrors.businessFailure(JSONObject(body)))
+                    throw ModelFailure(ModelErrors.describe("图片下载 GET", 200, body), ModelErrors.businessKind(body), 200)
+            }
             val mime = when {
                 bytes.size >= 3 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() && bytes[2] == 0xff.toByte() -> "image/jpeg"
                 bytes.size >= 12 && bytes.copyOfRange(0, 4).decodeToString() == "RIFF" && bytes.copyOfRange(8, 12).decodeToString() == "WEBP" -> "image/webp"
@@ -396,6 +440,16 @@ class ImageSynthClients : ImageSynthClient {
         return ImageGenResult(bytes, mime.lowercase(), 0, route)
     }
 
+    private fun protocolMismatch(status: Int, detail: String): Boolean {
+        if (status !in setOf(400, 404, 405, 415, 422, 501) || ModelErrors.exhausted(detail)) return false
+        val text = detail.lowercase()
+        if (listOf("permission", "denied", "forbidden", "unauthor", "api_key", "authenticat", "rate_limit", "policy",
+                "safety", "moderation", "content_filter", "model_not_found", "model not found", "权限", "鉴权", "违规", "敏感", "限流").any(text::contains)) return false
+        return status in setOf(404, 405, 415, 501) || listOf("unknown field", "unknown parameter", "unrecognized request argument",
+            "unsupported parameter", "unsupported media type", "unexpected field", "field required", "extra_forbidden",
+            "image_size", "multipart/form-data", "不支持的字段", "未知参数").any(text::contains)
+    }
+
     private suspend fun read(req: Request, download: Boolean = false, timeoutMs: Long = 0L): ByteArray = suspendCancellableCoroutine { cont ->
         val client = (if (download) downloads else http).newBuilder()
             .connectTimeout(0, TimeUnit.MILLISECONDS).writeTimeout(0, TimeUnit.MILLISECONDS)
@@ -409,8 +463,11 @@ class ImageSynthClients : ImageSynthClient {
                     val bytes = response.use {
                         if (!it.isSuccessful) {
                             val detail = it.peekBody(4096).string()
-                            throw ImageSynthException(AiModelTestCategory.classify(it.code, detail),
-                                if (download) 0 else it.code, detail.contains("image_size", true))
+                            val category = AiModelTestCategory.classify(it.code, detail)
+                            val mismatch = !download && protocolMismatch(it.code, detail)
+                            throw ImageSynthException(category, it.code, detail.contains("image_size", true), mismatch,
+                                kind = ModelErrors.kind(it.code, detail),
+                                safeReason = ModelErrors.describe(if (download) "图片下载 GET" else "生图 ${req.method}", it.code, detail))
                         }
                         val limit = 128L shl 20
                         val source = requireNotNull(it.body).source()

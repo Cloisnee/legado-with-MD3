@@ -158,7 +158,7 @@ internal class AnonymousBook(private val shape: JSONObject) {
         }
         val all = BookZipExportOptions(true,true,true,true)
         private val png = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
-        private val frames = ByteArray(417*12) { when (it%417) { 0 -> -1; 1 -> -5; 2 -> -112; else -> 0 } }
+        private val frames = requireNotNull(AnonymousBook::class.java.getResourceAsStream("/r3/quiet.mp3")).use { it.readBytes() }
         suspend fun seed(f: CardFirstIntegrationFixture, vararg books: ExportBookV7) {
             val files=books.map { b ->
                 b.checkRuntime()

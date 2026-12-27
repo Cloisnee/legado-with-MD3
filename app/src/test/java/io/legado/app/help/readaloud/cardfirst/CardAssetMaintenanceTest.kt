@@ -397,4 +397,25 @@ class CardAssetMaintenanceTest {
             }
         }
     }
+
+    @Test fun importPreviewDistinguishesSameTitlesAndComputesEachMediaSetByIdentity() {
+        val key = "book-0000000001"
+        val before = setOf("voices/one.wav", "voices/old.wav", "portraits/visual/base.webp", "portraits/visual/smile.webp",
+            "portraits/visual/changed.webp", "shots/a.webp", "audio_cache/1/0001_h.mp3", "audio_cache/2/0001_h.mp3")
+        val after = setOf("voices/one.wav", "voices/new.wav", "portraits/visual/base.webp", "portraits/visual/smile.webp",
+            "shots/b.webp", "audio_cache/2/0001_h.mp3")
+        val parent = RaVisualAssetEntity("p",key,"portrait_base","id",styleCardId="s",filePath=BookMedia.path(key,"portraits/visual/base.webp"))
+        val smile = parent.copy(id="e",kind="portrait_emotion",referenceAssetId="p",filePath=BookMedia.path(key,"portraits/visual/smile.webp"))
+        val changed = parent.copy(id="v",kind="portrait_appearance",referenceAssetId="p",appearanceVersion=1,filePath=BookMedia.path(key,"portraits/visual/changed.webp"))
+        fun book(k: String) = ExportBookV7(k,identities=listOf(RaBookIdentityEntity(k,k,"s","同名书")))
+        val old = book(key).copy(visualAssets=listOf(parent, smile, changed))
+        val next = book(key).copy(visualAssets=listOf(parent,smile), mediaSha256=after.associateWith { "0".repeat(64) })
+        val summary = importImpact(old,next,before.mapTo(hashSetOf()) { BookMedia.path(key,it) })
+        val other = book("book-0000000002")
+        assertTrue(summary.startsWith("《同名书》· 0000000001"))
+        assertTrue(importImpact(other,other,emptySet()).startsWith("《同名书》· 0000000002"))
+        for (expected in listOf("参考音：将写入 2 个（其中覆盖 1 个），将移除 1 个", "基准头像：将写入 1 张（其中覆盖 1 张），将移除 0 张",
+            "情绪与演进子图：将写入 1 张（其中覆盖 1 张），将移除 1 张", "分镜图：将写入 1 张（其中覆盖 0 张），将移除 1 张",
+            "章节音频：将写入 1 条（其中覆盖 1 条），将移除 1 条")) assertTrue(summary, expected in summary.lines())
+    }
 }

@@ -1,6 +1,10 @@
 package io.legado.app.help.readaloud.voice
 
 import io.legado.app.support.importBooksZip
+import io.legado.app.help.readaloud.cardfirst.manifest
+import io.legado.app.domain.model.readaloud.SpeechRoleType
+import io.legado.app.domain.model.readaloud.v4.RaSegment
+import io.legado.app.help.readaloud.playback.ReadAloudAudioCacheKeys
 import android.app.Application
 import io.legado.app.data.repository.*
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
@@ -353,4 +357,149 @@ class VoiceLifecycleR2Test {
         } finally { after.close() }
     }
 
+    @Test fun failedDeploymentIsReleasedButQueryDenialResumesOnlyItsOwnId() = local { f,s ->
+        f.enableDesign(s.url("/v1").toString(), true)
+        val k = f.bookKey
+        val id = f.room.cards.createCard(k,"林语","核心","女","青年",0,emptyList()).internalId
+        val ref = requireNotNull(f.routes.current()?.design)
+        val operation = "$k:$id:0:${ref.model.modelId}"
+        fun command(action: String) {
+            val input = JSONObject(s.wire("/api/v1$CUSTOMIZE").body!!.utf8()).getJSONObject("input")
+            assertEquals(action, input.getString("action"))
+            if (action != "create_voice") assertEquals("slot-one", input.getString("voice_id"))
+        }
+        s.answer("""{"output":{"voice_id":"slot-one","preview_audio":{"data":"$b64"}}}""")
+        s.answer("""{"request_id":"deny-id","output":{"code":"PermissionDenied","message":"private-echo"}}""")
+        val diagnostic = f.designs.redesign(k, id).exceptionOrNull()?.message.orEmpty()
+        assertTrue(diagnostic, "查询 POST" in diagnostic && "code=PermissionDenied" in diagnostic && "request_id=deny-id" in diagnostic)
+        assertFalse("private-echo" in diagnostic); assertNull(f.room.cards.voice(id))
+        command("create_voice"); command("query_voice")
+        assertEquals("slot-one", f.cloud.pending(ref.provider.owner, operation))
+        assertArrayEquals(wav, f.cloud.preview(ref.provider.owner, "slot-one"))
+        s.answer("""{"output":{"voice_id":"slot-one","status":"FAILED"}}""")
+        s.answer("""{"success":true}""")
+        f.designs.ensureDesigned(k, listOf(id), f.room.gate.generation())
+        command("query_voice"); command("delete_voice")
+        f.cloud.replay().join()
+        assertNull(f.cloud.preview(ref.provider.owner, "slot-one"))
+        val after = CloudVoiceDeletes(f.app, f.models, f.designClients, f.db)
+        try {
+            val failure = runCatching { after.pending(ref.provider.owner, operation) }.exceptionOrNull()
+            assertTrue(failure?.message.orEmpty().contains("部署失败"))
+        } finally { after.close() }
+        f.designs.ensureDesigned(k, listOf(id), f.room.gate.generation())
+        assertNull(f.room.cards.voice(id)); assertEquals(4, s.requestCount)
+        s.answer("""{"output":{"voice_id":"explicit-redesign"}}""")
+        s.answer("""{"output":{"status":"OK"}}""")
+        f.designs.redesign(k,id).getOrThrow()
+        assertEquals("explicit-redesign", f.room.cards.voice(id)?.cloudVoiceId); assertEquals(6, s.requestCount)
+    }
+
+    @Test fun portableCloudPreviewAndBorrowerReachANewDatabaseAndUseOnlyClone() = runBlocking {
+        MockWebServer().use { s ->
+            s.start()
+            val key = "r3-portable-book"
+            val out = ByteArrayOutputStream()
+            val ids = CardFirstIntegrationFixture().use { f ->
+                val ids = listOf("原身", "化身").map { f.room.cards.createCard(key,it,"核心","女","青年",0,emptyList()).internalId }
+                val path = f.refs.save(key, ids.first(), VoiceRefAudioProcessor.normalize(wav))
+                val binding = io.legado.app.data.entities.readaloud.RaCardVoiceEntity(ids.first(),key,voiceMode="design_cloud",
+                    cloudVoiceId="private-cloud-resource",localRefPath=path,refTranscript=SAMPLE,designProviderId="origin",designModelId="model")
+                f.room.cards.bindVoice(binding)
+                f.room.cards.bindVoice(binding.copy(internalCardId=ids.last(),voiceFromCardId=ids.first(),source="voiceFrom"))
+                val options = BookZipExportOptions(true,false,false,false)
+                assertEquals(1,f.maintenance.exportBooksZip(listOf(key),out,options))
+                assertEquals(binding,f.room.cards.voice(ids.first()))
+                val book = out.manifest().books.single()
+                assertEquals(setOf("voices/"+path.substringAfterLast('/')),book.mediaSha256.keys)
+                assertEquals(2,book.cardVoices.size)
+                assertTrue(book.cardVoices.all { it.voiceMode=="design_local" && it.cloudVoiceId=="" && it.refTranscript==SAMPLE && it.localRefPath==path })
+                java.util.zip.ZipInputStream(out.toByteArray().inputStream()).use { z ->
+                    while (true) {
+                        val item = z.nextEntry ?: break
+                        if (item.name.endsWith(".json")) assertFalse("private-cloud-resource" in z.readBytes().decodeToString())
+                    }
+                }
+                val lean = ByteArrayOutputStream()
+                val noRefs = options.copy(includeVoiceRefs=false)
+                assertEquals(1,f.maintenance.exportBooksZip(listOf(key),lean,noRefs))
+                assertEquals(2,f.maintenance.estimateExportSizeBytes(listOf(key),noRefs).omittedVoices.size)
+                assertTrue(lean.manifest().books.single().cardVoices.all { it.voiceMode=="pool" && it.refTranscript=="" && it.localRefPath=="" && it.cloudVoiceId=="" })
+                assertTrue(requireNotNull(f.aiVoice.preview(binding)).delete())
+                ids
+            }
+            CardFirstIntegrationFixture().use { f ->
+                assertTrue(f.room.cards.cards(key).isEmpty())
+                f.enableDesign(s.url("/v1").toString())
+                val imported = f.maintenance.importBooksZip(out.toByteArray().inputStream())
+                assertTrue(imported.second, imported.first)
+                val rows = ids.map { requireNotNull(f.room.cards.voice(it)) }
+                assertEquals(ids.first(), rows.last().voiceFromCardId)
+                assertEquals(rows.first().localRefPath,rows.last().localRefPath)
+                for (v in rows) {
+                    assertEquals("design_local",v.voiceMode); assertEquals("",v.cloudVoiceId); assertEquals(SAMPLE,v.refTranscript)
+                    val clip = VoiceRefAudioProcessor.normalize(requireNotNull(f.aiVoice.preview(v)).readBytes())
+                    assertEquals("wav",clip.ext); assertArrayEquals(wav,clip.bytes); assertEquals(9.0,clip.seconds,0.0)
+                }
+                val source = object: SpeechVoiceSource {
+                    override suspend fun byTag(tag:String):ReadAloudVoice? = error("不得改池")
+                    override suspend fun narrator() = ReadAloudVoice("n","fixture","n","n","旁白")
+                    override suspend fun defaultDialog(gender:String,seed:Int):ReadAloudVoice? = error("不得换默认声线")
+                }
+                val build = BuildSpeechPlanUseCase(f.room.cards,source,f.aiVoice,f.designs)
+                val lines = ids.mapIndexed { i,id -> RaSegment("l$i","a",key,0,i,0,2,0,"原文",SpeechRoleType.Character,characterId=id) }
+                val plan = build(key, lines, cachedScriptGeneration=f.room.gate.generation())
+                assertEquals(ids, plan.map { it.voice?.speakerId }); assertTrue(plan.all { it.fallbackVoices.isEmpty() })
+                assertEquals(0,s.requestCount)
+                val clip = Base64.getEncoder().encodeToString(silent)
+                s.answer("""{"choices":[{"message":{"audio":{"data":"$clip"}}}]}""")
+                val target = File(f.app.cacheDir,"r3-portable-clone.mp3")
+                assertTrue(f.aiVoice.synthesize(requireNotNull(plan.last().voice),"原文","平静","",target).ok)
+                assertArrayEquals(silent,target.readBytes()); assertEquals(1,s.requestCount)
+                val body = JSONObject(s.wire("/v1/chat/completions").body!!.utf8())
+                assertEquals("mimo-v2.5-tts-voiceclone",body.getString("model"))
+                assertEquals("data:audio/wav;base64,$b64",body.getJSONObject("audio").getString("voice"))
+            }
+        }
+    }
+
+    @Test fun changingOnlyDesignKeepsCloneKeyButSwitchingCloneRejectsAnInflightReply() = local { f,s ->
+        f.bind(s,fish=true)
+        val k = f.bookKey
+        val id = f.room.cards.createCard(k,"安安","核心","女","青年",0,emptyList()).internalId
+        val path = f.refs.save(k,id,VoiceRefAudioProcessor.normalize(wav))
+        val row = io.legado.app.data.entities.readaloud.RaCardVoiceEntity(id,k,voiceMode="design_cloud",locked=true,
+            cloudVoiceId="previous-cloud",localRefPath=path,refTranscript=SAMPLE,designProviderId="origin",designModelId="model")
+        f.room.cards.bindVoice(row)
+        val cfg = f.models.load()
+        val old = cfg.queueRefs("synthVoiceClone").single()
+        val second = old.model.copy(id="m2",modelId="fish-audio/s3-pro")
+        assertTrue(f.models.save(cfg.copy(models=cfg.models+second)))
+        suspend fun selected() = requireNotNull(f.aiVoice.voice(row, f.routes.current()))
+        fun key(v: ReadAloudVoice) = ReadAloudAudioCacheKeys.voiceKey(v,"平静","轻读",SpeechRoleType.Character)
+        val initial = selected()
+        assertTrue(f.models.updateStage("synthVoiceDesign",emptyList()))
+        assertEquals(key(initial),key(selected())); assertTrue(f.aiVoice.current(initial))
+        val newId = f.room.cards.createCard(k,"新人","核心","女","青年",0,emptyList()).internalId
+        assertEquals("未配置声音设计模型",f.designs.redesign(k,newId).exceptionOrNull()?.message)
+        f.designs.ensureDesigned(k, listOf(id,newId), f.room.gate.generation())
+        assertEquals(0,s.requestCount)
+        val target = File(f.app.cacheDir,"r3-guarded.mp3").apply { writeBytes(silent) }
+        coroutineScope {
+            val reply = async(Dispatchers.IO) { f.aiVoice.synthesize(initial,"原文","平静","轻读",target) }
+            try {
+                assertEquals("fish-audio/s3-pro-free",JSONObject(s.wire("/relay/compat/v1/audio/speech").body!!.utf8()).getString("model"))
+                assertTrue(f.models.updateStage("synthVoiceClone",listOf("m2")))
+            } finally { s.enqueue(MockResponse.Builder().addHeader("Content-Type","audio/mpeg").body(Buffer().write(silent.copyOf(192))).build()) }
+            val result = withTimeout(8000) { reply.await() }
+            assertFalse(result.ok); assertTrue(result.reason.orEmpty().contains("声线已变更"))
+        }
+        assertNotEquals(key(initial),key(selected())); assertFalse(f.aiVoice.current(initial))
+        assertArrayEquals(silent,target.readBytes()); assertEquals(row,f.room.cards.voice(id)); assertEquals(1,s.requestCount)
+        val badDest = File(target,"impossible.mp3")
+        s.mp3()
+        val failed = f.aiVoice.synthesize(selected(),"原文","平静","轻读",badDest)
+        assertFalse(failed.ok); assertTrue(failed.reason.orEmpty().contains("落盘失败")); assertEquals(0,failed.retries)
+        assertEquals(2,s.requestCount); assertArrayEquals(wav,requireNotNull(f.aiVoice.preview(row)).readBytes())
+    }
 }

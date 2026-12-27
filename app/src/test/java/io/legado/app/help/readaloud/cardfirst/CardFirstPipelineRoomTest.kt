@@ -396,9 +396,9 @@ class CardFirstPipelineRoomTest {
             server.start()
             CardFirstIntegrationFixture().use { f ->
                 f.enableDesign(server.url("/v1").toString())
-                val data = java.util.Base64.getEncoder().encodeToString(ByteArray(192).apply {
-                    this[0] = -1; this[1] = 0xf3.toByte(); this[2] = 0x84.toByte()
-                })
+                val data = java.util.Base64.getEncoder().encodeToString(
+                    requireNotNull(javaClass.getResourceAsStream("/r3/quiet.mp3")).use { it.readBytes() }
+                )
                 repeat(2) { server.enqueue(mockwebserver3.MockResponse.Builder()
                     .body("""{"choices":[{"message":{"audio":{"data":"$data"}}}]}""").build()) }
                 val names = listOf("沈渊", "白灵", "小五", "老汉", "播报器", "沈渊(魔化)")
@@ -473,9 +473,9 @@ class CardFirstPipelineRoomTest {
             server.start()
             CardFirstIntegrationFixture().use { f ->
                 f.enableDesign(server.url("/v1").toString())
-                val data = java.util.Base64.getEncoder().encodeToString(ByteArray(192).apply {
-                    this[0] = -1; this[1] = 0xf3.toByte(); this[2] = 0x84.toByte()
-                })
+                val data = java.util.Base64.getEncoder().encodeToString(
+                    requireNotNull(javaClass.getResourceAsStream("/r3/quiet.mp3")).use { it.readBytes() }
+                )
                 server.enqueue(mockwebserver3.MockResponse.Builder().body("""{"choices":[{"message":{"audio":{"data":"$data"}}}]}""").build())
                 val input = f.input(text = "顾言立在窗边。他向门口招了招手。")
                 f.response = { request -> if (request.getString("model") == "stage1")

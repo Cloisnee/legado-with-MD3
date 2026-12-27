@@ -728,7 +728,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                                 stillCurrent = { aiVoice.current(routedVoice) },
                             ) { partFile ->
                                 when (routedVoice.engineType) {
-                                    ReadAloudVoice.ENGINE_SYSTEM -> {
+                                    ReadAloudVoice.ENGINE_SYSTEM -> attempt.system {
                                         val config = runCatching {
                                             GSON.fromJson(
                                                 routedVoice.traitsJson,
@@ -736,19 +736,18 @@ class HttpReadAloudService : BaseReadAloudService(),
                                             )
                                         }.getOrNull() ?: SystemTtsVoiceConfig()
                                         // 全局语速已改为播放端变速, 系统合成只使用音色自带语速, 避免叠加
-                                        if (systemTtsFileSynthesizer.synthesize(
-                                                routedVoice.engineId,
-                                                routedVoice.speakerId,
-                                                speakText,
-                                                partFile,
-                                                config.speechRate ?: 1f,
-                                                config.pitch ?: 1f,
-                                            )
-                                        ) null else "系统TTS合成失败"
+                                        systemTtsFileSynthesizer.synthesize(
+                                            routedVoice.engineId,
+                                            routedVoice.speakerId,
+                                            speakText,
+                                            partFile,
+                                            config.speechRate ?: 1f,
+                                            config.pitch ?: 1f,
+                                        )
                                     }
 
-                                    ReadAloudVoice.ENGINE_AI_VOICE -> attempt.ai(aiVoice.synthesize(routedVoice, speakText, cueEmotion,
-                                        cue?.instruction.orEmpty(), partFile))
+                                    ReadAloudVoice.ENGINE_AI_VOICE -> attempt.ai { aiVoice.synthesize(routedVoice, speakText, cueEmotion,
+                                        cue?.instruction.orEmpty(), partFile) }
                                     ReadAloudVoice.ENGINE_TTS_SERVER -> attempt.synthesizeWithRetry(ttsMaxRetryCount) {
                                         // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
                                         // 情绪按冻结计划下发（角色“平静”原样保留）；插件经 ttsrv.tts.emotion 读取
@@ -1035,8 +1034,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                 stillCurrent = { aiVoice.current(routedVoice) },
             ) { partFile ->
                 when (routedVoice.engineType) {
-                    ReadAloudVoice.ENGINE_AI_VOICE -> attempt.ai(aiVoice.synthesize(routedVoice, speakText, cue?.emotion.orEmpty(),
-                        cue?.instruction.orEmpty(), partFile))
+                    ReadAloudVoice.ENGINE_AI_VOICE -> attempt.ai { aiVoice.synthesize(routedVoice, speakText, cue?.emotion.orEmpty(),
+                        cue?.instruction.orEmpty(), partFile) }
                     ReadAloudVoice.ENGINE_TTS_SERVER -> attempt.synthesizeWithRetry(ttsMaxRetryCount) {
                         // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
                         ttsServerSynthesizer.synthesize(
@@ -1304,15 +1303,15 @@ class HttpReadAloudService : BaseReadAloudService(),
     override fun onPlayerError(error: PlaybackException) {
         super.onPlayerError(error)
         AppLog.putAudio(
-            "【音频缓存·${chapterTag()}】播放失败已跳过本条 #$nowSpeak: ${error.localizedMessage} | " +
+            "【音频缓存·${chapterTag()}】播放失败已跳过本条 #$nowSpeak: ${error.errorCode} | " +
                 snippet(contentList.getOrNull(nowSpeak).orEmpty()),
             error,
         )
         deleteCurrentSpeakFile()
         playErrorNo++
         if (playErrorNo >= 5) {
-            toastOnUi("朗读连续5次错误, 最后一次错误代码(${error.localizedMessage})")
-            AppLog.putAudio("朗读连续5次错误, 最后一次错误代码(${error.localizedMessage})", error)
+            toastOnUi("朗读连续5次错误, 最后一次错误代码(${error.errorCode})")
+            AppLog.putAudio("朗读连续5次错误, 最后一次错误代码(${error.errorCode})", error)
             pauseReadAloud()
         } else {
             if (exoPlayer.hasNextMediaItem()) {

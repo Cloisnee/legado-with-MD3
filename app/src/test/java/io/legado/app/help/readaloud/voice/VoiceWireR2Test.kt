@@ -350,4 +350,24 @@ class VoiceWireR2Test {
         }
     }
 
+    @Test fun oppositeDirectionsAndReplayStayInMimoAndDashscopeFieldsOnly() = runBlocking {
+        MockWebServer().use { s ->
+            s.start()
+            val client = VoiceSynthClients()
+            for (instruction in listOf("慢慢放低声音", "大声疾呼", "", "慢慢放低声音")) {
+                s.reply("""{"choices":[{"message":{"audio":{"data":"$b64"}}}]}""".encodeToByteArray())
+                assertArrayEquals(frame,client.synthesize(s.ref("mimo_vc"),"别走。","平静",instruction,frame,SAMPLE,"",3000))
+                val messages = JSONObject(s.next("/v1/chat/completions").body!!.utf8()).getJSONArray("messages")
+                assertEquals(if (instruction.isEmpty()) 1 else 2, messages.length())
+                if (instruction.isNotEmpty()) assertEquals(instruction,messages.getJSONObject(0).getString("content"))
+                assertEquals("别走。",messages.getJSONObject(messages.length()-1).getString("content"))
+                s.reply("""{"output":{"audio":{"data":"$b64"}}}""".encodeToByteArray())
+                assertArrayEquals(frame,client.synthesize(s.ref("dashscope_vd"),"别走。","平静",instruction,null,"","fixture",3000))
+                val input = JSONObject(s.next("/api/v1/services/audio/tts/SpeechSynthesizer").body!!.utf8()).getJSONObject("input")
+                assertEquals("别走。", input.getString("text")); assertEquals(instruction.isNotEmpty(),input.has("instruction"))
+                assertEquals(instruction,input.optString("instruction"))
+            }
+            assertEquals(8,s.requestCount)
+        }
+    }
 }

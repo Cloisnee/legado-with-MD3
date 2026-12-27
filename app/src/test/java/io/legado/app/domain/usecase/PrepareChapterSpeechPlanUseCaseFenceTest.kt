@@ -154,9 +154,9 @@ class PrepareChapterSpeechPlanUseCaseFenceTest {
                 assertEquals("", reset.cloudVoiceId)
                 f.requests.clear()
                 f.enableDesign(server.url("/v1").toString())
-                val data = java.util.Base64.getEncoder().encodeToString(ByteArray(192).apply {
-                    this[0] = -1; this[1] = 0xf3.toByte(); this[2] = 0x84.toByte()
-                })
+                val data = java.util.Base64.getEncoder().encodeToString(
+                    requireNotNull(javaClass.getResourceAsStream("/r3/quiet.mp3")).use { it.readBytes() }
+                )
                 server.enqueue(mockwebserver3.MockResponse.Builder()
                     .body("""{"choices":[{"message":{"audio":{"data":"$data"}}}]}""").build())
                 val prepare = useCase(f)

@@ -77,6 +77,22 @@ internal object ChapterEvidence {
         // can connect the cited action to the speaker even when their display name is absent.
         val kin = listOf("妹妹","哥哥","姐姐","弟弟","母亲","父亲","儿子","女儿","丈夫","妻子")
         fun anchors(text: String) = text.windowed(2).filter { it.all(Char::isLetterOrDigit) }.toSet()
+        // A relationship alone is not a locator: “张三的妹妹” cannot locate 林溪的妹妹.
+        // Keep the attributed reason even when its citation must be dropped.
+        val kinOwners = history.associate { person -> person.cardId to
+            (person.document.details.identity.map { it.value } + person.document.summary.text) }
+        fun linkedRelation(id: String, text: String, reason: String) = kin.any { relation ->
+            if (relation !in text || relation !in reason) return@any false
+            if ("的$relation" in text) {
+                val owner = text.substringBefore("的$relation").takeLastWhile(Char::isLetter)
+                if (owner.length >= 2 && (listOf(reason) + kinOwners[id].orEmpty()).none {
+                        owner.takeLast(2) in it }) return@any false
+            }
+            val candidates = kinOwners.filterValues { facts -> facts.any { relation in it } }.keys
+            val sharedAction = (anchors(reason) intersect anchors(text)).any { relation !in it &&
+                it.none { c -> c in relation } && it !in setOf("原文", "出现", "本章", "提及", "正在") }
+            (candidates.size == 1 && id in candidates) || (candidates.isEmpty() && sharedAction)
+        }
         val ages = history.associate { it.cardId to it.ageBand } + fresh.associate { it.tempId to it.base.age.value }
         val stagesLinked = fresh.associate { it.tempId to it.linkedCards.map { link -> link.id }.toSet() }
         fun distinguish(id: String, reason: String): Boolean {
@@ -115,7 +131,7 @@ internal object ChapterEvidence {
                     val text = row.text
                     val words = anchors(text)
                     val explicitOther = names.keys.any { it != id && direct(it,text) }
-                    val relationship = kin.any { it in text && it in reason }
+                    val relationship = linkedRelation(id, text, reason)
                     val descriptive = words.any { it in own && it in clue } && terms(id).any { term ->
                         term !in text && !CardTextUtils.isGeneric(term) && anchors(term).any { it in words } }
                     direct(id,text) || relationship || (!explicitOther && descriptive) ||
@@ -130,6 +146,7 @@ internal object ChapterEvidence {
                         val n = row.sliceNo
                         if (n in located || (n-1 !in located && n+1 !in located)) continue
                         if (names.keys.any { it != id && direct(it,row.text) } && !direct(id,row.text)) continue
+                        if (kin.any { "的$it" in row.text } && !direct(id, row.text) && !linkedRelation(id, row.text, reason)) continue
                         if (row.dialogue || row.text.endsWith('：') || anchors(row.text).any(clue::contains) ||
                             (n-1 in located && row.text.first() in "他她它")) changed = located.add(n) || changed
                     }

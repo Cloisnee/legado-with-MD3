@@ -6,6 +6,9 @@ import mockwebserver3.MockResponse
 import com.sun.net.httpserver.HttpServer
 import io.legado.app.data.repository.AiModelEntry
 import io.legado.app.data.repository.AiProvider
+import io.legado.app.help.readaloud.analysis.ModelAttempts
+import io.legado.app.help.readaloud.analysis.ModelFailure
+import io.legado.app.help.readaloud.analysis.FailureKind
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -101,7 +104,7 @@ class ImageSynthClientsTest {
         Fixture({ hit -> when {
             hit.path.endsWith("/images/edits")->404 to """{"error":{"message":"not supported"}}"""
             hit.path.endsWith("/images/generations") && "extra_body" in json(hit) -> 200 to imgJson()
-            hit.path.endsWith("/images/generations") -> 422 to "{}"
+            hit.path.endsWith("/images/generations") -> 422 to """{"error":{"message":"unknown field: image"}}"""
             else->404 to "{}"
         } }).use { f ->
             val client=ImageSynthClients();val provider=f.provider()
@@ -242,7 +245,7 @@ class ImageSynthClientsTest {
                 server.start()
                 val provider = AiProvider("p", "兼容", server.url("/v1").toString(), "fixture", kind = "image", supportsImg2Img = true)
                 val client = ImageSynthClients()
-                repeat(i) { server.enqueue(MockResponse.Builder().code(if (it % 2 == 0) 400 else 415).body("{}").build()) }
+                repeat(i) { server.enqueue(MockResponse.Builder().code(if (it % 2 == 0) 400 else 415).body("""{"error":{"message":"unsupported parameter: images"}}""").build()) }
                 repeat(2) {
                     server.enqueue(MockResponse.Builder().body(imgJson()).build())
                     assertEquals(route, client.synthesize(provider, AiModelEntry("m", "p", "编辑", "image"),
@@ -257,6 +260,100 @@ class ImageSynthClientsTest {
                     assertTrue("$route requires $field", field in body)
                 }
             }
+        }
+    }
+
+    @Test fun generationDenialsAndUncertainTaskSubmissionsNeverNegotiateOrRetry() = runBlocking {
+        for ((status, payload, platform) in listOf(
+            Triple(400, """{"error":{"code":"content_policy_violation","message":"rejected image_size"}}""", "sensenova_image"),
+            Triple(400, "{}", "sensenova_image"),
+            Triple(200, """{"error":{"code":"permission_denied"}}""", "sensenova_image"),
+            Triple(200, """{"output":{"error":{"code":"insufficient_quota"}}}""", "dashscope_wanx"),
+            Triple(503, "{}", "dashscope_wanx"), Triple(200, "{}", "dashscope_wanx"), Triple(200, "<html>", "dashscope_wanx"),
+        )) Fixture({ status to payload }).use { f ->
+            val attempts = ModelAttempts(2, 1)
+            val client = ImageSynthClients()
+            val result = runCatching { attempts.run {
+                client.synthesize(f.provider(platform), f.model(), ImageGenRequest("窗外", referenceImages = listOf(png)))
+            } }
+            assertEquals(FailureKind.TERMINAL, (result.exceptionOrNull() as ModelFailure).kind)
+            assertEquals(1, f.hits.size); assertEquals(0, attempts.repeats)
+        }
+    }
+
+    @Test fun asyncJobsSeparateBooksAndRetryOnlyTheSameDownloadOnBadBytesOrHttp503() = runBlocking {
+        var submitted = 0
+        var downloads = 0
+        var base = ""
+        Fixture({ hit -> when {
+            hit.method == "POST" -> 200 to """{"output":{"task_id":"job${++submitted}"}}"""
+            "/tasks/" in hit.path -> 200 to """{"output":{"task_status":"SUCCEEDED","results":[{"url":"$base/lost"}]}}"""
+            else -> (if (++downloads == 1) 503 else 200) to "bad data"
+        } }).use { f ->
+            base = f.base
+            val client = ImageSynthClients()
+            val request = ImageGenRequest("同一画面", taskLabel = "镜1·行1-3", taskKey = "A|0|shot|1")
+            suspend fun attempt(r: ImageGenRequest) = client.synthesize(f.provider("dashscope_wanx"), f.model(), r)
+            val ledger = ModelAttempts(2, 1)
+            assertTrue(runCatching { ledger.run { attempt(request) } }.isFailure)
+            assertEquals(1, ledger.respFails); assertEquals(2, ledger.validFails); assertEquals(2, ledger.repeats)
+            assertTrue(runCatching { attempt(request.copy(taskKey = "B|0|shot|1")) }.isFailure)
+            assertEquals(2, submitted)
+            assertEquals(listOf("job1", "job1", "job1", "job2"), f.hits.filter { "/tasks/" in it.path }.map { it.path.substringAfterLast('/') })
+            assertTrue(f.hits.filter { it.path.endsWith("lost") }.all { "authorization" !in it.headers })
+        }
+    }
+
+    @Test fun imageHttpErrorsKeepOnlySafeStepCodeAndRequestNumber() = runBlocking {
+        Fixture({ 403 to """{"error":{"code":"AccessDenied","message":"private-echo fixture-secret"},"requestId":"r-403"}""" }).use { f ->
+            val failure = runCatching {
+                ImageSynthClients().synthesize(f.provider(), f.model(), ImageGenRequest("private-echo"))
+            }.exceptionOrNull() as ModelFailure
+            assertEquals(FailureKind.TERMINAL, failure.kind); assertEquals(403, failure.statusCode)
+            assertEquals("生图 POST · HTTP 403 · code=AccessDenied · message=鉴权或权限不足 · request_id=r-403", failure.message)
+            assertEquals(1, f.hits.size)
+        }
+    }
+
+    @Test fun arrayCapabilityMatrixAlwaysBindsOnlyTheImagesActuallySent() = runBlocking {
+        Fixture({ 200 to imgJson() }).use { f ->
+            var limit: Int? = null
+            val client = ImageSynthClients { route, model ->
+                assertEquals("siliconflow_image", route); assertEquals("fixture-image", model); limit
+            }
+            for (n in listOf(1,2,3,5)) for (cap in listOf(0,1,2,5,null)) {
+                limit = cap
+                val refs = List(n) { byteArrayOf((it+1).toByte()) }
+                val people = List(n) { "角色${it+1}（白衣）" }
+                val output = client.synthesize(f.provider("siliconflow_image"), f.model(),
+                    ImageGenRequest("同框", referenceImages = refs, referenceBindings = people))
+                val expected = minOf(n, cap ?: n)
+                assertEquals(expected, output.refsUsed); assertEquals(cap?.toString() ?: "未知", output.referenceLimit)
+                assertEquals("未知", output.serverReferenceCount)
+                val body = json(f.hits.last())
+                val actual = body["images"]?.jsonArray.orEmpty().map { it.jsonObject.getValue("url").jsonPrimitive.content }
+                assertEquals(refs.take(expected).map { "data:image/jpeg;base64,${b64(it)}" }, actual)
+                val prompt = body.getValue("prompt").jsonPrimitive.content
+                people.forEachIndexed { i, name ->
+                    assertTrue(name in prompt); assertEquals(i < expected, "参考图${i+1} = $name" in prompt)
+                }
+            }
+            assertEquals(20,f.hits.size)
+        }
+    }
+
+    @Test fun fallbackRecomputesBindingsAfterChangingFromArrayToOneImage() = runBlocking {
+        Fixture({ hit -> if (hit.path.endsWith("generations") && "init_image" in json(hit)) 200 to imgJson() else 415 to "{}" }).use { f ->
+            val people = listOf("林溪", "小雨", "小鱼")
+            val req = ImageGenRequest("街道",referenceImages=List(3) { byteArrayOf(it.toByte()) },referenceBindings=people)
+            val output = ImageSynthClients().synthesize(f.provider(),f.model(),req)
+            assertEquals(7,f.hits.size); assertEquals(1,output.refsUsed); assertEquals("1",output.referenceLimit)
+            val first = json(f.hits.first()); val last = json(f.hits.last())
+            assertEquals(3,first.getValue("images").jsonArray.size)
+            assertTrue("参考图3 = 小鱼" in first.getValue("prompt").jsonPrimitive.content)
+            assertEquals(first.getValue("images").jsonArray.first().jsonObject.getValue("image_url"), last.getValue("init_image"))
+            val prompt = last.getValue("prompt").jsonPrimitive.content
+            assertTrue("参考图1 = 林溪" in prompt && "无参考图角色：小雨；小鱼" in prompt); assertFalse("参考图2" in prompt)
         }
     }
 }
