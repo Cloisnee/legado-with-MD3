@@ -238,11 +238,12 @@ class VisualGenerationPipelineRoomTest {
         CardFirstIntegrationFixture(client).use { f ->
             configure(f)
             val card=f.room.cards.createCard(f.bookKey,"小五","核心","男","幼年",0,emptyList())
+            val ref=CardRef(f.bookKey,f.sourceKey,0,"hash",1)
             val initial=requireNotNull(f.room.cards.document(card)).copy(
-                base=requireNotNull(f.room.cards.document(card)).base.copy(bodyForm=CardFact("非人形","原文说明")),
+                base=requireNotNull(f.room.cards.document(card)).base.copy(bodyForm=CardFact("非人形","原文说明",listOf(ref))),
                 details=io.legado.app.domain.model.readaloud.cards.CardDetails(
-                    identity=listOf(CardFact("天火狼","物种")),
-                    appearance=listOf(CardFact("绿眼睛","外观"),CardFact("尾巴最大","外观")),
+                    identity=listOf(CardFact("天火狼","物种",listOf(ref))),
+                    appearance=listOf(CardFact("绿眼睛","外观",listOf(ref)),CardFact("尾巴最大","外观",listOf(ref))),
                 ),
             )
             val row=requireNotNull(f.room.cards.card(card.internalId))
@@ -460,7 +461,7 @@ class VisualGenerationPipelineRoomTest {
             val cgRequest=client.requests.first{it.prompt.contains("CG相遇")}
             val sceneRequest = client.requests.single { street in it.prompt }
             assertEquals(1,cgRequest.referenceImages.size)
-            assertTrue(cgRequest.prompt.contains("CG角色"))
+            assertTrue(cgRequest.referenceBindings.single().startsWith("CG角色（"))
             assertTrue(sceneRequest.referenceImages.isEmpty())
             assertTrue(sceneRequest.referenceLabels.isEmpty())
             val prompt = sceneRequest.prompt
@@ -586,8 +587,9 @@ class VisualGenerationPipelineRoomTest {
 
     private suspend fun characterWithAppearance(f:CardFirstIntegrationFixture,name:String,role:String="核心"):String {
         val card=f.room.cards.createCard(f.bookKey,name,role,"女","青年",0,emptyList())
+        val ref=CardRef(f.bookKey,f.sourceKey,0,"hash",1)
         val doc=requireNotNull(f.room.cards.document(card)).let { it.copy(details=it.details.copy(
-            appearance=listOf(CardFact("银色长发与蓝色外套","本章正文")))) }
+            appearance=listOf(CardFact("银色长发与蓝色外套","本章正文",listOf(ref))))) }
         f.db.characterCardDao.updateHead(card.internalId,card.displayName,card.roleType,card.gender,card.ageBand,
             card.aliasesJson,card.hasOpenDoubts,f.room.cards.encode(doc),card.lastChapter,card.currentChapter,
             card.appearanceCount,System.currentTimeMillis())
@@ -605,17 +607,16 @@ class VisualGenerationPipelineRoomTest {
             configure(f,portrait=false)
             val one=characterWithAppearance(f,"有图角色")
             val two=characterWithAppearance(f,"无图角色")
-            val stored=f.visualStorage.saveImage(f.bookKey,"portraits","existing_base",client.png,768)
-            f.visual.insertAsset(RaVisualAssetEntity("existing-${f.bookKey}",f.bookKey,"portrait_base",one,styleCardId=VisualStyleStore.DEFAULT,
-                status="READY",filePath=stored.relativePath))
+            anchor(f,one,0,0,Color.BLUE)
             val shot=cg(f,listOf(one,two));insertShotPlan(f,listOf(shot))
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
             awaitShots(f){it.single().status=="READY"}
             val request=client.requests.single()
             assertEquals(1,request.referenceImages.size)
-            assertTrue(request.prompt.contains("有图角色"))
-            assertTrue(request.prompt.contains("无图角色"))
-            assertTrue(request.prompt.contains("银色长发与蓝色外套"))
+            assertTrue(request.referenceBindings.single().startsWith("有图角色（"))
+            val missing=request.unreferencedDescriptions.single()
+            assertTrue(missing.startsWith("无图角色（"))
+            assertTrue("银色长发与蓝色外套" in missing)
             assertEquals(1,f.visual.assetsOfBook(f.bookKey).size)
         }
     }
@@ -629,7 +630,7 @@ class VisualGenerationPipelineRoomTest {
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
             awaitShots(f){it.single().status=="READY"}
             assertTrue(client.requests.single().referenceImages.isEmpty())
-            assertTrue(client.requests.single().prompt.contains("纯描述角色：年轻女子、银色长发与蓝色外套"))
+            assertEquals(listOf("纯描述角色（年轻女子、银色长发与蓝色外套）"), client.requests.single().unreferencedDescriptions)
             assertFalse(client.requests.single().prompt.contains("女、青年"))
         }
     }
@@ -651,7 +652,7 @@ class VisualGenerationPipelineRoomTest {
             assertTrue(client.requests.none{it.prompt.contains("收口CG相逢")})
             client.release!!.complete(Unit)
             awaitShots(f){it.single().status=="READY"}
-            assertEquals(setOf(id,second),f.visual.assetsOfBook(f.bookKey).map{it.internalCardId}.toSet())
+            assertEquals(setOf(id,second,third),f.visual.assetsOfBook(f.bookKey).map{it.internalCardId}.toSet())
             val request=client.requests.single{it.prompt.contains("收口CG相逢")}
             assertEquals(2,request.referenceImages.size)
             assertTrue(request.prompt.contains("无台词在场角色"))
@@ -672,7 +673,7 @@ class VisualGenerationPipelineRoomTest {
             awaitShots(f){it.single().status=="READY"}
             assertEquals(1,client.requests.size)
             assertTrue(client.requests.single().referenceImages.isEmpty())
-            assertTrue(client.requests.single().prompt.contains("已关闭路人：年轻女子、银色长发与蓝色外套"))
+            assertEquals(listOf("已关闭路人（年轻女子、银色长发与蓝色外套）"), client.requests.single().unreferencedDescriptions)
             assertFalse(client.requests.single().prompt.contains("女、青年"))
             assertEquals("PENDING",f.visual.assetsOfBook(f.bookKey).single().status)
         }
@@ -690,7 +691,7 @@ class VisualGenerationPipelineRoomTest {
             awaitShots(f){it.single().status=="READY"}
             assertEquals(1,client.requests.size)
             assertTrue(client.requests.single().referenceImages.isEmpty())
-            assertTrue(client.requests.single().prompt.contains("已失败角色：年轻女子、银色长发与蓝色外套"))
+            assertEquals(listOf("已失败角色（年轻女子、银色长发与蓝色外套）"), client.requests.single().unreferencedDescriptions)
             assertFalse(client.requests.single().prompt.contains("女、青年"))
             assertEquals("FAILED",f.visual.assetsOfBook(f.bookKey).single().status)
         }
@@ -714,7 +715,7 @@ class VisualGenerationPipelineRoomTest {
             assertEquals(2,client.requests.size)
             val request=client.requests.single{it.prompt.contains("收口CG相逢")}
             assertTrue(request.referenceImages.isEmpty())
-            assertTrue(request.prompt.contains("在途失败角色：年轻女子、银色长发与蓝色外套"))
+            assertEquals(listOf("在途失败角色（年轻女子、银色长发与蓝色外套）"), request.unreferencedDescriptions)
             assertFalse(request.prompt.contains("女、青年"))
         }
     }
@@ -934,7 +935,7 @@ class VisualGenerationPipelineRoomTest {
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, listOf(id))
             awaitShots(f) { it.single().status == "READY" }
             assertTrue(client.requests.single().referenceImages.isEmpty())
-            assertTrue("文字角色：年轻女子、银色长发与蓝色外套" in client.requests.single().prompt)
+            assertEquals(listOf("文字角色（年轻女子、银色长发与蓝色外套）"), client.requests.single().unreferencedDescriptions)
             assertTrue(f.visual.assetsOfBook(f.bookKey).isEmpty())
             f.styles.update { it.copy(autoStoryboardGenEnabled = false) }
             f.storyboardVisual.regenerateShot(shot.id, "手动重绘")
@@ -959,7 +960,8 @@ class VisualGenerationPipelineRoomTest {
             val early = "美艳、无机质双眸"
             val late = "$early、粉色貂毛大衣、额头血洞"
             for ((index, look) in listOf(0 to early, 4 to late)) {
-                val json = f.room.cards.encode(doc.copy(details = doc.details.copy(appearance = listOf(CardFact(look, "正文")))))
+                val ref = CardRef(f.bookKey, f.sourceKey, index, "hash", 1)
+                val json = f.room.cards.encode(doc.copy(details = doc.details.copy(appearance = listOf(CardFact(look, "正文", listOf(ref))))))
                 f.db.characterCardDao.upsertVersion(io.legado.app.data.entities.readaloud.RaCardVersionEntity(
                     "v$index", f.bookKey, id, card.cardId, index, "build$index", card.displayName, card.roleType,
                     card.gender, card.ageBand, cardDocumentJson = json))
@@ -979,7 +981,7 @@ class VisualGenerationPipelineRoomTest {
             awaitShots(f) { it.single().status == "READY" }
             awaitAssets(f) { rows -> rows.any { it.kind == "portrait_emotion" && it.status == "READY" } }
             val request = client.requests.single { "收口CG" in it.prompt }
-            assertTrue(early in request.prompt)
+            assertTrue(early in request.referenceBindings.single())
             assertTrue("无机质双眸" in client.requests.single { it.referenceImages.isEmpty() }.prompt)
             assertTrue(client.requests.none { "粉色貂毛大衣" in it.prompt || "额头血洞" in it.prompt })
             assertArrayEquals(base, request.referenceImages.single())
@@ -1179,7 +1181,7 @@ class VisualGenerationPipelineRoomTest {
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, emptyList())
             awaitShots(f) { it.single().status == "READY" }
             val req = client.requests.single()
-            assertEquals(listOf("宫理（年轻女子，银色长发与蓝色外套）", "池昕（年轻女子，银色长发与蓝色外套）"), req.referenceBindings)
+            assertEquals(listOf("宫理（年轻女子，本章特征：银色长发与蓝色外套）", "池昕（年轻女子，本章特征：银色长发与蓝色外套）"), req.referenceBindings)
             assertFalse("衣着严格与参考图一致" in req.prompt)
             assertTrue("服饰、姿态、站位与伤势严格遵循下方画面描述" in req.prompt)
             assertEquals(listOf("参考图1（宫理）：", "参考图2（池昕）："), req.referenceLabels)

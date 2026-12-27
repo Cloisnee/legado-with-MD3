@@ -8,4 +8,4 @@ import kotlinx.coroutines.CancellationException
 internal suspend fun RaBookMaintenanceRepository.importBooksZip(input: InputStream): Pair<Boolean, String> = try {
     confirmImportBooksZip(previewBooksZip(input).token)
 } catch (e: CancellationException) { throw e }
-catch (e: Exception) { false to e.message.orEmpty() }
+catch (e: Exception) { false to "导入失败：${e.message.orEmpty()}" }

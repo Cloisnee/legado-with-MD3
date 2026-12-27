@@ -89,8 +89,8 @@ internal class AnonymousBook(private val shape: JSONObject) {
                     doc=RaJsonCodec.encode(CardDocument(CardBase(fact(name),fact("核心"),fact("男"),fact("青年"),bodyForm=fact("人形")),
                         summary=CardText("$name 到场。",refs),portraitDesign="单人特写",portraitSource="模型",
                         voiceDesign=if (manual) "手动声音描述" else "声音描述",voiceSource=if (manual) "手动" else "模型",
-                        chapterPresence=listOf(ChapterPresence("出场","S1",refs))))
-                    changes += RaCardChangeEntity(id("event_${label}_$ch"),key,owner,ch,"APPEAR",reason="原文出场",
+                        chapterPresence=listOf(ChapterPresence("出场","S1",refs,"原文出场"))))
+                    changes += RaCardChangeEntity(id("event_${label}_$ch"),key,owner,ch,"APPEAR",reason="出场 · 原文出场",
                         refsJson=RaJsonCodec.encode(refs),requestKey=batch(ch))
                 } else doc=RaJsonCodec.encode(doc.cardDoc().copy(chapterPresence=emptyList()))
                 versions += RaCardVersionEntity(id("ver_${label}_$ch"),key,owner,cardId,ch,batch(ch),name,"核心","男","青年",cardDocumentJson=doc)

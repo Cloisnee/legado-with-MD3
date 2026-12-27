@@ -139,7 +139,7 @@ internal fun headPromptPlan(card: RaCardEntity, doc: CardDocument?, style: RaVis
         validProvided -> provided
         manualClear -> if (animal) "保持主体原有形态" else "人形主体"
         animal -> listOfNotNull(identityFacts.firstOrNull(), reliableAge.takeIf(String::isNotBlank)?.let(::broadStagePhrase))
-            .plus(facts).distinct().joinToString("，").ifBlank { "保持主体原有形态" }
+            .plus(facts).distinct().joinToString("、").ifBlank { "保持主体原有形态" }
         else -> listOf(singleSubjectPhrase(reliableGender, reliableAge).takeUnless { it == "单人角色" } ?: "人形主体", facts.joinToString("，"),
             temperament.joinToString("，").takeIf(String::isNotBlank)?.let { "神态$it" })
             .filterNotNull().filter(String::isNotBlank).joinToString("，").ifBlank { "单人角色" }
@@ -524,8 +524,17 @@ class PortraitVisualService(
         val doc = requireNotNull(cards.decode(t.snapshot.card.cardDocumentJson))
         val all = visual.assetsOfBook(book).filter { it.internalCardId == cardId }
         val eligible = compatibleAnchors(cardId, chapter, t.snapshot.card, doc, t.style, all)
-        val current = eligible.firstOrNull { it.kind != "portrait_emotion" } ?: error("本章没有可用且适配的参考图")
-        val base = eligible.firstOrNull { it.kind == "portrait_base" } ?: error("本章没有可用且适配的基准图")
+        val readable = all.filter {
+            it.status == "READY" && it.filePath.isNotBlank() && it.effectiveChapter <= chapter &&
+                it.kind in setOf("portrait_base", "portrait_appearance") && storage.readAsReferenceJpeg(it.filePath) != null
+        }
+        val historical = readable.maxWithOrNull(compareBy<RaVisualAssetEntity> { it.effectiveChapter }
+            .thenBy { it.appearanceVersion })
+        val current = eligible.firstOrNull { it.kind != "portrait_emotion" } ?: historical
+            ?: error("本章没有可用且适配的参考图")
+        val base = eligible.firstOrNull { it.kind == "portrait_base" }
+            ?: readable.filter { it.kind == "portrait_base" }.maxByOrNull { it.effectiveChapter }
+            ?: error("本章没有可用且适配的基准图")
         val change = appearanceChange(t, current, doc) ?: error("本章没有可核实的外貌变化")
         val version = all.maxOf { it.appearanceVersion } + 1
         val row = RaVisualAssetEntity(stable(book, cardId, "appearance_v$version"), book, "portrait_appearance", cardId, version, chapter,

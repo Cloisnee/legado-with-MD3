@@ -368,7 +368,8 @@ class ImageSynthClients : ImageSynthClient {
         android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth.toLong() * bounds.outHeight > 40_000_000L)
             throw ImageSynthException(AiModelTestCategory.OTHER, kind = FailureKind.VALIDATION)
-        val sample = generateSequence(1) { it * 2 }.takeWhile { maxOf(bounds.outWidth, bounds.outHeight) / it > 2048 }.last()
+        val sample = generateSequence(1) { it * 2 }
+            .takeWhile { maxOf(bounds.outWidth, bounds.outHeight) / it > 2048 }.lastOrNull() ?: 1
         val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
             android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
             ?: throw ImageSynthException(AiModelTestCategory.OTHER, kind = FailureKind.VALIDATION)

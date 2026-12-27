@@ -46,9 +46,17 @@ internal object ChapterEvidence {
         // can connect the cited action to the speaker even when their display name is absent.
         val kin = listOf("妹妹","哥哥","姐姐","弟弟","母亲","父亲","儿子","女儿","丈夫","妻子")
         fun anchors(text: String) = text.windowed(2).filter { it.all(Char::isLetterOrDigit) }.toSet()
+        val ages = history.associate { it.cardId to it.ageBand } + fresh.associate { it.tempId to it.base.age.value }
+        val stagesLinked = fresh.associate { it.tempId to it.linkedCards.map { link -> link.id }.toSet() }
         fun distinguish(id: String, reason: String): Boolean {
             val rivals = terms(id).flatMap { owners[it].orEmpty() }.distinct().minus(id)
             if (rivals.isEmpty() || terms(id).any { owners[it]?.size == 1 && it in reason }) return true
+            val age = ages[id].orEmpty()
+            if (age.isNotEmpty() && age in reason && rivals.all { rival ->
+                    val prior = ages[rival].orEmpty()
+                    prior.isNotEmpty() && prior != age &&
+                        (rival in stagesLinked[id].orEmpty() || id in stagesLinked[rival].orEmpty())
+                }) return true
             val stage = labels[id].orEmpty()
             if (rivals.all { labels[it] != stage }) return true
             val facts = history.firstOrNull { it.cardId == id }?.document?.details?.identity.orEmpty()
@@ -122,7 +130,10 @@ internal object ChapterEvidence {
             fun supported(numbers: List<Int>) = numbers.any { it in verified || rows[it]?.text?.let { t -> direct(item.id, t) } == true }
             fun confirmed(f: ExtractionFact) = !inferred(f.reason) && supported(f.ev)
             val details = item.detailUpdates
-            fun supportedItems(items: List<FactUpdate>) = items.filter { supported(it.ev) && !inferred(it.reason) }
+            // Removal is an explicit correction; it needs no positive slice proof, only a valid reason.
+            fun supportedItems(items: List<FactUpdate>) = items.filter {
+                (it.action == "remove" || supported(it.ev)) && !inferred(it.reason)
+            }
             item.copy(appearanceEv = ev,
                 baseUpdates = update?.copy(
                     age = update.age?.takeIf(::confirmed), gender = update.gender?.takeIf(::confirmed),

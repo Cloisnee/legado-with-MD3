@@ -167,7 +167,7 @@ class AudioVisualTheaterTest {
                     .compress(Bitmap.CompressFormat.PNG, 100, it) }
                 val kind = if (emotion != "平静") "portrait_emotion" else if (version == 0) "portrait_base" else "portrait_appearance"
                 assertTrue(f.visual.insertAsset(RaVisualAssetEntity(name, book, kind, owner, version, chapter,
-                    emotion, VisualStyleStore.DEFAULT, status = "READY", filePath = path.absolutePath)))
+                    emotion, VisualStyleStore.DEFAULT, status = "READY", source = "user", filePath = path.absolutePath)))
                 return path.absolutePath
             }
             val base = put("base", 0, 0)

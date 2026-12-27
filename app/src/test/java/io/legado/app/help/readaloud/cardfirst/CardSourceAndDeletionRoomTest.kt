@@ -36,7 +36,8 @@ class CardSourceAndDeletionRoomTest {
             assertEquals(analysis, f.room.chapters.build(f.bookKey, source2.sourceKey, 0)?.analysisId)
             assertEquals(listOf(cardId), f.room.cards.cards(f.bookKey).map { it.internalId })
             val different = f.input(text = "完全不同的正文。").copy(sourceKey = "https://third.test/source")
-            f.response = { request -> if (request.getString("model") == "stage1") "{}" else f.defaultResponse(request) }
+            f.response = { request -> if (request.getString("model") == "stage1")
+                """{"newCards":[],"revisions":[]}""" else f.defaultResponse(request) }
             assertTrue(f.pipeline.ensureScript(different, AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
             assertTrue(f.requests.size > count)
             assertNotEquals(analysis, f.room.chapters.build(f.bookKey, different.sourceKey, 0)?.analysisId)

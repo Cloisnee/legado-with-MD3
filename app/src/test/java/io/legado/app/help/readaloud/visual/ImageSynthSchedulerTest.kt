@@ -93,7 +93,8 @@ class ImageSynthSchedulerTest {
                     done.await()
                     while (scheduler.taskCount(f.bookKey) != 0) delay(10)
                 }
-                assertEquals(listOf("p1", "p2"), calls)
+                // 429 counts as one response attempt (R=2 by default), then falls back to the next model.
+                assertEquals(listOf("p1", "p1", "p2"), calls)
             } finally {
                 scheduler.close()
             }
@@ -242,7 +243,8 @@ class ImageSynthSchedulerTest {
                         io.legado.app.constant.AppLog.logsFlow.first { rows -> rows.any { key in it.message } }
                     }
                     val line = entries.single { key in it.message }.message
-                    assertTrue(line, "image/model-img1 → image/model-img2" in line && "最终模型 image/model-img2" in line)
+                    assertTrue(line, "image/model-img1（" in line && "→ image/model-img2（" in line &&
+                        "最终模型 image/model-img2" in line)
                     if (name == "edit") assertTrue(line, "路由 openai_edits" in line &&
                         "requested=2/available=2/sent=2/cap=未知" in line && "跳过原因=无" in line && "服务端计数=未知" in line && "降级" !in line)
                     else assertTrue(line, "路由 openai_gen" in line &&
