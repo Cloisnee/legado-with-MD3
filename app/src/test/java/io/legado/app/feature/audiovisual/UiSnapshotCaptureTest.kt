@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
@@ -321,7 +322,18 @@ class UiSnapshotCaptureTest {
         val chipB = compose.onNodeWithTag("choice-特殊").fetchSemanticsNode().boundsInRoot
         assertTrue(chipA.right < chipB.left && abs(chipA.center.y - chipB.center.y) <= 1f)
         capture("16_detail_choices", "base-sheet")
-        compose.onNodeWithText("保存").performClick()
+        // 关闭编辑窗早于 Room 提交和档案回读。等当前字段的回显，避免下一次保存或滚动
+        // 与上一次刷新交错（变更记录在出场章节之前，插入记录会改变标题位置）。
+        fun saveAndAwaitLock(field: String) {
+            val locked = hasText("已锁") and hasAnyAncestor(hasTestTag("base-$field"))
+            compose.onAllNodes(locked, useUnmergedTree = true).assertCountEquals(0)
+            compose.onNodeWithText("保存").performClick()
+            compose.waitUntil(20_000) {
+                compose.onAllNodes(locked, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+            }
+            compose.onNode(locked, useUnmergedTree = true).assertIsDisplayed()
+        }
+        saveAndAwaitLock("roleType")
         compose.onNodeWithTag("base-name").performClick()
         val nameBounds = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("base-sheet")),
             useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
@@ -335,7 +347,7 @@ class UiSnapshotCaptureTest {
         }
         println("UI_GEOMETRY 17_detail_actions inputWidth=${nameBounds.width} actionWidths=${actions.joinToString(",") { it.width.toString() }}")
         capture("17_detail_actions", "base-sheet")
-        compose.onNodeWithText("保存").performClick()
+        saveAndAwaitLock("name")
 
         // 11 — separate event/doubt/relation cards, grouped chapter rows, and evidence sheet behaviour.
         goTo(11)
@@ -350,21 +362,30 @@ class UiSnapshotCaptureTest {
         compose.onNodeWithText("合并到另一人物").assertDoesNotExist()
         compose.onNodeWithText("手动拆分所选台词").assertDoesNotExist()
         capture("11_character_detail_bottom_and_evidence")
-        detailList.performScrollToNode(hasTestTag("section-出场章节"))
+        detailList.performScrollToKey("chapters")
+        compose.onNodeWithTag("section-出场章节").assertIsDisplayed()
         compose.onNodeWithTag("chapter-header-0").assertExists()
         compose.onNodeWithTag("chapter-header-1").assertExists()
         compose.onNodeWithTag("chapter-header-2").assertExists()
-        detailList.performScrollToNode(hasTestTag("chapter-header-1"))
-        // The whole section is a single lazy item taller than the viewport. Scroll its header
-        // into view before each tap instead of tapping the section's clipped coordinates.
-        val groupHeader = compose.onNodeWithTag("chapter-header-1")
+        // 三组共用一个高于视口的 lazy item。按未裁剪的标题中心滚动，而不是把
+        // “已组合”当作“在屏内”。展开后布局改变，收起前必须重新测量。
+        fun tapSecondHeader() {
+            val groupHeader = compose.onNodeWithTag("chapter-header-1")
+            val title = groupHeader.fetchSemanticsNode()
+            val dy = title.positionInRoot.y + title.size.height / 2f - detailList.fetchSemanticsNode().boundsInRoot.center.y
+            detailList.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, dy) }
+            compose.waitForIdle()
+            groupHeader.assertIsDisplayed().assertHasClickAction().performClick()
+        }
+        compose.onNodeWithText("50").assertExists()
         compose.onNodeWithText("100").assertDoesNotExist()
-        groupHeader.performScrollTo().assertIsDisplayed().performClick()
+        tapSecondHeader()
         detailList.performScrollToNode(hasText("51"))
         compose.onNodeWithText("51").assertIsDisplayed()
         compose.onNodeWithText("100").assertExists()
-        groupHeader.performScrollTo().assertIsDisplayed().performClick()
+        tapSecondHeader()
         compose.waitForIdle()
+        compose.onNodeWithText("50").assertExists()
         compose.onNodeWithText("51").assertDoesNotExist()
         compose.onNodeWithText("100").assertDoesNotExist()
         detailList.performScrollToNode(hasTestTag("chapter-header-2"))
