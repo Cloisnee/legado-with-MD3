@@ -1455,4 +1455,59 @@ class VisualGenerationPipelineRoomTest {
             assertEquals(4, client.requests.count { it.referenceImages.size == 1 })
         }
     }
+
+    @Test fun speakingOnlyGateUsesExistingSilentFaceButNeverPaysForSilentMissingFaces() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val names = listOf("首位缺图", "无词旧图", "唯一发话", "无词缺图", "末位旧图")
+            val ids = names.map { characterWithAppearance(f, it) }
+            val shot = cg(f, ids).copy(imagePrompt = "五人同镜：" + names.joinToString("、"))
+            insertShotPlan(f, listOf(shot), actors = listOf(ids[2]))
+            val left = anchor(f, ids[1], 0, 0, Color.BLUE)
+            val right = anchor(f, ids[4], 0, 0, Color.YELLOW)
+            f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, ids)
+            awaitShots(f) { it.single().status == "READY" }
+            val image = client.requests.single { "五人同镜" in it.prompt }
+            assertEquals(2, client.requests.size)
+            assertEquals(5, image.requestedReferenceCount)
+            assertEquals(listOf(names[1], names[2], names[4]), image.referenceBindings.map { it.substringBefore('（') })
+            assertEquals(listOf(names[0], names[3]), image.unreferencedDescriptions.map { it.substringBefore('（') })
+            assertEquals(3, image.referenceImages.size)
+            assertArrayEquals(left, image.referenceImages.first()); assertArrayEquals(right, image.referenceImages.last())
+            assertEquals(setOf(ids[1], ids[2], ids[4]), f.visual.assetsOfBook(f.bookKey).map { it.internalCardId }.toSet())
+        }
+    }
+    @Test fun finishedPortraitBetweenShotSnapshotAndSubscriptionUsesCommittedBytesWithoutResubmitting() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val id = characterWithAppearance(f, "刚完成的演员")
+            ready(f, id)
+            val card = requireNotNull(f.room.cards.card(id))
+            val doc = requireNotNull(f.room.cards.document(card))
+            val style = f.visual.effectiveStyleForChapter(f.bookKey, 0)
+            val old = RaVisualAssetEntity("anchor-$id-0", f.bookKey, "portrait_base", id,
+                styleCardId = style.card.id, status = "GENERATING", promptText = headPrompt(card, doc, style),
+                changeSummary = faceSummary(doc))
+            assertTrue(f.visual.insertAsset(old))
+            val snapshot = f.visual.assetsOfBook(f.bookKey)
+            assertEquals(listOf(old), snapshot)
+            val stored = f.visualStorage.saveImage(f.bookKey, "portraits", old.id, client.png, 768)
+            assertEquals(1, f.visual.updateAsset(old.id, "READY", stored.relativePath, stored.width, stored.height, "test", ""))
+            for (wait in listOf(true, false)) {
+                val rows = requireNotNull(f.storyboardVisual.shotAnchors(id, 0, card, doc, style, snapshot, wait) {
+                    fail("finished portrait received a listener")
+                })
+                assertEquals(requireNotNull(f.visual.asset(old.id)), rows.single())
+                assertArrayEquals(f.visualStorage.readAsReferenceJpeg(stored.relativePath),
+                    f.visualStorage.readAsReferenceJpeg(rows.single().filePath))
+            }
+            val stale = requireNotNull(f.storyboardVisual.shotAnchors(id, 0, card, doc,
+                style.copy(row = requireNotNull(style.row).copy(eraNote = "唐代")), snapshot, true) { fail("stale dependency") })
+            assertTrue(stale.isEmpty())
+            assertTrue(client.requests.isEmpty())
+        }
+    }
+
 }

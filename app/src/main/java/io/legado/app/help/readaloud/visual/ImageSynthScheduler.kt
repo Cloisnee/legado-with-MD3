@@ -159,6 +159,14 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
         _events.tryEmit(ImageTaskEvent(task.key,task.book,task.chapter,"FAILED",terminalReason))
         terminalReason
     }
+    /** A storyboard must never subscribe to a missing or already finished portrait. A false
+     *  result means its earlier Room snapshot may be stale; the caller must re-read the row. */
+    internal suspend fun listenIfActive(taskKey: String, listener: suspend (Boolean) -> Unit): Boolean = lock.withLock {
+        if (taskKey !in keys || taskKey in terminalStates) return@withLock false
+        readyListeners.getOrPut(taskKey) { mutableListOf() } += listener
+        true
+    }
+
     fun afterReady(taskKey:String,listener:suspend ()->Unit) = afterFinished(taskKey) { ready ->
         if(ready) listener()
     }

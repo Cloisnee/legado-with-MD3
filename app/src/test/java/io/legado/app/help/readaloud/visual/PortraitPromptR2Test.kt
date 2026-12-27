@@ -79,4 +79,26 @@ class PortraitPromptR2Test {
         assertEquals("保守兜底", cleared.renderedSource); assertTrue("人形主体" in cleared.text)
         assertEquals("", earlier.portraitDesign); assertEquals("", later.portraitDesign)
     }
+
+    @Test fun annotationsHobbiesAndBorrowedVocalTraitsNeverBecomeFacialDetails() {
+        val style = RaVisualRepository.EffectiveStyle(VisualStyleCard("w", "水彩", "", "水彩"), null, "", "", "")
+        val card = RaCardEntity("c", "b", "正式编号_1", 1, "顾言", cardDocumentJson = "{}")
+        fun proof(v: String) = CardFact(v, "原文", listOf(CardRef("b", "s", 0, "hash", 1)))
+        val doc = CardDocument(CardBase(proof("顾言"), proof("核心"), proof("男"), proof("青年")),
+            summary = CardText("顾言"), details = CardDetails(appearance = listOf(proof("喜欢美妆")),
+                personality = listOf(proof("喜欢美妆"))))
+        val raw = "黑发（注：左眼有虚构印记，勿采用），圆脸(注:服装待定)，不添加未经确认的痣，吊坠"
+        val hand = doc.copy(portraitDesign = raw, portraitSource = "手动")
+        val drawn = headPromptPlan(card, hand, style)
+        assertEquals("手动", drawn.renderedSource); assertEquals(raw, hand.portraitDesign)
+        assertEquals("单人主体，画面仅此一人，黑发，圆脸", drawn.text.substringBefore('。'))
+        assertEquals("单人主体，画面仅此一人，年轻男子", headPrompt(card, doc, style).substringBefore('。'))
+        val mixed = doc.copy(details = CardDetails(appearance = listOf(proof("银色长发与蓝色外套"))))
+        assertEquals("单人主体，画面仅此一人，年轻男子，银色长发", headPrompt(card, mixed, style).substringBefore('。'))
+        val host = doc.copy(base = doc.base.copy(name = proof("顾言(附身小雨)")))
+        val subject = headPrompt(card.copy(displayName = "顾言(附身小雨)"), host, style).substringBefore('。')
+        assertEquals("单人主体，画面仅此一人，人形主体", subject)
+        val hostFace = host.copy(portraitDesign = "宿主的面貌，银发，慈眉善目", portraitSource = "模型")
+        assertEquals("单人主体，画面仅此一人，宿主的面貌，银发，慈眉善目", headPrompt(card, hostFace, style).substringBefore('。'))
+    }
 }

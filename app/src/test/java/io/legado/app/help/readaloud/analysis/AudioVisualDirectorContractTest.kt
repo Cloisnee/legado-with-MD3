@@ -368,4 +368,26 @@ class AudioVisualDirectorContractTest {
         stable(item(3,lines[1] + "后门打开"))
     }
 
+    @Test fun fourLinesCannotTakeFiveShotsAndEachTrackRejectsItsOwnCrossShotRow() {
+        fun check(vararg shots: String) = AudioVisualDirectorContract.validate(
+            """{"storyboard":[${shots.joinToString(",")}]}""", 4, emptySet(), mapOf("正式编号_1" to "a"))
+        fun shot(n: Int) = """{"startLine":$n,"endLine":$n,"imagePrompt":"门外"}"""
+        val four = (1..4).map(::shot)
+        assertNull(check(*(four + shot(4)).toTypedArray()).data)
+        assertEquals((1..4).toList(), requireNotNull(check(*four.toTypedArray()).data).storyboard.map { it.endLine })
+        val end = """{"startLine":3,"imagePrompt":"水面"}"""
+        for (lane in listOf("ambience", "sfx", "bgm")) {
+            fun first(n: Int) = """{"imagePrompt":"窗前","audio":{"$lane":{"tag":"雨声","desc":"轻快的弦乐","line":$n}}}"""
+            val ok = requireNotNull(check(first(2), end).data)
+            assertEquals(listOf(1..2, 3..4), ok.storyboard.map { it.startLine..it.endLine })
+            assertEquals(1, ok.audio.itemCount)
+            val bad = check(first(3), end)
+            assertNull(lane, bad.data); assertTrue(bad.failReason.contains(lane))
+        }
+        for (name in listOf("不是正式编号_1", "正式编号_1或正式编号_2")) {
+            fun first(cast: String) = """{"imagePrompt":"窗前","cast":[$cast]}"""
+            assertNull(check(first("\"$name\""), end).data)
+            assertEquals(listOf("a"), requireNotNull(check(first("\"$name\",\"正式编号_1\""), end).data).storyboard.first().presentCharacters)
+        }
+    }
 }

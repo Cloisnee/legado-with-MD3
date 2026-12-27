@@ -262,4 +262,64 @@ class PresenceR2Test {
         assertEquals(listOf(1), result.newCards.single().appearanceEv.single().slices)
         assertTrue(result.revisions.isEmpty())
     }
+
+    @Test fun modelCannotClaimManualCertaintyForAnEmployee() {
+        val rows = listOf(ChapterSlice(1, 0, 1, 0, 7, "员工站在窗边。"))
+        for (claim in listOf("用户手动修改", "用户手动添加", "用户锁定", "用户确认")) {
+            val raw = """{"newCards":[{"tempId":"临时编号_1","base":{"name":{"value":"员工"},
+                "roleType":{"value":"路人"},"gender":{"value":"男","reason":"$claim","ev":[1]},
+                "age":{"value":"青年","reason":"$claim","ev":[1]}},"portraitDesign":null,
+                "appearanceEv":[{"kind":"出场","slices":[1],"reason":"员工站在窗边"}]}]}"""
+            val answer = CardExtractionContract.decodeChapter(raw, rows, emptyList()).extraction
+            val doc = plan(answer, emptyList()).cards.single().document
+            val card = io.legado.app.data.entities.readaloud.RaCardEntity("c", "book", "正式编号_1", 1, "员工", cardDocumentJson = "{}")
+            val style = io.legado.app.data.repository.RaVisualRepository.EffectiveStyle(
+                io.legado.app.help.readaloud.visual.VisualStyleCard("w", "水彩", "", "水彩"), null, "", "", "")
+            val view = io.legado.app.help.readaloud.visual.headPromptPlan(card, doc, style)
+            assertTrue(doc.base.age.refs.isEmpty() && doc.base.gender.refs.isEmpty())
+            assertEquals("", doc.portraitSource); assertEquals("", doc.portraitDesign)
+            assertEquals("保守兜底", view.renderedSource); assertFalse("年轻男子" in view.text)
+            assertEquals("单人主体，画面仅此一人，人形主体", view.text.substringBefore('。'))
+        }
+    }
+    @Test fun acceptedAliasAndDescriptiveNameTraceOnlyTheirOwnCitedActionChain() {
+        val history = listOf(history(5, "程小雨").copy(aliases = listOf("雨丫头")))
+        val rows = (1..33).map { n -> when (n) {
+            1 -> "雨丫头打开书包。"
+            31 -> "一个戴着厚眼镜的男生举起手。"
+            32 -> "他追问道："
+            33 -> "“能再讲一遍吗？”"
+            else -> "窗外阳光明媚。"
+        } }
+        val slices = ChapterSlicer.slice(rows.mapIndexed { i, text -> CanonicalSpeechParagraph(i, text, 0) })
+        assertEquals(rows, slices.map { it.text })
+        val fresh = NewCard("临时编号_1", ExtractionBase(ExtractionFact("戴眼镜男生"), ExtractionFact("核心"),
+            ExtractionFact("男"), ExtractionFact("少年")), appearanceEv = listOf(AppearanceEvidence(
+            "出场", listOf(31, 32, 33), "戴眼镜的男生举起手，随后追问能否再讲一遍")))
+        val old = CardRevision("正式编号_5", appearanceEv = listOf(AppearanceEvidence("出场", listOf(1), "雨丫头打开书包")))
+        val raw = CardExtractionContract.encode(CardExtraction(listOf(old), listOf(fresh)))
+        val answer = CardExtractionContract.decodeChapter(raw, slices, history).extraction
+        assertEquals(listOf(1), answer.revisions.single().appearanceEv.single().slices)
+        assertEquals(listOf(31, 32, 33), answer.newCards.single().appearanceEv.single().slices)
+        val result = plan(answer, history)
+        assertEquals(2, result.chapterInternalIds.size)
+        assertEquals(listOf(1), result.cards.single { !it.isNew }.changeRefs.map { it.sliceNo })
+        assertEquals(listOf(31, 32, 33), result.cards.single { it.isNew }.changeRefs.map { it.sliceNo })
+    }
+
+    @Test fun addRemoveAndUpdateDisplayBoundariesAreNotBusinessChanges() {
+        val before = history(5, "程小雨").document.copy(summary = CardText("旧综述；;"),
+            details = CardDetails(identity = listOf(CardFact("；教师;；", "原文"))))
+        val after = before.copy(summary = CardText("；新综述;"),
+            details = CardDetails(identity = listOf(CardFact(";演员；", "原文"))))
+        val changes = CardDesign.delta(before, after)
+        assertEquals(listOf("移除身份：教师", "新增身份：演员", "综述：旧综述 → 新综述"), changes)
+        assertEquals("移除身份：教师；新增身份：演员；综述：旧综述 → 新综述",
+            CardDesign.joinChanges(listOf(";；", " ") + changes + "；"))
+        assertEquals("；教师;；", before.details.identity.single().value)
+        val equivalent = before.copy(summary = CardText("旧综述。"),
+            details = CardDetails(identity = listOf(CardFact("教师", "新证据"))))
+        assertEquals(emptyList<String>(), CardDesign.delta(before, equivalent))
+    }
+
 }

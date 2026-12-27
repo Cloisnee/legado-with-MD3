@@ -153,6 +153,5 @@ internal class BookVisualAssetsViewModel(
 
     override fun onCleared() {
         state.value.pendingImport?.let { maintenance.cancelImportPreview(it.token) }
-        super.onCleared()
     }
 }

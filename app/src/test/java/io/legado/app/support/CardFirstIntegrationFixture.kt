@@ -83,7 +83,8 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     val pipeline = newPipeline()
     val textProvider = ChapterTextProvider(db.bookChapterDao,reading)
     val coordinator = ReadAloudBuildCoordinator(pipeline,textProvider,room.builds,identities,db.bookDao,db.bookChapterDao,aloud,config,catalog,room.chapters,soundscape)
-    val maintenance = RaBookMaintenanceRepository(db,room.chapters,db.characterCardDao,db.chapterCardDao,
+    val maintenance = newMaintenance()
+    fun newMaintenance() = RaBookMaintenanceRepository(db,room.chapters,db.characterCardDao,db.chapterCardDao,
         db.raBuildDao,db.raDirectionDao,db.raPlanADao,RaPortraitRepository(app),ReadAloudAudioCacheRepository(app),
         db.readAloudAudioDownloadDao,room.gate,coordinator,soundscape,visual,imageScheduler,designs)
     val requests = CopyOnWriteArrayList<JSONObject>()

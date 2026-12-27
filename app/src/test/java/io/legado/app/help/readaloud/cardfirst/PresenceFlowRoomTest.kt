@@ -190,6 +190,57 @@ class PresenceFlowRoomTest {
         }
     }
 
+    @Test fun firstChapterSlice21BelongsToTheCallingStudentOrNarrationNotTheAddressee() = runBlocking {
+        // Replay a constructed answer, not a prediction of a particular model's accuracy.
+        for (includeCaller in listOf(true, false)) CardFirstIntegrationFixture().use { f ->
+            val lines = (1..21).map { n -> when (n) {
+                1 -> "程小雨从校门口走来。"
+                20 -> "一名同学追上来喊道："
+                21 -> "“程小雨，等等我！”"
+                else -> "走廊里传来第${n}声脚步。"
+            } }
+            val input = f.body(lines).copy(chapterIndex = 0, chapterLabel = "第1章", prevText = "")
+            assertEquals(lines, ChapterSlicer.slice(input.paragraphs).map { it.text })
+            val addressee = NewCard("临时编号_1", ExtractionBase(ExtractionFact("程小雨", "原文", listOf(1)),
+                ExtractionFact("核心"), ExtractionFact("女"), ExtractionFact("少年")),
+                appearanceEv = listOf(AppearanceEvidence("出场", listOf(1), "程小雨从校门口走来")))
+            val caller = NewCard("临时编号_2", ExtractionBase(ExtractionFact("同学", "原文", listOf(20)),
+                ExtractionFact("路人"), ExtractionFact("女"), ExtractionFact("少年")),
+                appearanceEv = listOf(AppearanceEvidence("出场", listOf(20, 21), "一名同学追上来喊住程小雨")))
+            val answer = CardExtraction(newCards = if (includeCaller) listOf(addressee, caller) else listOf(addressee))
+            f.response = { request -> when (request.getString("model")) {
+                "stage1" -> CardExtractionContract.encode(answer)
+                "stage3" -> JSONObject().put("lines", JSONObject().apply {
+                    for (n in 1..21) put(n.toString(), if (n == 21 && includeCaller)
+                        JSONArray(listOf("正式编号_2", "急切", "气息略急，扬声叫住对方")) else JSONArray(listOf("旁白")))
+                }).toString()
+                else -> f.defaultResponse(request)
+            } }
+            val result = f.pipeline.ensureScript(input, AiPriority.P0_CURRENT)
+            assertTrue(result.toString(), result is ScriptOutcome.Ready)
+            val request = f.requests.single { it.getString("model") == "stage3" }
+            val roster = f.user(request).getJSONArray("cards")
+            val actors = f.room.cards.cards(f.bookKey)
+            assertEquals(if (includeCaller) 2 else 1, actors.size)
+            assertEquals(actors.map { it.cardId }.toSet(), List(roster.length()) { roster.getJSONObject(it).getString("id") }.toSet())
+            val script = f.room.builds.segmentsOfChapter(f.bookKey, f.sourceKey, 0)
+            assertEquals(21, script.size)
+            val called = actors.single { it.displayName == "程小雨" }
+            val line = script.single { it.sliceNoStart == 21 }
+            assertNotEquals(called.internalId, line.characterId)
+            assertEquals(SpeechRoleType.Narrator, script.single { it.sliceNoStart == 20 }.roleType)
+            if (includeCaller) {
+                val speaker = actors.single { it.displayName.substringBefore('【') == "同学" }
+                assertEquals("正式编号_2", speaker.cardId)
+                assertEquals(speaker.internalId, line.characterId)
+                assertEquals(SpeechRoleType.Character, line.roleType)
+            } else {
+                assertNull(line.characterId)
+                assertEquals(SpeechRoleType.Narrator, line.roleType)
+            }
+        }
+    }
+
     @Test fun messageSenderInPublishedRosterIsSelectableButAnOmittedSpeakerCannotBeInvented() = runBlocking {
         for (includeSender in listOf(true, false)) CardFirstIntegrationFixture().use { f ->
             val book = f.bookKey

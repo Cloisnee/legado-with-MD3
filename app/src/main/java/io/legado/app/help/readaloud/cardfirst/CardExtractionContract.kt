@@ -128,7 +128,9 @@ object CardExtractionContract {
 
         private fun String.present() = isNotBlank() && trim() != "无"
         private fun ExtractionFact.clean(value: String = this.value.trim()) =
-            copy(value = value, reason = reason.trim(), ev = CardContractJson.ev(ev, count))
+            // Exact editor provenance labels are reserved for app-authored facts. An S1 reason is never a lock.
+            copy(value = value, reason = reason.trim().let { if (it in CardDesign.manualReasons) "模型推断：$it" else it },
+                ev = CardContractJson.ev(ev, count))
         private fun ExtractionText.clean() = copy(text = text.trim(), ev = CardContractJson.ev(ev, count))
         private fun String.enumKey() = trim().lowercase().replace(punctuation, "")
         private fun ExtractionFact.bodyForm() = when {

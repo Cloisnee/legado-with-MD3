@@ -306,6 +306,29 @@ class CardAssetMaintenanceTest {
             assertFalse(cache.bookDir(key).exists())
         }
     }
+    @Test fun recreatedOwnerRejectsOldImportAndReclaimsOnlyItsPrivateOrphanFiles() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val row = seed(f)
+            val book = f.bookKey
+            val before = f.maintenance.snapshot(book)
+            val generation = f.room.gate.generation()
+            val bytes = RaJsonCodec.encode(ExportPackageV7(books = listOf(ExportBookV7(book)))).toByteArray()
+            val preview = f.maintenance.previewBooksZip(pack(mapOf("manifest.json" to bytes)))
+            val archive = File(f.app.cacheDir, "ra_import_preview_${preview.token}.zip")
+            val unrelated = File(f.app.cacheDir, "ra_import_preview_personal.zip").apply { writeText("保留") }
+            val staging = File(f.app.cacheDir, "ra_import_staging_${preview.token}").apply { mkdirs() }
+            try {
+                assertTrue(archive.isFile); assertTrue(staging.isDirectory)
+                val restarted = f.newMaintenance()
+                restarted.recoverRemovals()
+                assertFalse(archive.exists()); assertFalse(staging.exists()); assertEquals("保留", unrelated.readText())
+                assertEquals(false to "预览已失效，请重新选择文件", restarted.confirmImportBooksZip(preview.token))
+                assertEquals(before, restarted.snapshot(book)); assertEquals(generation, f.room.gate.generation())
+                assertEquals(row, f.room.cards.card(row.internalId))
+            } finally { f.maintenance.cancelImportPreview(preview.token); unrelated.delete() }
+        }
+    }
+
     @Test fun privatePreviewLosesTwoVoicesButCannotCommitAfterCancelTamperingChangeOrReplay() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val k = f.bookKey

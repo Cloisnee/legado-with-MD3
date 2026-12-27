@@ -220,10 +220,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
     var expandedStages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var addStageKey by remember { mutableStateOf<String?>(null) }
     var quotaTarget by remember { mutableStateOf<AiModelEntry?>(null) }
-    var qAttempts by remember { mutableStateOf("2") }
-    var qValidate by remember { mutableStateOf("2") }
-    var qTimeoutSec by remember { mutableStateOf("120") }
-    var qThinkingMode by remember { mutableStateOf(AiThinkingMode.AUTO) }
+    var quotaDraft by remember { mutableStateOf(ModelQuotaDraft()) }
     var showQuotaMenu by remember { mutableStateOf(false) }
     var queueCtx by remember { mutableStateOf<String?>(null) }
     var selQueue by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -718,10 +715,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                             val m = c?.models?.firstOrNull { it.id == id }
                             if (m != null) {
                                 quotaTarget = m
-                                qAttempts = m.requestAttempts.toString()
-                                qValidate = m.validateRetries.toString()
-                                qTimeoutSec = (m.timeoutMs / 1000L).toString()
-                                qThinkingMode = m.effectiveThinkingMode
+                                quotaDraft = ModelQuotaDraft(m)
                             }
                         }
                     },
@@ -1097,71 +1091,18 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                         text = "恢复默认",
                         onClick = {
                             dismiss()
-                            qAttempts = "2"
-                            qValidate = "2"
-                            qTimeoutSec = "120"
-                            qThinkingMode = AiThinkingMode.AUTO
+                            quotaDraft = ModelQuotaDraft()
                         },
                     )
                 }
             }
         },
     ) {
-        val quotaIsAudio = quotaTarget?.let { m ->
-            cfg?.providers?.firstOrNull { it.id == m.providerId }?.kind != "chat"
+        val isText = quotaTarget?.let { m ->
+            cfg?.providers?.firstOrNull { it.id == m.providerId }?.kind == "chat"
         } ?: false
         Box(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 120.dp),
-            ) {
-                AppTextField(
-                    value = qAttempts,
-                    onValueChange = { qAttempts = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    backgroundColor = LegadoTheme.colorScheme.surface,
-                    label = "响应尝试次数（含首次，1～5）",
-                    singleLine = true,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                AppTextField(
-                    value = qValidate,
-                    onValueChange = { qValidate = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    backgroundColor = LegadoTheme.colorScheme.surface,
-                    label = "校验重试次数（首次校验失败后，0～5）",
-                    singleLine = true,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                AppTextField(
-                    value = qTimeoutSec,
-                    onValueChange = { qTimeoutSec = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    backgroundColor = LegadoTheme.colorScheme.surface,
-                    label = "空闲超时（秒，0=不限时）",
-                    singleLine = true,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                if (quotaIsAudio) {
-                    AppText(
-                        text = "校验只检查媒体能否使用，不评判听感或画风。空闲超时只计算等待数据的时间。",
-                        style = LegadoTheme.typography.labelSmall,
-                        color = LegadoTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 4.dp),
-                    )
-                } else {
-                    TinyDropdownSettingItem(
-                        title = "关闭思考方式",
-                        selectedValue = qThinkingMode,
-                        displayEntries = THINKING_MODE_LABELS.values.toTypedArray(),
-                        entryValues = THINKING_MODE_LABELS.keys.toTypedArray(),
-                        description = "自动检测会在测通时选择可用的关闭参数；不发送则由模型自行决定",
-                        onValueChange = { qThinkingMode = AiThinkingMode.normalize(it) },
-                    )
-                }
-            }
+            ModelQuotaFields(quotaDraft, isText) { quotaDraft = it }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -1171,27 +1112,12 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                     onClick = {
                         val m = quotaTarget
                         if (m != null) {
-                            val isAudio = quotaIsAudio
-                            val attempts = (qAttempts.toIntOrNull() ?: 2).coerceIn(1, 5)
-                            val validate = (qValidate.toIntOrNull() ?: 2).coerceIn(0, 5)
-                            val seconds = qTimeoutSec.trim().toLongOrNull()
-                            if (seconds == null || (seconds != 0L && seconds !in 5L..3600L)) {
+                            val newM = quotaDraft.applyTo(m, isText)
+                            if (newM == null) {
                                 context.toastOnUi("请输入 0 或 5～3600 秒")
                                 return@AppFloatingActionButton
                             }
-                            val timeoutMs = seconds * 1000L
-                            val thinkingMode = AiThinkingMode.normalize(qThinkingMode)
                             scope.launch {
-                                val newM = if (isAudio) {
-                                    m.copy(requestAttempts = attempts, validateRetries = validate, timeoutMs = timeoutMs)
-                                } else {
-                                    m.copy(
-                                        requestAttempts = attempts,
-                                        validateRetries = validate,
-                                        timeoutMs = timeoutMs,
-                                        thinkingMode = thinkingMode,
-                                    )
-                                }
                                 if (repo.upsertModel(newM)) {
                                     if (quotaTarget == m) quotaTarget = null
                                     context.toastOnUi("已保存")
@@ -1251,6 +1177,83 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
         dismissText = "取消",
         onDismiss = { confirmBulkDel = false },
     )
+}
+
+@androidx.compose.runtime.Stable
+internal data class ModelQuotaDraft(
+    val attempts: String = "2",
+    val validate: String = "2",
+    val seconds: String = "120",
+    val thinking: String = AiThinkingMode.AUTO,
+) {
+    constructor(model: AiModelEntry) : this(model.requestAttempts.toString(), model.validateRetries.toString(),
+        (model.timeoutMs / 1000L).toString(), model.effectiveThinkingMode)
+
+    fun applyTo(model: AiModelEntry, isText: Boolean): AiModelEntry? {
+        val idle = seconds.trim().toLongOrNull() ?: return null
+        if (idle != 0L && idle !in 5L..3600L) return null
+        return model.copy(
+            requestAttempts = (attempts.toIntOrNull() ?: 2).coerceIn(1, 5),
+            validateRetries = (validate.toIntOrNull() ?: 2).coerceIn(0, 5),
+            timeoutMs = idle * 1000L,
+            thinkingMode = if (isText) AiThinkingMode.normalize(thinking) else model.thinkingMode,
+        )
+    }
+}
+
+@Composable
+internal fun ModelQuotaFields(draft: ModelQuotaDraft, isText: Boolean, onChange: (ModelQuotaDraft) -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 120.dp),
+    ) {
+        AppTextField(
+            value = draft.attempts,
+            onValueChange = { onChange(draft.copy(attempts = it)) },
+            modifier = Modifier.fillMaxWidth(),
+            backgroundColor = LegadoTheme.colorScheme.surface,
+            label = "响应尝试次数（含首次，1～5）",
+            singleLine = true,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        AppTextField(
+            value = draft.validate,
+            onValueChange = { onChange(draft.copy(validate = it)) },
+            modifier = Modifier.fillMaxWidth(),
+            backgroundColor = LegadoTheme.colorScheme.surface,
+            label = "校验重试次数（首次校验失败后，0～5）",
+            singleLine = true,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        AppTextField(
+            value = draft.seconds,
+            onValueChange = { onChange(draft.copy(seconds = it)) },
+            modifier = Modifier.fillMaxWidth(),
+            backgroundColor = LegadoTheme.colorScheme.surface,
+            label = "空闲超时（秒，0=不限时）",
+            singleLine = true,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        if (!isText) {
+            AppText(
+                text = "校验只检查图片或音频是否非空、可解码，容器和必要字段是否可用，不评判听感或画风。空闲超时只计算等待数据的时间。",
+                style = LegadoTheme.typography.labelSmall,
+                color = LegadoTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+        } else {
+            TinyDropdownSettingItem(
+                title = "关闭思考方式",
+                selectedValue = draft.thinking,
+                displayEntries = THINKING_MODE_LABELS.values.toTypedArray(),
+                entryValues = THINKING_MODE_LABELS.keys.toTypedArray(),
+                description = "自动检测会在测通时选择可用的关闭参数；不发送则由模型自行决定",
+                onValueChange = { onChange(draft.copy(thinking = AiThinkingMode.normalize(it))) },
+            )
+        }
+    }
 }
 
 // ============================================================

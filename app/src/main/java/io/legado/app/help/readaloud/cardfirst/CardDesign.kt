@@ -16,17 +16,23 @@ internal object CardDesign {
     private val contextConflicting = Regex("针织衫|长衫|劲装|甲油|指甲|竹杖|衣着|服装|衣饰|服饰|腰带|上衣|衬衫|武器|全身|半身|多人|手持|身穿|身着|穿着|衣袍|斗篷|披风|盔甲|长袍|衣裙|睡裙|裙子|礼服|西装|外套|头戴|手上|手拿|手执|道具|饰品|肩膀|肩部|项链|配饰|铠甲|穿.+[衣衫裙裤袍服]")
     private val garment = Regex("(?:身穿|穿着|穿|身着|着)?[^，。；、]{0,10}?(?:针织衫|长衫|劲装|甲油|竹杖|长袍|衣服|上衣|外套|衬衫|西装|斗篷|裙子)的")
     private val edge = " ，。！？；、,;.!?：:\t\n\r".toCharArray()
+    internal val manualReasons = setOf("用户手动修改", "用户手动添加", "用户锁定")
+    // Remove a complete note before tokenizing: it can itself contain punctuation or face words.
+    private val annotation = Regex("""[（(]\s*(?:注(?:意|释)?|备注|说明)\s*[:：][^）)]*[）)]""")
+    private val directionOnly = Regex("""^(?:不(?:要|应|可)?(?:添加|虚构|编造|补充|擅自)|禁止|请勿|勿加|避免添加|注[:：]|注释|备注|喜欢美妆|爱好美妆|热爱美妆)""")
     private val invalidDesign = setOf(
         "无", "未知", "不详", "暂无", "null", "气质", "资料不足", "信息不足", "无法生成", "无法判断",
         "人形面容", "保留自然中性神态", "不添加未经确认的显著标记", "保持自然中性神态",
     )
     private val nonFacialDesign = Regex("纯\\s*(?:本名|姓名|角色名)|仅(?:写|用于|说明)?(?:外貌|身份|注释)|仅有?衣物|衣物|服装|衣饰|服饰|背景|场景|吊坠|项链|腰带|鞋子?|裙子?|长袍|衬衫|外套|手持|武器|(?:括注|注释|备注)[:：]?")
 
+    internal fun withoutAnnotations(value: String) = value.replace(annotation, "")
+
     /** Separate card storage validity from display rendering: never write fallback/local aggregation here. */
-    internal fun validPortrait(value: String, nonhuman: Boolean = false): String = value.split(boundary).mapNotNull { raw ->
+    internal fun validPortrait(value: String, nonhuman: Boolean = false): String = withoutAnnotations(value).split(boundary).mapNotNull { raw ->
         val part = raw.trim(*edge).replace(garment, "").substringBefore("身穿").substringBefore("手持").trim(*edge)
         part.takeUnless { it.isBlank() || it in invalidDesign || '�' in it ||
-            conflicting.containsMatchIn(it) || nonFacialDesign.containsMatchIn(it) ||
+            directionOnly.containsMatchIn(it) || conflicting.containsMatchIn(it) || nonFacialDesign.containsMatchIn(it) ||
             !nonhuman && ("甲壳" in it || "皮毛" in it) }
     }.distinct().joinToString("，")
 

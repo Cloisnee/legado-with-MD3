@@ -110,4 +110,37 @@ class V12AiModelUiTest {
     @Test fun V10_longErrorScrollAndCopyMd3() = longErrorDialog("md3")
     @Test fun V10_longErrorScrollAndCopyMiuix() = longErrorDialog("miuix")
 
+    @Test fun threeEditableBudgetFieldsSurviveReopenAndOnlyChatOffersThinking() {
+        val variants = listOf("chat", "voice_design", "voice_clone", "image", "audio", "audio")
+        val providers = variants.mapIndexed { i, kind -> AiProvider("p$i", "平台$i", "http://127.0.0.1", "", kind = kind) }
+        val models = providers.mapIndexed { i, p -> AiModelEntry("m$i", p.id, "名称$i", "model-$i", thinkingMode = AiThinkingMode.NONE) }
+        org.junit.Assert.assertTrue(runBlocking { repo.save(AiModelsConfig(providers, models)) })
+        val draft = androidx.compose.runtime.mutableStateOf(ModelQuotaDraft())
+        val text = androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent {
+            AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
+                ModelQuotaFields(draft.value, text.value) { draft.value = it }
+            }
+        }
+        for ((i, model) in models.withIndex()) {
+            val chat = variants[i] == "chat"
+            compose.runOnIdle { text.value = chat; draft.value = ModelQuotaDraft(model) }
+            compose.onAllNodesWithText("关闭思考方式").assertCountEquals(if (chat) 1 else 0)
+            compose.onAllNodesWithText("不评判听感或画风", substring = true).assertCountEquals(if (chat) 0 else 1)
+            val fields = compose.onAllNodes(hasSetTextAction()).assertCountEquals(3)
+            val values = listOf(1 + i % 5, i, listOf(0, 5, 11, 13, 900, 3600)[i]).map { it.toString() }
+            for (n in 0..2) fields[n].performTextReplacement(values[n])
+            val edited = compose.runOnIdle { draft.value }
+            org.junit.Assert.assertEquals(values, listOf(edited.attempts, edited.validate, edited.seconds))
+            val changed = requireNotNull(edited.copy(thinking = AiThinkingMode.AUTO).applyTo(model, chat))
+            org.junit.Assert.assertEquals(if (chat) AiThinkingMode.AUTO else AiThinkingMode.NONE, changed.thinkingMode)
+            org.junit.Assert.assertTrue(runBlocking { repo.upsertModel(changed) })
+            val restored = runBlocking { AiModelRepository(app).load().models.single { it.id == model.id } }
+            val state = ModelQuotaDraft(restored)
+            org.junit.Assert.assertEquals(values, listOf(state.attempts, state.validate, state.seconds))
+            org.junit.Assert.assertEquals(changed.thinkingMode, restored.thinkingMode)
+            org.junit.Assert.assertNull(edited.copy(seconds = "4").applyTo(model, chat))
+            org.junit.Assert.assertNull(edited.copy(seconds = "3601").applyTo(model, chat))
+        }
+    }
 }

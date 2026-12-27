@@ -644,4 +644,51 @@ class CardContractTest {
         for (bad in listOf("林溪", "不是她", "并非程小雨", "绝非本人", "女主或林溪", "正式编号_4")) assertNull(bad, resolve(bad))
     }
 
+    @Test fun emptyCardArraysAreExplicitAndBadPortraitTypesOnlyCostOneOptionalField() {
+        fun read(raw: String) = CardExtractionContract.decode(raw, 1, emptyList())
+        for (raw in listOf("{}", """{"lines":{}}""", """{"newCards":null,"revisions":null}""",
+            """{"newCards":[],"revisions":{}}""", """{"newCards":[1]}""", """{"newCards":[],"newCards":[]}""")) {
+            assertThrows(raw, CardContractException::class.java) { read(raw) }
+        }
+        for (raw in listOf("""{"newCards":[]}""", """{"revisions":[],"newCards":null}""", """{"newCards":[],"revisions":[]}""")) {
+            assertEquals(CardExtraction(), read(raw).extraction)
+        }
+        for ((raw, drops) in listOf("null" to 0, "\"null\"" to 0, "\"  \"" to 0, "\"无\"" to 0,
+            "{}" to 1, "123" to 1, "true" to 1, "[]" to 1)) {
+            val result = read(s1(detail = "眉心红痣", optional = ",\"portraitDesign\":$raw"))
+            val good = result.extraction.newCards.single()
+            assertEquals(raw, drops, result.blankFactsDropped)
+            assertNull(raw, good.portraitDesign)
+            assertEquals("眉心红痣", good.details.appearance.single().value)
+            assertEquals("林砚", good.base.name.value)
+        }
+    }
+
+    @Test fun mergeUsesSupportedFaceChangeRatherThanLengthAndHonorsLockedClear() {
+        val oldText = "细长眉毛，深色短发，鼻梁上有一颗浅痣，双目清亮，左耳后有一道小疤"
+        val old = document().copy(portraitDesign = oldText, portraitSource = "模型", voiceDesign = "原声音", voiceSource = "模型")
+        fun merge(look: String?, proof: List<Int>, lock: String? = null): CardDocument {
+            val person = history(doc = old)
+            val fresh = newCard().copy(portraitDesign = look,
+                details = ExtractionDetails(appearance = listOf(ExtractionFact("白发", "一夜白头", proof))))
+            val decision = MatchDecision(fresh.tempId, "C", person.cardId, reason = "同一人物")
+            val constraints = lock?.let { listOf(CardUserConstraint(person.internalId, person.cardId, 0L,
+                emptyList(), null, null, false, mapOf("portraitDesign" to it), emptySet())) }.orEmpty()
+            return CardPublicationPlanner("book", "source", 1, "hash", "第二章").plan(
+                CardExtraction(newCards = listOf(fresh)), mapOf(fresh.tempId to decision),
+                mapOf(person.cardId to person), mapOf(person.internalId to person), 2, "r", userConstraints = constraints,
+            ).cards.single().document.also { assertEquals("原声音", it.voiceDesign) }
+        }
+        val proof = listOf(1)
+        assertEquals("白发", merge("白发", proof).portraitDesign)
+        assertEquals(oldText, merge("白发", emptyList()).portraitDesign)
+        for (bad in listOf(null, "资料不足，无法生成", "（注：保留原来的眼睛）", "穿针织衫")) {
+            assertEquals(oldText, merge(bad, proof).portraitDesign)
+        }
+        for (lock in listOf("", "黑发（注：手写原词保留）")) {
+            val result = merge("白发", proof, lock)
+            assertEquals(lock, result.portraitDesign); assertEquals("手动", result.portraitSource)
+        }
+        assertTrue(CardDesign.delta(old, old.copy(portraitDesign = "$oldText；；")).isEmpty())
+    }
 }
