@@ -105,19 +105,21 @@ object AudioVisualDirectorContract {
         else -> "中"
     }
 
-    private fun music(cue: JsonObject, line: Int): AudioPlanItem = with(AudioDirectorContract) {
-        val theme = normEnum(cue.text("theme"), THEMES, THEME_ALIAS) ?: "通用"
-        val scene = normEnum(cue.text("scene"), SCENES, SCENE_ALIAS) ?: "日常"
-        val mood = normEnum(cue.text("mood"), MOODS, MOOD_ALIAS) ?: "平静"
-        val speed = normEnum(cue.text("speed"), SPEEDS, SPEED_ALIAS) ?: "中速"
-        AudioPlanItem(line, AudioTagCodec.TYPE_BGM, theme = theme, scene = scene, mood = mood, speed = speed,
-            desc = cue.text("desc").ifBlank { "$theme·$scene·$mood·$speed 背景音乐" },
-            hold = (cue.number("holdLines") ?: 8).coerceIn(4, 60))
+    private fun music(cue: JsonObject, line: Int): AudioPlanItem? = with(AudioDirectorContract) {
+        val theme = normEnum(cue.text("theme"), THEMES, THEME_ALIAS)
+        val scene = normEnum(cue.text("scene"), SCENES, SCENE_ALIAS)
+        val mood = normEnum(cue.text("mood"), MOODS, MOOD_ALIAS)
+        val speed = normEnum(cue.text("speed"), SPEEDS, SPEED_ALIAS)
+        val desc = cue.text("desc").takeUnless { it.lowercase() in setOf("null", "无", "无音乐", "无背景音乐") ||
+            it.none(Char::isLetterOrDigit) }.orEmpty()
+        if (desc.isEmpty() && theme == null && scene == null && mood == null && speed == null) return@with null
+        val track = AudioPlanItem(line, AudioTagCodec.TYPE_BGM, theme = theme ?: "通用", scene = scene ?: "日常",
+            mood = mood ?: "平静", speed = speed ?: "中速", hold = (cue.number("holdLines") ?: 8).coerceIn(4, 60))
+        track.copy(desc = desc.ifBlank { "${track.displayName} 背景音乐" })
     }
 
     private fun JsonObject.cues(name: String, type: String, start: Int, end: Int): List<AudioPlanItem> {
         val raw = get(name)
-        if (type == AudioTagCodec.TYPE_BGM && (raw == null || raw == JsonNull || raw is JsonObject && raw.isEmpty())) return emptyList()
         val values = when (raw) {
             is JsonObject -> listOf(raw)
             is JsonArray -> raw.filterIsInstance<JsonObject>()
@@ -125,11 +127,10 @@ object AudioVisualDirectorContract {
             else -> return emptyList()
         }
         return values.mapNotNull { cue ->
-            if (type != AudioTagCodec.TYPE_BGM && cue.text("tag").replace(tagJunk, "").isBlank()) return@mapNotNull null
             val suppliedLine = cue["line"]
             val parsedLine = cue.number("line")
             require(suppliedLine == null || parsedLine != null) { "$name 音轨行号无效" }
-            val line = parsedLine ?: start
+            val line = parsedLine ?: start.takeIf { start == end } ?: return@mapNotNull null
             require(line in start..end) { "$name 音轨行号超出镜头范围" }
             if (type == AudioTagCodec.TYPE_BGM) return@mapNotNull music(cue, line)
             val tag = cue.text("tag").replace(tagJunk, "")

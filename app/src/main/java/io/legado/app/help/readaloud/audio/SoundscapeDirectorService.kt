@@ -257,10 +257,19 @@ class SoundscapeDirectorService(
 
 /** 仅唯一命中才移动；不拿模型给的行号去索引切片。 */
 internal fun AudioPlan.snapAnchors(lines: List<String>, shots: List<IntRange> = listOf(1..lines.size)): AudioPlan {
-    data class Move(val item: AudioPlanItem, val ordinal: Int, val from: Int, val to: Int)
-    fun normalizedAnchor(raw: String): String = raw.trim { it.isWhitespace() || it in "“”‘’「」『』\"'" }
+    data class Move(val ordinal: Int, val from: Int, val to: Int)
+    fun normalizedAnchor(raw: String): String {
+        val value = raw.trim()
+        if (value.length < 2) return value
+        val pairs = mapOf('“' to '”', '‘' to '’', '「' to '」', '『' to '』', '"' to '"', '\'' to '\'')
+        return if (pairs[value.first()] == value.last()) value.substring(1, value.lastIndex).trim() else value
+    }
     val originals = sfx.mapIndexed { index, item -> item to index }
+    // Co-located effects have no independent temporal ordering. Splitting a tie can reverse
+    // either the original order or its reverse. Retain the whole group at its source line.
+    val occupancy = sfx.groupingBy { it.para }.eachCount()
     val proposals = originals.mapNotNull { (item, ordinal) ->
+        if (occupancy.getValue(item.para) > 1) return@mapNotNull null
         val anchor = normalizedAnchor(item.anchor)
         if (anchor.isBlank() || item.para !in 1..lines.size || anchor in lines[item.para - 1]) return@mapNotNull null
         var occurrences = 0
@@ -278,7 +287,7 @@ internal fun AudioPlan.snapAnchors(lines: List<String>, shots: List<IntRange> = 
         val sourceShot = shots.indexOfFirst { item.para in it }
         val targetShot = shots.indexOfFirst { target in it }
         if (occurrences != 1 || kotlin.math.abs(target - item.para) != 1 || sourceShot < 0 || targetShot < 0) null
-        else Move(item, ordinal, item.para, target)
+        else Move(ordinal, item.para, target)
     }
     val active = proposals.associate { it.ordinal to it }.toMutableMap()
     var changed: Boolean

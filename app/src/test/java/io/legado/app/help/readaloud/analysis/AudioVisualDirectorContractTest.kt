@@ -2,6 +2,8 @@ package io.legado.app.help.readaloud.analysis
 
 import android.app.Application
 import io.legado.app.help.readaloud.audio.AudioDirectorPrompt
+import io.legado.app.help.readaloud.audio.AudioPlan
+import io.legado.app.help.readaloud.audio.AudioPlanItem
 import io.legado.app.help.readaloud.audio.snapAnchors
 import org.junit.Assert.*
 import org.junit.Test
@@ -80,7 +82,8 @@ class AudioVisualDirectorContractTest {
         assertEquals(11, plan(mutate { _, shots -> shots[1].remove("startLine") }).storyboard[1].startLine)
         assertEquals("中景", plan(example.replace("\"全景\"", "\"非法景别\"")).storyboard.first().shotSize)
         assertEquals(2, plan(example.replace("\"shotNo\": 2", "\"shotNo\": 5")).storyboard[1].shotNo)
-        assertEquals(1, plan(example.replace("\"line\": 1,", "\"slice\": 0,")).audio.ambience.single().para)
+        assertEquals(1, plan(example).audio.ambience.single().para)
+        assertTrue(plan(example.replace("\"line\": 1,", "\"slice\": 0,")).audio.ambience.isEmpty())
         assertNull(parse(example.replace("\"line\": 11", "\"line\": 2.2")).data)
         assertNull(parse(example.replace("\"line\": 11", "\"line\": 10")).data)
         assertEquals("平视", plan(example.replace("平视", "错误角度")).storyboard.first().angle)
@@ -123,7 +126,7 @@ class AudioVisualDirectorContractTest {
                     .put("aspect", "竖屏").put("transition", "闪白").put("shotSize", "大特写")
                 val audio = shot.getJSONObject("audio")
                 audio.put("ambience", org.json.JSONArray().put(org.json.JSONObject().put("tag", "漫长雪夜寒风呼啸").put("line", bounds.first)))
-                audio.put("bgm", org.json.JSONObject().put("line", "${bounds.first}").put("theme", "????"))
+                audio.put("bgm", org.json.JSONObject().put("line", "${bounds.first}").put("theme", "????").put("desc", "舒缓的器乐"))
                 if (i == 5) audio.getJSONArray("sfx").getJSONObject(0).put("line", "[14]").put("delayMs", "[500]")
                     .put("pos", "after").remove("anchor") else audio.remove("sfx")
                 shot
@@ -211,21 +214,58 @@ class AudioVisualDirectorContractTest {
                 io.legado.app.help.readaloud.audio.AudioPlanItem(2,"sfx",tag="歧义声",anchor="木门同时出现")))
         val snapped=plan.snapAnchors(listOf("空白甲乙丙","前句甲乙丙","门被轻轻推开了","空白丁戊己"))
         assertEquals(1,snapped.ambience.single().para)
-        assertEquals(listOf(2,3),snapped.sfx.map{it.para})
+        assertEquals(plan.sfx, snapped.sfx)
+        val independent = plan.copy(sfx = listOf(plan.sfx.first(), plan.sfx.last().copy(para = 1)))
+            .snapAnchors(listOf("空白甲乙丙", "前句甲乙丙", "门被轻轻推开了", "空白丁戊己"))
+        assertEquals(listOf(1, 3), independent.sfx.map { it.para })
+        assertEquals(listOf("歧义声", "推门声"), independent.sfx.map { it.tag })
     }
 
-    @Test fun emptyBgmIsAbsentButHoldOnlyBgmKeepsItsExplicitDuration() {
-        val noMusic = requireNotNull(parse(mutate { _, shots ->
-            shots.forEach { it.getJSONObject("audio").put("bgm", org.json.JSONObject()) }
-        }).data)
-        assertTrue(noMusic.audio.bgm.isEmpty())
-        val held = requireNotNull(parse(mutate { _, shots ->
-            shots.forEach { it.getJSONObject("audio").put("bgm", org.json.JSONObject()) }
-            shots[1].getJSONObject("audio").put("bgm", org.json.JSONObject().put("holdLines", 14))
-        }).data)
-        assertEquals(1, held.audio.bgm.size)
-        assertEquals(14, held.audio.bgm.single().hold)
-        assertEquals("通用·日常·平静·中速", held.audio.bgm.single().displayName)
+    @Test fun emptyBgmAndDurationAloneAreAbsentButValidMusicKeepsDuration() {
+        fun music(raw: String) = requireNotNull(AudioVisualDirectorContract.validate(
+            """{"storyboard":[{"imagePrompt":"窗外","audio":{"bgm":$raw}}]}""", 2, emptySet(), emptyMap()).data).audio.bgm
+        for (absent in listOf("{}", "null", "[{}]", """{"line":1,"desc":""}""", """{"line":1,"holdLines":14}""",
+            """{"holdLines":14}""", """{"line":1,"misc":42}""", """{"line":1,"scene":"???"}""", """{"line":1,"theme":"????"}""")) {
+            assertTrue(absent, music(absent).isEmpty())
+        }
+        val held = music("""{"line":1,"desc":"静静的钢琴","holdLines":14}""").single()
+        assertEquals(14, held.hold)
+        assertEquals("通用·日常·平静·中速", held.displayName)
+        assertEquals("夜晚", music("""{"line":2,"scene":"夜晚"}""").single().scene)
+    }
+
+    @Test fun missingOptionalCueLinesNeedOnePossiblePositionAndBadExplicitOnesReject() {
+        fun read(n: Int, line: String) = AudioVisualDirectorContract.validate(
+            """{"storyboard":[{"imagePrompt":"窗外","audio":{"ambience":[{"tag":"风"$line}],"bgm":{"desc":"吉他"$line},
+                "sfx":[{"tag":"推门"$line},{"tag":"脚步","line":1,"anchor":{}}]}}]}""", n, emptySet(), emptyMap())
+        val partial = requireNotNull(read(2, "").data)
+        assertEquals("scene", partial.storyboard.single().shotType)
+        assertTrue(partial.audio.ambience.isEmpty()); assertTrue(partial.audio.bgm.isEmpty())
+        assertEquals("脚步", partial.audio.sfx.single().tag)
+        assertEquals(4, requireNotNull(read(1, "").data).audio.itemCount)
+        for (invalid in listOf("3", "0", "-1", "true", "null", "1.5")) assertNull(read(2, ""","line":$invalid""").data)
+    }
+
+    @Test fun tiedEffectsNeverInvertAndOneSidedQuotesDoNotMatch() {
+        val lines = (1..7).map { "第${it}声响起" }
+        fun snap(rows: List<AudioPlanItem>) = AudioPlan(sfx = rows).snapAnchors(lines).sfx
+        val sample = AudioPlanItem(3, "sfx", tag = "打铃", anchor = lines[1])
+        assertEquals(2, snap(listOf(sample.copy(anchor = " “${lines[1]}” "))).single().para)
+        for (s in listOf("“${lines[1]}", "${lines[1]}’", "「${lines[1]}”")) assertEquals(3, snap(listOf(sample.copy(anchor = s))).single().para)
+        var cases = 0
+        fun visit(first: Int, rows: List<AudioPlanItem>) {
+            if (rows.isNotEmpty()) {
+                val actual = snap(rows)
+                assertEquals(rows.map { it.tag }, actual.map { it.tag })
+                assertEquals(actual, snap(actual))
+                assertEquals(actual.toSet(), snap(rows.reversed()).toSet())
+                cases++
+            }
+            if (rows.size < 4) for (at in first..6) for (target in at-1..at+1) {
+                visit(at, rows + sample.copy(para = at, tag = "声${rows.size}", anchor = lines[target-1]))
+            }
+        }
+        visit(2, emptyList()); assertEquals(6765, cases)
     }
 
     @Test fun normalizesFourDimensionsAndClampsOutOfBoundsAndDuplicateSfx() {
