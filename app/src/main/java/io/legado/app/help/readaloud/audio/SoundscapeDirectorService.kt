@@ -257,12 +257,53 @@ class SoundscapeDirectorService(
 
 /** 仅唯一命中才移动；不拿模型给的行号去索引切片。 */
 internal fun AudioPlan.snapAnchors(lines: List<String>, shots: List<IntRange> = listOf(1..lines.size)): AudioPlan {
-    fun snap(items: List<AudioPlanItem>) = items.map { item ->
-        val core = item.anchor.trim { it.isWhitespace() || it in "“”‘’「」『』\"'" }.take(6)
-        if (core.length < 4 || core in lines.getOrNull(item.para - 1).orEmpty()) return@map item
-        val shot = shots.firstOrNull { item.para in it } ?: return@map item
-        val range = maxOf(shot.first, item.para - 3)..minOf(shot.last, item.para + 3)
-        range.singleOrNull { core in lines[it - 1] }?.let { item.copy(para = it) } ?: item
-    }.sortedBy { it.para }
-    return copy(ambience = snap(ambience), sfx = snap(sfx).distinctBy { it.para })
+    data class Move(val item: AudioPlanItem, val ordinal: Int, val from: Int, val to: Int)
+    fun normalizedAnchor(raw: String): String = raw.trim { it.isWhitespace() || it in "“”‘’「」『』\"'" }
+    val originals = sfx.mapIndexed { index, item -> item to index }
+    val proposals = originals.mapNotNull { (item, ordinal) ->
+        val anchor = normalizedAnchor(item.anchor)
+        if (anchor.isBlank() || item.para !in 1..lines.size || anchor in lines[item.para - 1]) return@mapNotNull null
+        var occurrences = 0
+        var target = -1
+        lines.forEachIndexed { index, line ->
+            var at = 0
+            while (true) {
+                val found = line.indexOf(anchor, at)
+                if (found < 0) break
+                occurrences++
+                target = index + 1
+                at = found + 1
+            }
+        }
+        val sourceShot = shots.indexOfFirst { item.para in it }
+        val targetShot = shots.indexOfFirst { target in it }
+        if (occurrences != 1 || kotlin.math.abs(target - item.para) != 1 || sourceShot < 0 || targetShot < 0) null
+        else Move(item, ordinal, item.para, target)
+    }
+    val active = proposals.associate { it.ordinal to it }.toMutableMap()
+    var changed: Boolean
+    do {
+        changed = false
+        val byTarget = active.values.groupBy { it.to }
+        val duplicateTargets = byTarget.values.filter { it.size > 1 }.flatten().mapTo(mutableSetOf()) { it.ordinal }
+        if (duplicateTargets.isNotEmpty()) { duplicateTargets.forEach(active::remove); changed = true }
+        val movingOut = active.values.groupBy { it.from }.mapValues { (_, moves) -> moves.mapTo(mutableSetOf()) { it.ordinal } }
+        val blocked = active.values.filter { move ->
+            val occupants = originals.filter { it.first.para == move.to }
+            occupants.any { (_, ordinal) -> ordinal !in movingOut[move.to].orEmpty() }
+        }.map { it.ordinal }
+        if (blocked.isNotEmpty()) { blocked.forEach(active::remove); changed = true }
+        val finalPositions = originals.map { (item, ordinal) -> item.para to (active[ordinal]?.to ?: item.para) }
+        val inversions = mutableSetOf<Int>()
+        for (left in finalPositions.indices) for (right in left + 1 until finalPositions.size) {
+            if (finalPositions[left].first.compareTo(finalPositions[right].first) *
+                finalPositions[left].second.compareTo(finalPositions[right].second) < 0) {
+                active[left]?.let { inversions += left }; active[right]?.let { inversions += right }
+            }
+        }
+        if (inversions.isNotEmpty()) { inversions.forEach(active::remove); changed = true }
+    } while (changed)
+    val moved = originals.map { (item, ordinal) -> item.copy(para = active[ordinal]?.to ?: item.para) }
+    check(moved.size == sfx.size && moved.map { it.copy(para = 0) } == sfx.map { it.copy(para = 0) })
+    return copy(sfx = moved.sortedBy { it.para })
 }

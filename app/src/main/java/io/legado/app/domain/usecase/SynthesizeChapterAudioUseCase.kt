@@ -168,7 +168,7 @@ class SynthesizeChapterAudioUseCase(
             suspend fun synthesizeLine(): TtsServerSynthesizer.Outcome {
                 val directive = if (item.segment.roleType == SpeechRoleType.Narrator) "" else item.instruction
                 return if (voice.engineType == ReadAloudVoice.ENGINE_AI_VOICE) {
-                    aiVoice.synthesize(voice, text, emotion, directive, temp, settings.ttsMaxRetry)
+                    aiVoice.synthesize(voice, text, emotion, directive, temp)
                 } else synthesizer.synthesize(voice.traitsJson, text, temp, timeoutMs, emotion, directive, settings.watermarkRetry)
             }
             try {
@@ -200,14 +200,15 @@ class SynthesizeChapterAudioUseCase(
                     files.add(file)
                     AppLog.putAudio(
                         "【音频缓存·$chLabel】批量合成 #$index ${voice.displayName} ${file.length() / 1024}KB" +
-                            " ${System.currentTimeMillis() - t0}ms | ${text.codePointCount(0, text.length)} 字",
+                            " ${System.currentTimeMillis() - t0}ms",
+                        detail = text,
                     )
                     loudness.measureAsync(voice, file)
                 } else {
                     failed++
                     AppLog.putAudio(
-                        "【音频缓存·$chLabel】批量合成失败 #$index ${voice.displayName}:" +
-                            " ${outcome.reason}",
+                        "【音频缓存·$chLabel】批量合成失败 #$index ${voice.displayName}: ${outcome.reason}",
+                        detail = text,
                     )
                 }
             } finally {

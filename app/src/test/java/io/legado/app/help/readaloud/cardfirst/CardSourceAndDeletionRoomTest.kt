@@ -173,7 +173,7 @@ class CardSourceAndDeletionRoomTest {
             val existing = f.room.cards.createCard(f.bookKey, bare, "核心", "男", "青年", 0, emptyList())
             f.witnessed(0, existing)
             val next = f.input(1, "巡夜人走进门来。")
-            f.response = { """{"revisions":[{"id":"${existing.cardId}","appearanceEv":[{"kind":"出场","sliceNo":1,"quote":"巡夜人走进门来"}]}]}""" }
+            f.response = { """{"revisions":[{"id":"${existing.cardId}","appearanceEv":[{"kind":"出场","slices":[1],"reason":"巡夜人走进门来"}]}]}""" }
             val result = f.pipeline.ensureCards(next, AiPriority.P3_BACKGROUND)
             assertTrue(result.toString(), result is CardsOutcome.Ready)
             assertEquals(existing.cardId, f.user(f.requests.single()).getJSONArray("historyCards").getJSONObject(0).getString("id"))

@@ -1122,21 +1122,19 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                     onValueChange = { qAttempts = it },
                     modifier = Modifier.fillMaxWidth(),
                     backgroundColor = LegadoTheme.colorScheme.surface,
-                    label = "响应尝试次数（1=只试一次）",
+                    label = "响应尝试次数（含首次，1～5）",
                     singleLine = true,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                if (!quotaIsAudio) {
-                    AppTextField(
-                        value = qValidate,
-                        onValueChange = { qValidate = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        backgroundColor = LegadoTheme.colorScheme.surface,
-                        label = "校验重试次数（0=不重试）",
-                        singleLine = true,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
+                AppTextField(
+                    value = qValidate,
+                    onValueChange = { qValidate = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    backgroundColor = LegadoTheme.colorScheme.surface,
+                    label = "校验重试次数（首次校验失败后，0～5）",
+                    singleLine = true,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
                 AppTextField(
                     value = qTimeoutSec,
                     onValueChange = { qTimeoutSec = it },
@@ -1148,7 +1146,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                 Spacer(modifier = Modifier.height(8.dp))
                 if (quotaIsAudio) {
                     AppText(
-                        text = "合成平台无「思考 / 内容校验」概念：仅 重试次数 与 超时 生效；不适用流式（按整段文件返回）。",
+                        text = "校验只检查媒体能否使用，不评判听感或画风。空闲超时只计算等待数据的时间。",
                         style = LegadoTheme.typography.labelSmall,
                         color = LegadoTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 4.dp),
@@ -1186,7 +1184,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                             quotaTarget = null
                             scope.launch {
                                 val newM = if (isAudio) {
-                                    m.copy(requestAttempts = attempts, timeoutMs = timeoutMs)
+                                    m.copy(requestAttempts = attempts, validateRetries = validate, timeoutMs = timeoutMs)
                                 } else {
                                     m.copy(
                                         requestAttempts = attempts,
@@ -1633,8 +1631,8 @@ private fun AllocationPage(
                                         val p = config.providers.firstOrNull { it.id == m?.providerId }
                                         if (voiceStage && m != null && p != null) {
                                             val protocol = VoiceSynthPlatforms.resolve(p, m.modelId)?.label ?: "协议失效"
-                                            "${p.name} · $protocol · ${m.modelId}"
-                                        } else m?.name ?: id
+                                            voiceAssignmentLabel(p.name, protocol, m.modelId) + " · " + m.quotaLabel()
+                                        } else m?.let { "${it.name} · ${it.quotaLabel()}" } ?: id
                                     }
                                 },
                                 style = LegadoTheme.typography.bodySmall,
@@ -1678,13 +1676,7 @@ private fun AllocationPage(
                     ) {
                         SelectionItemCardContent(
                             title = "$index. ${m?.name ?: modelId}",
-                            subtitle = m?.let {
-                                if (AiStageAssignments.kindFor(key) != "chat") {
-                                    "${it.modelId} · 尝试${it.requestAttempts} · ${it.timeoutLabel}"
-                                } else {
-                                    "${it.modelId} · 尝试${it.requestAttempts}/校验${it.validateRetries} · ${it.timeoutLabel}"
-                                }
-                            },
+                            subtitle = m?.let { "${it.modelId} · ${it.quotaLabel()}" },
                             inSelectionMode = thisCtx && selQueue.isNotEmpty(),
                             isSelected = selected,
                         )
@@ -1762,6 +1754,7 @@ internal fun VoiceRouteHint(state: VoiceDesignRouteState, inSettings: Boolean, n
     val (title, description, tint) = when (state) {
         VoiceDesignRouteState.Invalid -> Triple("模型分配已失效", "请检查协议与凭据后重新选择模型", Color(0xFFE9AC29))
         VoiceDesignRouteState.Disabled -> Triple("朗读设置中尚未开启 AI 声音设计", "当前使用核心音色池", Color.Gray)
+        is VoiceDesignRouteState.CloneOnly -> Triple("${state.cloneName} · 仅克隆", "已有本地参考音的角色可继续朗读；新人需配置声音设计模型", Color(0xFFE9AC29))
         VoiceDesignRouteState.MissingDesignModel -> Triple("尚未配置声音设计模型", "初次选角使用核心音色池；已绑定专属声线不换声", Color(0xFFE9AC29))
         is VoiceDesignRouteState.MissingCloneModel -> Triple("${state.designName} 仅产出本地参考音",
             "请为「声音克隆」配一个克隆模型；已绑定专属声线不换声", Color(0xFFE9AC29))
@@ -1845,3 +1838,13 @@ internal fun VoiceTemplateEditor(
             })
     }
 }
+
+internal fun voiceAssignmentLabel(platform: String, protocol: String, model: String): String {
+    val candidates = listOf(platform.trim(), protocol.trim()).filter(String::isNotBlank).distinctBy { it.lowercase() }
+    val labels = candidates.filter { part -> candidates.none { other -> other != part && other.contains(part, true) } }
+    return (labels.filter { part -> labels.none { it != part && it.contains(part, ignoreCase = true) } } + model)
+        .joinToString(" · ")
+}
+
+internal fun io.legado.app.data.repository.AiModelEntry.quotaLabel() =
+    "尝试$requestAttempts/校验$validateRetries · 空闲$timeoutLabel"

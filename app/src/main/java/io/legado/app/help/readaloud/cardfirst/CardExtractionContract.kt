@@ -10,6 +10,8 @@ data class ValidatedExtraction(
     val extraction: CardExtraction,
     val aliasDropped: Int = 0,
     val blankFactsDropped: Int = 0,
+    val submitted: Int = extraction.revisions.size + extraction.newCards.size,
+    val structurallyValid: Int = extraction.revisions.size + extraction.newCards.size,
 )
 
 object CardExtractionContract {
@@ -88,6 +90,7 @@ object CardExtractionContract {
         val sanitizer = Sanitizer(sliceCount, history + tempIds)
         val newCards = parsed.newCards.mapIndexed(sanitizer::newCard)
         val revisionIds = HashSet<String>()
+        var structurallyValid = newCards.size
         val revisions = parsed.revisions.mapIndexedNotNull { index, revision ->
             val path = "revisions[$index].id"
             if (!CardIds.isOfficial(revision.id)) {
@@ -99,8 +102,9 @@ object CardExtractionContract {
             if (!revisionIds.add(revision.id)) {
                 throw CardContractException(path, "重复修订：${revision.id}")
             }
-            sanitizer.revision(revision, path.removeSuffix(".id"), historyNames[revision.id])
-                .takeUnless(::isAbsentOnlyRevision)
+            val clean = sanitizer.revision(revision, path.removeSuffix(".id"), historyNames[revision.id])
+            structurallyValid++
+            clean.takeUnless(::isAbsentOnlyRevision)
         }
 
         verifyMergeCycles(revisions)
@@ -110,6 +114,8 @@ object CardExtractionContract {
             extraction = CardExtraction(revisions = revisions, newCards = newCards),
             aliasDropped = sanitizer.aliasDropped,
             blankFactsDropped = sanitizer.blankFactsDropped + dropped,
+            submitted = parsed.revisions.size + parsed.newCards.size,
+            structurallyValid = structurallyValid,
         )
     }
 
@@ -125,28 +131,33 @@ object CardExtractionContract {
             copy(value = value, reason = reason.trim(), ev = CardContractJson.ev(ev, count))
         private fun ExtractionText.clean() = copy(text = text.trim(), ev = CardContractJson.ev(ev, count))
         private fun String.enumKey() = trim().lowercase().replace(punctuation, "")
-        private fun ExtractionFact.bodyForm() = clean(
-            if (listOf("非人形", "非人", "动物", "兽", "灵兽", "妖兽", "宠物", "机械", "器物", "系统", "物体", "植物", "虫", "鸟", "鱼", "光团", "nonhuman")
-                    .any { it in value.trim().lowercase() }) "非人形" else "人形",
-        )
+        private fun ExtractionFact.bodyForm() = when {
+            listOf("非人形", "非人", "动物", "兽", "灵兽", "妖兽", "宠物", "机械", "器物", "系统", "物体", "植物", "虫", "鸟", "鱼", "光团", "nonhuman")
+                    .any { it in value.trim().lowercase() } -> clean("非人形")
+            value.enumKey() in setOf("人形", "人类", "人", "human", "人型") -> clean("人形")
+            else -> ExtractionFact("人形", "默认人形")
+        }
         private fun ExtractionFact?.revisionEnum(normalize: ExtractionFact.() -> ExtractionFact): ExtractionFact? =
-            this?.takeIf { it.value.present() }?.normalize()
-        private fun ExtractionFact.gender() = clean(when (value.enumKey()) {
+            this?.takeIf { it.value.present() }?.normalize()?.takeUnless { it.reason.startsWith("默认") }
+        private fun ExtractionFact.gender(): ExtractionFact { return when (value.enumKey()) {
             "女", "女性", "女生", "女子", "女声", "雌", "雌性" -> "女"
-            else -> "男"
-        })
-        private fun ExtractionFact.age() = clean(when (value.enumKey()) {
+            "男", "男性", "男生", "男子", "男声", "雄", "雄性" -> "男"
+            else -> return ExtractionFact("男", "默认男")
+        }.let { clean(it) } }
+        private fun ExtractionFact.age(): ExtractionFact { return when (value.enumKey()) {
             "幼年", "幼", "儿童", "婴儿", "幼儿", "小孩", "女童", "男童" -> "幼年"
             "少", "少年", "少女", "青少", "青少年", "孩童", "学生" -> "少年"
             "中", "中年", "大叔", "阿姨", "中老年" -> "中年"
             "老", "老年", "老人", "老者", "长者", "爷爷", "奶奶" -> "老年"
-            else -> "青年"
-        })
-        private fun ExtractionFact.role() = clean(when (value.enumKey()) {
+            "青年", "青", "成年", "年轻人", "青壮年", "成年人" -> "青年"
+            else -> return ExtractionFact("青年", "默认青年")
+        }.let { clean(it) } }
+        private fun ExtractionFact.role(): ExtractionFact { return when (value.enumKey()) {
             "路", "路人", "群众", "龙套", "旁人", "杂兵" -> "路人"
             "特", "特殊", "系统", "ai", "机械", "旁白", "画外音", "旁声" -> "特殊"
-            else -> "核心"
-        })
+            "核心", "主要", "主角", "核" -> "核心"
+            else -> return ExtractionFact("核心", "默认核心")
+        }.let { clean(it) } }
 
         private fun facts(items: List<ExtractionFact>) = items.mapNotNull {
             if (it.value.present()) it.clean() else { blankFactsDropped++; null }
@@ -179,13 +190,14 @@ object CardExtractionContract {
                 ev = CardContractJson.ev(it.ev, count))
         }.distinctBy { it.id }
 
-        private fun cleanDesign(raw: String?) = raw?.trim()
-            ?.takeUnless { it == "无" || it.equals("null", true) }.orEmpty().take(240)
+        private fun cleanDesign(raw: String?): String? = raw?.trim()
+            ?.takeUnless { it.isEmpty() || it == "无" || it.equals("null", true) }
+            ?.let { it.substring(0, it.offsetByCodePoints(0, minOf(240, it.codePointCount(0,it.length)))) }
 
         fun newCard(index: Int, card: NewCard): NewCard {
             val base = card.base
             val name = base.name.clean()
-            if (!name.value.present()) throw CardContractException("newCards[$index].base.name.value", "不能为空或无")
+            if (!name.value.present() || name.value in setOf("他","她","它","我","你","待辨")) throw CardContractException("newCards[$index].base.name.value", "不能为空或无")
             val role = base.roleType.role()
             val alias = base.alias?.clean()?.takeIf {
                 it.value.present() && role.value != "路人" && it.value != name.value && it.value != card.tempId
@@ -202,7 +214,7 @@ object CardExtractionContract {
                 relations = relations(card.relations), doubts = facts(card.doubts), event = card.event.clean(),
                 summary = card.summary.clean(), linkedCards = links(card.linkedCards, card.tempId),
                 voiceFrom = voice,
-                voiceDesign = if (role.value == "核心" && voice == null) cleanDesign(card.voiceDesign) else "",
+                voiceDesign = if (role.value == "核心" && voice == null) cleanDesign(card.voiceDesign).orEmpty() else "",
                 portraitDesign = cleanDesign(card.portraitDesign),
             )
         }
@@ -237,7 +249,7 @@ object CardExtractionContract {
                 event = item.event?.takeIf { it.text.isNotBlank() }?.clean(),
                 summary = item.summary?.takeIf { it.text.isNotBlank() }?.clean(),
                 linkedCardAdds = links(item.linkedCardAdds, item.id), linkedCardRemoves = links(item.linkedCardRemoves, item.id),
-                portraitDesign = cleanDesign(item.portraitDesign).ifBlank { null },
+                portraitDesign = cleanDesign(item.portraitDesign),
                 voiceFrom = voice, mergeInto = merge,
             )
         }

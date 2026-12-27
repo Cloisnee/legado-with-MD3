@@ -241,8 +241,8 @@ class CardFirstCoordinatorRoomTest {
                 when {
                     request.getString("model") != "stage1" -> f.defaultResponse(request)
                     chapter.contains("第1章") -> firstChapter
-                    chapter.contains("第4章") -> """{"revisions":[{"id":"${first.cardId}","appearanceEv":[{"kind":"出场","sliceNo":1,"quote":"旧卡甲"}],"mergeInto":{"id":"${second.cardId}","reason":"错误合并","ev":[1]}}]}"""
-                    else -> """{"revisions":[{"id":"${first.cardId}","appearanceEv":[{"kind":"出场","sliceNo":1,"quote":"旧卡甲"}]},{"id":"${second.cardId}","appearanceEv":[{"kind":"出场","sliceNo":1,"quote":"旧卡乙"}]}]}"""
+                    chapter.contains("第4章") -> """{"revisions":[{"id":"${first.cardId}","appearanceEv":[{"kind":"出场","slices":[1],"reason":"旧卡甲在本章说话"}],"mergeInto":{"id":"${second.cardId}","reason":"错误合并","ev":[1]}}]}"""
+                    else -> """{"revisions":[{"id":"${first.cardId}","appearanceEv":[{"kind":"出场","slices":[1],"reason":"旧卡甲在本章说话"}]},{"id":"${second.cardId}","appearanceEv":[{"kind":"出场","slices":[1],"reason":"旧卡乙在本章说话"}]}]}"""
                 }
             }
             f.coordinator.startSession(f.book,0)

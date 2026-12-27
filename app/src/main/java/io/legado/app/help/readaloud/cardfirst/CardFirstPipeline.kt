@@ -194,6 +194,7 @@ class CardFirstPipeline(
 
             var draft = savedDraft
             if (draft == null) {
+                var answers = 0
                 var modelUsed = ""
                 val validated = ai.completeValidated(
                     refs = stage1,
@@ -214,6 +215,7 @@ class CardFirstPipeline(
                     ),
                     onModelUsed = { modelUsed = it },
                     validate = { raw ->
+                        answers++
                         try {
                             ValidateOutcome(
                                 CardExtractionContract.decodeChapter(raw, slices, selected.all), "",
@@ -228,6 +230,7 @@ class CardFirstPipeline(
                     raw = CardExtractionContract.encode(validated.extraction),
                     modelId = modelUsed,
                     fingerprint = s1Fingerprint,
+                    submitted = validated.submitted, structurallyValid = validated.structurallyValid, retries = answers - 1,
                     aliasDropped = validated.aliasDropped,
                     blankFactsDropped = validated.blankFactsDropped,
                 )
@@ -244,15 +247,7 @@ class CardFirstPipeline(
             }
             val extraction = draft.extraction
 
-            val revisionUpdates = extraction.revisions.count {
-                it.baseUpdates != null || it.detailUpdates.totalCount > 0 ||
-                    it.relationAdds.isNotEmpty() || it.relationRemoves.isNotEmpty() || it.event != null ||
-                    it.summary != null || it.doubtUpdates.isNotEmpty() || it.linkedCardAdds.isNotEmpty() ||
-                    it.linkedCardRemoves.isNotEmpty() || it.voiceFrom != null || it.mergeInto != null
-            }
-            AppLog.putAnalysis(
-                "【S1·$label】建卡完成：复用 ${extraction.revisions.size}、新卡草稿 ${extraction.newCards.size}、修订 $revisionUpdates",
-            )
+            AppLog.putAnalysis("【S1·$label】建卡完成：${draft.counts()}")
 
             // ---- S2 ----
             val decisions = LinkedHashMap<String, MatchDecision>()
@@ -939,6 +934,7 @@ class CardFirstPipeline(
             put("historyIds", JSONArray(historyIds))
             put("modelId", draft.modelId)
             put("fingerprint", draft.fingerprint)
+            put("submitted", draft.submitted); put("structurallyValid", draft.structurallyValid); put("retries", draft.retries)
             put("aliasDropped", draft.aliasDropped)
             put("blankFactsDropped", draft.blankFactsDropped)
         }.toString()
@@ -957,8 +953,9 @@ class CardFirstPipeline(
             raw = CardExtractionContract.encode(validated.extraction),
             modelId = root.optString("modelId"),
             fingerprint = root.optString("fingerprint"),
-            aliasDropped = validated.aliasDropped,
-            blankFactsDropped = validated.blankFactsDropped,
+            submitted = root.getInt("submitted"), structurallyValid = root.getInt("structurallyValid"), retries = root.getInt("retries"),
+            aliasDropped = root.getInt("aliasDropped"),
+            blankFactsDropped = root.getInt("blankFactsDropped"),
         )
     }.getOrNull()
 

@@ -68,8 +68,8 @@ data class ExtractionLink(
 @Serializable
 data class AppearanceEvidence(
     @SerialName("kind") val kind: String,
-    @SerialName("sliceNo") val sliceNo: Int,
-    @SerialName("quote") val quote: String,
+    @SerialName("slices") val slices: List<Int> = emptyList(),
+    @SerialName("reason") val reason: String,
 )
 
 @Serializable
@@ -84,7 +84,7 @@ data class NewCard(
     @SerialName("linkedCards") val linkedCards: List<ExtractionLink> = emptyList(),
     @SerialName("voiceFrom") val voiceFrom: String? = null,
     @SerialName("voiceDesign") val voiceDesign: String = "",
-    @SerialName("portraitDesign") val portraitDesign: String = "",
+    @SerialName("portraitDesign") val portraitDesign: String? = null,
     @SerialName("appearanceEv") val appearanceEv: List<AppearanceEvidence> = emptyList(),
 )
 

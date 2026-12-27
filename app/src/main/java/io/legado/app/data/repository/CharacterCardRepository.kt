@@ -223,15 +223,28 @@ class CharacterCardRepository(
             val internalToOfficial = allCards.associate { it.internalId to it.cardId }
             val chapters = chapterCardDao.ofBook(bookKey).filter { it.chapterIndex < chapterIndex && it.status == "CARDS_READY" }
             val batches = chapters.groupBy { it.cardBuildId }
+            val analyses = database.raBuildDao.allAnalysesOf(bookKey).associateBy { it.id }
+            val slices = chapterCardDao.slicesOfBook(bookKey).groupBy { it.analysisId }
             val seen = hashMapOf<String, MutableSet<Int>>()
             val snapshots = cardDao.versionsOfBook(bookKey).filter { it.isCurrent && it.chapterIndex < chapterIndex }
             snapshots.forEach { version ->
                 val rows = batches[version.cardBuildId].orEmpty()
                 val presence = decode(version.cardDocumentJson)?.chapterPresence.orEmpty()
-                if (presence.any { evidence -> evidence.kind in setOf("出场", "提及") && evidence.refs.any { ref ->
-                    ref.bookKey == bookKey && ref.chapterIndex == version.chapterIndex && ref.sliceNo > 0 &&
-                        rows.any { it.chapterIndex == ref.chapterIndex && it.contentHash == ref.contentHash && it.sourceKey == ref.sourceKey }
-                } }) seen.getOrPut(resolveRedirect(version.internalCardId, redirects)) { hashSetOf() }.add(version.chapterIndex)
+                val valid = presence.any { evidence -> evidence.kind in setOf("出场", "提及") && evidence.refs.any { ref ->
+                    if (ref.bookKey != bookKey || ref.chapterIndex != version.chapterIndex || ref.sliceNo <= 0 || ref.contentHash.isBlank()) return@any false
+                    val batch = rows.firstOrNull { it.chapterIndex == version.chapterIndex && it.contentHash == ref.contentHash &&
+                        it.sourceKey == ref.sourceKey } ?: return@any false
+                    val sourceIds = buildList {
+                        add(batch.cardBuildId)
+                        analyses.values.filter { it.bookKey == bookKey && it.sourceKey == batch.sourceKey &&
+                            it.chapterIndex == batch.chapterIndex && it.contentHash == batch.contentHash }.forEach { add(it.id) }
+                    }.toSet()
+                    sourceIds.any { analysisId -> slices[analysisId].orEmpty().any { slice ->
+                        slice.sliceNo == ref.sliceNo && slice.bookKey == bookKey && slice.chapterIndex == ref.chapterIndex &&
+                            slice.contentHash == ref.contentHash && slice.text.isNotBlank() && slice.start >= 0 && slice.end > slice.start
+                    } }
+                } }
+                if (valid) seen.getOrPut(resolveRedirect(version.internalCardId, redirects)) { hashSetOf() }.add(version.chapterIndex)
             }
             val overridesByCard = database.raPlanADao.overridesOfBook(bookKey).groupBy { it.subjectKey }
             val versionsByCard = snapshots.groupBy { it.internalCardId }.mapValues { (_, versions) -> versions.maxBy { it.chapterIndex } }

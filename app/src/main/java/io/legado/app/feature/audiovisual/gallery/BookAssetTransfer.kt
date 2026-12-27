@@ -38,7 +38,6 @@ internal fun BookAssetTransfer(assets: AssetsUiState, send: (AssetsIntent) -> Un
     var showExportAssetSheet by remember { mutableStateOf(false) }
     var exportSel by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingExportBooks by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
-    var confirmImportAssets by remember { mutableStateOf(false) }
     LaunchedEffect(books) {
         val existingKeys = books.mapTo(HashSet()) { it.bookKey }
         exportSel = exportSel.intersect(existingKeys)
@@ -83,7 +82,7 @@ internal fun BookAssetTransfer(assets: AssetsUiState, send: (AssetsIntent) -> Un
                 text = "导入书籍资产",
                 onClick = {
                     showAssetMenu = false
-                    confirmImportAssets = true
+                    importZipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                 },
             )
         }
@@ -109,6 +108,8 @@ internal fun BookAssetTransfer(assets: AssetsUiState, send: (AssetsIntent) -> Un
                 }
                 AssetOption("核心分析数据（必选）", true, format(size.core), enabled = false) {}
                 AssetOption("角色专属参考音", refs, format(size.voices)) { refs = !refs }
+                if (size.omittedVoices.isNotEmpty()) AppText(
+                    "以下角色的专属声线无法随包还原：${size.omittedVoices.joinToString("、")}", Modifier.padding(16.dp))
                 AssetOption("人物大头照与情绪差分图", portraits, format(size.portraits)) { portraits = !portraits }
                 AssetOption("分镜场景图", shots, format(size.shots)) { shots = !shots }
                 AssetOption("已缓存章节朗读音频（可选）", audio, format(size.chapterAudio)) { audio = !audio }
@@ -128,20 +129,15 @@ internal fun BookAssetTransfer(assets: AssetsUiState, send: (AssetsIntent) -> Un
         }
     }
 
-    // ---------------- 导入确认 ----------------
-    AppAlertDialog(
-        show = confirmImportAssets,
-        onDismissRequest = { confirmImportAssets = false },
-        title = "导入书籍资产",
-        text = "请选择 .zip 书籍资产包。导入将替换同一本书的分析数据及媒体，包括包内未勾选的旧缓存。确认继续？",
-        confirmText = "选择文件",
-        onConfirm = {
-            confirmImportAssets = false
-            importZipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-        },
-        dismissText = "取消",
-        onDismiss = { confirmImportAssets = false },
-    )
+    assets.pendingImport?.let { preview ->
+        val cancel = { send(AssetsIntent.CancelImport(preview.token)) }
+        AppAlertDialog(
+            show = true, title = "整书替换前确认", onDismissRequest = cancel,
+            content = { AppText(preview.summary, modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) },
+            confirmText = "确认整书替换", onConfirm = { if (!assets.transferring) send(AssetsIntent.ConfirmImport(preview.token)) },
+            dismissText = "取消", onDismiss = cancel,
+        )
+    }
 
     assets.transferError?.let { (title, detail) ->
         AppAlertDialog(

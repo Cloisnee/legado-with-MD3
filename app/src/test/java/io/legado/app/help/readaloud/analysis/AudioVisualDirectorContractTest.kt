@@ -75,13 +75,14 @@ class AudioVisualDirectorContractTest {
         invalidInputs.forEachIndexed { index, invalid -> assertNull("case $index", parse(invalid).data) }
         fun plan(text: String) = requireNotNull(parse(text).data)
         assertNull(plan(example.replace("guofeng_ink", "unknown")).styleUpdate)
-        assertEquals(24, plan(example.replace("\"line\": 11", "\"line\": 25")).audio.sfx.single().para)
-        assertEquals(11, plan(example.replace("\"startLine\": 11", "\"startLine\": 14")).storyboard[1].startLine)
+        assertNull(parse(example.replace("\"line\": 11", "\"line\": 25")).data)
+        assertNull(parse(example.replace("\"startLine\": 11", "\"startLine\": 14")).data)
+        assertEquals(11, plan(mutate { _, shots -> shots[1].remove("startLine") }).storyboard[1].startLine)
         assertEquals("中景", plan(example.replace("\"全景\"", "\"非法景别\"")).storyboard.first().shotSize)
         assertEquals(2, plan(example.replace("\"shotNo\": 2", "\"shotNo\": 5")).storyboard[1].shotNo)
         assertEquals(1, plan(example.replace("\"line\": 1,", "\"slice\": 0,")).audio.ambience.single().para)
-        assertEquals(11, plan(example.replace("\"line\": 11", "\"line\": 2.2")).audio.sfx.single().para)
-        assertEquals(10, plan(example.replace("\"line\": 11", "\"line\": 10")).audio.sfx.single().para)
+        assertNull(parse(example.replace("\"line\": 11", "\"line\": 2.2")).data)
+        assertNull(parse(example.replace("\"line\": 11", "\"line\": 10")).data)
         assertEquals("平视", plan(example.replace("平视", "错误角度")).storyboard.first().angle)
         assertEquals("一二三四五六七八九十甲", plan(example.replace("古代江湖", "一二三四五六七八九十甲")).styleUpdate?.eraNote)
         assertEquals("static", plan(example.replace("push_in", "illegal")).storyboard.first().camera)
@@ -113,20 +114,26 @@ class AudioVisualDirectorContractTest {
     @Test fun tenShotsStitchAndAllTracksSurviveAcrossBoundariesWithUniqueCast() {
         val text = mutate { root, shots ->
             root.put("storyboard", org.json.JSONArray((0..9).map { i ->
+                val bounds = listOf(1..2,3..4,5..6,7..8,9..10,11..14,15..16,17..18,19..20,21..24)[i]
                 val shot = org.json.JSONObject(shots[1].toString()).put("shotNo", "[${i + 1}]")
-                    .put("startLine", if (i % 2 == 0) 2 * i + 2 else 2 * i)
-                    .put("endLine", if (i == 5) "[14]" else "${2 * i + 2}")
+                    .put("startLine", bounds.first)
+                    .put("endLine", if (i == 5) "[14]" else "${bounds.last}")
                     .put("cast", org.json.JSONArray(listOf("林砚", "无关")))
                     .put("camera", "zoom_in").put("angle", "微仰").put("moodColor", if (i == 0) "2A3E52" else "#123")
                     .put("aspect", "竖屏").put("transition", "闪白").put("shotSize", "大特写")
                 val audio = shot.getJSONObject("audio")
-                audio.put("ambience", org.json.JSONArray().put(org.json.JSONObject().put("tag", "漫长雪夜寒风呼啸").put("line", 2 * i + 1)))
-                audio.put("bgm", org.json.JSONObject().put("line", "${2 * i + 1}").put("theme", "????"))
-                if (i == 5) audio.getJSONArray("sfx").getJSONObject(0).put("line", "[15]").put("delayMs", "[500]")
+                audio.put("ambience", org.json.JSONArray().put(org.json.JSONObject().put("tag", "漫长雪夜寒风呼啸").put("line", bounds.first)))
+                audio.put("bgm", org.json.JSONObject().put("line", "${bounds.first}").put("theme", "????"))
+                if (i == 5) audio.getJSONArray("sfx").getJSONObject(0).put("line", "[14]").put("delayMs", "[500]")
                     .put("pos", "after").remove("anchor") else audio.remove("sfx")
                 shot
             }))
         }
+        val bad = org.json.JSONObject(text).apply {
+            getJSONArray("storyboard").getJSONObject(5).getJSONObject("audio").getJSONArray("sfx").getJSONObject(0).put("line", "[15]")
+        }
+        assertNull(AudioVisualDirectorContract.validate(bad.toString(), 24, setOf("guofeng_ink"),
+            mapOf("正式编号_1" to "internal"), uniqueNameToOfficial = mapOf("林砚" to "正式编号_1")).data)
         val result = requireNotNull(AudioVisualDirectorContract.validate(text, 24, setOf("guofeng_ink"),
             mapOf("正式编号_1" to "internal"), uniqueNameToOfficial = mapOf("林砚" to "正式编号_1")).data)
         val shots = result.storyboard
@@ -141,7 +148,7 @@ class AudioVisualDirectorContractTest {
         assertTrue(plan.ambience.all { it.tag == "漫长雪夜寒风呼啸" && it.desc.isNotBlank() })
         assertTrue(plan.bgm.all { it.displayName == "通用·日常·平静·中速" && it.hold == 8 && it.desc.isNotEmpty() })
         val sfx = plan.sfx.single()
-        assertEquals(15, sfx.para); assertEquals(500L, sfx.delayMs)
+        assertEquals(14, sfx.para); assertEquals(500L, sfx.delayMs)
         assertEquals(io.legado.app.help.readaloud.audio.AudioPositions.ratioOf("后"), sfx.posRatio, 0f)
     }
 
@@ -203,8 +210,22 @@ class AudioVisualDirectorContractTest {
             sfx=listOf(io.legado.app.help.readaloud.audio.AudioPlanItem(2,"sfx",tag="推门声",anchor="门被轻轻推开"),
                 io.legado.app.help.readaloud.audio.AudioPlanItem(2,"sfx",tag="歧义声",anchor="木门同时出现")))
         val snapped=plan.snapAnchors(listOf("空白甲乙丙","前句甲乙丙","门被轻轻推开了","空白丁戊己"))
-        assertEquals(3,snapped.ambience.single().para)
+        assertEquals(1,snapped.ambience.single().para)
         assertEquals(listOf(2,3),snapped.sfx.map{it.para})
+    }
+
+    @Test fun emptyBgmIsAbsentButHoldOnlyBgmKeepsItsExplicitDuration() {
+        val noMusic = requireNotNull(parse(mutate { _, shots ->
+            shots.forEach { it.getJSONObject("audio").put("bgm", org.json.JSONObject()) }
+        }).data)
+        assertTrue(noMusic.audio.bgm.isEmpty())
+        val held = requireNotNull(parse(mutate { _, shots ->
+            shots.forEach { it.getJSONObject("audio").put("bgm", org.json.JSONObject()) }
+            shots[1].getJSONObject("audio").put("bgm", org.json.JSONObject().put("holdLines", 14))
+        }).data)
+        assertEquals(1, held.audio.bgm.size)
+        assertEquals(14, held.audio.bgm.single().hold)
+        assertEquals("通用·日常·平静·中速", held.audio.bgm.single().displayName)
     }
 
     @Test fun normalizesFourDimensionsAndClampsOutOfBoundsAndDuplicateSfx() {
@@ -220,18 +241,21 @@ class AudioVisualDirectorContractTest {
         assertEquals(11, plan.sfx.single().para)
         assertEquals(2000L, requireNotNull(parse(text.replace("2000", "2001")).data).audio.sfx.single().delayMs)
         assertEquals(60, requireNotNull(parse(text.replace("\"holdLines\": 60", "\"holdLines\": 61")).data).audio.bgm.single().hold)
-        assertEquals("踹门声", requireNotNull(parse(mutate { _, shots ->
+        val repeated = requireNotNull(parse(mutate { _, shots ->
             val effects = shots[1].getJSONObject("audio").getJSONArray("sfx")
-            effects.put(effects.getJSONObject(0))
-        }).data).audio.sfx.single().tag)
+            effects.put(org.json.JSONObject(effects.getJSONObject(0).toString()).put("tag", "碎裂声"))
+        }).data).audio.sfx
+        assertEquals(listOf("踹门声", "碎裂声"), repeated.map { it.tag })
+        assertEquals(listOf(11, 11), repeated.map { it.para })
     }
 
     @Test fun invalidCastAloneYieldsSceneEvenWithNamesFiguresIdentitiesOrActions() {
-        fun checkScene(description: String) = parse(mutate { _, shots ->
-            shots.first().put("imagePrompt", description).put("cast", org.json.JSONArray(listOf("无效编号")))
+        fun checkScene(description: String, bad: Boolean = false) = parse(mutate { _, shots ->
+            shots.first().put("imagePrompt", description).put("cast", org.json.JSONArray(if (bad) listOf("无效编号") else emptyList<String>()))
         })
         for (invalid in listOf("宫理", "平树", "神父身影", "女子背影", "坐在驾驶位", "站在阴影", "剪影", "人影", "尸体",
             "男子", "拾荒者", "劫匪", "干员", "行人", "人群", "坐在副驾", "在风中祈祷", "托腮", "侧目观看", "有人开车")) {
+            assertNull(checkScene(invalid, true).data)
             val outcome = checkScene("纯场景无人物，$invalid")
             val shot = requireNotNull(outcome.data).storyboard.first()
             assertEquals(invalid, "scene", shot.shotType)
@@ -249,10 +273,59 @@ class AudioVisualDirectorContractTest {
             assertNotNull(word, parse(example.replace("荒废古旧", "纯场景无人物，不出现$word")).data)
         }
     }
+
+    @Test fun storyboardRejectsGapsContradictionsBadCastAndOutOfShotCuesButKeepsEmptyBgmNull() {
+        fun changed(change: (org.json.JSONObject, List<org.json.JSONObject>) -> Unit) = parse(mutate(change))
+        assertNull(changed { _, shots -> shots[1].put("startLine", 12) }.data)
+        assertNull(changed { _, shots -> shots[0].put("endLine", 12) }.data)
+        assertNull(changed { _, shots -> shots[0].put("cast", org.json.JSONArray(listOf("陌生编号"))) }.data)
+        assertNull(changed { _, shots -> shots[0].put("cast", "坏类型") }.data)
+        assertNull(changed { _, shots -> shots[1].getJSONObject("audio").getJSONArray("sfx").getJSONObject(0).put("line", 10) }.data)
+        val bgm = requireNotNull(changed { _, shots -> shots[1].getJSONObject("audio").put("bgm", org.json.JSONObject()) }.data)
+        assertEquals(0, bgm.audio.bgm.size)
+        assertEquals((1..24).toList(), bgm.storyboard.flatMap { it.startLine..it.endLine })
+    }
+
+    @Test fun snapsOnlyWholeChapterUniqueNearSfxAsOneConflictSafeBatch() {
+        val plan = io.legado.app.help.readaloud.audio.AudioPlan(sfx = listOf(
+            io.legado.app.help.readaloud.audio.AudioPlanItem(14, "sfx", tag = "抽屉", anchor = "抽屉发出轻响"),
+            io.legado.app.help.readaloud.audio.AudioPlanItem(15, "sfx", tag = "门环", anchor = "门环晃了两下"),
+            io.legado.app.help.readaloud.audio.AudioPlanItem(27, "sfx", tag = "剑刃", anchor = "剑刃交击声"),
+        ))
+        val lines = MutableList(30) { "其它原文" }.apply {
+            this[12] = "抽屉发出轻响"
+            this[13] = "门环晃了两下"
+            this[26] = "剑刃交击声"
+        }
+        assertEquals(listOf(13, 14, 27), plan.snapAnchors(lines).sfx.map { it.para })
+        lines[12] += " 抽屉发出轻响"
+        assertEquals(listOf(14, 15, 27), plan.snapAnchors(lines).sfx.map { it.para })
+    }
     @Test fun anchorCannotJumpFromOneShotIntoTheNext() {
         val original = requireNotNull(parse(example).data).audio
         val lines = MutableList(24) { "其它" }.apply { set(9, "庙门轰地被人推开") }
         assertEquals(10, original.snapAnchors(lines).sfx.single().para)
-        assertEquals(11, original.snapAnchors(lines, listOf(1..10, 11..17, 18..24)).sfx.single().para)
+        val ranges = listOf(1..10, 11..17, 18..24)
+        assertEquals(10, original.snapAnchors(lines, ranges).sfx.single().para)
+        lines[8] = lines[9]
+        assertEquals(11, original.snapAnchors(lines, ranges).sfx.single().para)
+        lines[9] = "其它"
+        assertEquals(11, original.snapAnchors(lines, ranges).sfx.single().para)
     }
+    @Test fun anchorConflictsPropagateAndNeverDropSwapOrMatchOnlyAPrefix() {
+        fun item(pos: Int, text: String) = io.legado.app.help.readaloud.audio.AudioPlanItem(pos, "sfx", tag = text, anchor = text)
+        val lines = listOf("脚步声", "抽屉发出轻响", "门环晃了两下", "杯子碎了")
+        fun stable(vararg effects: io.legado.app.help.readaloud.audio.AudioPlanItem) {
+            for (order in listOf(effects.toList(), effects.reversed())) {
+                val p = io.legado.app.help.readaloud.audio.AudioPlan(sfx = order)
+                assertEquals(order.sortedBy { it.para }, p.snapAnchors(lines).sfx)
+                assertEquals(p.snapAnchors(lines), p.snapAnchors(lines).snapAnchors(lines))
+            }
+        }
+        stable(item(2,"原地"), item(3,lines[1]), item(4,lines[2]))
+        stable(item(1,lines[1]), item(3,lines[1]))
+        stable(item(2,lines[2]), item(3,lines[1]))
+        stable(item(3,lines[1] + "后门打开"))
+    }
+
 }

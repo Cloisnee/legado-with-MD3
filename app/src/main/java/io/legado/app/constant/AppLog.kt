@@ -33,6 +33,8 @@ object AppLog {
         val message: String,
         val throwable: Throwable?,
         val category: Category,
+        /** In-memory only; never sent to Logcat or a file. */
+        val detail: String? = null,
     )
 
     /** 日志缓冲区上限（合成日志按条记录，留出足够回溯空间） */
@@ -70,8 +72,8 @@ object AppLog {
 
     /** 音频合成 / 缓存日志（合成结果、失败原因、静音占位、跳过原因等） */
     @Synchronized
-    fun putAudio(message: String?, throwable: Throwable? = null, toast: Boolean = false) {
-        putInternal(message, throwable, toast = toast, category = Category.AUDIO)
+    fun putAudio(message: String?, throwable: Throwable? = null, toast: Boolean = false, detail: String? = null) {
+        putInternal(message, throwable, toast = toast, category = Category.AUDIO, detail = detail)
     }
 
     @Synchronized
@@ -80,6 +82,7 @@ object AppLog {
         throwable: Throwable?,
         toast: Boolean,
         category: Category,
+        detail: String? = null,
     ) {
         message ?: return
         if (toast) {
@@ -93,7 +96,7 @@ object AppLog {
         if (mLogs.size >= MAX_LOGS) {
             repeat(mLogs.size - MAX_LOGS + 1) { mLogs.removeAt(0) }
         }
-        mLogs.add(LogEntry(++nextId, System.currentTimeMillis(), message, throwable, category))
+        mLogs.add(LogEntry(++nextId, System.currentTimeMillis(), message, throwable, category, detail?.takeIf(String::isNotEmpty)))
         _logsFlow.value = mLogs.toList()
         if (BuildConfig.DEBUG) {
             val stackTrace = Thread.currentThread().stackTrace
@@ -110,7 +113,7 @@ object AppLog {
         if (mLogs.size >= MAX_LOGS) {
             repeat(mLogs.size - MAX_LOGS + 1) { mLogs.removeAt(0) }
         }
-        mLogs.add(LogEntry(++nextId, System.currentTimeMillis(), message, throwable, Category.GENERAL))
+        mLogs.add(LogEntry(++nextId, System.currentTimeMillis(), message, throwable, Category.GENERAL, null))
         _logsFlow.value = mLogs.toList()
         if (BuildConfig.DEBUG) {
             val stackTrace = Thread.currentThread().stackTrace

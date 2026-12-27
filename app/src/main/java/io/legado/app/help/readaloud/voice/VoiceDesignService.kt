@@ -2,6 +2,7 @@ package io.legado.app.help.readaloud.voice
 
 import androidx.room.withTransaction
 import io.legado.app.constant.AppLog
+import io.legado.app.help.readaloud.analysis.ModelAttempts
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.entities.readaloud.RaCardVoiceEntity
 import io.legado.app.data.repository.*
@@ -48,6 +49,10 @@ class VoiceDesignService(
                 next = from
             }
         }
+        if (route.design == null) {
+            if (roots.isNotEmpty()) AppLog.putAnalysis("【声音设计】未配置声音设计模型，已有专属声线不变")
+            return
+        }
         val jobs = roots.map { request(book, it, generation, route, false) }
         val failed = jobs.map { it.await() }.filter { it.isFailure }
         if (failed.isNotEmpty()) AppLog.putAnalysis("【${if (preheat) "S2" else "S3"}·声音设计】${failed.size}/${jobs.size} 失败，已有绑定保留：${failed.first().exceptionOrNull()?.voiceReason()}")
@@ -73,11 +78,12 @@ class VoiceDesignService(
     suspend fun redesign(book: String, id: String): Result<Unit> = withContext(Dispatchers.IO) {
         val route = routes.current() ?: return@withContext Result.failure(IllegalStateException("请先开启 AI 声音设计并配齐模型"))
         deletes.replay()
+        if (route.design == null) return@withContext Result.failure(VoiceFailure("未配置声音设计模型"))
         request(book, id, gate.generation(), route, true).await()
     }
     private fun RaCardVoiceEntity?.valid(book: String) = this != null && bookKey == book && voiceMode != "pool"
     private fun request(book: String, id: String, generation: Long, route: Route, manual: Boolean) =
-        scheduler.schedule(Key(book, id, generation, route.stamp), route.design.provider) {
+        scheduler.schedule(Key(book, id, generation, route.stamp), requireNotNull(route.design).provider) {
             check(gate.isCurrent(book, generation)) { "书籍已变更" }
             val card = requireNotNull(cards.card(id)?.takeIf { it.bookKey == book && it.roleType == "核心" }) { "仅核心角色可设计声线" }
             val doc = cards.document(card)
@@ -85,18 +91,44 @@ class VoiceDesignService(
             val old = cards.voice(id)
             if (!manual && (old?.locked == true || old.valid(book))) return@schedule
             val prompt = VoiceDesignPromptBuilder.build(card, doc)
-            val ref = route.design
+            val ref = requireNotNull(route.design)
             check(routes.current()?.stamp == route.stamp) { "模型分配已改变，请重新选择" }
             val owner = ref.provider.owner
             val operation = "$book:$id:${old?.voiceRevision ?: 0}:${ref.model.modelId}"
-            var slot = if (route.clone == null) deletes.pending(owner, operation) else null
+            if (manual) deletes.clearUnaccepted(owner, operation)
+            var slot = deletes.pending(owner, operation)
             var published = false
+            var deployed = false
+            val attempts = ModelAttempts(ref.model)
             try {
-                val result = clients.design(ref, prompt, slot) { created ->
-                    slot = created
-                    deletes.remember(owner, operation, created)
+                val result = attempts.run {
+                    check(gate.isCurrent(book, generation) && routes.current()?.stamp == route.stamp && cards.voice(id) == old) { "设计任务已变更" }
+                    var submitted = false
+                    try {
+                        clients.design(ref, prompt, slot, beforeCreate = {
+                            deletes.markSubmitted(owner, operation)
+                            submitted = true
+                        }, onPreview = { cloud, bytes ->
+                            deletes.savePreview(owner, cloud, bytes)
+                        }) { created ->
+                            deletes.remember(owner, operation, created)
+                            slot = created
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        if (submitted && slot == null) {
+                            if (e is VoiceFailure && e.status in 400..499 && e.status != 408) deletes.clearUnaccepted(owner, operation)
+                            else throw VoiceFailure("声音创建结果未确认，已停止以免重复扣费")
+                        }
+                        throw e
+                    }
                 }
-                val clip = result.audioBytes.takeIf { it.isNotEmpty() }?.let(VoiceRefAudioProcessor::normalize)
+                deployed = true
+                slot?.let { deletes.ready(owner, it) }
+                // 只允许恢复同一创建操作的完整样本，绝不借用上一副声线的旧样本。
+                val bytes = result.audioBytes.takeIf { it.isNotEmpty() } ?: slot?.let { deletes.preview(owner, it) }
+                val clip = bytes?.let(VoiceRefAudioProcessor::normalize)
+                val transcript = if (clip == null) "" else result.refTranscript.ifBlank { SAMPLE }
                 if (route.clone != null) require(clip != null) { "设计平台没有返回参考音" }
                 else require(result.cloudVoiceId.isNotBlank()) { "缺少云端音色 ID" }
                 currentCoroutineContext().ensureActive()
@@ -112,7 +144,7 @@ class VoiceDesignService(
                                 val binding = (old ?: RaCardVoiceEntity(id, book)).copy(
                                     voiceMode = if (route.clone == null) "design_cloud" else "design_local",
                                     designProviderId = owner, designModelId = ref.model.modelId,
-                                    localRefPath = path, refTranscript = result.refTranscript, cloudVoiceId = if (route.clone == null) result.cloudVoiceId else "",
+                                    localRefPath = path, refTranscript = transcript, cloudVoiceId = if (route.clone == null) result.cloudVoiceId else "",
                                     designPromptSnapshot = prompt, castingGender = card.gender, castingAge = card.ageBand,
                                     castingRoleType = card.roleType, voiceRevision = (old?.voiceRevision ?: 0) + 1,
                                     source = if (manual) "user-design" else "design", voiceFromCardId = null,
@@ -131,8 +163,18 @@ class VoiceDesignService(
                         }
                     }
                 } ?: error("书籍已删除")
+            } catch (e: VoiceFailure) {
+                throw VoiceFailure("${e.message}（${attempts.summary()}）", e.status, e.retry, e.invalid)
             } finally {
-                slot?.let { deletes.complete(owner, it, published && route.clone == null) }
+                withContext(NonCancellable) {
+                    slot?.let {
+                        when {
+                            published && route.clone == null -> deletes.complete(owner, it, true)
+                            deployed || !gate.isCurrent(book,generation) || routes.current()?.stamp != route.stamp -> deletes.enqueue(owner, it)
+                            else -> deletes.complete(owner, it, false)
+                        }
+                    }
+                }
             }
         }
 

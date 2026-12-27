@@ -1,5 +1,6 @@
 package io.legado.app.feature.audiovisual.gallery
 
+import io.legado.app.data.repository.BookImportPreview
 import io.legado.app.data.repository.BookZipExportOptions
 import io.legado.app.data.repository.ExportSizeBreakdown
 
@@ -26,6 +27,7 @@ internal data class AssetsUiState(
     val albums: ImmutableList<BookAlbum> = persistentListOf(),
     val estimate: ExportSizeBreakdown = ExportSizeBreakdown(),
     val transferError: Pair<String, String>? = null,
+    val pendingImport: BookImportPreview? = null,
     val transferring: Boolean = false,
 )
 
@@ -35,6 +37,8 @@ internal sealed interface AssetsIntent {
     data class Export(val keys: List<String>, val uri: Uri, val options: BookZipExportOptions) : AssetsIntent
     data class Estimate(val keys: List<String>, val options: BookZipExportOptions) : AssetsIntent
     data object DismissTransferError : AssetsIntent
+    data class ConfirmImport(val token: String) : AssetsIntent
+    data class CancelImport(val token: String) : AssetsIntent
     data class Import(val uri: Uri) : AssetsIntent
 }
 
@@ -69,7 +73,19 @@ internal class BookVisualAssetsViewModel(
                     catch (_: Exception) { state.update { it.copy(estimate = ExportSizeBreakdown()) } }
                 }
             }
-            is AssetsIntent.Import -> importBooks(intent.uri)
+            is AssetsIntent.Import -> if (state.value.pendingImport == null) preview(intent.uri)
+            is AssetsIntent.CancelImport -> if (state.value.pendingImport?.token == intent.token) {
+                state.update { it.copy(pendingImport = null) }
+                maintenance.cancelImportPreview(intent.token)
+            }
+            is AssetsIntent.ConfirmImport -> if (!state.value.transferring && state.value.pendingImport?.token == intent.token) {
+                state.update { it.copy(pendingImport = null) }
+                transfer("导入书籍资产失败") {
+                    val (ok, message) = maintenance.confirmImportBooksZip(intent.token)
+                    check(ok) { message }
+                    message
+                }
+            }
             is AssetsIntent.Clear -> viewModelScope.launch {
                 try {
                     val p = intent.impact
@@ -98,13 +114,12 @@ internal class BookVisualAssetsViewModel(
         }
     }
 
-    private fun transfer(title: String, work: suspend () -> String) {
+    private fun transfer(title: String, work: suspend () -> String?) {
         if (state.value.transferring) return
         state.update { it.copy(transferring = true, transferError = null) }
         viewModelScope.launch {
             try {
-                messages.emit(withContext(Dispatchers.IO) { work() })
-                refresh()
+                withContext(Dispatchers.IO) { work() }?.let { messages.emit(it); refresh() }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 val reason = e.localizedMessage.orEmpty().lineSequence().take(3).joinToString("\n")
@@ -128,10 +143,16 @@ internal class BookVisualAssetsViewModel(
         "已导出 $count 本书资产包"
     }
 
-    private fun importBooks(uri: Uri) = transfer("导入书籍资产失败") {
-        val (ok, message) = app.contentResolver.openInputStream(uri)?.use { maintenance.importBooksZip(it) }
+    private fun preview(uri: Uri) = transfer("导入书籍资产失败") {
+        val pending = app.contentResolver.openInputStream(uri)?.use { maintenance.previewBooksZip(it) }
             ?: error("无法读取所选文件，请检查文件权限")
-        check(ok) { message }
-        message
+        state.update { it.copy(pendingImport = pending) }
+        if (!viewModelScope.isActive) maintenance.cancelImportPreview(pending.token)
+        null
+    }
+
+    override fun onCleared() {
+        state.value.pendingImport?.let { maintenance.cancelImportPreview(it.token) }
+        super.onCleared()
     }
 }

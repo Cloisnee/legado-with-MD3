@@ -2793,10 +2793,10 @@
     <string name="tts_cache_manage_summary">查看朗读 / 合成操作日志</string>
     <string name="tts_pre_synthesis_concurrency">预合成线程数</string>
     <string name="tts_pre_synthesis_concurrency_summary">%d 线程</string>
-    <string name="tts_synth_timeout">TTS 合成超时(秒)</string>
-    <string name="tts_synth_timeout_summary">请求音频超过该时长按失败处理；当前 %1$d 秒</string>
-    <string name="tts_max_retry">最大重试次数</string>
-    <string name="tts_max_retry_summary">请求失败后的重试次数；当前 %1$d 次（0=不重试）</string>
+    <string name="tts_synth_timeout">TTS Server 插件合成超时（秒）</string>
+    <string name="tts_synth_timeout_summary">仅音色池插件生效；当前 %1$d 秒</string>
+    <string name="tts_max_retry">音色池 · 插件最大重试次数</string>
+    <string name="tts_max_retry_summary">仅 TTS Server 插件失败后的额外尝试；当前 %1$d 次（0=不重试）</string>
     <string name="tts_watermark_retry">水印重抽次数</string>
     <string name="tts_watermark_retry_summary">检测到水印难剥离时重新合成的次数；当前 %1$d 次（0=关闭）</string>
     <string name="tts_cache_unknown_text">未知文本</string>

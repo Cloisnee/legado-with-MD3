@@ -167,21 +167,55 @@ data class ExportBookV7(
         if (cardChanges.any { change ->
             JSONObject(change.beforeJson); JSONObject(change.afterJson)
             val refs = RaJsonCodec.decode<List<io.legado.app.domain.model.readaloud.cards.CardRef>>(change.refsJson)
-            refs.any { !valid(it) } || change.op in setOf("APPEAR","MENTION") && (refs.isEmpty() || change.reason.isBlank())
+            val presenceOp = change.op in setOf("APPEAR", "MENTION")
+            if (refs.any { !valid(it) }) return@any true
+            if (!presenceOp) return@any false
+            if (change.reason.isBlank() || change.requestKey.isBlank()) return@any true
+            val kind = if (change.op == "APPEAR") "出场" else "提及"
+            val row = chapterCards.singleOrNull { it.cardBuildId == change.requestKey && it.bookKey == bookKey &&
+                it.chapterIndex == change.chapterIndex && it.status == "CARDS_READY" } ?: return@any true
+            val version = cardVersions.singleOrNull { it.cardBuildId == row.cardBuildId && it.internalCardId == change.internalCardId &&
+                it.chapterIndex == row.chapterIndex && it.isCurrent } ?: return@any true
+            val document = runCatching { RaJsonCodec.decode<CardDocument>(version.cardDocumentJson) }.getOrNull()
+                ?: return@any true
+            val matching = document.chapterPresence.filter { it.source in setOf("S1", "S3") && it.kind == kind }
+            if (refs.isEmpty()) {
+                // The only empty-reference exception is one exact S1 registration from this same published batch.
+                return@any matching.none { p -> p.source == "S1" && p.refs.isEmpty() && p.reason.isNotBlank() &&
+                    change.reason == "$kind · ${p.reason}（未定位切片）" }
+            }
+            if (refs.any { it.bookKey != bookKey || it.sourceKey != row.sourceKey || it.chapterIndex != row.chapterIndex ||
+                    it.contentHash != row.contentHash }) return@any true
+            matching.none { p -> p.refs.isNotEmpty() && p.refs.distinct() == refs.distinct() &&
+                change.reason == "$kind · ${p.reason}" }
         }) return "变更引用非法"
         if (userOverrides.any { (it.fieldKey.startsWith("different") || it.fieldKey.startsWith("cannot") || it.fieldKey=="voiceFrom") &&
             !it.deleted && it.value.isNotBlank() && it.value !in ids && cards.none { c -> c.cardId == it.value } }) return "手工关系悬空"
-        fun validateDocument(json:String):Boolean {
-            val d=RaJsonCodec.decode<CardDocument>(json)
-            if (d.base.name.value.isBlank() || d.base.roleType.value !in setOf("核心","路人","特殊") || d.base.gender.value !in setOf("男","女") || d.base.age.value !in setOf("幼年","少年","青年","中年","老年")) return false
+        fun validateDocument(json: String, ownerId: String, ownerVersion: RaCardVersionEntity?): Boolean {
+            val d = RaJsonCodec.decode<CardDocument>(json)
+            if (d.base.name.value.isBlank() || d.base.roleType.value !in setOf("核心", "路人", "特殊") ||
+                d.base.gender.value !in setOf("男", "女") || d.base.age.value !in setOf("幼年", "少年", "青年", "中年", "老年")) return false
             if (d.voiceFrom != null && d.voiceFrom !in ids || d.relations.any { it.targetId != null && it.targetId !in ids }) return false
-            val refs = listOf(d.base.name,d.base.roleType,d.base.gender,d.base.age,d.base.bodyForm).flatMap { it.refs } +
+            val refs = listOf(d.base.name, d.base.roleType, d.base.gender, d.base.age, d.base.bodyForm).flatMap { it.refs } +
                 d.base.aliases.flatMap { it.refs } + d.details.fields().values.flatten().flatMap { it.refs } +
                 d.relations.flatMap { it.refs } + d.events.flatMap { it.refs } + d.doubts.flatMap { it.refs } + d.summary.refs
-            return refs.all(::valid) && d.chapterPresence.all { p -> p.kind in setOf("出场","提及") &&
-                p.source in setOf("S1","S3") && p.refs.isNotEmpty() && p.refs.all(::valid) }
+            val version = ownerVersion ?: cardVersions.filter { it.internalCardId == ownerId && it.isCurrent }
+                .maxByOrNull { it.chapterIndex }
+            val chapterRow = version?.let { v -> chapterCards.singleOrNull {
+                it.cardBuildId == v.cardBuildId && it.bookKey == bookKey && it.chapterIndex == v.chapterIndex && it.status == "CARDS_READY"
+            } }
+            val ownPresence = d.chapterPresence.all { p ->
+                if (p.kind !in setOf("出场", "提及") || p.reason.isBlank() || p.source !in setOf("S1", "S3")) return@all false
+                val row = chapterRow ?: return@all false
+                if (p.source == "S3" && (p.kind != "出场" || p.refs.isEmpty())) return@all false
+                if (p.source == "S1" && p.refs.isEmpty()) return@all true
+                p.refs.isNotEmpty() && p.refs.all(::valid) && p.refs.all { ref -> ref.sourceKey == row.sourceKey &&
+                    ref.chapterIndex == row.chapterIndex && ref.contentHash == row.contentHash }
+            }
+            return refs.all(::valid) && ownPresence
         }
-        if (cards.any { !validateDocument(it.cardDocumentJson) } || cardVersions.any { !validateDocument(it.cardDocumentJson) }) return "人物卡文档/引用非法"
+        if (cards.any { card -> !validateDocument(card.cardDocumentJson, card.internalId, null) } ||
+            cardVersions.any { version -> !validateDocument(version.cardDocumentJson, version.internalCardId, version) }) return "人物卡文档/引用非法"
         fun hasCycle(edges:Map<String,String>):Boolean = edges.keys.any { start ->
             val seen=HashSet<String>();var cursor=start
             while (seen.add(cursor)) cursor=edges[cursor] ?: return@any false

@@ -5,8 +5,10 @@
       "appearanceEv": [
         {
           "kind": "出场",
-          "sliceNo": 2,
-          "quote": "人称张妈的老奶奶本名张晓梅"
+          "slices": [
+            2
+          ],
+          "reason": "邻里称作张妈的老人被明确揭示本名及保姆身份"
         }
       ],
       "baseUpdates": {
@@ -120,8 +122,10 @@
       "appearanceEv": [
         {
           "kind": "提及",
-          "sliceNo": 11,
-          "quote": "当年的少年赵六"
+          "slices": [
+            11
+          ],
+          "reason": "叙述回顾他少年时辍学的经历，回镇的是成年后的他"
         }
       ],
       "baseUpdates": {
@@ -161,8 +165,10 @@
       "appearanceEv": [
         {
           "kind": "出场",
-          "sliceNo": 10,
-          "quote": "青年王五遭魔气侵蚀"
+          "slices": [
+            10
+          ],
+          "reason": "常态王五遭到魔气侵蚀，是变化前的本体"
         }
       ],
       "linkedCardAdds": [
@@ -183,8 +189,10 @@
       "appearanceEv": [
         {
           "kind": "出场",
-          "sliceNo": 3,
-          "quote": "青年外卖员李四"
+          "slices": [
+            3
+          ],
+          "reason": "外卖员李四在门口和张妈打招呼"
         }
       ],
       "base": {
@@ -290,8 +298,10 @@
       "appearanceEv": [
         {
           "kind": "出场",
-          "sliceNo": 3,
-          "quote": "幼火犬小五"
+          "slices": [
+            3
+          ],
+          "reason": "李四怀里抱着名叫小五的火犬幼兽"
         }
       ],
       "base": {
@@ -396,8 +406,10 @@
       "appearanceEv": [
         {
           "kind": "出场",
-          "sliceNo": 6,
-          "quote": "上古大能残魂猛然占了她的身体"
+          "slices": [
+            6
+          ],
+          "reason": "寄居者控制张晓梅的身体，发出男声斥责李四"
         }
       ],
       "base": {
@@ -509,8 +521,10 @@
       "appearanceEv": [
         {
           "kind": "出场",
-          "sliceNo": 11,
-          "quote": "十年后已经二十五岁的赵六回到镇上"
+          "slices": [
+            11
+          ],
+          "reason": "成年后的赵六回到镇里，与回忆里的少年区分"
         }
       ],
       "base": {
@@ -575,7 +589,7 @@
         ]
       },
       "voiceDesign": "二十五岁沉稳青年男声，中低音域干净温和，吐字清晰克制，语速不疾不徐，带着历练归来后的笃定与温润质感。",
-      "portraitDesign": "二十五岁青年男性面容，保持自然中性神态，不额外添加未经证实的面部标记。",
+      "portraitDesign": "二十五岁年轻男子，面容带着青年人的朝气，神态自然。",
       "linkedCards": [
         {
           "id": "正式编号_5",
@@ -593,8 +607,10 @@
       "appearanceEv": [
         {
           "kind": "出场",
-          "sliceNo": 14,
-          "quote": "一名员工路过院门"
+          "slices": [
+            14
+          ],
+          "reason": "路过院门的员工低声讲话，文中没有给姓名"
         }
       ],
       "base": {
@@ -663,7 +679,7 @@
         ]
       },
       "voiceDesign": "",
-      "portraitDesign": "人形面容，保留自然中性神态，不添加未经确认的显著标记。",
+      "portraitDesign": null,
       "linkedCards": [],
       "voiceFrom": null
     },
@@ -672,8 +688,10 @@
       "appearanceEv": [
         {
           "kind": "出场",
-          "sliceNo": 10,
-          "quote": "青年王五遭魔气侵蚀后化为魔化态"
+          "slices": [
+            10
+          ],
+          "reason": "王五变化后双眼变红，进入独立的魔化状态"
         }
       ],
       "base": {

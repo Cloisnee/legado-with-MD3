@@ -355,7 +355,7 @@ fun TtsCacheScreen(
 }
 
 /**
- * 单条朗读日志卡片：点击展开详情（含堆栈），长按进入多选。
+ * 单条朗读日志卡片：点击展开完整摘要与正文，长按进入多选。
  */
 @Composable
 private fun LogEntryCard(

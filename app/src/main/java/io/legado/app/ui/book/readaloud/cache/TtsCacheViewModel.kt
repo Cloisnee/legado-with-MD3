@@ -60,11 +60,14 @@ class TtsCacheViewModel : ViewModel() {
                     TtsLogEntryUi(
                         id = entry.id,
                         timestamp = entry.timestamp,
-                        message = entry.message,
+                        // 正文优先，避免摘要占掉折叠卡片前三行；详情仍只存在内存日志。
+                        message = entry.detail?.let { "$it\n${entry.message}" } ?: entry.message,
                         hasError = entry.throwable != null,
-                        fullContent = entry.throwable
-                            ?.let { t -> "${entry.message}\n${t.stackTraceToString()}" }
-                            ?: entry.message,
+                        // 异常正文/堆栈不进入搜索、复制或展开内容。
+                        fullContent = buildString {
+                            entry.detail?.let { append(it).append("\n") }
+                            append(entry.message)
+                        },
                         category = entry.category,
                     )
                 }
@@ -221,7 +224,7 @@ class TtsCacheViewModel : ViewModel() {
                 _uiState.update { it.copy(selectedIds = intent.ids.toImmutableSet()) }
 
             is TtsCacheIntent.ToggleExpand -> _uiState.update { state ->
-                state.copy(
+                if (state.selectedIds.isNotEmpty()) state else state.copy(
                     expandedIds = (if (intent.id in state.expandedIds) {
                         state.expandedIds - intent.id
                     } else {

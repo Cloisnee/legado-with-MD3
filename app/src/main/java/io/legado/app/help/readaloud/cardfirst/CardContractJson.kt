@@ -37,33 +37,67 @@ internal object CardContractJson {
     /** Run only after strict duplicate/root validation. A malformed optional item is not a bad chapter. */
     fun cleanEvidence(json: String, count: Int, dropped: () -> Unit): String {
         val root = CardJson.parseToJsonElement(json).jsonObject.toMutableMap()
-        for (key in listOf("newCards", "revisions")) {
-            val array = root[key] as? JsonArray ?: continue
-            root[key] = JsonArray(array.map { row ->
-                if (row !is JsonObject) return@map row
-                val card = row.toMutableMap()
-                val evidence = card["appearanceEv"]
-                if (evidence != null) {
-                    if (evidence !is JsonArray) dropped()
-                    card["appearanceEv"] = JsonArray((evidence as? JsonArray).orEmpty().mapNotNull { item ->
-                        val fields = item as? JsonObject
-                        val kind = fields?.get("kind") as? JsonPrimitive
-                        val no = fields?.get("sliceNo") as? JsonPrimitive
-                        val quote = fields?.get("quote") as? JsonPrimitive
-                        if (kind?.isString == true && kind.content in setOf("出场", "提及") &&
-                            no != null && !no.isString && (no.intOrNull ?: 0) in 1..count &&
-                            quote?.isString == true && quote.content.isNotBlank()) {
-                            JsonObject(fields + ("quote" to JsonPrimitive(quote.content.trim())))
-                        } else { dropped(); null }
-                    }.distinct())
+        val collections = listOf("newCards", "revisions")
+        if (collections.none { root[it] is JsonArray }) throw CardContractException("$", "缺少人物数组")
+        fun JsonElement?.text() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+        fun numbers(raw: JsonElement?): JsonArray {
+            if (raw != null && raw !is JsonArray) dropped()
+            return JsonArray((raw as? JsonArray).orEmpty().mapNotNull { elem ->
+                val s = (elem as? JsonPrimitive)?.content
+                val n = s?.toIntOrNull()
+                if (n != null && n in 1..count && n.toString() == s) JsonPrimitive(n) else { dropped(); null }
+            }.distinct())
+        }
+        fun fact(raw: JsonElement): JsonObject? {
+            if (raw !is JsonObject) { dropped(); return null }
+            val clean = raw.toMutableMap()
+            for (field in listOf("text","value","action","target","label","relation","targetName","targetId","reason")) {
+                val value = raw[field] ?: continue
+                if (value.text() == null) { clean.remove(field); if (value != JsonNull) dropped() }
+            }
+            if ("ev" in raw) clean["ev"] = numbers(raw["ev"])
+            return JsonObject(clean)
+        }
+        fun clean(raw: JsonObject, scope: String): JsonObject {
+            val out = raw.toMutableMap()
+            for ((key, value) in raw) {
+                if (value == JsonNull && key !in setOf("voiceFrom", "portraitDesign", "id", "tempId", "base", "name")) {
+                    out.remove(key); continue
                 }
-                for (field in listOf("voiceDesign", "portraitDesign")) {
-                    if (field in card && (card[field] as? JsonPrimitive)?.isString != true) {
-                        card.remove(field); dropped()
+                val replacement = when (key) {
+                    "base", "baseUpdates", "details", "detailUpdates" -> if (value is JsonObject) clean(value, key)
+                        else if (key == "base") throw CardContractException(key,"缺少身份") else null
+                    "name", "age", "gender", "roleType", "bodyForm", "alias", "event", "summary", "mergeInto" -> {
+                        if (key == "mergeInto" && value !is JsonObject) throw CardContractException(key,"合并项非法")
+                        if (value is JsonObject) fact(value) else null
                     }
+                    "appearanceEv" -> (value as? JsonArray)?.let { list -> JsonArray(list.mapNotNull { entry ->
+                        val obj = entry as? JsonObject
+                        val kind = obj?.get("kind").text()
+                        val reason = obj?.get("reason").text()
+                        if (kind !in setOf("出场","提及") || reason.isNullOrBlank()) { dropped(); null }
+                        else buildJsonObject { put("kind", kind); put("reason", reason); put("slices", numbers(obj?.get("slices"))) }
+                    }.distinct()) }
+                    "identity","faction","ability","appearance","personality","speech","behavior","addAliases","removeAliases",
+                    "relations","relationAdds","relationRemoves","doubts","doubtUpdates","linkedCards","linkedCardAdds","linkedCardRemoves" ->
+                        (value as? JsonArray)?.let { arr -> JsonArray(arr.mapNotNull { item ->
+                            if (item is JsonObject && "id" in item && item["id"].text()==null) { dropped(); null } else fact(item)
+                        }) }
+                    "portraitDesign","voiceFrom","voiceDesign" -> value.takeIf { it == JsonNull || it.text() != null }
+                    else -> continue
                 }
-                JsonObject(card)
-            })
+                if (replacement != null) out[key] = replacement else {
+                    if (key == "name" && scope == "base") throw CardContractException(key, "主名非法")
+                    out.remove(key); dropped()
+                }
+            }
+            return JsonObject(out)
+        }
+        for (key in collections) {
+            val array = root[key] ?: continue
+            if (array == JsonNull) { root.remove(key); continue }
+            if (array !is JsonArray) throw CardContractException(key, "必须为数组")
+            root[key] = JsonArray(array.map { clean(it as? JsonObject ?: throw CardContractException(key, "人物项非法"), key) })
         }
         return JsonObject(root).toString()
     }
@@ -81,8 +115,13 @@ internal object CardContractJson {
 
     fun resolveOfficial(raw: String, allowed: Set<String>, names: Map<String, String>): String? {
         val value = raw.trim()
-        val ids = official.findAll(value).map { it.value }.distinct().take(2).toList()
-        val id = if (ids.isEmpty()) names[value] else ids.singleOrNull()
+        val id = when {
+            official.matches(value) -> value
+            !official.containsMatchIn(value) -> names[value]
+            else -> Regex("""(?:\[(正式编号_\d+)]|【(正式编号_\d+)】|(正式编号_\d+)(?:（[^（）]+）|\([^()]+\)))""")
+                .matchEntire(value)?.groupValues?.drop(1)?.singleOrNull { it.isNotEmpty() }
+                ?.takeIf { official.findAll(value).count() == 1 }
+        }
         return id?.takeIf { it in allowed && CardIds.isOfficial(it) }
     }
 }

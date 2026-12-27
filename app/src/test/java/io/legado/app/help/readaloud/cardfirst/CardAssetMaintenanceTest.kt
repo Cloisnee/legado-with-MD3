@@ -1,5 +1,6 @@
 package io.legado.app.help.readaloud.cardfirst
 
+import io.legado.app.support.importBooksZip
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import java.util.zip.ZipEntry
@@ -305,4 +306,38 @@ class CardAssetMaintenanceTest {
             assertFalse(cache.bookDir(key).exists())
         }
     }
+    @Test fun privatePreviewLosesTwoVoicesButCannotCommitAfterCancelTamperingChangeOrReplay() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val k = f.bookKey
+            val rows = listOf("甲角色", "乙角色").map { f.room.cards.createCard(k,it,"核心","女","青年",0,emptyList()) }
+            val paths = rows.map { row ->
+                val rel = "data/audio/$k/voices/${row.internalId}.mp3"
+                f.room.cards.bindVoice(RaCardVoiceEntity(row.internalId,k,voiceMode="design_local",localRefPath=rel,refTranscript="原稿"))
+                File(f.base, rel).apply { parentFile!!.mkdirs(); writeText("原文件") }
+            }
+            val repo = f.maintenance
+            val old = repo.snapshot(k)
+            val generation = f.room.gate.generation()
+            suspend fun preview() = repo.previewBooksZip(pack(mapOf("manifest.json" to RaJsonCodec.encode(
+                ExportPackageV7(books = listOf(ExportBookV7(k)))).toByteArray())))
+            val p = preview()
+            assertTrue(p.summary, p.summary.contains("参考音：将写入 0 个（其中覆盖 0 个），将移除 2 个"))
+            assertTrue(p.summary.contains("甲角色") && p.summary.contains("乙角色"))
+            fun archive(token: String) = File(f.app.cacheDir,"ra_import_preview_$token.zip")
+            assertTrue(archive(p.token).isFile)
+            repo.cancelImportPreview(p.token)
+            assertFalse(archive(p.token).exists()); assertFalse(repo.confirmImportBooksZip(p.token).first)
+            val bad = preview(); archive(bad.token).appendText("篡改")
+            assertFalse(repo.confirmImportBooksZip(bad.token).first)
+            val stale = preview(); paths.first().writeText("新文件")
+            assertFalse(repo.confirmImportBooksZip(stale.token).first)
+            assertEquals(generation, f.room.gate.generation()); assertEquals(old, repo.snapshot(k))
+            assertEquals(listOf("新文件", "原文件"), paths.map { it.readText() })
+            val ok = preview(); assertTrue(repo.confirmImportBooksZip(ok.token).first)
+            assertFalse(repo.confirmImportBooksZip(ok.token).first); assertFalse(archive(ok.token).exists())
+            assertEquals(generation+1, f.room.gate.generation()); assertTrue(paths.none { it.exists() })
+            assertTrue(repo.snapshot(k).cards.isEmpty())
+        }
+    }
+
 }

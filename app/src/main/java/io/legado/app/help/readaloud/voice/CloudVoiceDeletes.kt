@@ -25,26 +25,33 @@ class CloudVoiceDeletes(private val app: Application, private val models: AiMode
     private val file get() = File(TtsDirProvider.baseDir(app), "_store/pending_cloud_voice_deletes.json")
     private fun load(): List<JSONObject> = if (file.isFile) JSONArray(file.readText()).let { a -> List(a.length()) { a.getJSONObject(it) } } else emptyList()
     private fun save(rows: List<JSONObject>) = VoiceRefAudioProcessor.publish(file, JSONArray(rows).toString().encodeToByteArray())
-    private fun JSONObject.matches(owner: String, id: String) = getString("providerId") == owner && getString("cloudVoiceId") == id
+    private fun JSONObject.matches(owner: String, id: String) = getString("providerId") == owner && optString("cloudVoiceId") == id
     private suspend fun record(owner: String, id: String, op: String?) = withContext(NonCancellable + Dispatchers.IO) {
         lock.withLock {
-            val rows = load().filterNot { it.matches(owner,id) }
-            save(if (op == null) rows else rows + json("providerId" to owner, "cloudVoiceId" to id, "operation" to op, "session" to session))
+            val rows = load().filterNot {
+                (id.isNotBlank() && it.matches(owner,id)) || (op != null && op.isNotBlank() &&
+                    it.matches(owner, "") && it.optString("operation") == op)
+            }
+            save(if (op == null) rows else rows + json("providerId" to owner, "cloudVoiceId" to id, "operation" to op,
+                "session" to session, "status" to if (id.isBlank()) "SUBMITTED_UNKNOWN" else "ID_KNOWN"))
         }
     }
     suspend fun pending(owner: String, operation: String): String? = lock.withLock {
         val rows = load()
         val row = rows.find { it.getString("providerId") == owner && it.optString("operation") == operation }
             ?: return@withLock null
+        if (row.optString("status") == "SUBMITTED_UNKNOWN" || row.optString("cloudVoiceId").isBlank())
+            throw VoiceFailure("创建结果未确认，已停止以免重复扣费")
         row.put("session",session)
         save(rows)
-        row.getString("cloudVoiceId")
+        row.optString("cloudVoiceId").takeIf(String::isNotBlank)
     }
     // A crash between create_voice and commit leaves a named operation. A surviving
     // direct binding can resume query_voice. A discarded draft has no future owner.
     private suspend fun reclaim(item: JSONObject, owner: String, id: String): Boolean {
         val operation = item.optString("operation")
         if (operation.isBlank()) return true
+        if (item.optString("status") == "SUBMITTED_UNKNOWN" || id.isBlank()) return false
         if (item.optString("session") == session) return false
         val dao = db.characterCardDao
         val occupied = dao.cloudOccupied(owner,id)
@@ -55,7 +62,7 @@ class CloudVoiceDeletes(private val app: Application, private val models: AiMode
             val actor = dao.cardByInternalId(parts[1])
             if (actor?.bookKey == parts[0] && actor.status == "ACTIVE" &&
                 (dao.voice(parts[1])?.voiceRevision ?: 0).toString() == parts[2] &&
-                cfg.stages.synthVoiceClone.isEmpty() && cfg.invalidVoiceStages.isEmpty() &&
+                "synthVoiceDesign" !in cfg.invalidVoiceStages &&
                 model?.modelId == parts[3] && cfg.providers.any { it.id == model.providerId && it.owner == owner }) return false
         }
         return lock.withLock {
@@ -69,9 +76,28 @@ class CloudVoiceDeletes(private val app: Application, private val models: AiMode
             !occupied
         }
     }
+    suspend fun markSubmitted(owner: String, operation: String) = record(owner, "", operation)
+    suspend fun clearUnaccepted(owner: String, operation: String) = withContext(NonCancellable + Dispatchers.IO) {
+        lock.withLock { save(load().filterNot { it.optString("providerId") == owner && it.optString("operation") == operation &&
+            it.optString("status") == "SUBMITTED_UNKNOWN" }) }
+    }
     suspend fun remember(owner: String, operation: String, id: String) = record(owner,id,operation)
-    suspend fun complete(owner: String, id: String, keep: Boolean) {
-        if (keep) record(owner,id,null) else enqueue(owner,id)
+    private fun previewFile(owner: String, id: String): File {
+        val name = io.legado.app.data.repository.RaPlanARepository.digest("$owner:$id")
+        return File(app.filesDir, "voice-pending/$name.sample")
+    }
+    suspend fun savePreview(owner: String, id: String, bytes: ByteArray) = withContext(NonCancellable + Dispatchers.IO) {
+        VoiceRefAudioProcessor.publish(previewFile(owner, id), bytes)
+    }
+    fun preview(owner: String, id: String) = previewFile(owner,id).takeIf { it.isFile }?.readBytes()
+    suspend fun ready(owner: String, id: String) = lock.withLock {
+        val rows = load()
+        rows.firstOrNull { it.matches(owner, id) }?.put("status", "READY")
+        save(rows)
+    }
+    suspend fun complete(owner: String, id: String, published: Boolean) {
+        if (published) { record(owner,id,null); previewFile(owner,id).delete() }
+        // A failed query/deployment leaves the exact known ID and operation available for recovery.
     }
     suspend fun enqueue(providerId: String, id: String) {
         if (id.isBlank()) return
@@ -84,15 +110,19 @@ class CloudVoiceDeletes(private val app: Application, private val models: AiMode
             try {
                 for (item in lock.withLock { load() }) {
                     val owner = item.getString("providerId")
-                    val id = item.getString("cloudVoiceId")
+                    val id = item.optString("cloudVoiceId")
+                    if (id.isBlank() || item.optString("status") == "SUBMITTED_UNKNOWN") continue
                     val provider = models.load().providers.find { it.owner == owner && it.enabled } ?: continue
                     if (!reclaim(item,owner,id) || db.characterCardDao.cloudOccupied(owner,id)) continue
-                    try { client.delete(provider,id); record(owner,id,null) }
+                    try { client.delete(provider,id); record(owner,id,null); previewFile(owner,id).delete() }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { /* Retain the exact owner and retry on the next explicit event. */ }
                 }
-                val remaining = lock.withLock { load().count { it.optString("operation").isBlank() } }
-                if (remaining > 0) AppLog.putAnalysis("【云端清槽】$remaining 项待清理，请确认原账号和网络")
+                val pending = lock.withLock { load() }
+                val cleanup = pending.count { it.optString("operation").isBlank() }
+                val unknown = pending.count { it.optString("status") == "SUBMITTED_UNKNOWN" || it.optString("cloudVoiceId").isBlank() }
+                if (cleanup > 0) AppLog.putAnalysis("【云端清槽】$cleanup 项待清理，请确认原账号和网络")
+                if (unknown > 0) AppLog.putAnalysis("【声音设计】$unknown 项创建结果未确认，已阻止重复创建")
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { AppLog.putAnalysis("【云端清槽】读取待办失败") }
         }

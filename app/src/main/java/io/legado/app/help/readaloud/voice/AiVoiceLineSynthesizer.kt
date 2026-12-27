@@ -6,6 +6,9 @@ import io.legado.app.data.repository.CharacterCardRepository
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.help.readaloud.voice.VoiceDesignRouteResolver.Route
 import kotlinx.coroutines.*
+import io.legado.app.help.readaloud.analysis.ModelAttempts
+import io.legado.app.data.repository.VoiceSynthPlatforms
+import java.security.MessageDigest
 import java.io.File
 
 class AiVoiceLineSynthesizer(private val routes: VoiceDesignRouteResolver, private val cards: CharacterCardRepository,
@@ -16,17 +19,39 @@ class AiVoiceLineSynthesizer(private val routes: VoiceDesignRouteResolver, priva
     }
     suspend fun route() = routes.current()
     private fun target(v: RaCardVoiceEntity, route: Route) = when {
-        route.clone != null && v.voiceMode == "design_local" && preview(v) != null -> route.clone
-        route.clone == null && v.voiceMode == "design_cloud" && v.cloudVoiceId.isNotBlank() &&
-            route.design.provider.owner == v.designProviderId && route.design.model.modelId == v.designModelId -> route.design
+        route.clone != null -> route.clone.takeIf { preview(v) != null }
+        v.voiceMode == "design_cloud" && v.cloudVoiceId.isNotBlank() -> route.design?.takeIf {
+            it.provider.owner == v.designProviderId && it.model.modelId == v.designModelId &&
+                VoiceSynthPlatforms.resolve(it.provider, it.model.modelId)?.cloud == true
+        }
         else -> null
     }
+    internal fun unavailable(v: RaCardVoiceEntity, route: Route?) = when {
+        route?.clone != null -> when {
+            v.localRefPath.isBlank() -> "需要本地参考音或重新设计"
+            v.refTranscript.isBlank() -> "缺少参考音逐字稿"
+            refs.file(v.bookKey, v.localRefPath)?.isFile != true -> "本地参考音文件缺失"
+            else -> "本地参考音损坏或格式不支持"
+        }
+        v.voiceMode == "design_local" -> "未配置声音克隆模型"
+        route?.design == null -> "未配置声音设计模型，无法使用原云端声线"
+        v.cloudVoiceId.isBlank() -> "缺少云端声线编号"
+        route.design.provider.owner != v.designProviderId -> "原设计账号或区域不匹配"
+        else -> "原设计目标模型不匹配"
+    }
+    private fun digest(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data).toHexString()
     /** A missing target is deliberately still an AI voice: it must not route to the pool. */
     fun voice(v: RaCardVoiceEntity, route: Route?): ReadAloudVoice? {
         if (v.voiceMode == "pool") return null
-        val active = route?.takeIf { target(v,it) != null }
-        val traits = json("book" to v.bookKey, "route" to (active?.stamp ?: "unavailable"),
-            "resource" to v.localRefPath.substringAfterLast('/'), "design" to v.designModelId, "mode" to v.voiceMode).toString()
+        val active = route?.let { target(v,it) }
+        val traits = if (active == null) "unavailable" else {
+            val protocol = VoiceSynthPlatforms.resolve(active.provider,active.model.modelId)
+            val sample = if (route.clone == null) digest(v.cloudVoiceId.encodeToByteArray()) else
+                preview(v)?.let { digest(it.readBytes()) + ":" + digest(v.refTranscript.encodeToByteArray()) }.orEmpty()
+            json("book" to v.bookKey, "owner" to active.provider.owner, "model" to active.model.modelId,
+                "protocol" to protocol?.id.orEmpty(), "revision" to active.provider.voiceTemplate?.revision.orEmpty(),
+                "resource" to sample, "delivery" to "whole-line-v2", "binding" to v.voiceRevision).toString()
+        }
         return ReadAloudVoice("ai_voice:${v.internalCardId}", ReadAloudVoice.ENGINE_AI_VOICE, v.voiceMode,
             v.internalCardId, "专属声线", traitsJson = traits, revision = v.voiceRevision)
     }
@@ -37,28 +62,28 @@ class AiVoiceLineSynthesizer(private val routes: VoiceDesignRouteResolver, priva
         return target(row,route) != null && row.voiceRevision == voice.revision && voice(row,route)?.traitsJson == voice.traitsJson
     }
     suspend fun synthesize(voice: ReadAloudVoice, text: String, emotion: String, instruction: String,
-        outFile: File, retries: Int): SynthOutcome = withContext(Dispatchers.IO) {
-        var tried = 0
-        while (true) {
-            try {
-                val row = cards.voice(voice.speakerId) ?: throw VoiceFailure("原声线已失效")
-                val route = routes.current() ?: throw VoiceFailure("模型分配已改变，请重新选择")
-                val model = target(row, route) ?: throw VoiceFailure("参考音损坏或原设计账号不可用")
+        outFile: File): SynthOutcome = withContext(Dispatchers.IO) {
+        var budget: ModelAttempts? = null
+        try {
+            val row = cards.voice(voice.speakerId) ?: throw VoiceFailure("原声线已失效")
+            val route = routes.current() ?: throw VoiceFailure(unavailable(row, null))
+            val model = target(row, route) ?: throw VoiceFailure(unavailable(row, route))
+            val attempts = ModelAttempts(model.model)
+            budget = attempts
+            val bytes = attempts.run {
                 if (!current(voice)) throw VoiceFailure("声线已变更，请重新播放")
-                val bytes = clients.synthesize(model, text, emotion, instruction,
-                    if (route.clone != null) preview(row)?.readBytes() else null, row.refTranscript,
+                val sample = if (route.clone != null) preview(row)?.readBytes() ?: throw VoiceFailure("缺少本地参考音") else null
+                clients.synthesize(model, text, emotion, instruction, sample, row.refTranscript,
                     if (route.clone == null) row.cloudVoiceId else "", model.model.timeoutMs)
-                if (!current(voice)) throw VoiceFailure("声线已变更，请重新播放")
-                currentCoroutineContext().ensureActive()
-                VoiceRefAudioProcessor.publish(outFile,bytes)
-                return@withContext SynthOutcome(true, bytes = bytes.size)
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
-                if (e !is VoiceFailure || !e.retry || tried >= retries.coerceIn(0,10))
-                    return@withContext SynthOutcome(false, "${e.voiceReason()}（重试 $tried 次）")
-                tried++; delay(500)
             }
+            if (!current(voice)) throw VoiceFailure("声线已变更，请重新播放")
+            currentCoroutineContext().ensureActive()
+            try { VoiceRefAudioProcessor.publish(outFile,bytes) }
+            catch (_: java.io.IOException) { throw VoiceFailure("音频落盘失败，请检查可用空间") }
+            SynthOutcome(true, bytes = bytes.size)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            SynthOutcome(false, "${e.voiceReason()}（${budget?.summary() ?: "未请求"}）")
         }
-        error("unreachable")
     }
 }

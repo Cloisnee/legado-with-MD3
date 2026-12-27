@@ -16,6 +16,7 @@ data class VoiceDesignResult(val audioBytes: ByteArray, val cloudVoiceId: String
 
 class VoiceDesignClients {
     suspend fun design(ref: ModelRef, prompt: String, existing: String? = null,
+        beforeCreate: suspend () -> Unit = {}, onPreview: suspend (String, ByteArray) -> Unit = { _, _ -> },
         created: suspend (String) -> Unit = {}): VoiceDesignResult = ref.operation("声音设计") { target,p ->
         if (p.kind != "voice_design" || prompt.isBlank()) throw VoiceFailure("未填写声音设计词或类别不匹配")
         val timeout = ref.model.timeoutMs
@@ -30,21 +31,33 @@ class VoiceDesignClients {
                         "preview_text" to text, "prefix" to "ra" + UUID.randomUUID().toString().take(8), "language_hints" to JSONArray().put("zh"))
                     val body = json("model" to "voice-enrollment", "input" to input,
                         "parameters" to json("sample_rate" to 24000, "response_format" to "mp3"))
-                    val out = VoiceHttp.fetch(p.request(CUSTOMIZE).jsonPost(body),timeout).document().getJSONObject("output")
+                    beforeCreate()
+                    val out = VoiceHttp.fetch(p.request(CUSTOMIZE).jsonPost(body),timeout,stepName = "创建 POST").document().getJSONObject("output")
                     val slot = (out.opt("voice_id") as? String)?.takeIf { it.isNotBlank() } ?: throw VoiceFailure("未返回云端声线编号")
                     created(slot)
                     out.optJSONObject("preview_audio")?.let { item ->
                         if (item.has("transcript") && item.optString("transcript") != text) throw VoiceFailure("逐字稿不一致")
                         val data = item.optString("data").orEmpty()
-                        if (data.isNotBlank()) audio = VoiceHttp.checked(VoiceHttp.decode(data)).bytes
+                        if (data.isNotBlank()) {
+                            audio = VoiceHttp.checked(VoiceHttp.decode(data)).bytes
+                            onPreview(slot, audio)
+                        }
                     }
                     slot
                 }
                 var wait = 500L
                 while (true) {
-                    val out = VoiceHttp.fetch(p.enroll(json("action" to "query_voice", "voice_id" to id)), timeout).document().getJSONObject("output")
+                    val out = VoiceHttp.fetch(p.enroll(json("action" to "query_voice", "voice_id" to id)), timeout, stepName = "查询 POST").document().getJSONObject("output")
                     when (out.optString("status")) {
-                        "OK" -> break
+                        "OK" -> {
+                            val item = out.optJSONObject("preview_audio")
+                            if (audio.isEmpty() && item != null && item.optString("data").isNotBlank()) {
+                                if (item.has("transcript") && item.optString("transcript") != text) throw VoiceFailure("逐字稿不一致", invalid = true)
+                                audio = VoiceHttp.checked(VoiceHttp.decode(item.getString("data"))).bytes
+                                onPreview(id, audio)
+                            }
+                            break
+                        }
                         "DEPLOYING" -> { delay(wait); wait = (wait*2).coerceAtMost(8000) }
                         else -> throw VoiceFailure("声线未部署，请检查平台状态")
                     }
@@ -66,9 +79,9 @@ class VoiceDesignClients {
                     val item = a.optJSONObject(i) ?: return@mapNotNull null
                     if (listOf("transcript","reference_text").any { item.has(it) && item.optString(it) != text }) return@mapNotNull null
                     runCatching { VoiceHttp.checked(VoiceHttp.decode(item.getString("audio_base64")),"audio/wav") }.getOrNull()
-                }.minByOrNull { maxOf(8-it.seconds, it.seconds-10,0.0) }?.bytes ?: throw VoiceFailure("没有与样文匹配的 WAV 候选")
+                }.minByOrNull { maxOf(8-it.seconds, it.seconds-10,0.0) }?.bytes ?: throw VoiceFailure("没有与样文匹配的 WAV 候选", invalid = true)
             }
-            "mimo_vd" -> VoiceHttp.mimo(p,model,text,prompt,null,timeout).bytes
+            "mimo_vd" -> VoiceHttp.mimo(p,model,text,prompt,null,timeout,EchoPolicy.STRICT).bytes
             else -> VoiceHttp.execute(requireNotNull(target.user),p,model,text,prompt,"",null,"",timeout).bytes
         }
         VoiceDesignResult(bytes,"",text)

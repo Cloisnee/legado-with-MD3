@@ -70,30 +70,46 @@ class PresenceFlowRoomTest {
                     assertTrue((f.pipeline.ensureScript(body,AiPriority.P0_CURRENT) as ScriptOutcome.Ready).fromCache)
                 }
                 val changes = events()
-                val hit = spec.getBoolean("refresh")
-                assertEquals(tag, if (hit) 1 else 0,changes.size)
-                assertEquals(tag,if (hit) 1 else 0,corpus().lastAppearanceChapter)
-                assertEquals(tag,if (hit) 2 else 1,corpus().appearanceCount)
-                if (hit) {
-                    val change = changes.single()
-                    assertEquals(tag,spec.getString("op"),change.op)
-                    assertTrue(tag,change.reason.isNotBlank())
-                    if (spec.has("change")) assertTrue(change.reason.contains(spec.getString("change")))
+                val refreshed = spec.getBoolean("refresh")
+                val s3Confirmed = assigned != null
+                val published = refreshed || spec.getString("id") == "PRES-05" || s3Confirmed
+                val reasonOnlyRegistration = spec.getString("id") == "PRES-05"
+                assertEquals(tag, if (refreshed || s3Confirmed || reasonOnlyRegistration) 1 else 0, changes.size)
+                assertEquals(tag,if (refreshed || s3Confirmed) 1 else 0,corpus().lastAppearanceChapter)
+                assertEquals(tag,if (refreshed || s3Confirmed) 2 else 1,corpus().appearanceCount)
+                if (published) {
                     val v = requireNotNull(f.room.cards.versionAt(book,id,1))
                     val frozen = requireNotNull(f.room.cards.decode(v.cardDocumentJson))
                     assertEquals(tag,"林青，守桥人。",frozen.summary.text)
                     assertTrue(frozen.events.isEmpty())
-                    val proof = frozen.chapterPresence.single()
-                    assertEquals(if (assigned==null) "S1" else "S3",proof.source)
-                    val ref = proof.refs.single()
-                    assertEquals(if (assigned!=null) 4 else if (change.op=="MENTION") 2 else 1,ref.sliceNo)
-                    assertEquals(lines.getString(ref.sliceNo-1),f.db.chapterCardDao.slice(v.cardBuildId,ref.sliceNo)?.text)
+                    if (refreshed || s3Confirmed) {
+                        val change = changes.single()
+                        assertEquals(tag,if (s3Confirmed) "APPEAR" else spec.getString("op"),change.op)
+                        assertTrue(tag,change.reason.isNotBlank())
+                        if (spec.has("change")) assertTrue(change.reason.contains(spec.getString("change")))
+                        val proof = frozen.chapterPresence.single()
+                        assertEquals(if (s3Confirmed) "S3" else "S1",proof.source)
+                        val ref = proof.refs.single()
+                        assertEquals(if (s3Confirmed) 4 else if (change.op=="MENTION") 2 else 1,ref.sliceNo)
+                        assertEquals(lines.getString(ref.sliceNo-1),f.db.chapterCardDao.slice(v.cardBuildId,ref.sliceNo)?.text)
+                    } else {
+                        val reasonOnly = frozen.chapterPresence.single()
+                        assertEquals("S1",reasonOnly.source)
+                        assertTrue(tag,reasonOnly.reason.isNotBlank())
+                        assertTrue(tag,reasonOnly.refs.isEmpty())
+                        if (reasonOnlyRegistration) {
+                            assertEquals("APPEAR",changes.single().op)
+                            assertTrue(tag,changes.single().reason.contains("未定位切片"))
+                            assertTrue(tag,changes.single().refsJson == "[]")
+                        } else assertTrue(tag, changes.isEmpty())
+                    }
                 } else assertNull(f.room.cards.versionAt(book,id,1))
                 f.response = { """{"revisions":[],"newCards":[]}""" }
                 assertTrue(f.pipeline.ensureCards(f.input(2,"风又吹过。"),priority) is CardsOutcome.Ready)
                 val next = f.sent()
-                assertEquals(tag,if (hit) 1 else 0,next.length())
-                if (hit) assertEquals(actor.cardId,next.getJSONObject(0).getString("id"))
+                val confirmed = refreshed || s3Confirmed
+                assertEquals(tag,if (confirmed) 1 else 0,next.length())
+                if (confirmed) assertEquals(actor.cardId,next.getJSONObject(0).getString("id"))
                 assertFalse(next.toString().contains("chapterPresence"));assertFalse(next.toString().contains(id))
                 if (assigned != null) {
                     f.room.builds.assignSegments(book,1,listOf(assigned),null,"旁白")
@@ -111,12 +127,12 @@ class PresenceFlowRoomTest {
             for (kind in listOf("核心", "路人", "特殊")) {
                 val row = cards.createCard(f.bookKey, "程小雨", kind, "女", "少年", 0, emptyList())
                 suspend fun doc() = requireNotNull(cards.document(requireNotNull(cards.card(row.internalId))))
-                assertEquals("保守兜底",doc().portraitSource)
-                assertEquals("人形面容，保留自然中性神态，不添加未经确认的显著标记。",doc().portraitDesign)
+                assertEquals("",doc().portraitSource)
+                assertEquals("",doc().portraitDesign)
                 assertEquals(kind == "核心",doc().voiceDesign.isNotEmpty())
                 cards.updateBase(f.bookKey,row.internalId,roleType="核心",bodyForm="非人形")
                 assertEquals("保守兜底",doc().voiceSource);assertTrue(doc().voiceDesign.isNotBlank())
-                assertTrue(doc().portraitDesign.startsWith("非人形主体"))
+                assertEquals("",doc().portraitSource);assertEquals("",doc().portraitDesign)
                 cards.updateBase(f.bookKey,row.internalId,portraitDesign="绿眼睛")
                 assertEquals("手动",doc().portraitSource);assertEquals("绿眼睛",doc().portraitDesign)
                 assertTrue(doc().chapterPresence.isEmpty());assertNull(cards.voice(row.internalId))
@@ -152,16 +168,20 @@ class PresenceFlowRoomTest {
             assertEquals(9,published.size)
             val added = published.filterNot { v -> v.internalCardId in cards.map { it.internalId } }
             val docs = added.map { requireNotNull(f.room.cards.decode(it.cardDocumentJson)) }
-            assertEquals(6,docs.size);assertEquals(6,docs.count { it.portraitDesign.isNotBlank() })
+            assertEquals(6,docs.size);assertEquals(5,docs.count { it.portraitDesign.isNotBlank() })
+            assertEquals("",docs.single { it.base.name.value.substringBefore('【')=="员工" }.portraitDesign)
             assertEquals(4,docs.count { it.voiceDesign.isNotBlank() })
             assertEquals(cards[2].internalId, docs.single { it.base.name.value=="王五(魔化)" }.voiceFrom)
             assertEquals(2,published.count { it.displayName.startsWith("赵六") })
             assertEquals("张晓梅",f.room.cards.card(cards.first().internalId)?.displayName)
             assertEquals(0,f.room.cards.historyCorpus(f.bookKey,2).single { it.internalId==cards.last().internalId }.lastAppearanceChapter)
             for (version in published) {
-                val ref = requireNotNull(f.room.cards.decode(version.cardDocumentJson)).chapterPresence.single().refs.single()
-                assertEquals(input.contentHash,ref.contentHash)
-                assertEquals(rows.getJSONArray(ref.sliceNo-1).getString(1),f.db.chapterCardDao.slice(version.cardBuildId,ref.sliceNo)?.text)
+                val presence = requireNotNull(f.room.cards.decode(version.cardDocumentJson)).chapterPresence
+                assertEquals(1,presence.size); assertEquals(1,presence.single().refs.size)
+                presence.flatMap { it.refs }.forEach { ref ->
+                    assertEquals(input.contentHash,ref.contentHash)
+                    assertEquals(rows.getJSONArray(ref.sliceNo-1).getString(1),f.db.chapterCardDao.slice(version.cardBuildId,ref.sliceNo)?.text)
+                }
             }
             assertTrue(f.room.cards.voicesOfBook(f.bookKey).isEmpty())
             assertTrue(f.visual.assetsOfBook(f.bookKey).isEmpty())

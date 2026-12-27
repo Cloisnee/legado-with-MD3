@@ -133,4 +133,22 @@ class BookVisualAssetsUiTest {
         compose.onNodeWithText("我知道了").performClick()
         compose.runOnIdle { assertTrue(intents.single() == AssetsIntent.DismissTransferError) }
     }
+    private fun previewIntent(button: String, expected: AssetsIntent) {
+        val intents = mutableListOf<AssetsIntent>()
+        val preview = io.legado.app.data.repository.BookImportPreview("once", "参考音将移除 2 个")
+        compose.setContent {
+            AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
+                BookCacheManageScreen(assets = AssetsUiState(pendingImport = preview),
+                    send = intents::add, onAlbum = { _, _ -> }, state = BookCacheManageUiState(isLoading = false),
+                    onBackClick = {}, onIntent = {}, audioState = TtsCacheUiState(loading = false))
+            }
+        }
+        compose.onNodeWithText("参考音将移除 2 个").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(intents.isEmpty()) }
+        compose.onNodeWithText(button).performClick()
+        compose.runOnIdle { assertTrue(intents.single() == expected) }
+    }
+    @Test fun cancelPreviewNeverSendsConfirm() = previewIntent("取消", AssetsIntent.CancelImport("once"))
+    @Test fun confirmOnlySendsTheDisplayedSession() = previewIntent("确认整书替换", AssetsIntent.ConfirmImport("once"))
+
 }

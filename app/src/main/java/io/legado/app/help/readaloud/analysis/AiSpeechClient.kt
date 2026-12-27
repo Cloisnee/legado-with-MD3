@@ -56,7 +56,7 @@ class AiSpeechClient(
     /**
      * 统一预算账本（03 §2）：
      *  - 401/403：立即切下一模型，不重试不拆批；
-     *  - 429：前 2 次同模型退避重发，第 3 次直接切下一模型（不扣 R/V）；
+     *  - 临时 429 占用响应预算，通道退避由调度器处理；
      *  - 响应类失败：每模型 requestAttempts（R）次；
      *  - 结构硬拒：每模型 validateRetries（V）次，失败原因仅同模型顺延、绝不泄给下一模型；
      *  - R/V 独立计数不连乘，不叠加整次请求时限。
@@ -85,7 +85,6 @@ class AiSpeechClient(
             var respFails = 0
             var validFails = 0
             var failHint = ""
-            var consecutive429 = 0
             var rateLimits = 0
             var lastReason = ""
             while (true) {
@@ -95,7 +94,7 @@ class AiSpeechClient(
                     system = system,
                     user = promptFactory(failHint),
                     context = context,
-                    rateLimitAttempt = consecutive429 + 1,
+                    rateLimitAttempt = rateLimits + 1,
                     onProgress = onProgress,
                 )
                 val raw = call.raw
@@ -111,7 +110,7 @@ class AiSpeechClient(
                         probed = true
                         val detection = try {
                             aiModels.probeThinking(ref.model, ref.provider) { request ->
-                                executeCall(ref, request, context, consecutive429 + 1, probe = true, read = AiThinkingProbe::read)
+                                executeCall(ref, request, context, rateLimits + 1, probe = true, read = AiThinkingProbe::read)
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -130,22 +129,14 @@ class AiSpeechClient(
                         break
                     }
                     if (onFailure?.invoke(reason) == true) return@withContext null
-                    if (call.rateLimited) {
-                        consecutive429++
-                        rateLimits++
-                        lastReason = "429 限流"
-                        // 前两次原模型退避重试；第 3 次直接切下一模型（不扣 R/V）。
-                        if (consecutive429 < 3) continue
-                        break
-                    }
-                    consecutive429 = 0
+                    lastReason = reason
+                    if (call.paramRejected) break
+                    if (call.rateLimited) rateLimits++
                     respFails++
-                    lastReason = call.failReason.ifBlank { "未知原因" }
                     if (respFails >= respMax) break
-                    delay(2000L * respFails)
+                    if (!call.rateLimited) delay(2000L * respFails)
                     continue
                 }
-                consecutive429 = 0
                 // 先记录实际产出响应的模型：流式闭合槽在 validate/返回前就会提交，不能等成功回调。
                 onModelUsed?.invoke(ref.model.name)
                 val outcome = runCatching { validate(raw) }.getOrElse {
@@ -314,14 +305,20 @@ class AiSpeechClient(
                                 if (!cont.isActive || call.isCanceled()) throw CancellationException(gate?.reason)
                                 call.execute().use { response ->
                                     if (probe) return@use read(response)
-                                    if (response.code == 429) throw RateLimitedException("HTTP 429")
+                                    if (response.code == 429) {
+                                        if (ModelErrors.exhausted(response.peekBody(4096).string())) throw AuthFailedException("HTTP 429 额度不足或欠费")
+                                        throw RateLimitedException("HTTP 429")
+                                    }
                                     if (response.code == 401 || response.code == 403) {
                                         throw AuthFailedException("HTTP ${response.code} 鉴权失败")
                                     }
                                     if (response.code == 400 || response.code == 422) {
                                         throw ParamRejectedException("HTTP ${response.code}")
                                     }
-                                    if (!response.isSuccessful) error("HTTP ${response.code}")
+                                    if (!response.isSuccessful) {
+                                        if (response.code in 400..499) throw AuthFailedException("HTTP ${response.code} 请求被拒绝")
+                                        error("HTTP ${response.code}")
+                                    }
                                     read(response)
                                 }
                             } finally {
@@ -414,9 +411,10 @@ class AiSpeechClient(
                         val detail = chunk.optJSONObject("error")
                         val errorCode = listOf(detail?.optNonNullString("code"), detail?.optNonNullString("type"),
                             detail?.optNonNullString("status"), detail?.optNonNullString("message")).joinToString(" ").lowercase()
+                        if (ModelErrors.exhausted(errorCode)) throw AuthFailedException("平台额度不足")
                         if (detail?.optInt("code") == 429 || detail?.optInt("status") == 429 ||
                             listOf("rate_limit", "rate limit", "resource_exhausted", "too many requests").any { it in errorCode }
-                        ) throw RateLimitedException("流式限流: ${errorCode.take(160)}")
+                        ) throw RateLimitedException("流式限流")
                         errMsg = chunk.optJSONObject("error")?.optNonNullString("message")
                             ?.takeIf { it.isNotBlank() } ?: chunk.opt("error")?.toString().orEmpty()
                         continue
@@ -455,7 +453,7 @@ class AiSpeechClient(
         }
         return if (mode == 1) {
             if (errMsg != null) {
-                error("流式错误: ${errMsg.take(120)}")
+                throw AuthFailedException("流式业务请求被拒绝")
             }
             // 02 §1：流式成功必须见到协议正常终止（stop/end_turn/[DONE] 等），
             // 裸 EOF 不能当成正常完成，否则末槽/单章会被抢先提交。
@@ -510,6 +508,11 @@ class AiSpeechClient(
     /** 普通 JSON 与流式只取可见文本，不能将思考块当正文。 */
     private fun extractContent(protocol: String, body: String): String? {
         val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val error = root.opt("error")?.toString().orEmpty()
+        if (error !in setOf("", "false", "null", "{}", "[]") || root.opt("success") == false) {
+            if (!ModelErrors.exhausted(error) && ("429" in error || "rate_limit" in error)) throw RateLimitedException("HTTP 429")
+            throw AuthFailedException(ModelErrors.describe("文本", 200, body))
+        }
         val text = StringBuilder()
         val finish = when (protocol) {
             "google" -> {

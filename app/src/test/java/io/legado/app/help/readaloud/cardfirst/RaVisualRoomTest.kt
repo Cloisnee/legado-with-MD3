@@ -1,5 +1,6 @@
 package io.legado.app.help.readaloud.cardfirst
 
+import io.legado.app.support.importBooksZip
 import android.app.Application
 import io.legado.app.constant.AppLog
 import io.legado.app.data.repository.RaJsonCodec

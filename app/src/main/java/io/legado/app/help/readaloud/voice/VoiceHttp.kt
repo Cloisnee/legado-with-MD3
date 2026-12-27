@@ -3,6 +3,7 @@ package io.legado.app.help.readaloud.voice
 import io.legado.app.data.repository.*
 import io.legado.app.help.readaloud.analysis.AiSpeechClient.ModelRef
 import kotlinx.coroutines.CancellationException
+import io.legado.app.help.readaloud.analysis.*
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -26,7 +27,17 @@ internal fun AiProvider.request(path: String, auth: String = "bearer") = Request
 }
 internal fun Request.Builder.jsonPost(payload: JSONObject) = post(payload.toString().toRequestBody("application/json".toMediaType()))
 internal fun AiProvider.enroll(input: JSONObject) = request(CUSTOMIZE).jsonPost(json("model" to "voice-enrollment", "input" to input))
-internal class VoiceFailure(message: String, val status: Int = 0, val retry: Boolean = false) : Exception(message)
+internal class VoiceFailure(message: String, val status: Int = 0, val retry: Boolean = false, val invalid: Boolean = false) :
+    ModelFailure(message, when { retry -> FailureKind.RESPONSE; invalid -> FailureKind.VALIDATION; else -> FailureKind.TERMINAL }, status)
+internal enum class EchoPolicy { STRICT, LINE_ECHO }
+private val numericToken = Regex("""[+-]?\d+(?:\.\d+)?""")
+private val punctuation = Regex("""[\p{P}\p{Z}\s]""")
+internal fun matchesLineEcho(text: String, echo: String): Boolean {
+    if (echo.isBlank() || echo == text) return true
+    fun numbers(s: String) = numericToken.findAll(s).map { it.value }.toList()
+    val content = punctuation.replace(echo, "")
+    return content.isNotBlank() && numbers(text) == numbers(echo) && content == punctuation.replace(text, "")
+}
 internal fun Throwable.voiceReason(): String = when (this) {
     is VoiceFailure -> message.orEmpty()
     is java.io.IOException -> "网络不可用或读取超时，请检查连接"
@@ -39,7 +50,8 @@ internal suspend fun <T> ModelRef.operation(name: String, block: suspend (VoiceS
     } catch (e: CancellationException) { throw e }
     catch (e: Exception) {
         throw VoiceFailure("${target.label} · $name · ${model.modelId}：${e.voiceReason()}",
-            (e as? VoiceFailure)?.status ?: 0, e is java.io.IOException || (e as? VoiceFailure)?.retry == true)
+            (e as? VoiceFailure)?.status ?: 0, if (e is VoiceFailure) e.retry else e is java.io.IOException,
+            (e as? VoiceFailure)?.invalid == true || e is org.json.JSONException || e is IllegalArgumentException)
     }
 }
 
@@ -49,7 +61,7 @@ internal object VoiceHttp {
     data class Reply(val bytes: ByteArray, val type: String) {
         fun parsed(): JsonElement {
             val root = try { Json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true).trimStart('\uFEFF',' ','\r','\t','\n')) }
-                catch (_: Exception) { throw VoiceFailure("响应不是完整 JSON") }
+                catch (_: Exception) { throw VoiceFailure("响应不是完整 JSON", invalid = true) }
             if (root is JsonObject) {
                 val err = root["error"]
                 val code = root["code"]?.jsonPrimitive?.contentOrNull
@@ -57,23 +69,27 @@ internal object VoiceHttp {
                     err != JsonObject(emptyMap()) && err != JsonArray(emptyList()) || root["success"] == JsonPrimitive(false) ||
                     (code != null && code !in setOf("", "Success", "success", "OK", "200", "0")) ||
                     root["status"]?.jsonPrimitive?.content?.lowercase() in setOf("failed", "error", "pending", "processing")) {
-                    throw VoiceFailure("平台返回业务错误，未采用结果")
+                    throw VoiceFailure(ModelErrors.describe("响应", 200, root.toString()), 200, ModelErrors.businessKind(root.toString()) == FailureKind.RESPONSE)
                 }
             }
             return root
         }
         fun document() = JSONObject(parsed().jsonObject.toString())
-        fun raw(): VoiceRefAudioProcessor.Clip = checked(bytes, type)
+        fun raw(): VoiceRefAudioProcessor.Clip {
+            if (type == "application/json" || bytes.firstOrNull()?.toInt() == 123) parsed()
+            return checked(bytes, type)
+        }
     }
     fun checked(bytes: ByteArray, type: String = ""): VoiceRefAudioProcessor.Clip {
-        val clip = try { VoiceRefAudioProcessor.normalize(bytes) } catch (_: Exception) { throw VoiceFailure("音频为空、损坏或格式不支持") }
+        val clip = try { VoiceRefAudioProcessor.normalize(bytes) } catch (_: Exception) { throw VoiceFailure("音频为空、损坏或格式不支持", invalid = true) }
         if (type !in listOf("", "application/octet-stream", clip.mime) &&
             !(clip.ext == "wav" && type in setOf("audio/wave","audio/x-wav")) && !(clip.ext == "mp3" && type == "audio/mp3"))
-            throw VoiceFailure("音频 MIME 与容器不匹配")
+            throw VoiceFailure("音频 MIME 与容器不匹配", invalid = true)
         return clip
     }
-    suspend fun fetch(req: Request.Builder, timeout: Long, download: Boolean = false, deleting: Boolean = false): Reply {
+    suspend fun fetch(req: Request.Builder, timeout: Long, download: Boolean = false, deleting: Boolean = false, stepName: String = ""): Reply {
         val builder = client.newBuilder().readTimeout(timeout, TimeUnit.MILLISECONDS)
+            .connectTimeout(0, TimeUnit.MILLISECONDS).writeTimeout(0, TimeUnit.MILLISECONDS)
         if (download) builder.proxy(Proxy.NO_PROXY).dns(object : Dns {
             override fun lookup(hostname: String): List<InetAddress> = Dns.SYSTEM.lookup(hostname).also {
                 if (it.isEmpty() || !it.all(::publicAddress)) throw java.net.UnknownHostException("不允许的下载地址")
@@ -84,19 +100,14 @@ internal object VoiceHttp {
                 if (deleting && res.code == 404 && runCatching {
                         JSONObject(res.peekBody(8192).string()).optString("code") in setOf("VoiceNotFound", "VoiceNotExist")
                     }.getOrDefault(false)) return@readCancellable Reply("{\"success\":true}".encodeToByteArray(),"application/json")
-                val reason = when (res.code) {
-                    401,403 -> "鉴权失败"
-                    402 -> "配额不足"
-                    429 -> "请求限流"
-                    422 -> "请求字段被拒绝"
-                    206 -> "音频不完整"
-                    else -> "请检查平台与路径"
-                }
-                throw VoiceFailure("HTTP ${res.code}：$reason", res.code, res.code in 500..599 || res.code == 429)
+                val detail = res.peekBody(8192).string()
+                val step = if (download) "下载 GET" else stepName.ifBlank { "逐句 ${req.build().method}" }
+                throw VoiceFailure(ModelErrors.describe(step, res.code, detail), res.code,
+                    ModelErrors.kind(res.code, detail) == FailureKind.RESPONSE)
             }
             if (!res.header("Fish-Ignored-Provider-Options").isNullOrBlank()) throw VoiceFailure("平台未采用参考音，未写入缓存")
             val type = res.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
-            if (type in setOf("text/event-stream", "text/html")) throw VoiceFailure("未收到完整音频")
+            if (type in setOf("text/event-stream", "text/html")) throw VoiceFailure("未收到完整音频", invalid = true)
             val bytes = if (!download) res.body.bytes() else {
                 val temp = File.createTempFile("voice-fetch-", ".part")
                 try { temp.outputStream().use { res.body.byteStream().copyTo(it) }; temp.readBytes() }
@@ -127,23 +138,27 @@ internal object VoiceHttp {
         return u
     }
     fun decode(data: String): ByteArray {
-        if (data.isEmpty() || data.length % 4 != 0) throw VoiceFailure("无效的 Base64 音频")
+        if (data.isEmpty() || data.length % 4 != 0) throw VoiceFailure("无效的 Base64 音频", invalid = true)
         val audio = Base64.getDecoder().decode(data)
-        if (Base64.getEncoder().encodeToString(audio) != data) throw VoiceFailure("无效的 Base64 音频")
+        if (Base64.getEncoder().encodeToString(audio) != data) throw VoiceFailure("无效的 Base64 音频", invalid = true)
         return audio
     }
     suspend fun unpack(reply: Reply, mode: String, paths: List<String>, base: String, timeout: Long,
-        sample: String, cloud: Boolean = false,
+        sample: String, cloud: Boolean = false, echo: EchoPolicy = EchoPolicy.STRICT,
         download: suspend (Request, Long) -> Reply = { request, idle -> fetch(request.newBuilder(), idle, download = true) },
     ): VoiceRefAudioProcessor.Clip {
         if (mode == "raw" || mode == "auto" && runCatching { VoiceRefAudioProcessor.normalize(reply.bytes) }.isSuccess) return reply.raw()
         val root = reply.parsed()
-        fun verify(node: JsonElement?) {
-            if (node is JsonObject && node.containsKey("transcript") && node["transcript"] != JsonPrimitive(sample))
-                throw VoiceFailure("返回的逐字稿与样文不一致")
+        fun verify(node: JsonElement?, location: String) {
+            val echoed = (node as? JsonObject)?.get("transcript") ?: return
+            if (echo == EchoPolicy.LINE_ECHO) {
+                if (echoed != JsonNull && (echoed !is JsonPrimitive || !echoed.isString || !matchesLineEcho(sample, echoed.content)))
+                    throw VoiceFailure("逐句合成回显与台词不一致（$location/transcript）", invalid = true)
+            } else if (echoed != JsonPrimitive(sample)) throw VoiceFailure("返回的逐字稿与样文不一致", invalid = true)
         }
-        verify(root)
+        verify(root, "")
         for (path in paths) {
+            var location = ""
             var node: JsonElement? = root
             for (part in path.split('/').drop(1)) {
                 val k = part.replace("~1", "/").replace("~0", "~")
@@ -152,14 +167,15 @@ internal object VoiceHttp {
                     is JsonArray -> k.toIntOrNull()?.takeIf { it >= 0 && it.toString() == k }?.let(parent::getOrNull)
                     else -> null
                 }
-                verify(node)
+                location += "/$part"
+                verify(node, location)
             }
             val leaf = node ?: continue
             if (leaf == JsonNull || leaf == JsonPrimitive("")) continue
-            if (leaf !is JsonPrimitive || !leaf.isString) throw VoiceFailure("音频字段类型不匹配")
+            if (leaf !is JsonPrimitive || !leaf.isString) throw VoiceFailure("音频字段类型不匹配", invalid = true)
             val raw = leaf.content
             val detected = when { raw.startsWith("data:") -> "data_url"; raw.startsWith("https://") -> "audio_url"; else -> "base64" }
-            if (mode != "auto" && detected != mode) throw VoiceFailure("响应包装不匹配")
+            if (mode != "auto" && detected != mode) throw VoiceFailure("响应包装不匹配", invalid = true)
             return when (detected) {
                 "audio_url" -> {
                     // A brand-new GET: never clone the business POST or its credentials.
@@ -174,7 +190,7 @@ internal object VoiceHttp {
                 else -> checked(decode(raw))
             }
         }
-        throw VoiceFailure("缺少音频字段，请核对响应路径")
+        throw VoiceFailure("缺少音频字段，请核对响应路径", invalid = true)
     }
     suspend fun catalog(p: AiProvider): List<String> {
         val a = fetch(p.request("/models"),0).document().getJSONArray("data")
@@ -193,13 +209,13 @@ internal object VoiceHttp {
         req.method(t.method,t.body(values).toRequestBody("application/json".toMediaType()))
         return unpack(fetch(req,timeout), t.mode,t.paths,p.baseUrl,timeout,text)
     }
-    suspend fun mimo(p: AiProvider, model: String, text: String, directive: String, audio: VoiceRefAudioProcessor.Clip?, timeout: Long): VoiceRefAudioProcessor.Clip {
+    suspend fun mimo(p: AiProvider, model: String, text: String, directive: String, audio: VoiceRefAudioProcessor.Clip?, timeout: Long, echo: EchoPolicy): VoiceRefAudioProcessor.Clip {
         val messages = JSONArray()
         if (directive.isNotBlank()) messages.put(json("role" to "user", "content" to directive))
         messages.put(json("role" to "assistant", "content" to text))
         val options = json("format" to "mp3")
         if (audio != null) options.put("voice", "data:${audio.mime};base64," + Base64.getEncoder().encodeToString(audio.bytes))
         val body = json("model" to model, "messages" to messages, "stream" to false, "audio" to options)
-        return unpack(fetch(p.request("/chat/completions").jsonPost(body), timeout), "base64", listOf("/choices/0/message/audio/data"), p.baseUrl,timeout,text)
+        return unpack(fetch(p.request("/chat/completions").jsonPost(body), timeout), "base64", listOf("/choices/0/message/audio/data"), p.baseUrl,timeout,text,echo=echo)
     }
 }

@@ -73,4 +73,19 @@ class RaBuildGenerationGate {
             finishDeletion(bookKey, bookUrls)
         }
     }
+
+    /** 多书在同一全序上锁；最后一次校验通过前，连第一本的代次也不改变。 */
+    internal suspend fun <T> withConfirmedReplacement(
+        books: Map<String, Set<String>>, validate: suspend () -> Unit, block: suspend () -> T,
+    ): T {
+        val keys = books.keys.sorted()
+        suspend fun enter(i: Int): T {
+            if (i < keys.size) return serial.getOrPut(keys[i]) { Mutex() }.withLock { enter(i + 1) }
+            validate()
+            books.forEach { (key, urls) -> invalidate(key, urls) }
+            return try { block() } finally { books.forEach { (key, urls) -> finishDeletion(key, urls) } }
+        }
+        return enter(0)
+    }
+
 }

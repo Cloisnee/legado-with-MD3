@@ -65,6 +65,9 @@ data class S1Draft(
     val fingerprint: String = "",
     val aliasDropped: Int = 0,
     val blankFactsDropped: Int = 0,
+    val submitted: Int = extraction.newCards.size + extraction.revisions.size,
+    val structurallyValid: Int = extraction.newCards.size + extraction.revisions.size,
+    val retries: Int = 0,
 )
 
 /** S2 断点结果（按临时号）。 */
@@ -133,4 +136,12 @@ sealed interface ScriptOutcome {
     data class Failed(val reason: String) : ScriptOutcome
     data object Cancelled : ScriptOutcome
     data object Stale : ScriptOutcome
+}
+
+internal fun S1Draft.counts(): String = with(extraction) {
+    val evidence = revisions.flatMap { it.appearanceEv } + newCards.flatMap { it.appearanceEv }
+    val located = evidence.count { it.slices.isNotEmpty() }
+    "模型条目 $submitted，结构通过 $structurallyValid，保留新卡 ${newCards.size}、修订 ${revisions.size}，" +
+        "丢卡 ${structurallyValid - revisions.size - newCards.size}，定位 $located，仅理由 ${evidence.size-located}，" +
+        "坏项 $blankFactsDropped，别名软修 $aliasDropped，校验重试 $retries"
 }

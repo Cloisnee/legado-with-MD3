@@ -16,6 +16,10 @@ import org.robolectric.annotation.Config
 import java.net.InetSocketAddress
 import java.util.concurrent.CopyOnWriteArrayList
 
+private val TEST_PNG_1X1 = java.util.Base64.getDecoder().decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
 @RunWith(RobolectricTestRunner::class)
 @Config(application = android.app.Application::class, sdk = [35])
 class ImageSynthClientsTest {
@@ -29,7 +33,7 @@ class ImageSynthClientsTest {
                     exchange.requestBody.use { it.readBytes() })
                 hits+=hit
                 val (code,text)=answer(hit)
-                val bytes=if(hit.path=="/v1/download") byteArrayOf(0x89.toByte(),0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a) else text.toByteArray()
+                val bytes=if(hit.path=="/v1/download") TEST_PNG_1X1 else text.toByteArray()
                 exchange.responseHeaders.add("Content-Type","application/json")
                 try { exchange.sendResponseHeaders(code,bytes.size.toLong());exchange.responseBody.use { it.write(bytes) } }
                 catch (_:Exception) { exchange.close() }
@@ -42,7 +46,7 @@ class ImageSynthClientsTest {
         fun model()=AiModelEntry("m","p","fixture","fixture-image",timeoutMs=60_000)
         override fun close()=server.stop(0)
     }
-    private val png=byteArrayOf(0x89.toByte(),0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a)
+    private val png=TEST_PNG_1X1
     private fun b64(bytes:ByteArray)=java.util.Base64.getEncoder().encodeToString(bytes)
     private fun imgJson(bytes:ByteArray=png)="""{"data":[{"b64_json":"${b64(bytes)}"}]}"""
     private fun json(hit:Hit)=Json.parseToJsonElement(hit.bytes.decodeToString()).jsonObject
@@ -147,15 +151,35 @@ class ImageSynthClientsTest {
         Fixture({ 200 to """{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"${b64(png)}"}}]}}]}""" }).use { f ->
             val refs = listOf(byteArrayOf(1, 2), byteArrayOf(3, 4))
             val labels = listOf("参考图1（宫理）：", "参考图2（池昕）：")
+            val bindings = listOf("宫理（银发）", "池昕（蓝眼）")
             val result = ImageSynthClients().synthesize(f.provider("gemini_image"), f.model(),
-                ImageGenRequest("构图", referenceImages = refs, referenceLabels = labels))
+                ImageGenRequest("构图", referenceImages = refs, referenceLabels = labels, referenceBindings = bindings))
             val parts = json(f.hits.single()).getValue("contents").jsonArray.first().jsonObject.getValue("parts").jsonArray
             assertEquals(2, result.refsUsed)
             assertEquals(5, parts.size)
             for (i in refs.indices) {
-                assertEquals(labels[i], parts[2*i].jsonObject.getValue("text").jsonPrimitive.content)
+                assertEquals("参考图${i + 1} = ${bindings[i]}", parts[2*i].jsonObject.getValue("text").jsonPrimitive.content)
                 assertEquals(b64(refs[i]), parts[2*i+1].jsonObject.getValue("inlineData").jsonObject.getValue("data").jsonPrimitive.content)
             }
+        }
+    }
+
+    @Test fun singleReferenceRouteRenumbersAcceptedImageAndNamesOmittedActors() = runBlocking {
+        Fixture({ hit -> if (hit.path.endsWith("/images/generations")) 200 to imgJson() else 404 to "{}" }).use { f ->
+            val request = ImageGenRequest("三人同框", referenceImages = listOf(byteArrayOf(1), byteArrayOf(2)),
+                referenceBindings = listOf("乙方（白发）", "丙方（兽形）"),
+                referenceKinds = listOf("human", "nonhuman"),
+                unreferencedDescriptions = listOf("甲方（黑衣）"))
+            val result = ImageSynthClients().synthesize(f.provider("siliconflow_image"), f.model(), request)
+            assertEquals(1, result.refsUsed)
+            assertEquals("1", result.referenceLimit)
+            val body = json(f.hits.single())
+            assertEquals(1, body.getValue("image").jsonArray.size)
+            val prompt = body.getValue("prompt").jsonPrimitive.content
+            assertTrue(prompt, "参考图1 = 乙方（白发）" in prompt)
+            assertFalse(prompt, "参考图2" in prompt)
+            assertTrue(prompt, "无参考图角色：甲方（黑衣）；丙方（兽形）" in prompt)
+            assertTrue(prompt, "人物五官、脸型与发色" in prompt)
         }
     }
 

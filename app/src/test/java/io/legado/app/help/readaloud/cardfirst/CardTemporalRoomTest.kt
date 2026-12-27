@@ -1,5 +1,6 @@
 package io.legado.app.help.readaloud.cardfirst
 
+import io.legado.app.support.importBooksZip
 import android.app.Application
 import io.legado.app.domain.model.readaloud.spanOverrideKey
 import io.legado.app.help.readaloud.analysis.AiPriority
@@ -30,7 +31,7 @@ class CardTemporalRoomTest {
             .put("tempId", "临时编号_$number")
     private fun response(vararg people: JSONObject) = JSONObject().put("newCards", JSONArray(people.toList())).toString()
     private fun seen(id: String, name: String) = JSONObject().put("id", id).put("appearanceEv", JSONArray()
-        .put(JSONObject().put("kind", "出场").put("sliceNo", 1).put("quote", name)))
+        .put(JSONObject().put("kind", "出场").put("slices", JSONArray().put(1)).put("reason", "$name 在本章出现")))
     private fun revisions(vararg changes: JSONObject) = JSONObject().put("revisions", JSONArray(changes.toList())).toString()
     private suspend fun publish(f: CardFirstIntegrationFixture, chapter: Int, raw: String, text: String = "林砚说道：“你好。”"): CardsOutcome {
         f.response = { request -> if (request.getString("model") == "stage1") raw else f.defaultResponse(request) }

@@ -849,9 +849,19 @@ class VisualGenerationPipelineRoomTest {
         val bytes = ByteArrayOutputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it); it.toByteArray() }
         bitmap.recycle()
         val saved = f.visualStorage.saveImage(f.bookKey, "portraits", id, bytes, 768)
+        val head = requireNotNull(f.room.cards.card(owner))
+        val doc = requireNotNull(f.room.cards.document(head))
+        val style = f.visual.effectiveStyleForChapter(f.bookKey, chapter)
+        val base = f.visual.assetsOfBook(f.bookKey).firstOrNull { it.internalCardId == owner && it.kind == "portrait_base" }
+        val prompt = if (version == 0) headPrompt(head, doc, style) else
+            "保持参考图人脸身份，仅调整面部特征。" + headPrompt(head, doc, style,
+                evolvedAppearance = doc.details.appearance.joinToString("，") { it.value })
         assertTrue(f.visual.insertAsset(RaVisualAssetEntity(id, f.bookKey,
             if (version == 0) "portrait_base" else "portrait_appearance", owner, version, chapter,
-            styleCardId = VisualStyleStore.DEFAULT, status = "READY", filePath = saved.relativePath)))
+            styleCardId = style.card.id,
+            changeSummary = if (version == 0) if (isNonHuman(head, doc)) appearanceSummary(doc) else faceSummary(doc) else "测试外貌变化",
+            promptText = prompt, referenceAssetId = if (version == 0) null else base?.id,
+            status = "READY", filePath = saved.relativePath)))
         return requireNotNull(f.visualStorage.readAsReferenceJpeg(saved.relativePath))
     }
 
@@ -977,7 +987,86 @@ class VisualGenerationPipelineRoomTest {
         }
     }
 
-    @Test fun manualRedrawUsesLockedStyleAndCastNameOrderBeforeTruncatingToTwo() = runBlocking {
+    @Test fun staleAiPortraitSnapshotsAreExcludedButManualAnchorsRemainAndRenameDoesNotInvalidate() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f, portrait = false)
+            val id = characterWithAppearance(f, "初名")
+            val original = requireNotNull(f.room.cards.card(id))
+            val doc = requireNotNull(f.room.cards.document(original))
+            val baseBytes = anchor(f, id, 0, 0, Color.BLUE)
+            val originalBase = requireNotNull(f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_base" })
+            f.visual.saveAiStyleUpdate(f.bookKey, 0, VisualStyleStore.DEFAULT, "古代背景", "时代更新")
+            val style = f.visual.effectiveStyleForChapter(f.bookKey, 0)
+            val renamed = original.copy(displayName = "改名后")
+            val wrongEra = f.portraitVisual.compatibleAnchors(id, 0, renamed, doc, style,
+                f.visual.assetsOfBook(f.bookKey))
+            assertFalse("old era must not be revived", wrongEra.any { it.id == originalBase.id })
+            f.db.raVisualDao.saveAssets(listOf(originalBase.copy(styleCardId = "different-style")))
+            val wrongStyle = f.portraitVisual.compatibleAnchors(id, 0, renamed, doc, style.copy(row = style.row?.copy(eraNote = "")),
+                f.visual.assetsOfBook(f.bookKey))
+            assertFalse("old style must not be revived", wrongStyle.any { it.id == originalBase.id })
+            f.db.raVisualDao.saveAssets(listOf(originalBase))
+
+            val oldStyle = style.copy(row = style.row?.copy(eraNote = ""))
+            val accepted = f.portraitVisual.compatibleAnchors(id, 0, renamed, doc, oldStyle,
+                f.visual.assetsOfBook(f.bookKey))
+            assertTrue("a rename alone does not invalidate the face snapshot", accepted.any { it.id == originalBase.id })
+            assertEquals(baseBytes.size, f.visualStorage.readAsReferenceJpeg(accepted.single { it.id == originalBase.id }.filePath)?.size)
+
+            val changedDoc = doc.copy(details = doc.details.copy(
+                appearance = listOf(CardFact("面部新添一道疤痕", "本章正文"))))
+            val changed = renamed.copy(cardDocumentJson = f.room.cards.encode(changedDoc))
+            assertFalse("changed appearance summary excludes old AI base", f.portraitVisual.compatibleAnchors(id, 0, changed, changedDoc,
+                oldStyle, f.visual.assetsOfBook(f.bookKey)).any { it.id == originalBase.id })
+
+            assertEquals(1, f.visual.markAssetUser(originalBase.id, originalBase.filePath, originalBase.width, originalBase.height))
+            assertTrue("user image remains eligible even when snapshot facts changed", f.portraitVisual.compatibleAnchors(id, 0, changed,
+                changedDoc, style, f.visual.assetsOfBook(f.bookKey)).any { it.id == originalBase.id })
+        }
+    }
+
+    @Test fun changedAppearanceCreatesDatedPortraitWithoutOverwritingHistoricalBase() = runBlocking {
+        val client = ImageFixtureClient()
+        CardFirstIntegrationFixture(client).use { f ->
+            configure(f)
+            val id = characterWithAppearance(f, "时点角色")
+            val initial = requireNotNull(f.room.cards.card(id))
+            f.db.characterCardDao.upsertVersion(RaCardVersionEntity(
+                "portrait-v0", f.bookKey, id, initial.cardId, 0, "portrait-build-0", initial.displayName,
+                initial.roleType, initial.gender, initial.ageBand, cardDocumentJson = initial.cardDocumentJson,
+            ))
+            ready(f, id, chapter = 0)
+            f.portraitVisual.scheduleChapter(f.bookKey, 0, listOf(id))
+            awaitAssets(f) { rows -> rows.singleOrNull()?.status == "READY" }
+            val base = f.visual.assetsOfBook(f.bookKey).single { it.kind == "portrait_base" }
+            val oldFile = File(f.visual.displayImagePath(base.filePath))
+            assertTrue(oldFile.isFile)
+
+            change(f, id, 1, "银色短发与蓝色外套")
+            val changed = requireNotNull(f.visual.atChapter(requireNotNull(f.room.cards.card(id)), 1))
+            val changedDoc = requireNotNull(f.room.cards.decode(changed.cardDocumentJson))
+            f.portraitVisual.scheduleChapter(f.bookKey, 1, listOf(id))
+            f.portraitVisual.scheduleChapter(f.bookKey, 1, listOf(id))
+            awaitAssets(f) { rows -> rows.any { it.kind == "portrait_appearance" && it.effectiveChapter == 1 && it.status == "READY" } }
+
+            val rows = f.visual.assetsOfBook(f.bookKey)
+            val evolved = rows.single { it.kind == "portrait_appearance" && it.effectiveChapter == 1 }
+            assertEquals(2, client.requests.size)
+            assertEquals(base.id, evolved.referenceAssetId)
+            assertEquals("READY", f.visual.asset(base.id)?.status)
+            assertTrue(oldFile.isFile)
+            assertTrue(client.requests.last().referenceImages.isNotEmpty())
+            assertTrue("银色短发" in client.requests.last().prompt)
+            val anchors = f.portraitVisual.compatibleAnchors(id, 1, changed, changedDoc,
+                f.visual.effectiveStyleForChapter(f.bookKey, 1), rows)
+            assertEquals(evolved.id, anchors.first { it.kind != "portrait_emotion" }.id)
+            assertEquals(f.visual.displayImagePath(base.filePath), f.portraitVisual.theaterPortrait(f.bookKey, 0, id,
+                io.legado.app.domain.model.readaloud.visual.EmotionBucket.平静))
+        }
+    }
+
+    @Test fun manualRedrawUsesLockedStyleAndPreservesEveryCastReferenceInPromptOrder() = runBlocking {
         val client = ImageFixtureClient()
         CardFirstIntegrationFixture(client).use { f ->
             configure(f)
@@ -985,12 +1074,14 @@ class VisualGenerationPipelineRoomTest {
             val negative = "禁止错画手指"
             val chosen = VisualStyleCard("new-style", "替换画风", "画风切换", "海蓝水粉", negativePrompt = negative)
             f.styles.save(chosen)
+            f.visual.setUserBookStyleLock(f.bookKey, chosen.id)
             ready(f, *ids.toTypedArray())
             f.portraitVisual.scheduleChapter(f.bookKey, 0, ids)
             awaitAssets(f) { it.size == 3 && it.all { row -> row.status == "READY" } }
             val primary = f.visual.assetsOfBook(f.bookKey).single { it.internalCardId == ids.first() }
             val first = anchor(f, ids[2], 1, 0, Color.BLUE)
             val second = anchor(f, ids[1], 1, 0, Color.GREEN)
+            val third = anchor(f, ids[0], 1, 0, Color.CYAN)
             anchor(f, ids[2], 2, 4, Color.RED)
             f.visual.setUserBookStyleLock(f.bookKey, chosen.id)
             f.portraitVisual.regenerateAsset(primary.id, primary.promptText)
@@ -1007,10 +1098,13 @@ class VisualGenerationPipelineRoomTest {
             assertEquals(chosen.id, f.visual.shot(shot.id)?.styleCardId)
             assertEquals(negative, request.negativePrompt)
             assertTrue(chosen.artPrompt in request.prompt)
-            assertEquals(listOf("参考图1（丙方）：", "参考图2（乙方）："), request.referenceLabels)
-            assertEquals(2, request.referenceImages.size)
+            assertEquals(listOf("参考图1（丙方）：", "参考图2（乙方）：", "参考图3（甲方）："), request.referenceLabels)
+            assertEquals(listOf("丙方", "乙方", "甲方"), request.referenceBindings.map { it.substringBefore('（') })
+            assertEquals(3, request.requestedReferenceCount)
+            assertEquals(3, request.referenceImages.size)
             assertArrayEquals(first, request.referenceImages[0])
             assertArrayEquals(second, request.referenceImages[1])
+            assertArrayEquals(third, request.referenceImages[2])
         }
     }
 
@@ -1085,7 +1179,7 @@ class VisualGenerationPipelineRoomTest {
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, emptyList())
             awaitShots(f) { it.single().status == "READY" }
             val req = client.requests.single()
-            assertTrue("参考图1 = 宫理" in req.prompt && "参考图2 = 池昕" in req.prompt)
+            assertEquals(listOf("宫理（年轻女子，银色长发与蓝色外套）", "池昕（年轻女子，银色长发与蓝色外套）"), req.referenceBindings)
             assertFalse("衣着严格与参考图一致" in req.prompt)
             assertTrue("服饰、姿态、站位与伤势严格遵循下方画面描述" in req.prompt)
             assertEquals(listOf("参考图1（宫理）：", "参考图2（池昕）："), req.referenceLabels)
@@ -1105,8 +1199,10 @@ class VisualGenerationPipelineRoomTest {
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, emptyList())
             awaitShots(f) { it.single().status == "READY" }
             val req = client.requests.single()
-            assertTrue("无参考图角色：宫理" in req.prompt && "参考图1 = 池昕" in req.prompt)
-            assertFalse("参考图2" in req.prompt)
+            assertEquals(1, req.referenceBindings.size)
+            assertTrue(req.referenceBindings.single().startsWith("池昕（"))
+            assertEquals(1, req.unreferencedDescriptions.size)
+            assertTrue(req.unreferencedDescriptions.single().startsWith("宫理（"))
             assertEquals("参考图1（池昕）：", req.referenceLabels.single())
             assertArrayEquals(bytes, req.referenceImages.single())
         }
@@ -1152,7 +1248,7 @@ class VisualGenerationPipelineRoomTest {
             val request = client.requests.single()
             val prompt = request.prompt
             val offsets = listOf("单人主体，画面仅此一人", "年轻女子，银色长发", "时代背景：北宋年间",
-                "画风要求：${io.legado.app.help.readaloud.cardfirst.CardDesign.clean(style.artPrompt)}", "构图规范：", "纯大头照", "前侧柔和漫射光").map { prompt.indexOf(it) }
+                "画风要求：${io.legado.app.help.readaloud.cardfirst.CardDesign.cleanContext(style.artPrompt)}", "构图规范：", "纯大头照", "前侧柔和漫射光").map { prompt.indexOf(it) }
             assertEquals(0, offsets.first())
             assertTrue(prompt, offsets.zipWithNext().all { (a, b) -> a < b })
             assertFalse("半身" in prompt || "细雨落在青石上" in prompt || "外套" in prompt || "服饰" in prompt || "无肩部衣着" !in prompt)

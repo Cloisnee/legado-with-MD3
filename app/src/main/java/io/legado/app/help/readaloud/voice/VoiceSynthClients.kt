@@ -43,7 +43,7 @@ class VoiceSynthClients {
                 val sample = VoiceHttp.checked(audio)
                 when (target.id) {
                     "fish_vc" -> {
-                        val payload = MinimalMsgpackEncoder.encode(mapOf("text" to text,
+                        val payload = MinimalMsgpackEncoder.encode(mapOf("text" to fishLine(text, directive),
                             "references" to listOf(mapOf("audio" to audio, "text" to transcript)), "format" to "mp3"))
                         VoiceHttp.fetch(endpoint.request("/tts").header("model",model).header("Accept","audio/mpeg")
                             .post(payload.toRequestBody("application/msgpack".toMediaType())),timeout).raw()
@@ -51,14 +51,14 @@ class VoiceSynthClients {
                     "fish_compat" -> {
                         val sampleRef = json("audio" to java.util.Base64.getEncoder().encodeToString(audio), "text" to transcript)
                         val options = json("fish-audio" to json("references" to org.json.JSONArray().put(sampleRef)))
-                        val body = json("model" to model, "input" to text, "response_format" to "mp3", "provider" to json("options" to options))
+                        val body = json("model" to model, "input" to fishLine(text, directive), "response_format" to "mp3", "provider" to json("options" to options))
                         VoiceHttp.fetch(endpoint.request("/audio/speech").jsonPost(body), timeout).raw()
                     }
-                    "mimo_vc" -> VoiceHttp.mimo(endpoint,model,text,directive,sample,timeout)
+                    "mimo_vc" -> VoiceHttp.mimo(endpoint,model,text,directive,sample,timeout,EchoPolicy.LINE_ECHO)
                     else -> VoiceHttp.execute(requireNotNull(target.user),endpoint,model,text,instruction,emotion,sample,transcript,timeout)
                 }
             }
-            if (clip.ext != "mp3") throw VoiceFailure("逐句需 MP3，请检查平台返回格式")
+            if (clip.ext != "mp3") throw VoiceFailure("逐句需 MP3，请检查平台返回格式", invalid = true)
             clip.bytes
         }
     }
@@ -74,4 +74,9 @@ internal fun boundedInstruction(value: String): String = buildString {
         appendCodePoint(cp)
         at += Character.charCount(cp)
     }
+}
+
+internal fun fishLine(text: String, instruction: String): String {
+    val clean = instruction.filterNot { it in "[]［］【】<>" || it.isISOControl() }.trim()
+    return if (clean.isEmpty()) text else "[$clean] $text"
 }

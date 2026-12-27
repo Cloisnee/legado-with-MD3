@@ -564,11 +564,30 @@ class ChapterCardRepository(
     }
 
     private suspend fun recountPresence(book: String, ids: Collection<String>) {
+        val chapters = chapterCardDao.ofBook(book).filter { it.status == "CARDS_READY" }
+        val batches = chapters.groupBy { it.cardBuildId }
+        val analyses = buildDao.allAnalysesOf(book).associateBy { it.id }
+        val slices = chapterCardDao.slicesOfBook(book).groupBy { it.analysisId }
+        fun valid(version: io.legado.app.data.entities.readaloud.RaCardVersionEntity, ref: CardRef): Boolean {
+            if (ref.bookKey != book || ref.chapterIndex != version.chapterIndex || ref.sliceNo <= 0 || ref.contentHash.isBlank()) return false
+            val row = batches[version.cardBuildId].orEmpty().firstOrNull {
+                it.chapterIndex == version.chapterIndex && it.sourceKey == ref.sourceKey && it.contentHash == ref.contentHash
+            } ?: return false
+            val owners = buildList {
+                add(row.cardBuildId)
+                analyses.values.filter { it.sourceKey == row.sourceKey && it.chapterIndex == row.chapterIndex &&
+                    it.contentHash == row.contentHash && it.bookKey == book }.forEach { add(it.id) }
+            }.toSet()
+            return owners.any { analysisId -> slices[analysisId].orEmpty().any { slice ->
+                slice.sliceNo == ref.sliceNo && slice.bookKey == book && slice.chapterIndex == ref.chapterIndex &&
+                    slice.contentHash == ref.contentHash && slice.text.isNotBlank() && slice.start >= 0 && slice.end > slice.start
+            } }
+        }
         for (id in ids.distinct()) {
-            val hits = cardDao.versionsOfCard(book, id).filter { v -> v.isCurrent &&
-                characterCards.decode(v.cardDocumentJson)?.chapterPresence.orEmpty().any { p -> p.refs.any {
-                    it.bookKey == book && it.chapterIndex == v.chapterIndex && it.sliceNo > 0
-                } }
+            val hits = cardDao.versionsOfCard(book, id).filter { version -> version.isCurrent &&
+                characterCards.decode(version.cardDocumentJson)?.chapterPresence.orEmpty().any { presence ->
+                    presence.kind in setOf("出场", "提及") && presence.refs.any { valid(version, it) }
+                }
             }.map { it.chapterIndex }.distinct()
             cardDao.updatePresence(book, id, hits.size, hits.maxOrNull() ?: -1)
         }
@@ -578,10 +597,19 @@ class ChapterCardRepository(
     private suspend fun updateUtterances(row: RaChapterCardsEntity, analysis: String?) {
         val book = row.bookKey
         val batch = row.cardBuildId
-        val slices = analysis?.let { chapterCardDao.slices(it) }.orEmpty().filter {
-            it.bookKey == book && it.chapterIndex == row.chapterIndex && it.contentHash == row.contentHash
+        val analysisRow = analysis?.let { buildDao.getAnalysisById(it) }?.takeIf {
+            it.bookKey == book && it.sourceKey == row.sourceKey && it.chapterIndex == row.chapterIndex &&
+                it.contentHash == row.contentHash && it.status == "RESOLVED"
+        }
+        val build = buildDao.getBuild(book, row.sourceKey, row.chapterIndex)?.takeIf {
+            it.state == "SCRIPT_READY" && it.analysisId == analysisRow?.id && it.contentHash == row.contentHash
+        }
+        val activeAnalysis = analysisRow?.id?.takeIf { build != null }
+        val slices = activeAnalysis?.let { chapterCardDao.slices(it) }.orEmpty().filter {
+            it.bookKey == book && it.chapterIndex == row.chapterIndex && it.contentHash == row.contentHash &&
+                it.text.isNotBlank() && it.start >= 0 && it.end > it.start
         }.associate { it.sliceNo to ChapterSlice(it.sliceNo, it.paragraphIndex, it.fragIndex, it.start, it.end, it.text) }
-        val actors = analysis?.let { buildDao.segments(it) }.orEmpty().filter {
+        val actors = activeAnalysis?.let { buildDao.segments(it) }.orEmpty().filter {
             it.bookKey == book && it.chapterIndex == row.chapterIndex
         }.groupBy { it.characterId }
         val versions = cardDao.versionsForBuild(book, batch).filter { it.isCurrent && it.chapterIndex == row.chapterIndex }
@@ -592,17 +620,20 @@ class ChapterCardRepository(
             val old = characterCards.decode(v.cardDocumentJson) ?: continue
             val refs = actors[v.internalCardId].orEmpty().flatMap { ChapterEvidence.utterance(it, slices) }.distinct()
                 .map { CardRef(book, row.sourceKey, row.chapterIndex, row.contentHash, it) }
-            val presence = old.chapterPresence.filter { it.source == "S1" } +
-                listOfNotNull(refs.takeIf { it.isNotEmpty() }?.let { ChapterPresence("出场", "S3", it) })
+            val s1 = old.chapterPresence.filter { it.source == "S1" }
+            val s3 = refs.takeIf { it.isNotEmpty() }?.let {
+                ChapterPresence("出场", "S3", it, "本章已校验的台词归属")
+            }
+            val presence = s1 + listOfNotNull(s3)
             if (presence != old.chapterPresence) cardDao.upsertVersion(v.copy(
                 cardDocumentJson = characterCards.encode(old.copy(chapterPresence = presence))))
             if (v.internalCardId in substantial || presence.isEmpty()) continue
-            val present = presence.any { it.kind == "出场" }
+            val chosen = ChapterEvidence.selected(presence)
             val prior = existing.firstOrNull { it.internalCardId == v.internalCardId }
             cardDao.insertChange(RaCardChangeEntity(id = prior?.id ?: stableId("$batch|${v.id}|presence"),
                 bookKey = book, chapterIndex = row.chapterIndex, internalCardId = v.internalCardId,
-                op = if (present) "APPEAR" else "MENTION", reason = if (present) "出场" else "提及",
-                refsJson = characterCards.encodeRefs(presence.flatMap { it.refs }.distinct()),
+                op = if (chosen.kind == "出场") "APPEAR" else "MENTION",
+                reason = ChapterEvidence.describe(chosen), refsJson = characterCards.encodeRefs(chosen.refs.distinct()),
                 requestKey = batch, modelId = prior?.modelId.orEmpty(), createdAt = prior?.createdAt ?: v.createdAt))
         }
         recountPresence(book, versions.map { it.internalCardId })

@@ -12,6 +12,7 @@ data class S2GroupExpectation(
 
 data class ValidatedMatch(
     val results: List<MatchDecision>,
+    val cleaned: Int = 0,
 )
 
 /**
@@ -31,6 +32,7 @@ object HistoryMatchContract {
         }
         val expected = groups.associateBy { it.tempId }
         val seen = HashSet<String>()
+        var cleaned = 0
         val results = parsed.results.mapIndexed { index, result ->
             val path = "results[$index]"
             val group = expected[result.tempId]
@@ -39,16 +41,24 @@ object HistoryMatchContract {
                 throw CardContractException("$path.tempId", "重复分组：${result.tempId}")
             }
             val target = result.targetId?.trim()?.takeIf { it.isNotEmpty() }
-            val decision = result.decision.trim().take(1).uppercase()
-            if (decision !in setOf("A", "B", "C")) {
-                throw CardContractException("$path.decision", "非法分支：${result.decision}")
+            val decision = when (result.decision.trim().uppercase().replace('（','(').replace('）',')')) {
+                "A", "A(新建)", "A-新建", "A(新人)" -> "A"
+                "B", "B(副卡)", "B-副卡", "B(关联)", "B(同体异态)" -> "B"
+                "C", "C-同一人", "C(同一人)", "C(合并)", "C-合并" -> "C"
+                else -> throw CardContractException("$path.decision", "非法分支")
             }
+            val label = result.linkedLabel.trim().replace('（','(').replace('）',')')
+            if (decision == "B" && !Regex("""[^()]+\([^()]+\)""").matches(label.filterNot(Char::isWhitespace))) {
+                throw CardContractException("$path.linkedLabel", "副卡须有单层括号区分名")
+            }
+            if (decision == "A" && target != null) cleaned++
+            if (decision != "B" && label.isNotBlank()) cleaned++
             if (decision != "A" && (target == null || target !in group.candidateIds)) {
                 throw CardContractException("$path.targetId", "targetId 必须来自本组 candidates：$target")
             }
             result.copy(
                 decision = decision, targetId = if (decision == "A") null else target,
-                linkedLabel = if (decision == "B") result.linkedLabel.trim() else "",
+                linkedLabel = if (decision == "B") label else "",
                 reason = result.reason.trim().ifBlank { "历史比对判定" },
             )
         }
@@ -60,6 +70,6 @@ object HistoryMatchContract {
         if (results.size != groups.size) {
             throw CardContractException("results", "结果数 ${results.size} 与分组数 ${groups.size} 不一致")
         }
-        return ValidatedMatch(results)
+        return ValidatedMatch(results, cleaned)
     }
 }

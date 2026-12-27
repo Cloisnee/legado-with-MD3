@@ -27,6 +27,7 @@ data class BookZipExportOptions(
 data class ExportSizeBreakdown(
     val core: Long = 0, val voices: Long = 0, val portraits: Long = 0,
     val shots: Long = 0, val chapterAudio: Long = 0,
+    val omittedVoices: List<String> = emptyList(),
 ) {
     val total get() = core + voices + portraits + shots + chapterAudio
 }
@@ -66,7 +67,8 @@ internal object BookMedia {
             if (name.startsWith("voices/") && name !in this) inspectReference(file)
             put(name,file)
         }
-        if (options.includeVoiceRefs) data.cardVoices.filter { it.voiceMode=="design_local" }.forEach {
+        if (options.includeVoiceRefs) data.cardVoices.filter { it.voiceMode == "design_local" ||
+            it.voiceMode == "design_cloud" && it.localRefPath.isNotBlank() && it.refTranscript.isNotBlank() }.forEach {
             include("voices/${it.localRefPath.substringAfterLast('/')}",it.localRefPath)
         }
         if (options.includePortraits) {
@@ -108,11 +110,11 @@ internal object BookMedia {
                 card.copy(portraitPath = portrait)
             },
             cardVoices = book.cardVoices.map { v ->
-                val ref = v.localRefPath.takeIf { it in paths }.orEmpty()
-                val reset = v.voiceMode == "design_cloud" || (v.voiceMode == "design_local" && ref.isEmpty())
+                val ref = v.localRefPath.takeIf { options.includeVoiceRefs && it in paths && v.refTranscript.isNotBlank() && v.voiceMode != "pool" }.orEmpty()
+                val reset = v.voiceMode != "pool" && ref.isEmpty()
                 v.copy(cloudVoiceId = "", localRefPath = ref, refTranscript = if (ref.isEmpty()) "" else v.refTranscript,
                     voiceEntryId = if (reset) "" else v.voiceEntryId, voiceTag = if (reset) "" else v.voiceTag,
-                    designProviderId = if (reset) "" else v.designProviderId, designModelId = if (reset) "" else v.designModelId, voiceMode = if (reset) "pool" else v.voiceMode,
+                    designProviderId = if (reset) "" else v.designProviderId, designModelId = if (reset) "" else v.designModelId, voiceMode = if (ref.isNotEmpty()) "design_local" else "pool",
                     locked = v.locked && !reset, source = if (reset) "auto" else v.source)
             },
             visualAssets = book.visualAssets.map { a ->
@@ -149,7 +151,7 @@ internal object BookMedia {
 
 private const val MANIFEST = "manifest.json"
 private const val BUFFER = 64 * 1024
-private suspend fun transfer(input: InputStream, out: OutputStream, limit:Long=Long.MAX_VALUE): String {
+internal suspend fun transferBookBytes(input: InputStream, out: OutputStream, limit:Long=Long.MAX_VALUE): String {
     var bytes=0L
     val digest = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(BUFFER)
@@ -166,7 +168,7 @@ private suspend fun transfer(input: InputStream, out: OutputStream, limit:Long=L
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
-internal data class BookZipSnapshot(val book: ExportBookV7, val files: Map<String, File>)
+internal data class BookZipSnapshot(val book: ExportBookV7, val files: Map<String, File>, val omitted: List<String> = emptyList())
 
 internal fun List<BookZipSnapshot>.estimate(): ExportSizeBreakdown {
     val counter = object : OutputStream() {
@@ -177,7 +179,7 @@ internal fun List<BookZipSnapshot>.estimate(): ExportSizeBreakdown {
     val books = map { s -> s.book.copy(mediaSha256 = s.files.mapValues { "0".repeat(64) }) }
     RaJsonCodec.json.encodeToStream(ExportPackageV7(books = books), counter)
     fun bytes(prefix: String) = sumOf { it.files.entries.sumOf { (path, f) -> if (path.startsWith(prefix)) f.length() else 0L } }
-    return ExportSizeBreakdown(counter.size, bytes("voices/"), bytes("portraits/"), bytes("shots/"), bytes("audio_cache/"))
+    return ExportSizeBreakdown(counter.size, bytes("voices/"), bytes("portraits/"), bytes("shots/"), bytes("audio_cache/"), flatMap { it.omitted })
 }
 
 internal suspend fun List<BookZipSnapshot>.writeZip(out: OutputStream) {
@@ -185,7 +187,7 @@ internal suspend fun List<BookZipSnapshot>.writeZip(out: OutputStream) {
         val books = map { snapshot ->
             val hashes = snapshot.files.mapValues { (path, file) ->
                 zip.putNextEntry(ZipEntry("books/${snapshot.book.bookKey}/$path"))
-                val hash = file.inputStream().use { transfer(it, zip) }
+                val hash = file.inputStream().use { transferBookBytes(it, zip) }
                 zip.closeEntry()
                 hash
             }
@@ -205,10 +207,8 @@ internal class BookZipImport(private val root: File, cache: File) : AutoCloseabl
     private val changes = mutableListOf<Pair<File, File?>>()
     private var keepBackup = false
 
-    suspend fun prepare(input: InputStream): List<ExportBookV7> {
+    suspend fun prepare(archive: File): List<ExportBookV7> {
         check(stage.mkdirs()) { "无法创建临时目录" }
-        val archive = File(stage, "source.zip")
-        archive.outputStream().use { transfer(input, it, 16L shl 30) }
         val index = ZipFile(archive).use { zip ->
             require(zip.size() in 1..250000) { "资产条目数量异常" }
             val entries = zip.entries().asSequence().associate { it.name to it.crc }
@@ -233,7 +233,7 @@ internal class BookZipImport(private val root: File, cache: File) : AutoCloseabl
                 }
                 file.parentFile?.mkdirs()
                 val limit = if (name == MANIFEST) 256L shl 20 else 512L shl 20
-                val hash = file.outputStream().buffered(BUFFER).use { transfer(zip, it, minOf(limit,budget)) }
+                val hash = file.outputStream().buffered(BUFFER).use { transferBookBytes(zip, it, minOf(limit,budget)) }
                 budget -= file.length()
                 zip.closeEntry()
                 require(e.crc == index[name] && file.length() > 0) { "条目损坏或为空：$name" }
@@ -254,23 +254,25 @@ internal class BookZipImport(private val root: File, cache: File) : AutoCloseabl
             }
         }
         require(hashes.isEmpty()) { "存在未登记的媒体文件：${hashes.keys.first()}" }
-        check(prepared.mkdirs()) { "无法在数据根创建切换目录" }
-        return pkg.books.sortedBy { it.bookKey }.map { book ->
-            val key = book.bookKey
-            book.mediaSha256.forEach { (name, hash) ->
-                val dest = File(prepared, BookMedia.path(key, name))
-                dest.parentFile?.mkdirs()
-                val written = File(stage, "books/$key/$name").inputStream().use { src -> dest.outputStream().use { transfer(src, it) } }
-                check(written == hash) { "媒体暂存校验失败：$name" }
-            }
-            book.identities.firstOrNull()?.let { row ->
-                val audio = File(prepared, "data/audio/$key")
-                if (audio.isDirectory) File(audio, ".book_meta.json").writeText(RaJsonCodec.encode(AudioBookMeta(key, row.bookUrl, row.bookName, row.author)))
-            }
-            book.copy(cards = book.cards.map { c ->
-                if (c.portraitPath.isEmpty()) c else c.copy(portraitPath = File(root, c.portraitPath).absolutePath)
-            })
+        return pkg.books.sortedBy { it.bookKey }
+    }
+
+    suspend fun prepareForCommit(book: ExportBookV7): ExportBookV7 {
+        check(prepared.exists() || prepared.mkdirs()) { "无法创建导入切换目录" }
+        val key = book.bookKey
+        book.mediaSha256.forEach { (name, hash) ->
+            val dest = File(prepared, BookMedia.path(key, name))
+            dest.parentFile?.mkdirs()
+            val written = File(stage, "books/$key/$name").inputStream().use { src -> dest.outputStream().use { transferBookBytes(src, it) } }
+            check(written == hash) { "媒体暂存校验失败：$name" }
         }
+        book.identities.firstOrNull()?.let { row ->
+            val audio = File(prepared, "data/audio/$key")
+            if (audio.isDirectory) File(audio, ".book_meta.json").writeText(RaJsonCodec.encode(AudioBookMeta(key, row.bookUrl, row.bookName, row.author)))
+        }
+        return book.copy(cards = book.cards.map { c ->
+            if (c.portraitPath.isEmpty()) c else c.copy(portraitPath = File(root, c.portraitPath).absolutePath)
+        })
     }
 
     /** 只在 Room 事务尾部做同卷 rename。事务提交失败时仍持有旧目录。 */

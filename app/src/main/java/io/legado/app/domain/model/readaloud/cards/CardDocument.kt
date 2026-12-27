@@ -80,6 +80,7 @@ data class ChapterPresence(
     @SerialName("kind") val kind: String,
     @SerialName("source") val source: String,
     @SerialName("refs") val refs: List<CardRef>,
+    @SerialName("reason") val reason: String = "",
 )
 
 @Serializable

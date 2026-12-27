@@ -30,48 +30,128 @@ class PresenceR2Test {
         assertEquals(answer,CardExtractionContract.decodeChapter(CardExtractionContract.encode(answer),slices,history).extraction)
         val plan = plan(answer,history)
         assertEquals(9,plan.cards.size); assertFalse("c12" in plan.chapterInternalIds)
-        assertEquals(6,plan.cards.count { it.isNew && it.document.portraitDesign.isNotBlank() })
+        assertEquals(5,plan.cards.count { it.isNew && it.document.portraitDesign.isNotBlank() && it.document.portraitSource == "模型" })
+        val employee = plan.cards.single { it.document.base.name.value.substringBefore('【') == "员工" }.document
+        assertEquals("", employee.portraitDesign)
+        assertEquals("", employee.portraitSource)
         assertEquals(4,plan.cards.count { it.isNew && it.document.voiceDesign.isNotBlank() })
-        assertTrue(plan.cards.all { it.document.chapterPresence.single().refs.size == 1 })
+        assertEquals(9,plan.cards.count { it.document.chapterPresence.single().refs.size == 1 })
+        assertTrue(plan.cards.flatMap { it.document.chapterPresence }.all { presence ->
+            presence.refs.isNotEmpty() && presence.refs.all { ref -> ref.sliceNo in 1..14 && ref.contentHash == "hash" }
+        })
         assertEquals("c10",plan.cards.single { it.document.base.name.value == "王五(魔化)" }.document.voiceFrom)
         assertEquals("提及",plan.cards.single { it.internalId == "c5" }.document.chapterPresence.single().kind)
         assertEquals(2, plan.cards.count { it.document.base.name.value.startsWith("赵六") })
         assertEquals("张晓梅",plan.cards.single { it.internalId == "c1" }.document.base.name.value)
     }
+    @Test fun changeDisplayJoinsOnlyOneSeparatorAndKeepsBusinessValuesUntouched() {
+        assertEquals("左眉旧疤；新增身份：守桥人",CardDesign.joinChanges(listOf("；；左眉旧疤;;", "；新增身份：守桥人；")))
+        assertEquals("左眉；旧疤",CardDesign.joinChanges(listOf("左眉；旧疤")))
+    }
+
     @Test fun independentPresenceAndChanges() {
         val fixture = read("C_出场与变更")
         val history = listOf(history(1,"林青"))
         val rows = fixture.getJSONArray("rows")
         val slices = ChapterSlicer.slice(List(rows.length()) { CanonicalSpeechParagraph(it,rows.getString(it),0) })
         assertEquals(4,slices.size)
+        val expected = mapOf(
+            "PRES-01" to ("APPEAR" to setOf(1)), "PRES-02" to ("MENTION" to setOf(2)),
+            "PRES-03" to (null to emptySet()), "PRES-04" to (null to emptySet()),
+            "PRES-05" to ("APPEAR" to emptySet()), "PRES-06" to (null to emptySet()),
+            "PRES-07" to (null to emptySet()), "PRES-08" to (null to emptySet()),
+            "PRES-09" to (null to emptySet()), "PRES-10" to ("APPEAR" to setOf(1)),
+            "PRES-11" to ("UPDATE" to setOf(1)), "PRES-12" to ("APPEAR" to setOf(1)),
+            "PRES-13" to (null to emptySet()), "PRES-14" to ("APPEAR" to setOf(1)),
+        )
         val cases = fixture.getJSONArray("cases")
         assertEquals(14,cases.length())
         repeat(cases.length()) { i ->
             val c = cases.getJSONObject(i); val id = c.getString("id")
+            val (expectedOp, expectedSlices) = expected.getValue(id)
             val answer = CardExtractionContract.decodeChapter("""{"revisions":[${c.getJSONObject("revision")}]}""",slices,history).extraction
             val p = plan(answer,history)
             val chosen = p.cards.singleOrNull()
-            val expected = if (c.has("s3") || c.isNull("op")) null else c.getString("op")
-            assertEquals(id,expected,chosen?.changeOp)
-            assertEquals(id,expected != null, p.chapterInternalIds.contains("c1"))
+            assertEquals(id,expectedOp,chosen?.changeOp)
+            assertEquals(id,expectedOp != null, p.chapterInternalIds.contains("c1"))
             if (chosen != null) {
-                assertTrue(id, chosen.changeReason.isNotEmpty()); assertTrue(id, chosen.changeRefs.isNotEmpty())
+                assertTrue(id, chosen.changeReason.isNotBlank())
+                assertEquals(id,expectedSlices,chosen.changeRefs.map { it.sliceNo }.toSet())
+                assertEquals(id,expectedSlices.isNotEmpty(),chosen.document.chapterPresence.single().refs.isNotEmpty())
                 assertEquals(id,history.single().document.summary,chosen.document.summary)
                 assertTrue(id,chosen.document.events.isEmpty())
                 if (c.has("change")) assertTrue(id,c.getString("change") in chosen.changeReason)
             }
-            println("$id S1=${chosen?.changeOp} refs=${chosen?.changeRefs?.size ?: 0}")
         }
+        val outOfRange = CardExtractionContract.decodeChapter(
+            """{"revisions":[{"id":"正式编号_1","appearanceEv":[{"kind":"出场","slices":[55],"reason":"林青在门口停留并露出旧疤"}]}]}""",
+            slices,history,
+        ).extraction
+        val reasonOnly = plan(outOfRange,history).cards.single()
+        assertEquals("APPEAR",reasonOnly.changeOp); assertTrue(reasonOnly.changeRefs.isEmpty())
+        val noReason = CardExtractionContract.decodeChapter(
+            """{"revisions":[{"id":"正式编号_1","appearanceEv":[{"kind":"出场","slices":[55],"reason":"根据上下文"}]}]}""",
+            slices,history,
+        ).extraction
+        assertTrue(noReason.revisions.isEmpty())
+    }
+
+    @Test fun concreteAppearanceCanRegisterWithoutLocationButNeverBorrowUnrelatedRefs() {
+        val rows = listOf("林溪的手机响了。", "妹妹又发来一条消息：", "“姐，到家了没有？”", "灯灭了。")
+        val slices = ChapterSlicer.slice(rows.mapIndexed { i, text -> CanonicalSpeechParagraph(i,text,0) })
+        assertEquals(rows,slices.map { it.text })
+        val old = CardHistoryView("c5","正式编号_5","程小雨","核心","女","青年",emptyList(),
+            CardDocument(CardBase(CardFact("程小雨","原文"),CardFact("核心","原文"),CardFact("女","原文"),CardFact("青年","原文")),
+                details=CardDetails(identity=listOf(CardFact("林溪唯一的妹妹","历史事实"))),summary=CardText("程小雨是林溪的妹妹。")))
+        val history = listOf(old)
+        fun run(slicesJson: String, reason: String): Pair<ValidatedExtraction, PlannedCard?> {
+            val raw="""{"revisions":[{"id":"正式编号_5","appearanceEv":[{"kind":"出场",$slicesJson"reason":"$reason"}]}]}"""
+            val decoded=CardExtractionContract.decodeChapter(raw,slices,history)
+            return decoded to decoded.extraction.revisions.singleOrNull()?.let {
+                CardPublicationPlanner("book","source",1,"hash","第二章").plan(decoded.extraction,emptyMap(),
+                    history.associateBy { it.cardId },history.associateBy { it.internalId },6,"batch").cards.singleOrNull()
+            }
+        }
+        val (located,locatedCard)=run(""""slices":[2,3],""","妹妹主动发来消息，称林溪为姐，符合妹妹身份")
+        assertEquals(listOf(2,3),located.extraction.revisions.single().appearanceEv.single().slices)
+        assertEquals(setOf(2,3),locatedCard?.changeRefs?.map { it.sliceNo }?.toSet())
+        val (mixed,mixedCard)=run(""""slices":[0,"2",2,3,"5-8",3.5,true,99],""","妹妹主动发来消息，称林溪为姐，符合妹妹身份")
+        assertEquals(listOf(2,3),mixed.extraction.revisions.single().appearanceEv.single().slices)
+        assertEquals(setOf(2,3),mixedCard?.changeRefs?.map { it.sliceNo }?.toSet())
+        for (badSlices in listOf("", "\"slices\":[55],", "\"slices\":[4],")) {
+            val (onlyReason,card)=run(badSlices,"妹妹主动发来消息，称林溪为姐，符合妹妹身份")
+            assertEquals(emptyList<Int>(),onlyReason.extraction.revisions.single().appearanceEv.single().slices)
+            assertEquals("APPEAR",card?.changeOp); assertTrue(card?.changeRefs.orEmpty().isEmpty())
+        }
+        assertTrue(run("\"slices\":[],","根据上下文").first.extraction.revisions.isEmpty())
+        assertTrue(CardExtractionContract.decodeChapter("""{"revisions":[{"id":"正式编号_5"}]}""",slices,history)
+            .extraction.revisions.isEmpty())
     }
     @Test fun malformedOptionalRowsDoNotBreakOtherCardsOrSoftenIdentityChecks() {
         val slices = listOf(ChapterSlice(1,0,1,0,5,"林青说。"))
-        val raw = """{"revisions":[{"id":"正式编号_1","appearanceEv":[null,{},1,{"kind":"出场","sliceNo":true,"quote":2},{"kind":"出场","sliceNo":1,"quote":"林青"}],"portraitDesign":{}}]}"""
+        val raw = """{"revisions":[{"id":"正式编号_1","appearanceEv":[null,{},1,{"kind":"出场","slices":"错类型","reason":5},{"kind":"出场","slices":[1],"reason":"林青在片1开口说话"}],"portraitDesign":{}}]}"""
         val h = listOf(history(1,"林青"))
         val result = CardExtractionContract.decodeChapter(raw,slices,h)
+        // 4 malformed appearanceEv members + one wrong-type portraitDesign key.
         assertEquals(5,result.blankFactsDropped); assertEquals(1,result.extraction.revisions.single().appearanceEv.size)
         for (bad in listOf(raw.replace("_1","_5"),raw.replace("\"id\":","\"id\":0,\"id\":"))) {
             assertTrue(runCatching { CardExtractionContract.decodeChapter(bad,slices,h) }.exceptionOrNull() is CardContractException)
         }
         assertTrue(CardExtractionContract.decodeChapter(raw,slices,h + history(2,"林青")).extraction.revisions.isEmpty())
     }
+
+    @Test fun separateReasonsAndMissingLocationsDoNotBorrowSlices() {
+        val old = listOf(history(1,"林青"))
+        val rows = listOf("林青走进门。","林青停在门后。")
+        val slices = ChapterSlicer.slice(rows.mapIndexed { i, text -> CanonicalSpeechParagraph(i,text,0) })
+        val result = CardExtractionContract.decodeChapter("""{"revisions":[{"id":"正式编号_1","appearanceEv":[
+          {"kind":"出场","slices":[1,2,1],"reason":"林青进门停下"},
+          {"kind":"出场","slices":[],"reason":"林青进门停下"},
+          {"kind":"提及","slices":[2],"reason":"门后的人是林青"}]}]}""", slices, old)
+        val card = plan(result.extraction, old).cards.single()
+        assertEquals("APPEAR",card.changeOp)
+        assertEquals(listOf(1,2),card.changeRefs.map { it.sliceNo })
+        assertEquals(listOf(listOf(1,2), emptyList(), listOf(2)),card.document.chapterPresence.map { it.refs.map { r -> r.sliceNo } })
+    }
+
 }

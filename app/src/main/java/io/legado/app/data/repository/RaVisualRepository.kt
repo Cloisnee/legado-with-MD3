@@ -9,6 +9,7 @@ import io.legado.app.data.AppDatabase
 import io.legado.app.data.entities.readaloud.RaBookVisualStyleEntity
 import io.legado.app.data.entities.readaloud.RaCardEntity
 import io.legado.app.domain.model.readaloud.cards.CardDocument
+import io.legado.app.domain.model.readaloud.cards.CardFact
 import io.legado.app.data.entities.readaloud.RaStoryboardShotEntity
 import io.legado.app.data.entities.readaloud.RaVisualAssetEntity
 import io.legado.app.help.readaloud.audio.AudioPlanItem
@@ -53,8 +54,13 @@ class RaVisualRepository(
         val form = edits["bodyForm"]?.value?.takeIf { it.isNotBlank() }?.let {
             doc.base.bodyForm.copy(value = it.trim(), reason = "用户手动修改")
         } ?: doc.base.bodyForm
-        return frozen.copy(cardDocumentJson = RaJsonCodec.encode(doc.copy(base = doc.base.copy(bodyForm = form),
-            portraitDesign = edits["portraitDesign"]?.value ?: doc.portraitDesign)))
+        fun edited(field: String, old: CardFact) = edits[field]?.value?.takeIf(String::isNotBlank)
+            ?.let { old.copy(value = it.trim(), reason = "用户手动修改", refs = emptyList()) } ?: old
+        val portraitOverride = edits["portraitDesign"]
+        return frozen.copy(cardDocumentJson = RaJsonCodec.encode(doc.copy(base = doc.base.copy(
+            bodyForm = form, gender = edited("gender", doc.base.gender), age = edited("age", doc.base.age)),
+            portraitDesign = portraitOverride?.value ?: doc.portraitDesign,
+            portraitSource = if (portraitOverride != null) "手动" else doc.portraitSource)))
     }
 
     data class EffectiveStyle(
@@ -277,8 +283,10 @@ class RaVisualRepository(
                     it.status == "READY" && it.filePath.isNotBlank()
             }
             val base = bases.firstOrNull { it.source == "user" } ?: bases.maxByOrNull { it.appearanceVersion }
+            val hasAiBase = bases.any { it.source != "user" }
             val path = base?.filePath
-                ?: displayImagePath(card.portraitPath).takeIf { it.isNotBlank() && File(it).isFile }
+                ?: card.portraitPath.takeIf { card.userEdited && !hasAiBase }
+                    ?.let(::displayImagePath)?.takeIf { it.isNotBlank() && File(it).isFile }
                 ?: userPortrait(book, card.internalId)
             Portrait(card.internalId, card.displayName, path)
         }

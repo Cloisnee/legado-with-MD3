@@ -115,14 +115,22 @@ object AudioVisualDirectorContract {
             hold = (cue.number("holdLines") ?: 8).coerceIn(4, 60))
     }
 
-    private fun JsonObject.cues(name: String, type: String, start: Int, lineCount: Int): List<AudioPlanItem> {
-        val values = when (val raw = get(name)) {
+    private fun JsonObject.cues(name: String, type: String, start: Int, end: Int): List<AudioPlanItem> {
+        val raw = get(name)
+        if (type == AudioTagCodec.TYPE_BGM && (raw == null || raw == JsonNull || raw is JsonObject && raw.isEmpty())) return emptyList()
+        val values = when (raw) {
             is JsonObject -> listOf(raw)
             is JsonArray -> raw.filterIsInstance<JsonObject>()
+            null, JsonNull -> return emptyList()
             else -> return emptyList()
         }
         return values.mapNotNull { cue ->
-            val line = (cue.number("line") ?: start).coerceIn(1, lineCount)
+            if (type != AudioTagCodec.TYPE_BGM && cue.text("tag").replace(tagJunk, "").isBlank()) return@mapNotNull null
+            val suppliedLine = cue["line"]
+            val parsedLine = cue.number("line")
+            require(suppliedLine == null || parsedLine != null) { "$name 音轨行号无效" }
+            val line = parsedLine ?: start
+            require(line in start..end) { "$name 音轨行号超出镜头范围" }
             if (type == AudioTagCodec.TYPE_BGM) return@mapNotNull music(cue, line)
             val tag = cue.text("tag").replace(tagJunk, "")
             if (tag.isBlank()) return@mapNotNull null
@@ -145,21 +153,33 @@ object AudioVisualDirectorContract {
         }?.let { StyleUpdate("set", it.text("styleCardId"), it.text("eraNote"), it.text("reason")) }
         val entries = (root["storyboard"] as? JsonArray).orEmpty().map { it.jsonObject }
         require(entries.isNotEmpty()) { "分镜为空" }
-        val starts = entries.map { it.number("startLine") }
-        val ends = entries.map { it.number("endLine") }
-        require(starts.any { it != null } || ends.any { it != null }) { "镜头行号均不可解析" }
-        var nextLine = 1
         val ambience = mutableListOf<AudioPlanItem>()
         val bgm = mutableListOf<AudioPlanItem>()
         val effects = mutableListOf<AudioPlanItem>()
+        val ranges = mutableListOf<IntRange>()
         val shots = entries.mapIndexed { index, obj ->
-            // 以出现顺序为准。错误、缺失或重号不得造成 Room 主键覆盖。
             val number = obj.number("shotNo")?.takeIf { it == index + 1 } ?: (index + 1)
-            val start = nextLine
-            val inferred = starts.getOrNull(index + 1)?.coerceIn(1, lineCount)?.minus(1)
-            val end = if (index == entries.lastIndex) lineCount else
-                (ends[index] ?: inferred ?: starts[index] ?: start).coerceIn(start, lineCount)
-            nextLine = if (end == lineCount) end else end + 1
+            val suppliedStart = obj["startLine"]
+            val suppliedEnd = obj["endLine"]
+            val rawStart = obj.number("startLine")
+            val rawEnd = obj.number("endLine")
+            require(suppliedStart == null || rawStart != null) { "镜$number 起始行无效" }
+            require(suppliedEnd == null || rawEnd != null) { "镜$number 结束行无效" }
+            val start = rawStart ?: (ranges.lastOrNull()?.last?.plus(1) ?: 1)
+            require(start in 1..lineCount) { "镜$number 起始行越界" }
+            val nextStart = entries.getOrNull(index + 1)?.number("startLine")
+            if (entries.getOrNull(index + 1)?.get("startLine") != null) require(nextStart != null) { "下一镜起始行无效" }
+            val inferredEnd = when {
+                rawEnd != null -> rawEnd
+                nextStart != null -> nextStart - 1
+                index == entries.lastIndex -> lineCount
+                else -> null
+            }
+            val end = requireNotNull(inferredEnd) { "镜$number 缺少可唯一推断的结束行" }
+            require(end in start..lineCount) { "镜$number 结束行越界或早于起始行" }
+            require(start == (ranges.lastOrNull()?.last?.plus(1) ?: 1)) { "镜$number 与前镜边界不连续" }
+            if (nextStart != null) require(end + 1 == nextStart) { "镜$number 与下一镜边界矛盾" }
+            ranges += start..end
             val prompt = obj.text("imagePrompt")
             require(prompt.isNotBlank()) { "镜$number 缺少画面描述" }
             val title = obj.text("sceneName").ifBlank {
@@ -168,18 +188,25 @@ object AudioVisualDirectorContract {
             val size = shotSize(obj.text("shotSize"))
             val angle = angle(obj.text("angle"))
             val prefix = "【$size·$angle】"
-            val cast = (obj["cast"] as? JsonArray).orEmpty().mapNotNull {
+            val castValue = obj["cast"] ?: JsonArray(emptyList())
+            require(castValue is JsonArray) { "镜$number 演员表格式无效" }
+            val rawCast = castValue
+            val cast = rawCast.mapNotNull {
                 val value = (it as? JsonPrimitive)?.takeIf { item -> item.isString }?.content ?: return@mapNotNull null
                 CardContractJson.resolveOfficial(value, characters.keys, uniqueNameToOfficial)?.let(characters::get)
             }.distinct()
+            require(rawCast.isEmpty() || cast.isNotEmpty()) { "镜$number 演员表全部无效" }
             (obj["audio"] as? JsonObject)?.let {
-                ambience += it.cues("ambience", AudioTagCodec.TYPE_AMB, start, lineCount)
-                bgm += it.cues("bgm", AudioTagCodec.TYPE_BGM, start, lineCount)
-                effects += it.cues("sfx", AudioTagCodec.TYPE_SFX, start, lineCount)
+                ambience += it.cues("ambience", AudioTagCodec.TYPE_AMB, start, end)
+                bgm += it.cues("bgm", AudioTagCodec.TYPE_BGM, start, end)
+                effects += it.cues("sfx", AudioTagCodec.TYPE_SFX, start, end)
             }
             Shot(number, title, start, end, preferredAspect.takeIf { it in aspects } ?: aspect(obj.text("aspect")),
                 size, angle, camera(obj.text("camera")), transition(obj.text("transition")), color(obj.text("moodColor")),
                 cast, prefix + prompt.removePrefix(prefix))
+        }
+        require(ranges.first().first == 1 && ranges.last().last == lineCount && ranges.sumOf { it.last - it.first + 1 } == lineCount) {
+            "分镜必须连续且唯一覆盖 1..$lineCount"
         }
         val framed = if (preferredAspect == "auto" && shots.zipWithNext().count { (a, b) -> a.aspect != b.aspect } > 1) {
             val main = shots.groupingBy { it.aspect }.eachCount().maxBy { it.value }.key
@@ -188,7 +215,7 @@ object AudioVisualDirectorContract {
             shots.map { if (it in keep) it else it.copy(aspect = main) }
         } else shots
         val audio = AudioPlan(ambience = ambience.sortedBy { it.para }, bgm = bgm.sortedBy { it.para },
-            sfx = effects.distinctBy { it.para }.sortedBy { it.para })
+            sfx = effects.sortedBy { it.para })
         ValidateOutcome(Result(update, audio, framed))
     } catch (e: Exception) {
         ValidateOutcome(null, e.message.orEmpty().take(240).ifBlank { "视听规划格式错误" })

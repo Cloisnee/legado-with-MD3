@@ -727,7 +727,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                                 stillCurrent = { aiVoice.current(routedVoice) },
                             ) { partFile ->
                                 when (routedVoice.engineType) {
-                                    ReadAloudVoice.ENGINE_SYSTEM -> synthesizeWithRetry(cueLabel, speakText) {
+                                    ReadAloudVoice.ENGINE_SYSTEM -> {
                                         val config = runCatching {
                                             GSON.fromJson(
                                                 routedVoice.traitsJson,
@@ -747,7 +747,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                                     }
 
                                     ReadAloudVoice.ENGINE_AI_VOICE -> aiVoice.synthesize(routedVoice, speakText, cueEmotion,
-                                        cue?.instruction.orEmpty(), partFile, ttsMaxRetryCount).reason
+                                        cue?.instruction.orEmpty(), partFile).reason
                                     ReadAloudVoice.ENGINE_TTS_SERVER -> synthesizeWithRetry(cueLabel, speakText) {
                                         // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
                                         // 情绪按冻结计划下发（角色“平静”原样保留）；插件经 ttsrv.tts.emotion 读取
@@ -785,7 +785,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                             AppLog.putAudio(
                                 "【音频缓存·${chapterTag()}】已缓存 $cueLabel " +
                                     "${cacheFile.length() / 1024}KB " +
-                                    "${System.currentTimeMillis() - t0}ms | ${snippet(speakText)}"
+                                    "${System.currentTimeMillis() - t0}ms | ${snippet(speakText)}",
+                                detail = speakText,
                             )
                             // B11.1 响度均衡：当前章即时合成完成 → 异步测量并学习（原缺口）
                             loudness.measureAsync(routedVoice, cacheFile)
@@ -1026,12 +1027,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         val label = routedVoice.speakerId.ifBlank { routedVoice.displayName }
         var result = synthesizeSingleCue(routedVoice, cue, content, prepared, segIndex)
         if (result.outcome != CueSyncOutcome.Failed) return result.outcome
-        val maxRetry = if (routedVoice.engineType == ReadAloudVoice.ENGINE_AI_VOICE) 0 else ttsMaxRetryCount
+        val maxRetry = if (routedVoice.engineType == ReadAloudVoice.ENGINE_TTS_SERVER) ttsMaxRetryCount else 0
         var n = 0
         while (n < maxRetry) {
             n++
             AppLog.putAudio(
-                "【音频缓存·$chapterLabel】预合成失败，第 $n/$maxRetry 次重试 $label: ${result.reason} | ${snippet(content)}"
+                "【音频缓存·$chapterLabel】预合成失败，第 $n/$maxRetry 次重试 $label: ${result.reason}"
             )
             delay(500)
             result = synthesizeSingleCue(routedVoice, cue, content, prepared, segIndex)
@@ -1039,7 +1040,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
         AppLog.putAudio(
             "【音频缓存·$chapterLabel】预合成失败 $label：${result.reason}" +
-                if (n > 0) "（已重试 $n 次）" else ""
+                if (n > 0) "（已重试 $n 次）" else "",
+            detail = content,
         )
         return result.outcome
     }
@@ -1080,7 +1082,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             ) { partFile ->
                 when (routedVoice.engineType) {
                     ReadAloudVoice.ENGINE_AI_VOICE -> aiVoice.synthesize(routedVoice, speakText, cue?.emotion.orEmpty(),
-                        cue?.instruction.orEmpty(), partFile, ttsMaxRetryCount).reason
+                        cue?.instruction.orEmpty(), partFile).reason
                     ReadAloudVoice.ENGINE_TTS_SERVER -> {
                         // 批212d：按「精确条目」合成（traitsJson=条目配置；不回退全局查找）
                         val outcome = ttsServerSynthesizer.synthesize(
@@ -1158,7 +1160,6 @@ class HttpReadAloudService : BaseReadAloudService(),
             readerReadAloudChapter?.let { ChapterLabels.of(null, it.chapterIndex) } ?: "第?章"
         }
 
-    /** 仅记录长度，小说原文不进入音频缓存日志。 */
     private fun snippet(text: String) = "${text.codePointCount(0, text.length)} 字"
 
     /**
@@ -1177,7 +1178,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         while (n < maxRetry) {
             n++
             AppLog.putAudio(
-                "【音频缓存·${chapterTag()}】合成失败，第 $n/$maxRetry 次重试 $label: $reason | ${snippet(text)}"
+                "【音频缓存·${chapterTag()}】合成失败，第 $n/$maxRetry 次重试 $label: $reason"
             )
             delay(500)
             reason = attempt()

@@ -176,7 +176,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     fun defaultResponse(request:JSONObject):String {
         val user=user(request)
         return when(request.getString("model")) {
-            "stage1" -> if(user.getJSONArray("historyCards").length()>0) """{"revisions":[{"id":"正式编号_1","appearanceEv":[{"kind":"出场","sliceNo":1,"quote":"林砚"}]}]}""" else newCardResponse()
+            "stage1" -> if(user.getJSONArray("historyCards").length()>0) """{"revisions":[{"id":"正式编号_1","appearanceEv":[{"kind":"出场","slices":[1],"reason":"林砚在本章开口说话"}]}]}""" else newCardResponse()
             "stage2" -> JSONObject().put("results",JSONArray((0 until user.getJSONArray("groups").length()).map { n ->
                 val group=user.getJSONArray("groups").getJSONObject(n)
                 val distinct = group.getJSONObject("tempCard").getJSONObject("base").getString("name") == "未来新人"
@@ -192,6 +192,8 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     fun newCardResponse(name:String="林砚",doubt:Boolean=false):String {
         fun fact(value:String)=JSONObject().put("value",value).put("reason","原文明确").put("ev",JSONArray())
         return JSONObject().put("newCards",JSONArray().put(JSONObject().put("tempId","临时编号_1")
+            .put("appearanceEv",JSONArray().put(JSONObject().put("kind","出场").put("slices",JSONArray().put(1))
+                .put("reason","$name 在本章开口发声")))
             .put("base",JSONObject().put("name",fact(name).put("ev",JSONArray().put(1))).put("roleType",fact("核心")).put("gender",fact("男")).put("age",fact("青年")))
             .put("event",JSONObject().put("text","本章出场").put("ev",JSONArray()))
             .put("summary",JSONObject().put("text","人物经历").put("ev",JSONArray()))
@@ -209,7 +211,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
         db.chapterCardDao.upsertSlices(listOf(RaChapterSliceEntity(batch,bookKey,chapter,1,0,0,0,text.length,text,contentHash=hash)))
         for (person in people) {
             val head = requireNotNull(room.cards.card(person.internalId))
-            val doc = requireNotNull(room.cards.document(head)).copy(chapterPresence = listOf(ChapterPresence("出场","S1",refs)))
+            val doc = requireNotNull(room.cards.document(head)).copy(chapterPresence = listOf(ChapterPresence("出场","S1",refs,"历史章实证")))
             db.characterCardDao.upsertVersion(RaCardVersionEntity("$batch-${head.cardId}",bookKey,head.internalId,
                 head.cardId,chapter,batch,head.displayName,head.roleType,head.gender,head.ageBand,cardDocumentJson=room.cards.encode(doc)))
         }

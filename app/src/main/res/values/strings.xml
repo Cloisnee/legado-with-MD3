@@ -2797,10 +2797,10 @@
     <string name="tts_cache_manage_summary">View read-aloud / synthesis operation logs</string>
     <string name="tts_pre_synthesis_concurrency">Pre-synthesis threads</string>
     <string name="tts_pre_synthesis_concurrency_summary">%d threads</string>
-    <string name="tts_synth_timeout">TTS Synthesis Timeout (sec)</string>
-    <string name="tts_synth_timeout_summary">Requests exceeding this duration are treated as failed; current %1$d s</string>
-    <string name="tts_max_retry">Max Retries</string>
-    <string name="tts_max_retry_summary">Retries after a failed request; current %1$d (0 = no retry)</string>
+    <string name="tts_synth_timeout">TTS Server plugin timeout (seconds)</string>
+    <string name="tts_synth_timeout_summary">Voice pool plugins only; currently %1$d s</string>
+    <string name="tts_max_retry">Voice pool · plugin retries</string>
+    <string name="tts_max_retry_summary">Extra TTS Server plugin retries after failure: %1$d (0 = none)</string>
     <string name="tts_watermark_retry">Watermark Re-renders</string>
     <string name="tts_watermark_retry_summary">Re-synthesis attempts when the watermark is hard to strip; current %1$d (0 = off)</string>
     <string name="tts_cache_unknown_text">Unknown text</string>

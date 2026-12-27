@@ -4,6 +4,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.repository.AiModelRepository
 import io.legado.app.help.readaloud.analysis.AiSpeechClient.ModelRef
 import io.legado.app.help.readaloud.analysis.queueRefs
+import io.legado.app.help.readaloud.analysis.ModelAttempts
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -63,11 +64,27 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
         val attempts = mutableListOf<String>()
         var output: ImageGenResult? = null
         fun terminal(state: String, failure: String = "") {
-            val count = output?.refsUsed ?: 0
-            val fallback = if (output != null && count == 0 && task.request.referenceImages.isNotEmpty()) "/降级文生图" else ""
+            val completed = output
+            val count = completed?.refsUsed
+            val fallback = if (completed != null && count == 0 && task.request.referenceImages.isNotEmpty()) "/降级文生图" else ""
             val chain = attempts.joinToString(" → ").ifEmpty { "未调用" }
             val model = attempts.lastOrNull() ?: "无"
-            val detail = "${task.key.take(72)} · 尝试链 $chain · 最终模型 $model · 路由 ${output?.routeUsed ?: "未完成"} · 参考图${count}张$fallback"
+            val source = task.request.promptSource.takeIf(String::isNotBlank)?.let { " · 提示来源 $it" }.orEmpty()
+            val label = task.request.taskLabel.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
+            val sent = completed?.refsUsed?.toString() ?: "未确认"
+            val cap = completed?.referenceLimit ?: "未知"
+            val skipReason = when {
+                task.request.requestedReferenceCount == 0 -> "空镜"
+                completed == null -> "未确认"
+                completed.refsUsed == 0 && task.request.referenceImages.isEmpty() -> "无可用参考图"
+                completed.refsUsed == 0 -> "当前路由未采用参考图"
+                task.request.requestedReferenceCount > task.request.referenceImages.size ->
+                    "缺少${task.request.requestedReferenceCount - task.request.referenceImages.size}张可用参考图"
+                completed.refsUsed < task.request.referenceImages.size -> "路由能力限制"
+                else -> "无"
+            }
+            val server = completed?.serverReferenceCount ?: "未确认"
+            val detail = "${task.key}$label$source · 尝试链 $chain · 最终模型 $model · 路由 ${completed?.routeUsed ?: "未完成"} · 参考图 requested=${task.request.requestedReferenceCount}/available=${task.request.referenceImages.size}/sent=$sent/cap=$cap · 跳过原因=$skipReason · 服务端计数=$server$fallback"
             logTask(task, state, if (failure.isEmpty()) detail else "$detail（$failure）")
         }
         var heldProvider:String?=first.provider.id
@@ -90,16 +107,22 @@ class ImageSynthScheduler(private val models:AiModelRepository,private val clien
                         delay(50)
                     }
                 }
-                attempts += "${ref.provider.name}/${ref.model.modelId}"
+                val budget = ModelAttempts(ref.model)
                 val result = try {
-                    task.beforeRequest()
-                    if (task.slot == "synthPortrait" && task.request.referenceImages.isNotEmpty()) {
-                        check(ref.provider.supportsImg2Img || ref.provider.platform in setOf("volc_seedream", "sensenova_image")) { "不支持参考图" }
+                    val output = budget.run {
+                        task.beforeRequest()
+                        if (task.slot == "synthPortrait" && task.request.referenceImages.isNotEmpty()) {
+                            check(ref.provider.supportsImg2Img || ref.provider.platform in setOf("volc_seedream", "sensenova_image", "gemini_image")) { "不支持参考图" }
+                        }
+                        clients.synthesize(ref.provider,ref.model,task.request)
                     }
-                    clients.synthesize(ref.provider,ref.model,task.request)
+                    attempts += "${ref.provider.name}/${ref.model.modelId}（${budget.summary()}）"
+                    output
                 } catch(e:CancellationException){throw e}
-                catch(e:Exception){reason=e.message.orEmpty().take(200);null}
-                finally {withContext(NonCancellable) {lock.withLock {heldProvider?.let(::releasePermit);heldProvider=null;pump()}}}
+                catch(e:Exception){
+                    attempts += "${ref.provider.name}/${ref.model.modelId}（${budget.summary()}）"
+                    reason=e.message.orEmpty().take(200);null
+                } finally {withContext(NonCancellable) {lock.withLock {heldProvider?.let(::releasePermit);heldProvider=null;pump()}}}
                 if(result==null)continue
                 output = result
                 try {

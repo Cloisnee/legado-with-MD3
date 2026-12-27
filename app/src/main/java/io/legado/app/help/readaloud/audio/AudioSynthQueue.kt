@@ -199,8 +199,9 @@ class AudioSynthQueue(
         refs.forEachIndexed { index, ref ->
             val provider = ref.provider
             val model = ref.model
-            val result = AudioSynthClients.generate(provider, model, task.lane, task.keyword, task.desc)
-            val gen = result.getOrNull()
+            val gen = try { AudioSynthClients.generate(provider, model, task.lane, task.keyword, task.desc).getOrThrow() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { lastError = e.localizedMessage ?: "未知错误"; return@forEachIndexed }
             if (gen != null) {
                 try {
                     val rel = saveGeneratedAudio(
@@ -216,7 +217,6 @@ class AudioSynthQueue(
                 }
                 return
             }
-            lastError = result.exceptionOrNull()?.localizedMessage ?: "未知错误"
         }
         val failMsg = lastError.ifBlank { "全部合成模型失败" }
         markFailed(task, failMsg)

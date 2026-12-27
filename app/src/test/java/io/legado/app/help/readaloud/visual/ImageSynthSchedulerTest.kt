@@ -22,7 +22,9 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
 class ImageSynthSchedulerTest {
-    private val png=byteArrayOf(0x89.toByte(),0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a)
+    private val png=java.util.Base64.getDecoder().decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
     private class TestClients(private val handler:suspend (AiProvider,ImageGenRequest)->Unit):ImageSynthClient {
         override suspend fun synthesize(provider:AiProvider,model:AiModelEntry,input:ImageGenRequest):ImageGenResult {
             handler(provider,input)
@@ -241,8 +243,10 @@ class ImageSynthSchedulerTest {
                     }
                     val line = entries.single { key in it.message }.message
                     assertTrue(line, "image/model-img1 → image/model-img2" in line && "最终模型 image/model-img2" in line)
-                    if (name == "edit") assertTrue(line, "路由 openai_edits" in line && "参考图2张" in line && "降级" !in line)
-                    else assertTrue(line, "路由 openai_gen" in line && "参考图0张/降级文生图" in line)
+                    if (name == "edit") assertTrue(line, "路由 openai_edits" in line &&
+                        "requested=2/available=2/sent=2/cap=未知" in line && "跳过原因=无" in line && "服务端计数=未知" in line && "降级" !in line)
+                    else assertTrue(line, "路由 openai_gen" in line &&
+                        "requested=2/available=2/sent=0/cap=0" in line && "跳过原因=当前路由未采用参考图" in line && "/降级文生图" in line)
                 }
             } finally { scheduler.close() }
         }

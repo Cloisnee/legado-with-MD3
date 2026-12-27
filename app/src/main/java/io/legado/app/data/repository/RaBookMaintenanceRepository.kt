@@ -49,6 +49,7 @@ class RaBookMaintenanceRepository(
     private val base get() = TtsDirProvider.baseDir(app).canonicalFile
     /** Cold start and fault recovery use the same lock as publication, not a new generation. */
     internal suspend fun recoverRemovals() = withContext(Dispatchers.IO) {
+        recoverImportOrphans()
         val journals = File(base,"data/.asset-removal")
         var count = 0
         for (dir in journals.listFiles().orEmpty()) {
@@ -248,6 +249,105 @@ class RaBookMaintenanceRepository(
     }
 
     private val app get() = audioCache.appContext()
+    private data class ImportSession(val archive: File, val hash: String, val keys: List<String>, val target: String)
+    private val importSessions = java.util.concurrent.ConcurrentHashMap<String, ImportSession>()
+    private val recovered by lazy {
+        val suffix = Regex("[0-9a-f-]{36}")
+        for (file in app.cacheDir.listFiles().orEmpty()) {
+            if (file.name.startsWith("ra_import_preview_") && file.extension == "zip" &&
+                suffix.matches(file.nameWithoutExtension.removePrefix("ra_import_preview_"))) file.delete()
+            if (file.name.startsWith("ra_import_staging_") && suffix.matches(file.name.removePrefix("ra_import_staging_")) &&
+                file.canonicalFile == file.absoluteFile) file.deleteRecursively()
+        }
+        File(base, "data").listFiles().orEmpty().filter {
+            it.name.startsWith(".ra_import_") && suffix.matches(it.name.removePrefix(".ra_import_")) &&
+                !File(it,"backup").exists() && it.canonicalFile == it.absoluteFile
+        }.forEach { it.deleteRecursively() }
+    }
+    private fun recoverImportOrphans() = recovered
+
+    private suspend fun hash(file: File): String = file.inputStream().use {
+        transferBookBytes(it, object : OutputStream() {
+            override fun write(b: Int) = Unit
+            override fun write(b: ByteArray, off: Int, len: Int) = Unit
+        })
+    }
+
+    private suspend fun target(books: List<ExportBookV7>, impacts: MutableList<String>? = null): String = database.withTransaction {
+        validateOwners(books)
+        RaPlanARepository.digest(buildString {
+            for (book in books) {
+                val current = snapshot(book.bookKey)
+                append(RaJsonCodec.encode(current))
+                val paths = bookFiles(base, book.bookKey).associateBy { it.relativeTo(base).path }
+                for ((path, file) in paths) append(path).append(':').append(hash(file)).append(';')
+                impacts?.add(importImpact(current, book, paths.keys))
+            }
+        })
+    }
+
+    suspend fun previewBooksZip(input: InputStream): BookImportPreview {
+        val token = java.util.UUID.randomUUID().toString()
+        val archive = File(app.cacheDir, "ra_import_preview_$token.zip")
+        try {
+            return withContext(Dispatchers.IO) {
+                recoverImportOrphans()
+                val digest = archive.outputStream().use { transferBookBytes(input, it, 16L shl 30) }
+                BookZipImport(base, app.cacheDir).use { stage ->
+                    val books = stage.prepare(archive)
+                    val impacts = mutableListOf<String>()
+                    val state = target(books, impacts)
+                    importSessions[token] = ImportSession(archive, digest, books.map { it.bookKey }, state)
+                    BookImportPreview(token, impacts.joinToString("\n\n"))
+                }
+            }
+        } catch (e: Throwable) { importSessions.remove(token); archive.delete(); throw e }
+    }
+
+    fun cancelImportPreview(token: String) { importSessions.remove(token)?.archive?.delete() }
+
+    suspend fun confirmImportBooksZip(token: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val session = importSessions.remove(token) ?: return@withContext false to "预览已失效，请重新选择文件"
+        try {
+            BookZipImport(base, app.cacheDir).use { stage ->
+                val locked = session.keys.associateWith { buildDao.identitiesOf(it).mapTo(mutableSetOf()) { row -> row.bookUrl } }
+                lateinit var prepared: List<ExportBookV7>
+                generationGate.withConfirmedReplacement(locked, validate = {
+                    check(session.archive.isFile && hash(session.archive) == session.hash) { "资产包已变化，请重新预览" }
+                    val books = stage.prepare(session.archive)
+                    check(books.map { it.bookKey } == session.keys) { "书籍不匹配，请重新预览" }
+                    books.forEach { b -> locked.getValue(b.bookKey).addAll(b.identities.map { it.bookUrl }) }
+                    prepared = books.map { stage.prepareForCommit(it) }
+                    check(hash(session.archive) == session.hash && target(books) == session.target) { "书籍资产已变化，请重新预览" }
+                    currentCoroutineContext().ensureActive()
+                }) {
+                    prepared.forEach { book ->
+                        designs.cancelBook(book.bookKey); imageTasks.revoke(book.bookKey); coordinator.stopBook(book.bookKey)
+                        soundscape.cancelBook(book.bookKey); AudioSynthRegistry.cancelBook(book.bookKey)
+                    }
+                    withContext(NonCancellable) {
+                        val discarded = prepared.flatMap { cloudSlots(it.bookKey) }.distinct()
+                        try {
+                            database.withTransaction {
+                                validateOwners(prepared)
+                                prepared.forEach { book ->
+                                    buildDao.identitiesOf(book.bookKey).forEach { audioDownloads.deleteForBook(it.bookUrl) }
+                                    clearBook(book.bookKey); insertBook(book)
+                                }
+                                prepared.forEach { stage.swap(it.bookKey) }
+                            }
+                        } catch (e: Throwable) { stage.rollback(); throw e }
+                        prepared.forEach { AudioPlanStore.deleteBook(it.bookKey) }
+                        releaseCloud(discarded)
+                    }
+                }
+                true to "已导入 ${prepared.size} 本书资产"
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { false to "导入失败：${e.localizedMessage ?: e.javaClass.simpleName}" }
+        finally { session.archive.delete() }
+    }
+
     internal suspend fun snapshot(bookKey: String): ExportBookV7 {
         val cards = cardDao.allCards(bookKey)
         return ExportBookV7(
@@ -282,7 +382,11 @@ class RaBookMaintenanceRepository(
             val data = snapshot(bookKey)
             data.checkRuntime()
             val files = BookMedia.collect(root, data, options)
-            BookZipSnapshot(BookMedia.portable(data, files, options), files)
+            val portable = BookMedia.portable(data, files, options)
+            val retained = portable.cardVoices.filter { it.localRefPath.isNotBlank() }.map { it.internalCardId }.toSet()
+            val omitted = data.cardVoices.filter { it.voiceMode != "pool" && it.internalCardId !in retained }
+                .map { "${data.identities.firstOrNull()?.bookName.orEmpty()} · ${data.actorLabel(it.internalCardId)}" }
+            BookZipSnapshot(portable, files, omitted)
         }
     }
 
@@ -307,55 +411,6 @@ class RaBookMaintenanceRepository(
             write(0)
             keys.size
         }
-
-    suspend fun importBooksZip(input: InputStream): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        try {
-            BookZipImport(TtsDirProvider.baseDir(app), app.cacheDir).use { staged ->
-                val books = staged.prepare(input)
-                // 先检查再停任务；锁内重验一次，防止并行导入或新发布造成跨书覆盖。
-                database.withTransaction { validateOwners(books) }
-                withBookLocks(books, 0) {
-                    books.forEach { book ->
-                        val key = book.bookKey
-                        designs.cancelBook(key)
-                        imageTasks.revoke(key)
-                        coordinator.stopBook(key)
-                        soundscape.cancelBook(key)
-                        AudioSynthRegistry.cancelBook(key)
-                    }
-                    withContext(NonCancellable) {
-                        val discarded = books.flatMap { cloudSlots(it.bookKey) }.distinct()
-                        try {
-                            database.withTransaction {
-                                validateOwners(books)
-                                books.forEach { book ->
-                                    buildDao.identitiesOf(book.bookKey).forEach { audioDownloads.deleteForBook(it.bookUrl) }
-                                    clearBook(book.bookKey)
-                                    insertBook(book)
-                                }
-                                books.forEach { staged.swap(it.bookKey) }
-                            }
-                        } catch (e: Throwable) {
-                            staged.rollback()
-                            throw e
-                        }
-                        books.forEach { AudioPlanStore.deleteBook(it.bookKey) }
-                        releaseCloud(discarded)
-                    }
-                }
-                true to "已导入 ${books.size} 本书资产"
-            }
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) {
-            false to "书籍资产包导入失败，请检查文件完整性、格式与可用空间。\n${e.localizedMessage ?: e.javaClass.simpleName}"
-        }
-    }
-
-    private suspend fun withBookLocks(books: List<ExportBookV7>, index: Int, block: suspend () -> Unit) {
-        val book = books.getOrNull(index) ?: return block()
-        val urls = (buildDao.identitiesOf(book.bookKey) + book.identities).mapTo(HashSet()) { it.bookUrl }
-        generationGate.withDeletion(book.bookKey, urls) { withBookLocks(books, index + 1, block) }
-    }
 
     private suspend fun validateOwners(books: List<ExportBookV7>) {
         val owners = HashMap<String, String>()

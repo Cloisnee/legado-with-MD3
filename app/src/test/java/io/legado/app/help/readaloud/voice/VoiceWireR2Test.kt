@@ -82,7 +82,7 @@ class VoiceWireR2Test {
             assertTrue(runCatching { line(native.copy(model=native.model.copy(modelId="s3-pro-fre"))) }.isFailure)
             s.reply(frame); assertArrayEquals(frame,line(fish))
             val q = JSONObject(s.next("/compat/v1/audio/speech").body!!.utf8()); assertEquals(4,q.length()); assertEquals("mp3",q.getString("response_format"))
-            assertEquals("纯原文",q.getString("input")); assertEquals(fish.model.modelId,q.getString("model"))
+            assertEquals("[慢] 纯原文",q.getString("input")); assertEquals(fish.model.modelId,q.getString("model"))
             val x = q.getJSONObject("provider").getJSONObject("options").getJSONObject("fish-audio").getJSONArray("references").getJSONObject(0)
             assertEquals(data,x.getString("audio")); assertEquals(SAMPLE,x.getString("text"))
             s.enqueue(MockResponse.Builder().addHeader("Fish-Ignored-Provider-Options","references").body(Buffer().write(frame)).build())
@@ -235,4 +235,48 @@ class VoiceWireR2Test {
             assertEquals("POST",s.next("/v1/audio/voice/generations").method);assertEquals(1,s.requestCount)
         }
     }
+    @Test fun mimoLineChecksEveryEchoButDesignStillRejectsPunctuationChange() = runBlocking {
+        MockWebServer().use { s ->
+            s.start()
+            val text = "温度-5，值3.14！"
+            val vc = s.ref("mimo_vc")
+            val client = VoiceSynthClients()
+            suspend fun send(value: Any?, root: String? = null): Result<ByteArray> {
+                val audio = JSONObject().put("data", b64).put("transcript", value)
+                val body = JSONObject().put("transcript", root).put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("audio",audio))))
+                s.reply(body.toString().encodeToByteArray())
+                return runCatching { client.synthesize(vc,text,"平静","",frame,SAMPLE,"",2000) }
+            }
+            for (v in listOf(null, JSONObject.NULL, "  ", text, "温度-5 值3.14")) assertArrayEquals(frame,send(v).getOrThrow())
+            for (v in listOf("温度5，值3.14！", "温度-5，值314！", "温度", "！", false, 42, JSONObject(), "温度-5，值3.14错"))
+                assertTrue(send(v).exceptionOrNull()?.message.orEmpty().contains("逐句合成回显"))
+            assertTrue(send(text,"错误").isFailure)
+            s.reply("""{"choices":[{"message":{"audio":{"data":"$b64","transcript":"$SAMPLE！"}}}]}""".encodeToByteArray())
+            assertTrue(runCatching { VoiceDesignClients().design(s.ref("mimo_vd"), "轻松") }.isFailure)
+            assertEquals(15,s.requestCount)
+        }
+    }
+
+    @Test fun fishDirectiveOnlyTouchesWireTextOnBothRoutes() = runBlocking {
+        MockWebServer().use { s ->
+            s.start()
+            val synth = VoiceSynthClients()
+            for (directive in listOf("[低声]\n", "高声", "", "高声")) {
+                val expected = when (directive) { "" -> "正文"; "高声" -> "[高声] 正文"; else -> "[低声] 正文" }
+                for (id in listOf("fish_vc", "fish_compat")) {
+                    s.reply(frame)
+                    assertArrayEquals(frame,synth.synthesize(s.ref(id),"正文","平静",directive,frame,SAMPLE,"",2000))
+                    val wire = requireNotNull(s.takeRequest(2,TimeUnit.SECONDS)).body!!
+                    if (id == "fish_vc") assertArrayEquals(MinimalMsgpackEncoder.encode(mapOf("text" to expected,
+                        "references" to listOf(mapOf("audio" to frame, "text" to SAMPLE)), "format" to "mp3")), wire.toByteArray())
+                    else {
+                        val body = JSONObject(wire.utf8()); assertFalse(body.has("instructions")); assertEquals(expected,body.getString("input"))
+                        assertEquals(SAMPLE,body.getJSONObject("provider").getJSONObject("options").getJSONObject("fish-audio").getJSONArray("references").getJSONObject(0).getString("text"))
+                    }
+                }
+            }
+            assertEquals("声".repeat(50),boundedInstruction("声".repeat(51)))
+        }
+    }
+
 }

@@ -62,8 +62,8 @@ class CardContractTest {
         }
         val s2Bytes = requireNotNull(javaClass.classLoader?.getResourceAsStream("cardfirst/prompts/2_S2历史人物卡比对.txt")).use { it.readBytes() }
         assertArrayEquals(s2Bytes, CardPrompts.DEFAULT_S2.toByteArray(Charsets.UTF_8))
-        assertEquals(23, CardPrompts.SCHEMA_VERSION)
-        assertEquals(23, io.legado.app.help.readaloud.analysis.AnalysisConfigStore.PROMPT_SCHEMA_VERSION)
+        assertEquals(24, CardPrompts.SCHEMA_VERSION)
+        assertEquals(24, io.legado.app.help.readaloud.analysis.AnalysisConfigStore.PROMPT_SCHEMA_VERSION)
         resources.forEach { (path, prompt) ->
             listOf("阶段1", "阶段2", "阶段3", "阶段一", "阶段二", "阶段三", "detailAdds", "detailRemoves", "\"resolve\"")
                 .forEach { forbidden -> assertFalse("$path contains forbidden token $forbidden", prompt.contains(forbidden)) }
@@ -400,7 +400,7 @@ class CardContractTest {
     @Test fun decisionLetterDoesNotRelaxCandidateBoundary() {
         val groups = listOf(S2GroupExpectation("临时编号_1", setOf("正式编号_1")))
         fun decode(letter: String, id: String) = HistoryMatchContract.decode(
-            """{"results":[{"tempId":"临时编号_1","decision":"$letter","targetId":"$id","linkedLabel":"旧值","voiceFrom":"临时编号_1"}]}""",
+            """{"results":[{"tempId":"临时编号_1","decision":"$letter","targetId":"$id","linkedLabel":"林砚(魔化)","voiceFrom":"临时编号_1"}]}""",
             groups).results.single()
         assertEquals(MatchDecision("临时编号_1", "A", reason = "历史比对判定"), decode("A（新建）", "正式编号_9"))
         assertEquals("B", decode("b", "正式编号_1").decision)
@@ -561,11 +561,23 @@ class CardContractTest {
     @Test fun designsAreSoftCleanedAndBorrowingExampleIsExecutable() {
         val sample = CardPrompts.DEFAULT_S1.substringAfter("【完整 JSON 输出示例】")
             .substringAfter("```json").substringBefore("```")
-        val cards = CardExtractionContract.decode(sample, 14, listOf(1, 5, 10, 12).map { "正式编号_$it" })
-            .extraction.newCards
+        val rows = (kotlinx.serialization.json.Json.parseToJsonElement(requireNotNull(javaClass.getResourceAsStream("/r2/S1_14片原文.json"))
+            .bufferedReader().use { it.readText() }) as JsonObject).getValue("rows") as JsonArray
+        assertEquals(kotlinx.serialization.json.Json.parseToJsonElement(requireNotNull(javaClass.getResourceAsStream("/r2/S1_完整标准答卷.json"))
+            .bufferedReader().use { it.readText() }), kotlinx.serialization.json.Json.parseToJsonElement(sample))
+        val slices = io.legado.app.help.readaloud.cardfirst.ChapterSlicer.slice(List(rows.size) { i ->
+            io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph(i, ((rows[i] as JsonArray)[1] as JsonPrimitive).content, 0)
+        })
+        val cards = CardExtractionContract.decodeChapter(sample, slices, listOf(1, 5, 10, 12).map { id ->
+            val name = when(id) { 1 -> "老奶奶"; 5 -> "赵六"; 10 -> "王五"; else -> "孙七" }
+            val role = if(id==1) "路人" else "核心"
+            val base = CardBase(CardFact(name,"原文"),CardFact(role,"原文"),CardFact(if(id==1)"女" else "男","原文"),CardFact("青年","原文"))
+            CardHistoryView("c$id","正式编号_$id",name,role,if(id==1)"女" else "男","青年", emptyList(),CardDocument(base, summary = CardText(name)))
+        }).extraction.newCards
         assertEquals(6, cards.size)
         assertEquals("正式编号_10", cards.single { it.base.name.value == "王五(魔化)" }.voiceFrom)
-        assertTrue(cards.all { it.portraitDesign.isNotBlank() })
+        assertEquals(5, cards.count { !it.portraitDesign.isNullOrBlank() })
+        assertNull(cards.single { it.base.name.value == "员工" }.portraitDesign)
         assertEquals(4, cards.count { it.voiceDesign.isNotBlank() })
         for (role in listOf("核心", "特殊", "路人")) for (borrow in listOf(false, true)) {
             val portrait = "甲".repeat(260)
@@ -576,5 +588,24 @@ class CardContractTest {
             assertEquals(if (role == "核心" && !borrow) "清亮" else "", c.voiceDesign)
             assertEquals("甲".repeat(240), c.portraitDesign)
         }
+    }
+
+    @Test fun decisionProtocolRejectsAmbiguousBranchAndRequiresDistinguishingLabel() {
+        val groups = listOf(S2GroupExpectation("临时编号_1", setOf("正式编号_1")))
+        fun decode(letter: String, label: String, target: String = "正式编号_1") = HistoryMatchContract.decode(
+            """{"results":[{"tempId":"临时编号_1","decision":"$letter","targetId":"$target","linkedLabel":"$label"}]}""",groups)
+        for (bad in listOf("bad", "Cancel", "C还是A", "A或B", "A/B")) assertThrows(CardContractException::class.java) { decode(bad,"林砚(魔化)") }
+        for (bad in listOf("", "旧值", "林砚(魔化(幼年))")) assertThrows(CardContractException::class.java) { decode("B",bad) }
+        assertNull(decode("A","无用", "正式编号_1").results.single().targetId)
+        assertEquals(2,decode("A","无用", "正式编号_1").cleaned)
+    }
+
+    @Test fun officialResolverRejectsNegationAndMultipleIdsButKeepsExplicitWrappers() {
+        val ids=setOf("正式编号_1","正式编号_2")
+        assertNull(CardContractJson.resolveOfficial("不是正式编号_1",ids,emptyMap()))
+        assertNull(CardContractJson.resolveOfficial("正式编号_1或正式编号_2",ids,emptyMap()))
+        assertEquals("正式编号_1",CardContractJson.resolveOfficial("[正式编号_1]",ids,emptyMap()))
+        assertEquals("正式编号_1",CardContractJson.resolveOfficial("正式编号_1（甲）",ids,emptyMap()))
+        assertEquals("正式编号_1",CardContractJson.resolveOfficial("正式编号_1",ids,emptyMap()))
     }
 }
