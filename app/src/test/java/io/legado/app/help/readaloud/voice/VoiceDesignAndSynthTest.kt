@@ -32,7 +32,7 @@ class VoiceDesignAndSynthTest {
     }
     private fun MockWebServer.reply(body: String, code: Int = 200) = enqueue(MockResponse.Builder().code(code).body(body).build())
     private fun MockWebServer.next(path: String) = requireNotNull(takeRequest(3, TimeUnit.SECONDS)).also {
-        assertEquals(if (path.startsWith("/services")) "/api/v1$path" else if (path == "/apikey/self") path else "/v1$path", it.target)
+        assertEquals(if (path.startsWith("/services")) "/api/v1$path" else "/v1$path", it.target)
     }
     @Test fun fiveRoutesAndRepositoryRoundTripAndDelete() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
@@ -134,12 +134,12 @@ class VoiceDesignAndSynthTest {
             val deleted = input()
             assertEquals("delete_voice", deleted.getString("action")); assertEquals(created.cloudVoiceId, deleted.getString("voice_id"))
             s.reply("{}"); assertTrue(VoiceSynthPlatforms.probeProvider(ref.provider).ok)
-            val list = input()
-            assertEquals("list_voice", list.getString("action")); assertEquals(0,list.getInt("page_index")); assertEquals(1,list.getInt("page_size"))
+            val list = requireNotNull(s.takeRequest(3, TimeUnit.SECONDS))
+            assertEquals("/api/v1/models", list.target); assertEquals("GET", list.method); assertNull(list.body)
             s.reply("{}", 403); assertEquals(AiModelTestCategory.AUTH, VoiceSynthPlatforms.probeProvider(s.ref("mimo_vd").provider).category)
             assertEquals("GET", s.next("/models").method)
             s.reply("{}", 429); assertEquals(AiModelTestCategory.RATE_LIMIT, VoiceSynthPlatforms.probeProvider(s.ref("fish_vc").provider).category)
-            assertEquals("GET", s.next("/apikey/self").method)
+            assertEquals("GET", s.next("/models").method)
         }
     }
     @Test fun mpeg2FramesEndAtNineSeconds() {

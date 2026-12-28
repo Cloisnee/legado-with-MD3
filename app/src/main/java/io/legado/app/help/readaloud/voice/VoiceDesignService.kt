@@ -106,7 +106,7 @@ class VoiceDesignService(
                     check(gate.isCurrent(book, generation) && routes.current()?.stamp == route.stamp && cards.voice(id) == old) { "设计任务已变更" }
                     var submitted = false
                     try {
-                        clients.design(ref, prompt, slot, beforeCreate = {
+                        clients.design(ref, prompt, slot, saveToCloud = route.clone == null, beforeCreate = {
                             deletes.markSubmitted(owner, operation)
                             submitted = true
                         }, onPreview = { cloud, bytes ->
@@ -128,6 +128,8 @@ class VoiceDesignService(
                 slot?.let { deletes.ready(owner, it) }
                 // 只允许恢复同一创建操作的完整样本，绝不借用上一副声线的旧样本。
                 val bytes = result.audioBytes.takeIf { it.isNotEmpty() } ?: slot?.let { deletes.preview(owner, it) }
+                if (bytes == null && VoiceSynthPlatforms.resolve(ref.provider)?.id == "moss_vd")
+                    throw VoiceFailure("已创建云端声线，但未取得有效试听音频，已停止以免重复创建")
                 val clip = bytes?.let(VoiceRefAudioProcessor::normalize)
                 val transcript = if (clip == null) "" else result.refTranscript.ifBlank { SAMPLE }
                 if (route.clone != null) require(clip != null) { "设计平台没有返回参考音" }
@@ -173,7 +175,7 @@ class VoiceDesignService(
                         when {
                             failedDeployment -> deletes.retireFailed(owner, operation, it)
                             published && route.clone == null -> deletes.complete(owner, it, true)
-                            deployed || !gate.isCurrent(book,generation) || routes.current()?.stamp != route.stamp -> deletes.enqueue(owner, it)
+                            deployed || !gate.isCurrent(book,generation) || routes.current()?.stamp != route.stamp -> deletes.enqueue(owner, it, ref.model.modelId)
                             else -> deletes.complete(owner, it, false)
                         }
                     }
@@ -200,10 +202,14 @@ class VoiceDesignService(
     suspend fun releaseUnused(old: RaCardVoiceEntity) {
         val rows = cards.voicesOfBook(old.bookKey)
         if (old.cloudVoiceId.isNotBlank() && rows.none { it.designProviderId == old.designProviderId && it.cloudVoiceId == old.cloudVoiceId })
-            deleteCloudVoiceBestEffort(old.designProviderId, old.cloudVoiceId)
-        if (old.localRefPath.isNotEmpty() && rows.none { it.localRefPath == old.localRefPath }) refs.file(old.bookKey, old.localRefPath)?.delete()
+            deletes.enqueue(old.designProviderId, old.cloudVoiceId, old.designModelId)
+        if (old.localRefPath.isNotEmpty() && rows.none { it.localRefPath == old.localRefPath }) {
+            refs.file(old.bookKey, old.localRefPath)?.delete()
+            reconcileClones()
+        }
     }
     suspend fun deleteCloudVoiceBestEffort(providerId: String, cloudVoiceId: String) = deletes.enqueue(providerId, cloudVoiceId)
+    internal fun reconcileClones() { deletes.replay() }
     internal fun count(book: String) = scheduler.count(book)
     fun cancelBook(book: String) { scheduler.cancelBook(book); deletes.replay() }
 }

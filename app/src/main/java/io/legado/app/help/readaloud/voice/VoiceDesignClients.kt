@@ -6,6 +6,8 @@ import io.legado.app.help.readaloud.analysis.AiSpeechClient.ModelRef
 import io.legado.app.help.readaloud.analysis.FailureKind
 import io.legado.app.help.readaloud.analysis.ModelErrors
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -33,13 +35,17 @@ class VoiceDesignClients {
         }
     }
 
-    suspend fun design(ref: ModelRef, prompt: String, existing: String? = null,
+    internal suspend fun design(ref: ModelRef, prompt: String, existing: String? = null,
+        saveToCloud: Boolean = false, download: suspend (okhttp3.Request, Long) -> VoiceHttp.Reply = VoiceHttp::download,
         beforeCreate: suspend () -> Unit = {}, onPreview: suspend (String, ByteArray) -> Unit = { _, _ -> },
         created: suspend (String) -> Unit = {}): VoiceDesignResult = ref.operation("声音设计") { target,p ->
         if (p.kind != "voice_design" || prompt.isBlank()) throw VoiceFailure("未填写声音设计词或类别不匹配")
         val timeout = ref.model.timeoutMs
         val model = ref.model.modelId
-        val text = sampleFor(when (target.id) { "fish_vd" -> 150; "moss_vd" -> 300; else -> 200 })
+        val limit = target.user?.design?.get("sampleLimit")?.jsonPrimitive?.int
+        val text = sampleFor(limit ?: when (target.id) { "fish_vd" -> 150; "moss_vd" -> 300; else -> 200 })
+        if (target.user?.version == 2) return@operation VoiceTemplateClient(p, model, timeout)
+            .design(prompt, text, existing, saveToCloud, beforeCreate, created, onPreview)
         val bytes = when (target.id) {
             "dashscope_vd" -> {
                 if (prompt.codePointCount(0,prompt.length) > 500) throw VoiceFailure("百炼设计词超过 500 字")
@@ -98,9 +104,23 @@ class VoiceDesignClients {
                 return@operation VoiceDesignResult(audio,id,if (audio.isEmpty()) "" else text)
             }
             "moss_vd" -> {
-                val payload = json("model" to model, "input" to text, "instruction" to prompt, "delivery_method" to "audio",
-                    "response_format" to "mp3", "sample_rate" to 48000)
-                val clip = VoiceHttp.fetch(p.request("/audio/voice/generations").jsonPost(payload),timeout,stepName = "设计 POST").raw()
+                if (existing != null) return@operation VoiceDesignResult(byteArrayOf(), existing, text)
+                val payload = json("model" to model, "input" to text, "instruction" to prompt,
+                    "delivery_method" to if (saveToCloud) "url" else "audio", "response_format" to "mp3", "sample_rate" to 48000)
+                if (saveToCloud) { payload.put("create_voice", true); beforeCreate() }
+                val reply = VoiceHttp.fetch(p.request("/audio/voice/generations").jsonPost(payload),timeout,stepName = "设计 POST")
+                if (saveToCloud) {
+                    val body = reply.document()
+                    val slot = ((body.opt("voice_id") ?: body.optJSONObject("data")?.opt("voice_id")) as? String)
+                        ?.takeIf(String::isNotBlank) ?: throw VoiceFailure("未返回云端声线编号")
+                    body.optJSONObject("data")?.verifyOwner(slot)
+                    created(slot)
+                    val clip = VoiceHttp.unpack(reply, "audio_url", listOf("/url", "/data/url", "/audio_url"), timeout, text, download = download)
+                    require(clip.ext == "mp3")
+                    onPreview(slot, clip.bytes)
+                    return@operation VoiceDesignResult(clip.bytes, slot, text)
+                }
+                val clip = reply.raw()
                 require(clip.ext == "mp3"); clip.bytes
             }
             "fish_vd" -> {
@@ -119,8 +139,9 @@ class VoiceDesignClients {
         }
         VoiceDesignResult(bytes,"",text)
     }
-    suspend fun delete(p: AiProvider, id: String) {
-        val t = VoiceSynthPlatforms.resolve(p)?.takeIf { it.cloud } ?: throw VoiceFailure("原云端平台不可用")
+    suspend fun delete(p: AiProvider, id: String, model: String = "") {
+        val t = VoiceSynthPlatforms.resolve(p)?.takeIf { it.supportsCloudDelete } ?: throw VoiceFailure("原云端平台不可用")
+        if (t.user != null) return VoiceTemplateClient(p.copy(baseUrl = t.base), model, 0).delete(id)
         val request = p.copy(baseUrl = t.base).enroll(json("action" to "delete_voice", "voice_id" to id))
         val response = VoiceHttp.fetch(request, 0, deleteId = id, stepName = "删除 POST").document()
         val output = response.optJSONObject("output")

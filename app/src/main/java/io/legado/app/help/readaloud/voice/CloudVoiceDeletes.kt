@@ -5,8 +5,12 @@ import com.github.jing332.compat.fs.TtsDirProvider
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.repository.AiModelRepository
 import io.legado.app.data.repository.AiProvider
+import io.legado.app.data.repository.VoiceSynthPlatforms
 import io.legado.app.constant.AppLog
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -22,18 +26,21 @@ class CloudVoiceDeletes(private val app: Application, private val models: AiMode
     private val session = java.util.UUID.randomUUID().toString()
     private val lock = Mutex()
     private val drain = Mutex()
+    internal val clones = CloneVoiceCache(app, db, models, onIdle = { replay() }) { owner, slot, model ->
+        record(owner, slot, "", model)
+    }
     private val file get() = File(TtsDirProvider.baseDir(app), "_store/pending_cloud_voice_deletes.json")
     private fun load(): List<JSONObject> = if (file.isFile) JSONArray(file.readText()).let { a -> List(a.length()) { a.getJSONObject(it) } } else emptyList()
     private fun save(rows: List<JSONObject>) = VoiceRefAudioProcessor.publish(file, JSONArray(rows).toString().encodeToByteArray())
     private fun JSONObject.matches(owner: String, id: String) = getString("providerId") == owner && optString("cloudVoiceId") == id
-    private suspend fun record(owner: String, id: String, op: String?) = withContext(NonCancellable + Dispatchers.IO) {
+    private suspend fun record(owner: String, id: String, op: String?, model: String = "") = withContext(NonCancellable + Dispatchers.IO) {
         lock.withLock {
             val rows = load().filterNot {
                 (id.isNotBlank() && it.matches(owner,id)) || (op != null && op.isNotBlank() &&
                     it.matches(owner, "") && it.optString("operation") == op)
             }
             save(if (op == null) rows else rows + json("providerId" to owner, "cloudVoiceId" to id, "operation" to op,
-                "session" to session, "status" to if (id.isBlank()) "SUBMITTED_UNKNOWN" else "ID_KNOWN"))
+                "session" to session, "model" to model, "status" to if (id.isBlank()) "SUBMITTED_UNKNOWN" else "ID_KNOWN"))
         }
     }
     suspend fun pending(owner: String, operation: String): String? = lock.withLock {
@@ -111,22 +118,36 @@ class CloudVoiceDeletes(private val app: Application, private val models: AiMode
         if (published) { record(owner,id,null); previewFile(owner,id).delete() }
         // A failed query/deployment leaves the exact known ID and operation available for recovery.
     }
-    suspend fun enqueue(providerId: String, id: String) {
+    suspend fun enqueue(providerId: String, id: String, model: String = "") {
         if (id.isBlank()) return
-        try { record(providerId,id,""); replay() }
+        try { record(providerId,id,"",model); replay() }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { AppLog.putAnalysis("【云端清槽】记录失败，请检查存储空间") }
     }
-    fun replay() = scope.launch {
+    fun replay(): Job = scope.launch {
         drain.withLock {
             try {
+                clones.sweep()
+                val notified = mutableSetOf<String>()
                 for (item in lock.withLock { load() }) {
                     val owner = item.getString("providerId")
                     val id = item.optString("cloudVoiceId")
                     if (id.isBlank() || item.optString("status") == "SUBMITTED_UNKNOWN") continue
                     val provider = models.load().providers.find { it.owner == owner && it.enabled } ?: continue
-                    if (!reclaim(item,owner,id) || db.characterCardDao.cloudOccupied(owner,id)) continue
-                    try { client.delete(provider,id); record(owner,id,null); previewFile(owner,id).delete() }
+                    if (!reclaim(item,owner,id) || db.characterCardDao.cloudOccupied(owner,id) || clones.occupied(owner,id)) continue
+                    val target = VoiceSynthPlatforms.resolve(provider) ?: continue
+                    try {
+                        if (target.supportsCloudDelete) {
+                            val model = item.optString("model").ifBlank {
+                                models.load().models.firstOrNull { it.providerId == provider.id }?.modelId.orEmpty()
+                            }
+                            client.delete(provider, id, model)
+                        } else if (notified.add(owner)) {
+                            AppLog.putAnalysis("【云端清槽】${target.label} 暂不支持远程删槽，已解除本地绑定，如需释放云端音色请至平台控制台清理")
+                        }
+                        record(owner,id,null)
+                        previewFile(owner,id).delete()
+                    }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { /* Retain the exact owner and retry on the next explicit event. */ }
                 }
@@ -137,6 +158,14 @@ class CloudVoiceDeletes(private val app: Application, private val models: AiMode
                 if (unknown > 0) AppLog.putAnalysis("【声音设计】$unknown 项创建结果未确认，已阻止重复创建")
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { AppLog.putAnalysis("【云端清槽】读取待办失败") }
+        }
+    }
+    init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            // Test results and unrelated model edits must not retry a failed deletion.
+            AiModelRepository.changes.drop(1).map { clones.selectedOwner() }.distinctUntilChanged().collect {
+                if (clones.hasJournal()) replay().join()
+            }
         }
     }
     internal fun close() = scope.cancel()

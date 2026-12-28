@@ -216,7 +216,8 @@ class App : Application(), SingletonImageLoader.Factory {
                 if (java.io.File(root,"data/.asset-removal").isDirectory) {
                     get<io.legado.app.data.repository.RaBookMaintenanceRepository>().recoverRemovals()
                 }
-                if (java.io.File(root, "_store/pending_cloud_voice_deletes.json").isFile) {
+                if (java.io.File(root, "_store/pending_cloud_voice_deletes.json").isFile ||
+                    java.io.File(root, "_store/clone_voice_cache.json").isFile) {
                     get<io.legado.app.help.readaloud.voice.CloudVoiceDeletes>().replay()
                 }
             }

@@ -1701,8 +1701,7 @@ private fun AllocationPage(
                 selectedIds = selQueue.map { "q_${ctx0}_$it" }.toSet(),
                 onSelectionChange = { ids0 ->
                     onSelQueueChange(
-                        ids0.mapNotNull { raw ->
-                            val str0 = raw as? String ?: return@mapNotNull null
+                        ids0.mapNotNull { str0 ->
                             if (str0.startsWith("q_${ctx0}_")) str0.removePrefix("q_${ctx0}_") else null
                         }.toSet()
                     )
@@ -1767,7 +1766,7 @@ internal fun VoiceRouteHint(state: VoiceDesignRouteState, inSettings: Boolean, n
         is VoiceDesignRouteState.LocalRefAndClone -> Triple("协议已选 · 未验证合成 · 本地参考音 + 克隆模式",
             "${state.designName} 设计参考音，${state.cloneName} 克隆出声。核心人形建卡后设计，非人形有台词时才设计。", Color(0xFF348AF7))
         is VoiceDesignRouteState.CloudIdDirect -> Triple("协议已选 · 未验证合成 · 云端 ID 直出",
-            "${state.designName} 设计并合成台词，无需另配克隆模型。删书后按占用情况释放云端声线。", Color(0xFF9562E5))
+            "${state.designName} 设计并合成台词，无需另配克隆模型。支持清槽的平台将在最后一处引用移除后释放云端声线。", Color(0xFF9562E5))
     }
     val link = when {
         !inSettings -> "前往朗读设置${if (state == VoiceDesignRouteState.Disabled) "开启" else ""} →"
@@ -1792,7 +1791,7 @@ internal fun VoiceTemplateEditor(
     var removing by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf("") }
-    val user = snapshot.voiceTemplates.filter { it.kind == kind }
+    val user = snapshot.voiceTemplates.filter { it.supportsKind(kind) }
     val provider = AiProvider("", "", base, "", kind = kind, platform = platform, voiceProtocol = selected,
         voiceTemplate = user.find { it.id == selected })
     val detected = VoiceSynthPlatforms.resolve(provider, model.trim().ifBlank { null })
@@ -1804,7 +1803,7 @@ internal fun VoiceTemplateEditor(
             busy = true
             try {
                 val t = onRead(uri)
-                require(snapshot.voiceTemplates.none { it.id == t.id && it.kind != kind }) { "$.kind：同 ID 模板类型冲突" }
+                require(snapshot.voiceTemplates.none { it.id == t.id && !t.supportsKind(it.kind) }) { "$.kind：同 ID 模板类型冲突" }
                 issue = ""; removing = false; pending = t
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { issue = if (e is IllegalArgumentException) e.message.orEmpty() else "无法读取 JSON，请重新授权" }
@@ -1814,7 +1813,7 @@ internal fun VoiceTemplateEditor(
     CompositionLocalProvider(LocalWrapSettingText provides true) {
         TinyDropdownSettingItem(title = "协议", selectedValue = selected,
             displayEntries = options.map { it.second }.toTypedArray(), entryValues = options.map { it.first }.toTypedArray(),
-            description = detected?.let { "${it.label} · ${if (it.cloud) "支持云端复用" else "本地参考音"} · 未验证合成\n${it.base}" }
+            description = detected?.let { "${it.label} · ${if (it.cloud || it.user?.enrolls == true) "支持云端复用" else "本地参考音"} · 未验证合成\n${it.base}" }
                 ?: "协议未识别或模型不匹配，请选择协议或导入 JSON", onValueChange = onChoose)
         TinyClickableSettingItem(title = "协议模板 · 导入 JSON", description = issue.ifBlank { "仅预览，不连接平台。合成可能收费，列模型不代表已验证合成。" },
             onClick = { if (!busy) picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) })
@@ -1827,7 +1826,9 @@ internal fun VoiceTemplateEditor(
         val action = if (removing) "移除" else if (overwrite) "覆盖" else "保存"
         val cancel = { if (!busy) pending = null }
         AppAlertDialog(show = true, onDismissRequest = cancel, title = "${action}协议模板？",
-            text = "${t.name} · ${t.kind}\n${t.id}\n${t.method} ${t.path} · ${t.auth} → ${t.mode}\n探测：${t.probe ?: "无"}\n由绑定平台决定实际目标。" +
+            text = "${t.name} · ${t.kind}\n${t.id}\n" +
+                (if (t.version == 2) "v2 · ${t.capabilities}\n鉴权：${t.authHeader ?: "无"}" else "${t.method} ${t.path} · ${t.auth} → ${t.mode}") +
+                "\n探测：${t.probe ?: "无"}\n由绑定平台决定实际目标。" +
                 if (removing || overwrite) "相关分配将失效，请重新选择。影响平台：$affected" else "",
             confirmText = action, dismissText = "取消", onDismiss = cancel, onConfirm = {
                 if (!busy) {

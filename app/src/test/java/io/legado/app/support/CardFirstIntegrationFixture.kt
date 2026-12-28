@@ -48,7 +48,7 @@ import java.util.concurrent.Executors
 class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.help.readaloud.visual.ImageSynthClient?=null) : AutoCloseable {
     val app: Application = ApplicationProvider.getApplicationContext()
     val base: File = TtsDirProvider.baseDir(app)
-    private val storeNames = listOf("pending_cloud_voice_deletes.json", "visual_styles.json", "ai_models.json", "analysis_config.json", "readaloud_ext.json", "voices.json", "plugins.json")
+    private val storeNames = listOf("clone_voice_cache.json", "pending_cloud_voice_deletes.json", "visual_styles.json", "ai_models.json", "analysis_config.json", "readaloud_ext.json", "voices.json", "plugins.json")
     private val saved = storeNames.associateWith { File(base,"_store/$it").takeIf(File::isFile)?.readBytes() }
     private val savedBareWords = File(base, "data/${WordLibraryRepository.BARE_WORDS_FILE}").takeIf(File::isFile)?.readBytes()
     private val memory = InMemoryAppDatabaseFixture(app)
@@ -67,7 +67,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     val cloud = CloudVoiceDeletes(app, models, designClients, db)
     val planA = RaPlanARepository(db,db.raPlanADao)
     val designs = VoiceDesignService(db, room.cards, room.gate, routes, designClients, refs, cloud, VoiceDesignScheduler(), planA, RaCharacterRepository(room.cards))
-    val aiVoice = AiVoiceLineSynthesizer(routes, room.cards, refs, VoiceSynthClients())
+    val aiVoice = AiVoiceLineSynthesizer(routes, room.cards, refs, VoiceSynthClients(cloud))
     val casting = CardVoiceCasting(ReadAloudVoicePoolRepository(app),room.cards,db,room.gate,designs)
     val styles = io.legado.app.help.readaloud.visual.VisualStyleStore(app)
     val visual = RaVisualRepository(db, styles, app, catalog)

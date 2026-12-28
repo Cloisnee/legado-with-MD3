@@ -652,7 +652,8 @@ fun CharacterDetailRouteScreen(
                                     AppText(if (dedicated) "专属声线" else voice?.voiceTag?.ifBlank { "未配音" } ?: "未配音",
                                         style = LegadoTheme.typography.titleSmall)
                                     val source = when (voice?.voiceMode) {
-                                        "design_cloud" -> "百炼云端声线"
+                                        "design_cloud" -> listOfNotNull(voice.designModelId.takeIf(String::isNotBlank),
+                                            "云端专属声线").joinToString(" · ")
                                         "design_local" -> listOfNotNull(voice.designModelId.takeIf { it.isNotBlank() },
                                             state.referenceSeconds?.let { "实测 $it 秒" } ?: "时长不可用", "本地参考音").joinToString(" · ")
                                         else -> "音色池声线"

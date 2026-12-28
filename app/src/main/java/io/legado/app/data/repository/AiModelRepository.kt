@@ -510,12 +510,12 @@ class AiModelRepository(private val app: Application) {
             }
             result.toByteArray()
         }
-        VoiceTemplate.parse(bytes).also { require(it.kind == kind) { "$.kind：模板类别不匹配" } }
+        VoiceTemplate.parse(bytes).also { require(it.supportsKind(kind)) { "$.kind：模板类别不匹配" } }
     }
 
     suspend fun commitTemplate(snapshot: AiModelsConfig, template: VoiceTemplate, delete: Boolean): Boolean {
         val old = snapshot.voiceTemplates.find { it.id == template.id }
-        if (old != null && old.kind != template.kind || delete && old != template) return false
+        if (old != null && !template.supportsKind(old.kind) || delete && old != template) return false
         if (!delete && old == template) return true
         return save(snapshot.copy(voiceTemplates = snapshot.voiceTemplates.filterNot { it.id == template.id } +
             if (delete) emptyList() else listOf(template)))
@@ -559,9 +559,15 @@ class AiModelRepository(private val app: Application) {
                 require(base.isNotBlank()) { "BaseUrl 为空" }
                 val target = VoiceSynthPlatforms.resolve(p)
                 if (VoiceSynthPlatforms.isVoice(p.kind)) {
-                    require(target != null && target.user == null) { "请先选择协议，或手动填写模型 ID" }
-                    if (target.id == "fish_compat") return@runCatching io.legado.app.help.readaloud.voice.VoiceHttp
-                        .catalog(p.copy(baseUrl = target.base)).filter { VoiceSynthPlatforms.resolve(p, it) != null }.map { FetchedModel(it, "audio") }
+                    requireNotNull(target) { "请先选择协议，或手动填写模型 ID" }
+                    val endpoint = p.copy(baseUrl = target.base)
+                    val ids = when {
+                        target.user != null -> io.legado.app.help.readaloud.voice.VoiceTemplateClient(endpoint, "", 0).models()
+                        target.isRelay || target.id == "fish_compat" -> io.legado.app.help.readaloud.voice.VoiceHttp.catalog(endpoint)
+                        else -> null
+                    }
+                    if (ids != null) return@runCatching ids.distinct().filter { VoiceSynthPlatforms.resolve(p, it) != null }
+                        .map { FetchedModel(it, "audio") }
                 }
                 val template = VoiceSynthPlatforms.templates(p.kind).find { it.id == target?.id }
                 if (template != null && template.models.isNotEmpty()) return@runCatching template.models.map { FetchedModel(it, "audio") }

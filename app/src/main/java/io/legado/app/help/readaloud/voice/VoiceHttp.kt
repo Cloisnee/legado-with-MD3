@@ -11,7 +11,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
+import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.Proxy
 import java.util.Base64
@@ -61,7 +61,7 @@ internal object VoiceHttp {
     private val client by lazy { OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).callTimeout(0,TimeUnit.MILLISECONDS).build() }
     data class Reply(val bytes: ByteArray, val type: String, val step: String = "响应") {
-        fun parsed(): JsonElement {
+        fun parsed(polling: Boolean = false): JsonElement {
             val root = try { Json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true).trimStart('\uFEFF',' ','\r','\t','\n')) }
                 catch (_: Exception) { throw VoiceFailure("响应不是完整 JSON", invalid = true) }
             if (root is JsonObject) {
@@ -70,7 +70,7 @@ internal object VoiceHttp {
                 if (err != null && err != JsonNull && err != JsonPrimitive(false) && err != JsonPrimitive("") &&
                     err != JsonObject(emptyMap()) && err != JsonArray(emptyList()) || root["success"] == JsonPrimitive(false) ||
                     (code != null && code !in setOf("", "Success", "success", "OK", "200", "0")) ||
-                    root["status"]?.jsonPrimitive?.content?.lowercase() in setOf("failed", "error", "pending", "processing")) {
+                    !polling && root["status"]?.jsonPrimitive?.content?.lowercase() in setOf("failed", "error", "pending", "processing")) {
                     throw VoiceFailure(ModelErrors.describe(step, 200, root.toString()), 200, ModelErrors.businessKind(root.toString()) == FailureKind.RESPONSE)
                 }
             }
@@ -92,12 +92,16 @@ internal object VoiceHttp {
     suspend fun fetch(req: Request.Builder, timeout: Long, download: Boolean = false, deleteId: String? = null, stepName: String = ""): Reply {
         val builder = client.newBuilder().readTimeout(timeout, TimeUnit.MILLISECONDS)
             .connectTimeout(0, TimeUnit.MILLISECONDS).writeTimeout(0, TimeUnit.MILLISECONDS)
-        if (download) builder.proxy(Proxy.NO_PROXY).dns(object : Dns {
+        if (download) builder.proxy(Proxy.NO_PROXY).connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).dns(object : Dns {
             override fun lookup(hostname: String): List<InetAddress> = Dns.SYSTEM.lookup(hostname).also {
                 if (it.isEmpty() || !it.all(::publicAddress)) throw java.net.UnknownHostException("不允许的下载地址")
             }
         })
         val request = req.build()
+        if (download) {
+            require(request.method == "GET" && request.headers.size == 0)
+            downloadUrl(request.url.toString())
+        }
         val step = if (download) "下载 GET" else stepName.ifBlank { "逐句 ${request.method}" }
         return builder.build().newCall(request).readCancellable { res ->
             if (res.code !in 200..299 || res.code == 206) {
@@ -117,9 +121,8 @@ internal object VoiceHttp {
             val type = res.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
             if (type in setOf("text/event-stream", "text/html")) throw VoiceFailure("未收到完整音频", invalid = true)
             val bytes = if (!download) res.body.bytes() else {
-                val temp = File.createTempFile("voice-fetch-", ".part")
-                try { temp.outputStream().use { res.body.byteStream().copyTo(it) }; temp.readBytes() }
-                finally { temp.delete() }
+                checkSize(res.body.contentLength())
+                readDownload(res.body.byteStream())
             }
             Reply(bytes, type, step)
         }
@@ -131,29 +134,44 @@ internal object VoiceHttp {
         return b[0] in 1..223 && !(b[0] == 100 && b[1] in 64..127 || b[0] == 192 && b[1] in setOf(0,88) ||
             b[0] == 198 && b[1] in setOf(18,19,51) || b[0] == 203 && b[1] == 0 && b[2] == 113)
     }
-    internal fun downloadUrl(value: String, base: String, cloud: Boolean): HttpUrl {
-        val u = value.toHttpUrlOrNull() ?: throw VoiceFailure("音频下载地址无效")
-        val origin = requireNotNull(base.toHttpUrlOrNull())
-        val region = when {
-            origin.host == "dashscope.aliyuncs.com" -> "cn-beijing"
-            origin.host == "dashscope-intl.aliyuncs.com" -> "ap-southeast-1"
-            origin.host.endsWith(".maas.aliyuncs.com") -> origin.host.split('.')[1]
-            else -> ""
+    private const val MAX_AUDIO = 20L * 1024 * 1024
+    private fun checkSize(size: Long) {
+        if (size > MAX_AUDIO) throw VoiceFailure("下载音频超过 20 MiB", invalid = true)
+    }
+    internal fun readDownload(stream: java.io.InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) break
+            checkSize(out.size().toLong() + count)
+            out.write(buffer, 0, count)
         }
-        val cdn = cloud && region.isNotEmpty() && u.port == 443 && u.host == "dashscope-result-$region.oss-$region.aliyuncs.com"
-        if (!u.isHttps || u.username.isNotEmpty() || u.password.isNotEmpty() || u.fragment != null ||
-            !(cdn || origin.isHttps && origin.host == u.host && origin.port == u.port)) throw VoiceFailure("不允许的音频下载地址")
+        return out.toByteArray()
+    }
+    internal fun downloadUrl(value: String): HttpUrl {
+        val u = value.toHttpUrlOrNull() ?: throw VoiceFailure("音频下载地址无效")
+        val host = u.host.trimEnd('.')
+        // OkHttp may bypass Dns.lookup for numeric addresses. Validate those here too.
+        val numeric = ':' in host || host.all { it.isDigit() || it == '.' }
+        if (!value.startsWith("https://", true) || !u.isHttps || value.any { it.isISOControl() || it == '\\' } ||
+            '@' in value.substringAfter("://").substringBefore('/').substringBefore('?') ||
+            u.username.isNotEmpty() || u.password.isNotEmpty() || u.fragment != null ||
+            host == "localhost" || host.endsWith(".localhost") || host.endsWith(".invalid") ||
+            numeric && !runCatching { publicAddress(InetAddress.getByName(host)) }.getOrDefault(false))
+            throw VoiceFailure("不允许的音频下载地址")
         return u
     }
+    suspend fun download(request: Request, idle: Long) = fetch(request.newBuilder(), idle, download = true)
     fun decode(data: String): ByteArray {
         if (data.isEmpty() || data.length % 4 != 0) throw VoiceFailure("无效的 Base64 音频", invalid = true)
         val audio = Base64.getDecoder().decode(data)
         if (Base64.getEncoder().encodeToString(audio) != data) throw VoiceFailure("无效的 Base64 音频", invalid = true)
         return audio
     }
-    suspend fun unpack(reply: Reply, mode: String, paths: List<String>, base: String, timeout: Long,
-        sample: String, cloud: Boolean = false, echo: EchoPolicy = EchoPolicy.STRICT,
-        download: suspend (Request, Long) -> Reply = { request, idle -> fetch(request.newBuilder(), idle, download = true) },
+    suspend fun unpack(reply: Reply, mode: String, paths: List<String>, timeout: Long,
+        sample: String, echo: EchoPolicy = EchoPolicy.STRICT,
+        download: suspend (Request, Long) -> Reply = ::download,
     ): VoiceRefAudioProcessor.Clip {
         if (mode == "raw" || mode == "auto" && runCatching { VoiceRefAudioProcessor.normalize(reply.bytes) }.isSuccess) return reply.raw()
         val root = reply.parsed()
@@ -187,8 +205,8 @@ internal object VoiceHttp {
             return when (detected) {
                 "audio_url" -> {
                     // A brand-new GET: never clone the business POST or its credentials.
-                    val request = Request.Builder().url(downloadUrl(raw,base,cloud)).get().build()
-                    download(request, timeout).raw()
+                    val request = Request.Builder().url(downloadUrl(raw)).get().build()
+                    download(request, timeout).also { checkSize(it.bytes.size.toLong()) }.raw()
                 }
                 "data_url" -> {
                     val mime = raw.substringBefore(";base64,").removePrefix("data:")
@@ -215,7 +233,7 @@ internal object VoiceHttp {
         val req = p.request(t.path, t.auth)
         t.headers(model).forEach { (k,v) -> req.header(k,v) }
         req.method(t.method,t.body(values).toRequestBody("application/json".toMediaType()))
-        return unpack(fetch(req,timeout,stepName = if (clip == null) "设计 POST" else "逐句 POST"), t.mode,t.paths,p.baseUrl,timeout,text)
+        return unpack(fetch(req,timeout,stepName = if (clip == null) "设计 POST" else "逐句 POST"), t.mode,t.paths,timeout,text)
     }
     suspend fun mimo(p: AiProvider, model: String, text: String, directive: String, audio: VoiceRefAudioProcessor.Clip?, timeout: Long, echo: EchoPolicy): VoiceRefAudioProcessor.Clip {
         val messages = JSONArray()
@@ -224,6 +242,6 @@ internal object VoiceHttp {
         val options = json("format" to "mp3")
         if (audio != null) options.put("voice", "data:${audio.mime};base64," + Base64.getEncoder().encodeToString(audio.bytes))
         val body = json("model" to model, "messages" to messages, "stream" to false, "audio" to options)
-        return unpack(fetch(p.request("/chat/completions").jsonPost(body), timeout, stepName = if (audio == null) "设计 POST" else "逐句 POST"), "base64", listOf("/choices/0/message/audio/data"), p.baseUrl,timeout,text,echo=echo)
+        return unpack(fetch(p.request("/chat/completions").jsonPost(body), timeout, stepName = if (audio == null) "设计 POST" else "逐句 POST"), "base64", listOf("/choices/0/message/audio/data"), timeout,text,echo=echo)
     }
 }

@@ -225,6 +225,9 @@ interface CharacterCardDao {
     @Query("SELECT EXISTS(SELECT 1 FROM ra_card_voice WHERE designProviderId=:owner AND cloudVoiceId=:slot)")
     suspend fun cloudOccupied(owner: String, slot: String): Boolean
 
+    @Query("select * from ra_card_voice where voiceMode != 'pool' and localRefPath != ''")
+    suspend fun boundReferenceAudio(): List<RaCardVoiceEntity>
+
     @Query("delete from ra_card_voice where internalCardId = :internalCardId")
     suspend fun deleteVoice(internalCardId: String)
 

@@ -15,7 +15,7 @@ object VoiceSynthPlatforms {
     private val fish = listOf("s3-pro-free", "s3-pro", "s2.1-pro-free", "s2.1-pro")
     val DESIGN_TEMPLATES = listOf(
         Template("mimo_vd", "小米 MiMo · 声音设计", MIMO, listOf("mimo-v2.5-tts-voicedesign")),
-        Template("moss_vd", "MOSSLAND · 本地参考音", "https://api.mosi.cn/v1", listOf("moss-voice-design-2.0")),
+        Template("moss_vd", "MOSSLAND · 设计与云端复用", "https://api.moss.cn/v1", listOf("moss-voice-design-2.0")),
         Template("dashscope_vd", "阿里云百炼 · 设计与云端复用", "https://dashscope.aliyuncs.com/api/v1",
             listOf("cosyvoice-v3.5-plus", "cosyvoice-v3.5-flash"), VoiceDesignCapability.CLOUD_ID),
         Template("fish_vd", "Fish Audio · 原生设计", FISH, listOf("voice-design-1")),
@@ -33,8 +33,10 @@ object VoiceSynthPlatforms {
         else -> emptyList()
     }
     fun isVoice(kind: String) = templates(kind).isNotEmpty()
-    data class Target(val id: String, val label: String, val base: String, val user: VoiceTemplate? = null) {
-        val cloud get() = id == "dashscope_vd"
+    data class Target(val id: String, val label: String, val base: String, val user: VoiceTemplate? = null,
+        val isRelay: Boolean = false) {
+        val cloud get() = id == "dashscope_vd" || id == "moss_vd" || user?.supportsCloudSynth == true
+        val supportsCloudDelete get() = id == "dashscope_vd" || user?.supportsCloudDelete == true
     }
     private val dashHost = Regex("dashscope(?:-intl|-us)?\\.aliyuncs\\.com|[a-z0-9-]+\\.(?:cn-beijing|ap-southeast-1|us-east-1|cn-shanghai)\\.maas\\.aliyuncs\\.com")
     fun resolve(p: AiProvider, model: String? = null): Target? {
@@ -46,12 +48,12 @@ object VoiceSynthPlatforms {
         val design = p.kind == "voice_design"
         val manual = p.voiceProtocol.takeIf { it != "auto" } ?: p.platform.takeUnless { it.isBlank() || it == "custom" }
         if (manual?.startsWith("user.") == true) {
-            val t = p.voiceTemplate?.takeIf { it.kind == p.kind && it.id == manual } ?: return null
+            val t = p.voiceTemplate?.takeIf { it.supportsKind(p.kind) && it.id == manual } ?: return null
             return Target(t.id, t.name, base, t)
         }
         val family = when (url.host) {
             "api.fish.audio" -> if ("/compat/" in "$path/") "fish_compat" else if (design) "fish_vd" else "fish_vc"
-            "api.mosi.cn" -> "moss_vd"
+            "api.mosi.cn", "api.moss.cn" -> "moss_vd"
             "api.xiaomimimo.com" -> if (design) "mimo_vd" else "mimo_vc"
             else -> if (url.host.matches(dashHost)) "dashscope_vd" else null
         }
@@ -59,7 +61,9 @@ object VoiceSynthPlatforms {
         if (manual == null && (!url.isHttps || url.port != 443)) return null
         if (family != null && family != id) return null
         val protocol = templates(p.kind).firstOrNull { it.id == id && it.id != "custom" } ?: return null
-        if (model != null && model !in protocol.models) return null
+        val relay = manual != null && family == null
+        if (!relay && model != null && model !in protocol.models &&
+            !(id == "moss_vd" && model.matches(Regex("moss-voice-design-2[.]0-[0-9]{4}-[0-9]{2}-[0-9]{2}")))) return null
         val suffix = when (id) {
             "fish_compat" -> "/compat/v1"
             "dashscope_vd" -> "/api/v1"
@@ -79,12 +83,18 @@ object VoiceSynthPlatforms {
         if (root.endsWith("/compat/v1") && id != "fish_compat") return null
         val canonical = when {
             root.endsWith(suffix) -> root
+            relay && id == "fish_compat" && root.endsWith("/v1") -> root
             root.endsWith("/v1") -> return null
             else -> root + suffix
         }
-        return Target(id, protocol.name, canonical)
+        return Target(id, protocol.name, canonical, isRelay = relay)
     }
     fun ready(p: AiProvider, model: String) = resolve(p, model)?.let { it.user?.auth == "none" || p.apiKey.isNotBlank() } == true
+    internal fun AiProvider.officialProbe(id: String) = when (id) {
+        "fish_vd", "fish_vc", "fish_compat" -> copy(baseUrl = baseUrl.removeSuffix("/compat/v1").removeSuffix("/v1")).request("/apikey/self")
+        "dashscope_vd" -> enroll(json("action" to "list_voice", "page_index" to 0, "page_size" to 1))
+        else -> request("/models")
+    }
     suspend fun probeProvider(p: AiProvider, model: String? = null, timeout: Long = 0): TestResult {
         val t = resolve(p, model) ?: return TestResult(false, 0, "请选择匹配协议与模型，或导入 JSON")
         if (p.apiKey.isBlank() && t.user?.auth != "none") return TestResult(false, 0, "未填写 API Key", AiModelTestCategory.AUTH)
@@ -92,22 +102,30 @@ object VoiceSynthPlatforms {
         fun elapsed() = (System.nanoTime()-start)/1_000_000
         return try {
             val endpoint = p.copy(baseUrl = t.base)
-            val request = when (t.id) {
-                "fish_vd", "fish_vc", "fish_compat" -> endpoint.copy(baseUrl = t.base.removeSuffix("/compat/v1").removeSuffix("/v1")).request("/apikey/self")
-                "dashscope_vd" -> endpoint.enroll(json("action" to "list_voice", "page_index" to 0, "page_size" to 1))
-                else -> if (t.user == null) endpoint.request("/models") else t.user.probe?.let { endpoint.request(it, t.user.auth) }
-            }
-            if (request != null) VoiceHttp.fetch(request, timeout).document()
             val note = when {
-                request == null -> "协议已选"
-                t.cloud || t.base.startsWith("https://api.fish.audio/") -> "凭据已验证"
-                else -> "连接成功"
+                t.user != null -> if (t.user.probe == null) "协议已选" else {
+                    VoiceTemplateClient(endpoint, model.orEmpty(), timeout).probe()
+                    "连接成功"
+                }
+                t.isRelay -> {
+                    VoiceHttp.fetch(endpoint.request("/models"), timeout).parsed()
+                    "中转连接成功"
+                }
+                else -> {
+                    val result = VoiceHttp.fetch(endpoint.officialProbe(t.id), timeout)
+                    if (t.id.startsWith("fish_") || t.id == "dashscope_vd") {
+                        result.document()
+                        "凭据已验证"
+                    } else { result.parsed(); "连接成功" }
+                }
             }
             TestResult(true, elapsed(), "${t.label} · $note · 未验证合成")
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             val status = (e as? VoiceFailure)?.status ?: 0
-            TestResult(false, elapsed(), "${t.label} · ${e.voiceReason()}", if (status == 403) AiModelTestCategory.AUTH else AiModelTestCategory.classify(status, e.voiceReason()))
+            if (t.isRelay && (status == 404 || status == 405)) return TestResult(true, elapsed(),
+                "${t.label}（中转） · 连通可达，中转站未提供模型查询端点 · 未验证合成")
+            TestResult(false, elapsed(), "${t.label} · ${e.voiceReason()}", if (status == 401 || status == 403) AiModelTestCategory.AUTH else AiModelTestCategory.classify(status, e.voiceReason()))
         }
     }
 }
@@ -125,7 +143,7 @@ internal fun AiModelsConfig.reconcileVoices(old: AiModelsConfig?): AiModelsConfi
         val same = before != null && before.copy(name = p.name, maxConcurrency = p.maxConcurrency,
             voiceEpoch = p.voiceEpoch, enabled = p.enabled) == next
         if (!same && before != null) changed.add(p.id)
-        next.copy(voiceEpoch = if (same) before!!.voiceEpoch else java.util.UUID.randomUUID().toString())
+        next.copy(voiceEpoch = if (same) before.voiceEpoch else java.util.UUID.randomUUID().toString())
     }
     val reset = models.map { m ->
         val prev = old?.models?.find { it.id == m.id }

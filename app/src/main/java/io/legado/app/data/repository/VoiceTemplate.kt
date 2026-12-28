@@ -12,14 +12,45 @@ data class VoiceTemplate private constructor(val source: String, private val roo
     val id = root.text("id")
     val name = root.text("name").trim()
     val kind = root.text("kind")
-    val auth = root.text("auth")
-    private val request = root.getValue("request").jsonObject
+    val version = root.getValue("version").jsonPrimitive.int
+    val auth = (root["auth"] as? JsonPrimitive)?.content ?: "header"
+    internal val authHeader = when (auth) {
+        "none" -> null
+        "bearer" -> "Authorization"
+        "header" -> root.getValue("auth").jsonObject.text("header")
+        else -> auth
+    }
+    internal val authPrefix = if (auth == "bearer") "Bearer " else
+        (root["auth"] as? JsonObject)?.get("prefix")?.jsonPrimitive?.content.orEmpty()
+    internal val design = root["design"]?.jsonObject
+    internal val clone = root["clone"]?.jsonObject
+    internal val synthCloud = root["synthCloud"]?.jsonObject
+    internal val deleteVoice = root["deleteVoice"]?.jsonObject
+    internal val models = root["models"]?.jsonObject
+    internal val probeStep = root["probe"]?.jsonObject
+    val probe = probeStep?.text("path")
+    private val request = (root["request"] ?: design?.get("create") ?: requireNotNull(clone)["request"])!!.jsonObject
     val method = request.text("method")
     val path = request.text("path")
-    val probe = root["probe"]?.jsonObject?.text("path")
-    private val response = root.getValue("response").jsonObject
-    val mode = response.text("mode")
-    val paths = response.getValue("paths").jsonArray.map { it.jsonPrimitive.content }
+    private val response = (root["response"] ?: request["response"])?.jsonObject
+    val mode = response?.text("mode") ?: "auto"
+    val paths = response?.get("paths")?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
+    fun supportsKind(kind: String) = this.kind == kind || this.kind == "voice_dual" && kind in setOf("voice_design", "voice_clone")
+    val supportsCloudSynth = synthCloud != null && listOf("create", "save").any { key ->
+        design?.get(key)?.jsonObject?.hasResult("voiceIdPath") == true
+    }
+    internal val enrolls = clone?.get("mode") == JsonPrimitive("enroll")
+    val supportsCloudDelete get() = deleteVoice != null
+    val capabilities get() = buildList {
+        design?.let { add(if ("save" in it) "设计(2步保存)" else "设计(1步)") }
+        clone?.let {
+            val wire = it.getValue("request").jsonObject["bodyType"]?.jsonPrimitive?.content ?: "json"
+            add("克隆($wire · ${if (it.text("mode") == "enroll") "注册" else "内联"})")
+        }
+        if (synthCloud != null) add("云端复用")
+        if (supportsCloudDelete) add("支持清槽")
+        if (models != null) add("拉模型")
+    }.joinToString(" · ")
     val revision = MessageDigest.getInstance("SHA-256").digest(source.encodeToByteArray()).joinToString("") { "%02x".format(it) }
     fun headers(model: String) = request.getValue("headers").jsonObject.mapValues { (_, v) ->
         if (v is JsonObject) model else v.jsonPrimitive.content
@@ -36,9 +67,7 @@ data class VoiceTemplate private constructor(val source: String, private val roo
         const val MAX_BYTES = 256 * 1024
         private const val VAR = "\$var"
         private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
-        private val forbidden = Regex("auth(orization)?|credential|passwd|password|apikey|bearer|cookie|token|secret|proxy|forward|host|origin|redirect|script|javascript|eval|function|webhook|callback|realip|clientip|rewriteurl|methodoverride")
-        private fun allowed(key: String) = !forbidden.containsMatchIn(key.lowercase().filter { it.isLetterOrDigit() })
-        private fun literal(value: String) = "\${" !in value && "{{" !in value && !value.trimStart().startsWith("javascript:", true)
+        private fun literal(value: String) = "\${" !in value && "{{" !in value && !value.contains("javascript:", true)
         private fun String.validPath() = length <= 256 && matches(Regex("/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*"))
         fun parse(bytes: ByteArray): VoiceTemplate {
             require(bytes.size <= MAX_BYTES) { "$：模板超过 256 KiB" }
@@ -78,9 +107,16 @@ data class VoiceTemplate private constructor(val source: String, private val roo
                 require(reader.peek() == JsonToken.END_DOCUMENT)
                 fun JsonObject.fields(vararg names: String) = require(keys == names.toSet())
                 fun JsonObject.str(key: String): String = getValue(key).jsonPrimitive.also { require(it.isString) }.content
-                obj.fields("version", "id", "name", "kind", "auth", "request", "response", *if ("probe" in obj) arrayOf("probe") else emptyArray())
-                require(obj["version"].toString() == "1" && obj.str("id").matches(Regex("user\\.[a-z][a-z0-9_.-]{0,53}")))
+                val canonical = obj.toString()
+                require(canonical.encodeToByteArray().size <= MAX_BYTES)
+                require(obj.str("id").matches(Regex("user\\.[a-z][a-z0-9_.-]{0,53}")))
                 require(obj.str("name").let { it.isNotBlank() && it.length <= 60 && it.none(Char::isISOControl) })
+                if (obj["version"].toString() == "2") {
+                    VoiceTemplateRules.validate(obj) { location = it }
+                    return VoiceTemplate(canonical, obj)
+                }
+                obj.fields("version", "id", "name", "kind", "auth", "request", "response", *if ("probe" in obj) arrayOf("probe") else emptyArray())
+                require(obj["version"].toString() == "1")
                 val kind = obj.str("kind")
                 require(kind in setOf("voice_design", "voice_clone") && obj.str("auth") in setOf("none", "bearer", "x-api-key"))
                 val vars = mutableSetOf<String>()
@@ -90,7 +126,7 @@ data class VoiceTemplate private constructor(val source: String, private val roo
                         if (VAR in e) { e.fields(VAR); vars.add(e.str(VAR)); return }
                         e.forEach { (key, v) ->
                             location = "$at.$key"
-                            require(key.matches(Regex("[A-Za-z_][A-Za-z0-9_.-]{0,63}")) && allowed(key))
+                            require(key.matches(Regex("[A-Za-z_][A-Za-z0-9_.-]{0,63}")) && VoiceTemplateRules.safeKey(key))
                             if (key.equals("stream", true)) require(v == JsonPrimitive(false))
                             validate(v, location)
                         }
@@ -104,7 +140,7 @@ data class VoiceTemplate private constructor(val source: String, private val roo
                 require(headers.size <= 16 && headers.keys.map { it.lowercase() }.distinct().size == headers.size)
                 headers.forEach { (k, v) ->
                     location = "$.request.headers.$k"
-                    require(k.length <= 64 && k.matches(Regex("Accept|Content-Type|model|X-[A-Za-z0-9_-]+")) && allowed(k))
+                    require(k.length <= 64 && k.matches(Regex("Accept|Content-Type|model|X-[A-Za-z0-9_-]+")) && VoiceTemplateRules.safeKey(k))
                     if (k == "Content-Type") require(headers.str(k).matches(Regex("(?i)application/json(?:; *charset=utf-8)?")))
                     if (v is JsonObject) { require(v.str(VAR) == "model"); validate(v, location) }
                     else require(headers.str(k).let { it.isNotBlank() && it.length <= 256 && it.all { c -> c.code in 32..126 } })
@@ -132,8 +168,6 @@ data class VoiceTemplate private constructor(val source: String, private val roo
                 }
                 location = "$.probe"
                 obj["probe"]?.jsonObject?.run { fields("method", "path"); require(str("method") == "GET" && str("path").validPath()) }
-                val canonical = obj.toString()
-                require(canonical.encodeToByteArray().size <= MAX_BYTES)
                 return VoiceTemplate(canonical, obj)
             } catch (_: Exception) { throw IllegalArgumentException("$location：模板格式、字段或变量不合法") }
         }

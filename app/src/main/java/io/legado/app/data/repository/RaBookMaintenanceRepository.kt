@@ -244,6 +244,7 @@ class RaBookMaintenanceRepository(
         .filter { it.cloudVoiceId.isNotBlank() }.map { it.designProviderId to it.cloudVoiceId }.distinct()
 
     private suspend fun releaseCloud(slots: List<Pair<String, String>>) {
+        designs.reconcileClones()
         for ((provider, id) in slots) runCatching { designs.deleteCloudVoiceBestEffort(provider, id) }
             .onFailure { AppLog.putAnalysis("【云端清槽】待清理记录写入失败，请检查存储") }
     }

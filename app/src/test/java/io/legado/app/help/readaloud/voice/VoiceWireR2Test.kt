@@ -67,7 +67,7 @@ class VoiceWireR2Test {
             s.reply("""{"data":[{"id":"fish-audio/s3-pro-free"}]}""".encodeToByteArray())
             assertEquals(listOf(fish.model.modelId),VoiceHttp.catalog(fish.provider)); assertEquals("GET",s.next("/compat/v1/models").method)
             s.enqueue(MockResponse.Builder().code(401).build()); assertFalse(VoiceSynthPlatforms.probeProvider(fish.provider).ok)
-            assertEquals("GET",s.next("/apikey/self").method)
+            assertEquals("GET",s.next("/compat/v1/models").method)
             val wav = wav(); val data = Base64.getEncoder().encodeToString(wav)
             val fd = s.ref("fish_vd")
             s.reply("""{"candidates":[{"audio_base64":"$data","transcript":"$SAMPLE"}]}""".encodeToByteArray())
@@ -79,8 +79,10 @@ class VoiceWireR2Test {
                 s.reply("""{"candidates":$c}""".encodeToByteArray()); assertTrue(runCatching { d.design(fd,"清朗") }.isFailure); s.next("/v1/voice-design")
             }
             suspend fun line(r: ModelRef) = synth.synthesize(r,"纯原文","惊喜","慢",wav,result.refTranscript,"",0)
-            assertTrue(runCatching { line(native.copy(model=fish.model)) }.isFailure)
-            assertTrue(runCatching { line(native.copy(model=native.model.copy(modelId="s3-pro-fre"))) }.isFailure)
+            val official = native.provider.copy(baseUrl = "https://api.fish.audio/v1")
+            assertNull(VoiceSynthPlatforms.resolve(official, fish.model.modelId))
+            assertNull(VoiceSynthPlatforms.resolve(official, "s3-pro-fre"))
+            assertEquals("fish_vc", VoiceSynthPlatforms.resolve(native.provider, "fish-s3-pro")?.id)
             s.reply(frame); assertArrayEquals(frame,line(fish))
             val q = JSONObject(s.next("/compat/v1/audio/speech").body!!.utf8()); assertEquals(4,q.length()); assertEquals("mp3",q.getString("response_format"))
             assertEquals("[慢] 纯原文",q.getString("input")); assertEquals(fish.model.modelId,q.getString("model"))
@@ -114,15 +116,14 @@ class VoiceWireR2Test {
         assertEquals(line,body.getString("sample")); assertEquals(false,body.get("stream")); assertEquals(1,body.get("n"))
     }
     @Test fun packagingMediaAndDownloadBoundary() = runBlocking {
-        val base = "https://relay.example/v1"
         suspend fun read(text: String, mode: String="auto") = VoiceHttp.unpack(VoiceHttp.Reply(text.encodeToByteArray(),"application/json"),mode,
-            listOf("/a", "/~1~0/0/audio"),base,0,SAMPLE)
+            listOf("/a", "/~1~0/0/audio"),0,SAMPLE)
         assertArrayEquals(frame,read("""{"a":"","/~":[{"audio":"$b64"}]}""","base64").bytes)
         assertArrayEquals(frame,read("""{"error":false,"a":"data:audio/mpeg;base64,$b64"}""","data_url").bytes)
         for (v in listOf("""{"a":1,"/~":[{"audio":"$b64"}]}""", """{"a":"$b64","success":false}""", """{"a":"data:audio/wav;base64,$b64"}""")) assertTrue(runCatching { read(v) }.isFailure)
         for (v in listOf("http://relay.example/a","https://a@relay.example/a","https://relay.example.invalid","https://127.0.0.1/","file:///a"))
             assertTrue(runCatching { read("""{"a":"$v"}""","audio_url") }.isFailure)
-        assertEquals("q=1",VoiceHttp.downloadUrl("https://relay.example/x?q=1",base,false).query)
+        assertEquals("q=1",VoiceHttp.downloadUrl("https://relay.example/x?q=1").query)
         for (ip in listOf("127.0.0.1", "::1", "10.1.2.3", "169.254.1.1", "192.168.0.2", "100.64.0.1")) assertFalse(VoiceHttp.publicAddress(java.net.InetAddress.getByName(ip)))
         assertEquals("汉".repeat(49)+"😀a",boundedInstruction("汉".repeat(49)+"😀a饱"))
         assertEquals(SHORT_SAMPLE,sampleFor(SHORT_SAMPLE.length)); assertTrue(runCatching { sampleFor(2) }.isFailure)
@@ -194,12 +195,11 @@ class VoiceWireR2Test {
     @Test fun signedAudioGetIsCredentialFreeAndNeverFollowsRedirects() = runBlocking {
         MockWebServer().use { s ->
             s.start()
-            val base="https://dashscope.aliyuncs.com/api/v1"
             val prefix="https://dashscope-result-cn-beijing.oss-cn-beijing.aliyuncs.com"
             val url="$prefix/d/clip.mp3?sig=fixture"
             suspend fun unpack(value:String,mode:String="auto") = VoiceHttp.unpack(
                 VoiceHttp.Reply("""{"output":{"audio":{"url":"$value"}}}""".encodeToByteArray(),"application/json"),mode,
-                listOf("/output/audio/data","/output/audio/url"),base,0,SAMPLE,true) { request,idle ->
+                listOf("/output/audio/data","/output/audio/url"),0,SAMPLE) { request,idle ->
                     assertEquals(url,request.url.toString());assertEquals("GET",request.method);assertEquals(0,request.headers.size)
                     assertEquals(0L,idle)
                     // Only the injected transport maps this exact reviewed address to a loopback fixture.
@@ -211,7 +211,7 @@ class VoiceWireR2Test {
             s.reply("{}".encodeToByteArray())
             assertTrue(runCatching { unpack(url,"audio_url") }.isFailure)
             assertTrue(runCatching { unpack(url,"audio_url") }.isFailure)
-            for (bad in listOf(url.replace("https:","http:"),url.replace("cn-beijing","ap-southeast-1"),url.replace(prefix,"https://localhost"))) {
+            for (bad in listOf(url.replace("https:","http:"),url + "#frag", url.replace(prefix,"https://localhost"), url.replace(prefix,"https://a:b@relay.example"), url.replace(prefix,"https://[::1]"))) {
                 assertTrue(runCatching { unpack(bad) }.isFailure)
             }
             repeat(3) {

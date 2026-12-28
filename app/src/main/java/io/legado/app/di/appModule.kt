@@ -422,7 +422,7 @@ val appModule = module {
     singleOf(::VoiceDesignRouteResolver)
     singleOf(::VoiceRefAudioProcessor)
     singleOf(::VoiceDesignClients)
-    singleOf(::VoiceSynthClients)
+    single { VoiceSynthClients(get()) }
     singleOf(::CloudVoiceDeletes)
     singleOf(::VoiceDesignScheduler)
     singleOf(::VoiceDesignService)

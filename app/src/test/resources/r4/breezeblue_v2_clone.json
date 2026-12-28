@@ -1,0 +1,119 @@
+{
+  "version": 2,
+  "id": "user.breezeblue-clone",
+  "name": "BreezeBlue 微风蓝 · 仅声音克隆",
+  "kind": "voice_clone",
+  "auth": "xi-api-key",
+  "probe": {
+    "method": "GET",
+    "path": "/v1/models",
+    "response": {
+      "mode": "json"
+    }
+  },
+  "models": {
+    "method": "GET",
+    "path": "/v1/models",
+    "itemsPath": "",
+    "idField": "model_id"
+  },
+  "clone": {
+    "mode": "enroll",
+    "request": {
+      "method": "POST",
+      "path": "/v1/voice-previews/clone",
+      "headers": {
+        "Accept": "application/json"
+      },
+      "bodyType": "multipart",
+      "parts": [
+        {
+          "name": "files",
+          "kind": "file",
+          "value": {
+            "$var": "refFile"
+          },
+          "filename": "ref.{refExt}",
+          "contentType": {
+            "$var": "refMime"
+          }
+        },
+        {
+          "name": "name",
+          "kind": "text",
+          "value": {
+            "$var": "voiceName"
+          }
+        },
+        {
+          "name": "reference_language_code",
+          "kind": "text",
+          "value": "zh"
+        }
+      ],
+      "response": {
+        "mode": "json",
+        "previewIdPath": "/generated_voice_id"
+      }
+    },
+    "save": {
+      "method": "POST",
+      "path": "/v1/voice-previews/{previewId}/save",
+      "headers": {
+        "Accept": "application/json"
+      },
+      "bodyType": "json",
+      "body": {
+        "voice_name": {
+          "$var": "voiceName"
+        },
+        "language_code": {
+          "$var": "language"
+        }
+      },
+      "response": {
+        "mode": "json",
+        "voiceIdPath": "/voice_id"
+      }
+    }
+  },
+  "synthCloud": {
+    "method": "POST",
+    "path": "/v1/text-to-speech/{voiceId}",
+    "query": {
+      "output_format": "mp3"
+    },
+    "headers": {
+      "Accept": "audio/mpeg"
+    },
+    "bodyType": "json",
+    "body": {
+      "text": {
+        "$var": "text"
+      },
+      "model_id": {
+        "$var": "model",
+        "$omitIfEmpty": true
+      },
+      "language_code": {
+        "$var": "language"
+      },
+      "instructions": {
+        "$var": "instruction",
+        "$omitIfEmpty": true
+      }
+    },
+    "response": {
+      "mode": "raw",
+      "paths": []
+    }
+  },
+  "deleteVoice": {
+    "method": "DELETE",
+    "path": "/v1/voices/{voiceId}",
+    "bodyType": "none",
+    "response": {
+      "mode": "json"
+    }
+  }
+}
