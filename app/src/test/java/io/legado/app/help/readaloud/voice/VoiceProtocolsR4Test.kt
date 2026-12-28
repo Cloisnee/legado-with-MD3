@@ -54,6 +54,24 @@ class VoiceProtocolsR4Test {
         assertTrue("voice_description" in parse(v1Text).source)
     }
 
+    @Test fun templatePathsKeepLiteralBracesAndWholeSegmentRestrictions() {
+        val template = JSONObject(breeze().source)
+        val create = template.getJSONObject("design").getJSONObject("create")
+        fun withPath(path: String): VoiceTemplate {
+            create.put("path", path)
+            return parse(template.toString())
+        }
+        val limit = "/" + "a".repeat(255)
+        for (path in listOf("/v1/models", "/v1.2/a_b-c/{model}", limit)) {
+            assertEquals(path, withPath(path).path)
+        }
+        for (path in listOf("/{model}/x", "/v1/{model", "/v1/model}", "/v1/p{model}", "/v1/{model}x",
+            "/v1/{unknown}", "/v1/{taskId}", "/v1//x", "/v1/./x", "/v1/../x", "/v1/", "/v1?q=x", limit + "x")) {
+            val error = assertThrows(path, IllegalArgumentException::class.java) { withPath(path) }
+            assertTrue(path, error.message.orEmpty().startsWith("$.design.create"))
+        }
+    }
+
     @Test fun strictTreeChecksEverySlotBeforeAnyNetworkOperation() {
         val good = breeze().source
         val changed = mutableListOf(good + " ".repeat(VoiceTemplate.MAX_BYTES), "{\"version\":2," + good.drop(1))

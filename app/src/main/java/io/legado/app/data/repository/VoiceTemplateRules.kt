@@ -20,7 +20,8 @@ internal object VoiceTemplateRules {
     private val headerPattern = Regex("[A-Za-z][A-Za-z0-9-]{0,63}")
     private val reserved = setOf("host", "origin", "cookie", "set-cookie", "forwarded", "content-length", "connection",
         "upgrade", "expect", "te", "transfer-encoding", "trailer", "referer", "x-real-ip", "x-client-ip", "via")
-    private val pathPattern = Regex("/[A-Za-z0-9_.-]+(?:/(?:[A-Za-z0-9_.-]+|\\{(?:voiceId|previewId|taskId|model)}))*")
+    // Android ICU rejects an unescaped closing brace even when the JVM accepts it.
+    private val pathPattern = Regex("/[A-Za-z0-9_.-]+(?:/(?:[A-Za-z0-9_.-]+|\\{(?:voiceId|previewId|taskId|model)\\}))*")
     private val pointer = Regex("(?:/(?:[^~/]|~[01])*)*")
     private val refs = setOf("refFile", "refBase64", "refDataUrl")
     private val enroll = refs + setOf("model", "language", "refExt", "refMime", "refTranscript", "voiceName")
