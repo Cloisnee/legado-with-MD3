@@ -93,11 +93,14 @@ data class TtsCacheUiState(
 data class TtsLogEntryUi(
     val id: Long,
     val timestamp: Long,
-    val message: String,
+    val summary: String,
+    val detail: String?,
     val hasError: Boolean,
-    val fullContent: String,
     val category: AppLog.Category,
-)
+) {
+    val message: String = detail?.let { "$summary\n$it" } ?: summary
+    val fullContent: String get() = message
+}
 
 internal fun TtsCacheUiState.displayedLogs() = logs.filter { entry ->
     entry.category == activeTab.category && (searchKey.isBlank() || entry.fullContent.contains(searchKey, ignoreCase = true))

@@ -1469,15 +1469,42 @@ class VisualGenerationPipelineRoomTest {
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey, f.sourceKey, 0, ids)
             awaitShots(f) { it.single().status == "READY" }
             val image = client.requests.single { "五人同镜" in it.prompt }
-            assertEquals(2, client.requests.size)
+            assertEquals(4, client.requests.size)
             assertEquals(5, image.requestedReferenceCount)
-            assertEquals(listOf(names[1], names[2], names[4]), image.referenceBindings.map { it.substringBefore('（') })
-            assertEquals(listOf(names[0], names[3]), image.unreferencedDescriptions.map { it.substringBefore('（') })
-            assertEquals(3, image.referenceImages.size)
-            assertArrayEquals(left, image.referenceImages.first()); assertArrayEquals(right, image.referenceImages.last())
-            assertEquals(setOf(ids[1], ids[2], ids[4]), f.visual.assetsOfBook(f.bookKey).map { it.internalCardId }.toSet())
+            assertEquals(names, image.referenceBindings.map { it.substringBefore('（') })
+            assertTrue(image.unreferencedDescriptions.isEmpty())
+            assertEquals(5, image.referenceImages.size)
+            assertArrayEquals(left, image.referenceImages[1]); assertArrayEquals(right, image.referenceImages.last())
+            val assets = f.visual.assetsOfBook(f.bookKey)
+            assertEquals(ids.toSet(), assets.map { it.internalCardId }.toSet())
+            assertTrue(assets.all { it.kind == "portrait_base" && it.status == "READY" })
         }
     }
+
+    @Test fun r4ChapterRosterIncludesSilentPublishedAndShotOnlyActorsButNeverAnOutsider() = runBlocking {
+        CardFirstIntegrationFixture(ImageFixtureClient()).use { f ->
+            configure(f)
+            val b = f.bookKey
+            val (speaker, silent, cast, other) = listOf("开口", "仅名册", "仅分镜", "别章").map { characterWithAppearance(f, it) }
+            ready(f, speaker, shots = listOf(cg(f, listOf(cast))))
+            f.db.chapterCardDao.upsert(RaChapterCardsEntity("cards", b, f.sourceKey, 0, "hash", "cards",
+                cardIdsJson=RaJsonCodec.encode(listOf(silent, speaker, silent, "missing")), status="CARDS_READY"))
+            val context = f.visual.chapterVisualContext(b, f.sourceKey, 0)
+            assertEquals(listOf(speaker, silent, cast), context.characters)
+            assertEquals(setOf(speaker), context.speaking)
+            assertTrue(f.visual.portraitSnapshot(b, f.sourceKey, 0, silent).emotions.isEmpty())
+            assertEquals("该角色不在本章名册或分镜中", f.portraitVisual.generateBasePortraitNow(b, other, 0, f.sourceKey).exceptionOrNull()?.message)
+            f.styles.update { it.copy(autoPortraitMode="base_and_emotion", autoStoryboardGenEnabled=false) }
+            f.storyboardVisual.onPlanPublished(b, f.sourceKey, 0, f.room.gate.generation())
+            awaitAssets(f) { rows -> rows.count { it.kind == "portrait_base" && it.status == "READY" } == 3 }
+            f.portraitVisual.scheduleChapter(b, 0, listOf(silent), mapOf(silent to listOf("愤怒")), source=f.sourceKey)
+            withTimeout(8_000) { while (f.imageScheduler.taskCount(b) != 0) delay(20) }
+            assertTrue(f.visual.assetsOfBook(b).none { it.kind == "portrait_emotion" && it.internalCardId != speaker })
+            assertTrue(f.portraitVisual.generateBasePortraitNow(b, silent, 0, f.sourceKey).isSuccess)
+            withTimeout(8_000) { while (f.imageScheduler.taskCount(b) != 0) delay(20) }
+        }
+    }
+
     @Test fun finishedPortraitBetweenShotSnapshotAndSubscriptionUsesCommittedBytesWithoutResubmitting() = runBlocking {
         val client = ImageFixtureClient()
         CardFirstIntegrationFixture(client).use { f ->

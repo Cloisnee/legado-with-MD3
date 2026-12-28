@@ -350,7 +350,7 @@ fun TtsCacheScreen(
  * 单条朗读日志卡片：点击展开完整摘要与正文，长按进入多选。
  */
 @Composable
-private fun LogEntryCard(
+internal fun LogEntryCard(
     entry: TtsLogEntryUi,
     timeText: String,
     selectionActive: Boolean,
@@ -408,16 +408,22 @@ private fun LogEntryCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 AppText(
-                    text = timeText,
+                    text = "[$timeText] ${entry.summary}",
                     style = LegadoTheme.typography.labelSmall,
-                    color = LegadoTheme.colorScheme.onSurfaceVariant,
-                )
-                AppText(
-                    text = if (expanded) entry.fullContent else entry.message,
-                    style = LegadoTheme.typography.bodySmall,
-                    maxLines = if (expanded) Int.MAX_VALUE else 3,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                    maxLines = if (expanded) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                entry.detail?.let { body ->
+                    AppText(
+                        text = body,
+                        modifier = Modifier.padding(start = 10.dp),
+                        style = LegadoTheme.typography.bodySmall,
+                        color = LegadoTheme.colorScheme.onSurfaceVariant,
+                        maxLines = if (expanded) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

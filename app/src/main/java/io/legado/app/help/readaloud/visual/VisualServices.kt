@@ -341,7 +341,7 @@ class PortraitVisualService(
             val all = visual.assetsOfBook(book).filter { it.internalCardId == id }
             val root = all.firstOrNull { it.kind == "portrait_base" }
             if (root != null && root.source != "user" && root.effectiveChapter > chapter) continue
-            val buckets = if (!manual && t.mode == "base_only" || card.roleType == "特殊") emptyList() else
+            val buckets = if ((!manual && (t.mode == "base_only" || t.snapshot.emotions.isEmpty())) || card.roleType == "特殊") emptyList() else
                 (emotionTags[id] ?: t.snapshot.emotions).map { EmotionBucket.classify(it).name }.distinct()
             val single = card.roleType == "路人" && t.passerby == "dialogue" && buckets.size == 1
             val userPath = card.portraitPath.takeIf { card.userEdited && root == null && it.isNotBlank() }
@@ -740,14 +740,15 @@ class StoryboardVisualService(
         val manual = priority == ImageTaskPriority.P0_MANUAL
         if (!manual && !config.autoStoryboardGenEnabled) return
         val portraitReady = config.autoPortraitGenEnabled && models.queueRefs("synthPortrait").isNotEmpty()
-        val speaking = if (portraitReady) visual.chapterVisualContext(book, source, chapter).characters else emptyList()
+        val context = visual.chapterVisualContext(book, source, chapter)
+        val roster = context.characters.toSet()
         val storyboardReady = models.queueRefs("synthStoryboard").isNotEmpty()
         if (!storyboardReady && !manual) return
         val shots=visual.chapterCues(book,source,chapter).shots.filter { onlyShotId==null || it.id==onlyShotId }
         val heads=database.characterCardDao.activeCards(book).associateBy{it.internalId}
         val actors = shots.associate { shot ->
             val ids = runCatching { RaJsonCodec.decode<List<String>>(shot.presentCardIdsJson) }.getOrDefault(emptyList())
-            val ordered = ids.distinct().map { id ->
+            val ordered = ids.map { context.redirects[it] ?: it }.distinct().map { id ->
                 val name = visual.cardVersion(book, id, chapter)?.displayName ?: heads[id]?.displayName.orEmpty()
                 id to name.takeIf { it.isNotBlank() }?.let { shot.imagePrompt.indexOf(it) }?.takeIf { it >= 0 }
             }.sortedBy { it.second ?: Int.MAX_VALUE }.map { it.first }
@@ -760,7 +761,7 @@ class StoryboardVisualService(
             val style = visual.effectiveStyleForChapter(book, chapter, config)
             val portraitIds = mutableListOf<String>()
             for (id in present.distinct()) {
-                if (id !in speaking) continue
+                if (id !in roster) continue
                 val head = heads[id] ?: continue
                 val owner = portraits.resolvePortraitOwnerCardId(book, id, chapter)
                 val ownerCard = visual.atChapter(heads[owner] ?: head, chapter)
@@ -797,8 +798,8 @@ class StoryboardVisualService(
                 val name = if (id == owner) card.displayName else visual.cardVersion(book, id, chapter)?.displayName
                     ?: heads[id]?.displayName ?: card.displayName
                 val doc = cardsDocument(card.cardDocumentJson)
-                val canWait = portraitReady && owner in speaking &&
-                    (manual || heads[id]?.roleType != "路人" || config.passerbyPortraitMode != "off")
+                val canWait = portraitReady && owner in roster &&
+                    (heads[id]?.roleType != "路人" || config.passerbyPortraitMode != "off")
                 val snapshotAnchors = shotAnchors(owner, chapter, card, doc, currentStyle, assets, canWait) {
                     scope.launch {
                         scheduleChapterVisuals(book, source, chapter, characterIds, emotions, priority,

@@ -58,15 +58,13 @@ class TtsCacheViewModel : ViewModel() {
             AppLog.logsFlow.collect { entries ->
                 val liveIds = entries.mapTo(HashSet()) { it.id }
                 val mapped = entries.map { entry ->
-                    val content = entry.detail?.let { "$it\n${entry.message}" } ?: entry.message
                     TtsLogEntryUi(
                         id = entry.id,
                         timestamp = entry.timestamp,
-                        // 正文优先，避免摘要占掉折叠卡片前三行；详情仍只存在内存日志。
-                        message = content,
+                        summary = entry.message,
+                        detail = entry.detail?.takeIf(String::isNotBlank),
+                        // The exception is only a status bit, never part of search, display or clipboard text.
                         hasError = entry.throwable != null,
-                        // 异常正文/堆栈不进入搜索、复制或展开内容。
-                        fullContent = content,
                         category = entry.category,
                     )
                 }

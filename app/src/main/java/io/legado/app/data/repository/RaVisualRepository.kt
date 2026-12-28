@@ -199,7 +199,7 @@ class RaVisualRepository(
         .filter { it.chapterIndex == chapter && it.state == "SCRIPT_READY" }.map { it.sourceKey }.distinct()
         .singleOrNull() ?: error("请选择本书的目标章节和来源")
 
-    /** No implicit default style, no title/roster/shot-only cast. Read published JSON outside Room locks. */
+    /** Only the current published plan, style and active chapter roster qualify. Read published JSON outside Room locks. */
     internal suspend fun portraitSnapshot(book: String, source: String, chapter: Int, actor: String): PortraitSnapshot {
         require(chapter >= 0 && source.isNotBlank()) { "请先选择目标章节" }
         val missing = "请先完成本章视听规划"
@@ -229,7 +229,7 @@ class RaVisualRepository(
             check(style.row != null && style.row.styleCardId == style.card.id && style.card.artPrompt.isNotBlank() &&
                 cfg.cards.any { it.id == style.row.styleCardId }) { "本章没有可用画风" }
             val context = chapterVisualContext(book, source, chapter)
-            check(actor in context.characters) { "该角色在本章没有台词" }
+            check(actor in context.characters) { "该角色不在本章名册或分镜中" }
             val head = database.characterCardDao.cardByInternalId(actor)?.takeIf { it.bookKey == book && it.status == "ACTIVE" }
                 ?: error("人物不存在")
             val version = cardVersion(book, actor, chapter)
@@ -246,25 +246,52 @@ class RaVisualRepository(
         return row
     }
 
-    data class ChapterVisualContext(val characters:List<String>,val emotions:Map<String,List<String>>)
+    data class ChapterVisualContext(
+        val characters: List<String>,
+        val emotions: Map<String, List<String>>,
+        val speaking: Set<String> = emotions.keys,
+        internal val redirects: Map<String, String> = emptyMap(),
+    )
     suspend fun chapterVisualContext(book: String, source: String, chapter: Int): ChapterVisualContext {
         val empty = ChapterVisualContext(emptyList(), emptyMap())
         val build = database.raBuildDao.getBuild(book, source, chapter)?.takeIf { it.state == "SCRIPT_READY" } ?: return empty
         val id = build.analysisId ?: return empty
         val links = database.characterCardDao.redirectsOfBook(book).filter { it.createdChapter <= chapter }
             .associate { it.fromCardId to it.toCardId }
+        val active = database.characterCardDao.activeCards(book).mapTo(hashSetOf()) { it.internalId }
+        val redirects = mutableMapOf<String, String>()
+        fun resolve(raw: String): String? {
+            var actor = raw
+            val visited = mutableSetOf<String>()
+            while (actor in links) {
+                if (!visited.add(actor)) return null
+                actor = links.getValue(actor)
+            }
+            if (actor !in active) return null
+            if (raw != actor) redirects[raw] = actor
+            return actor
+        }
         val linePlan = direction.plan(id, "LINE_PERFORMANCE")
         val bySegment = linePlan?.let { direction.lines(it.id) }.orEmpty().associateBy { it.segmentId }
         val actors = linkedMapOf<String, MutableList<String>>()
         for (segment in database.raBuildDao.segments(id)) {
             if (segment.bookKey != book || segment.chapterIndex != chapter || segment.roleType != "character" ||
                 segment.text.isBlank() || segment.surfaceName == "未指定角色") continue
-            var actor = segment.characterId?.takeIf { it.isNotBlank() } ?: continue
-            val visited = mutableSetOf<String>()
-            while (actor in links && visited.add(actor)) actor = links.getValue(actor)
-            if (actor !in visited) actors.getOrPut(actor) { mutableListOf() }.add(bySegment[segment.id]?.emotionTag.orEmpty())
+            val actor = segment.characterId?.let(::resolve) ?: continue
+            actors.getOrPut(actor) { mutableListOf() }.add(bySegment[segment.id]?.emotionTag.orEmpty())
         }
-        return ChapterVisualContext(actors.keys.toList(), actors)
+        val roster = LinkedHashSet(actors.keys)
+        fun include(json: String) {
+            runCatching { RaJsonCodec.decode<List<String>>(json) }.getOrNull()?.mapNotNullTo(roster, ::resolve)
+        }
+        database.chapterCardDao.get(book, source, chapter, build.contentHash)?.let { include(it.cardIdsJson) }
+        direction.plan(id, SoundscapeDirectorService.MODULE)?.takeIf {
+            it.status == "READY" && it.bookKey == book && it.chapterIndex == chapter
+        }?.let { plan ->
+            dao.shots(plan.id).filter { it.analysisId == id && it.bookKey == book && it.chapterIndex == chapter }
+                .forEach { include(it.presentCardIdsJson) }
+        }
+        return ChapterVisualContext(roster.toList(), actors, actors.keys.toSet(), redirects)
     }
 
     data class Portrait(val id: String, val name: String, val path: String)

@@ -76,26 +76,26 @@
       "set": {
         "speech": false
       },
-      "allowNewPortrait": false
+      "allowNewPortrait": true
     },
     {
       "entry": "auto",
       "scene": "错版",
       "set": {
         "current": false
-      },
-      "allowNewPortrait": false
-    },
-    {
-      "entry": "auto",
-      "scene": "自动关闭",
-      "set": {
-        "enabled": false
       },
       "allowNewPortrait": false
     },
     {
       "entry": "auto",
+      "scene": "自动关闭",
+      "set": {
+        "enabled": false
+      },
+      "allowNewPortrait": false
+    },
+    {
+      "entry": "auto",
       "scene": "画风沿用",
       "set": {
         "freshStyleWrite": false
@@ -172,7 +172,7 @@
       "set": {
         "speech": false
       },
-      "allowNewPortrait": false
+      "allowNewPortrait": true
     },
     {
       "entry": "manual",
@@ -268,7 +268,7 @@
       "set": {
         "speech": false
       },
-      "allowNewPortrait": false
+      "allowNewPortrait": true
     },
     {
       "entry": "live",
@@ -364,7 +364,7 @@
       "set": {
         "speech": false
       },
-      "allowNewPortrait": false
+      "allowNewPortrait": true
     },
     {
       "entry": "retry",
@@ -460,7 +460,7 @@
       "set": {
         "speech": false
       },
-      "allowNewPortrait": false
+      "allowNewPortrait": true
     },
     {
       "entry": "afterReady",
@@ -556,7 +556,7 @@
       "set": {
         "speech": false
       },
-      "allowNewPortrait": false
+      "allowNewPortrait": true
     },
     {
       "entry": "shotAnchor",
