@@ -92,16 +92,29 @@ private val nonFacial = Regex("衣|裙|裤|鞋|袍|披风|甲胄|铠甲|银甲|�
 private fun String.traits() = split('，', '、', '；', '。', ',', ';', '与', '及', '\n').map { it.trim() }
     .filter { it.isNotEmpty() && !nonFacial.containsMatchIn(it) }
 
+private val factLabel = Regex("""(?:^|(?<=[，。！？；、,;.!?\n\r]))\s*(?:(?:神态气质|性格|神态|气质|身份|物种|外貌)\s*[:：]\s*)+""")
+
+private fun String.portraitParts(animal: Boolean) = CardDesign.validPortrait(factLabel.replace(this, ""), animal)
+    .split('，').filter(String::isNotBlank)
+
+// Split mixed facts before cleaning so “银色长发与蓝色外套” keeps the hair, not a change-log label.
+private fun String.portraitTraits(animal: Boolean): List<String> {
+    val parts = if (animal) listOf(this) else CardDesign.withoutAnnotations(this).traits()
+    return parts.flatMap { it.portraitParts(animal) }
+        .filter { part -> animal || faceWords.any(part::contains) }.distinct()
+}
+
 /** 只比较外貌栏的面部片段。顺序与重复标点不触发演进。 */
 internal fun faceSummary(doc: CardDocument?): String = doc?.details?.appearance.orEmpty()
-    .flatMap { it.value.traits() }.filter { part -> faceWords.any { it in part } }
-    .distinct().sorted().joinToString("、")
+    .flatMap { it.value.portraitTraits(false) }.distinct().sorted().joinToString("、")
 
 private const val HEADSHOT = "构图规范：1K 方形纯大头照，面部特写肖像，正面微侧四分之三角度，仅头部入画，脸型、五官、发型与神情清晰居中，前侧柔和漫射光照亮面部骨相与发丝，干净柔焦纯色背景，无肩部衣着，单人，无边框无文字无水印。"
 
-private fun RaCardEntity.subjectPrefix(animal: Boolean) = if (animal) {
-    val name = ChapterLabels.stripPasserbySuffix(displayName).trim().substringBefore('(').substringBefore('（').trim()
-    "单一主体，画面仅此一个主体：$name"
+private fun RaCardEntity.subjectName() = ChapterLabels.stripPasserbySuffix(displayName)
+    .substringBefore('(').substringBefore('（').trim().takeUnless { it.equals("null", true) }.orEmpty()
+
+private fun RaCardEntity.subjectPrefix(animal: Boolean): String = if (animal) {
+    "单一主体，画面仅此一个主体" + subjectName().let { if (it.isBlank()) "" else "：$it" }
 } else "单人主体，画面仅此一人"
 
 /** Pure projection of this snapshot. Never write the result into the document or borrow a future version. */
@@ -110,27 +123,28 @@ internal fun portraitAggregatePreview(card: RaCardEntity, doc: CardDocument?): P
     val prefix = card.subjectPrefix(animal)
     fun fallback() = PortraitPromptPlan(if (animal) "$prefix，保持主体原有形态" else "$prefix，人形主体", CardDesign.FALLBACK)
     if (doc.borrowsBody() || doc?.portraitSource == CardDesign.USER && doc.portraitDesign.isBlank()) return fallback()
-    fun fields(items: List<CardFact>?) = items.orEmpty().map { CardDesign.validPortrait(it.value, animal) }
-        .filter(String::isNotBlank).distinct().take(2).joinToString("、")
-    val appearance = doc?.details?.appearance.orEmpty().flatMap {
-        if (animal) listOf(it.value) else CardDesign.withoutAnnotations(it.value).traits()
-    }.map { CardDesign.validPortrait(it, animal) }
-        .filter { part -> part.isNotBlank() && (animal || faceWords.any(part::contains)) }.distinct()
-    val temperament = fields(doc?.details?.personality)
     val age = doc?.base?.age?.value ?: card.ageBand
     val gender = doc?.base?.gender?.value ?: card.gender
-    val profile = if (animal) fields(doc?.details?.identity) else singleSubjectPhrase(gender, age)
-    if (appearance.isEmpty() && temperament.isEmpty() &&
-        (if (animal) profile.isBlank() && age.isBlank() else profile == "单人角色")) return fallback()
+    val profile = if (animal) age.takeIf(String::isNotBlank)?.let(::broadStagePhrase).orEmpty()
+        else singleSubjectPhrase(gender, age).takeUnless { it == "单人角色" }.orEmpty()
+    // Deduplicate atoms, not whole fields, before applying the two-item cap or adding labels.
+    val used = mutableSetOf(card.subjectName(), profile)
+    fun fields(items: List<CardFact>?) = items.orEmpty().flatMap { it.value.portraitParts(animal) }
+        .distinct().filterNot(used::contains).take(2).also { used.addAll(it) }.joinToString("、")
+    val identity = if (animal) fields(doc?.details?.identity) else ""
+    val appearance = doc?.details?.appearance.orEmpty().flatMap { it.value.portraitTraits(animal) }
+        .filter(used::add).joinToString(if (animal) "、" else "，")
+    val temperament = fields(doc?.details?.personality)
+    if (appearance.isEmpty() && temperament.isEmpty() && profile.isBlank() && identity.isBlank()) return fallback()
     val text = buildList {
         if (animal) {
-            add(if (profile.isBlank()) prefix else "$prefix（$profile）")
-            if (age.isNotBlank()) add(broadStagePhrase(age))
+            add(if (identity.isBlank()) prefix else "$prefix（$identity）")
+            if (profile.isNotBlank()) add(profile)
         } else {
             add(prefix)
-            add(if (profile == "单人角色") "人形主体" else profile)
+            add(profile.ifBlank { "人形主体" })
         }
-        addAll(appearance)
+        if (appearance.isNotBlank()) add(appearance)
         if (temperament.isNotBlank()) add("神态气质：$temperament")
     }.joinToString("，")
     return PortraitPromptPlan(text, CardDesign.LOCAL_AGG)
@@ -141,14 +155,18 @@ internal fun headPromptPlan(card: RaCardEntity, doc: CardDocument?, style: RaVis
     val animal = isNonHuman(card, doc)
     val era = CardDesign.cleanContext(style.row?.eraNote.orEmpty())
     val art = CardDesign.cleanContext(style.card.artPrompt)
-    val provided = CardDesign.validPortrait(evolvedAppearance ?: doc?.portraitDesign.orEmpty(), animal)
-    val plan = if (provided.isBlank()) portraitAggregatePreview(card, doc) else PortraitPromptPlan(
-        "${card.subjectPrefix(animal)}，$provided",
-        if (evolvedAppearance == null && doc?.portraitSource == CardDesign.USER) CardDesign.USER else CardDesign.MODEL,
+    val manual = doc?.portraitSource == CardDesign.USER
+    val evolved = evolvedAppearance?.takeUnless { manual || doc.borrowsBody() }?.portraitTraits(animal).orEmpty()
+    val prefix = card.subjectPrefix(animal)
+    val provided = evolved.joinToString("，").ifBlank { CardDesign.validPortrait(doc?.portraitDesign.orEmpty(), animal) }
+        .removePrefix("$prefix，")
+    val plan = if (provided.isBlank() || provided == prefix) portraitAggregatePreview(card, doc) else PortraitPromptPlan(
+        "$prefix，$provided",
+        if (manual) CardDesign.USER else CardDesign.MODEL,
     )
     val subject = plan.text
     val text = CardDesign.joinPromptSegments(subject,
-        emotion?.takeIf(String::isNotBlank)?.let { if (animal) "神态：$it" else "表情：$it" }.orEmpty(),
+        emotion?.takeUnless { it.isBlank() || it == "平静" }?.let { if (animal) "神态：$it" else "表情：$it" }.orEmpty(),
         if (era.isBlank()) "" else "时代背景：$era", if (art.isBlank()) "" else "画风要求：$art",
         if (animal) "构图规范：1K 方形主体特写，主体清晰居中展现形态、材质与神态细节，前侧柔和漫射光，干净柔焦纯色背景，无边框无文字无多余物体" else HEADSHOT)
     return plan.copy(text = text)
@@ -169,7 +187,7 @@ class PortraitVisualService(
 
     private fun normalizedSnapshotPrompt(prompt: String, card: RaCardEntity, doc: CardDocument?): String {
         val nameStable = if (isNonHuman(card, doc)) prompt.replaceFirst(
-            Regex("单一主体，画面仅此一个主体：[^，。]+，"), "单一主体，画面仅此一个主体：<主体>，",
+            Regex("单一主体，画面仅此一个主体：[^（，。]+"), "单一主体，画面仅此一个主体：<主体>",
         ) else prompt
         return nameStable.replace(Regex("[\\p{Punct}\\p{P}\\p{Z}\\s]+"), "")
     }
@@ -432,8 +450,8 @@ class PortraitVisualService(
                 headPrompt(card, doc, style),
             )
         }
-        val updated = CardDesign.validPortrait(doc?.details?.appearance.orEmpty().joinToString("，") { it.value }, animal)
-        val description = updated.ifBlank { doc?.portraitDesign.orEmpty().ifBlank { change.substringBefore(" · ") } }
+        // changeSummary is audit text (operation, chapter and slice), never a drawable description.
+        val description = doc?.details?.appearance.orEmpty().joinToString("，") { it.value }
         return CardDesign.joinPromptSegments(if (animal) "保持参考图中的同一主体身份，仅调整外观变化" else "保持参考图人脸身份，仅调整面部特征",
             headPrompt(card, doc, style, evolvedAppearance = description))
     }
@@ -446,9 +464,8 @@ class PortraitVisualService(
         fun stableFact(text: String) = CardDesign.key(text).replace("头发", "发").replace("黑色", "黑").replace("银色", "银")
             .replace("眼睛", "眼").replace("双目", "眼").replace("双眼", "眼").replace("疤痕", "疤").replace("一道", "").replace("有", "")
         fun traits(d: CardDocument) = d.details.appearance.flatMap { fact ->
-            CardDesign.validPortrait(fact.value, animal).split('，').filter { s ->
-                s.isNotBlank() && listOf("暂时", "此刻", "一时", "染血", "神情", "表情", "眼神", "笑容", "化妆").none(s::contains) &&
-                    (animal || s.traits().isNotEmpty() && faceWords.any(s::contains))
+            fact.value.portraitTraits(animal).filter { s ->
+                listOf("暂时", "此刻", "一时", "染血", "神情", "表情", "眼神", "笑容", "化妆").none(s::contains)
             }.map { it to fact.refs }
         }.associateBy { stableFact(it.first) }
         val old = traits(previous); val new = traits(doc)

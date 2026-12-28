@@ -21,7 +21,7 @@ internal object CardDesign {
     private val annotation = Regex("""[（(]\s*(?:注(?:意|释)?|备注|说明)\s*[:：][^）)]*[）)]""")
     private val directionOnly = Regex("""^(?:不(?:要|应|可)?(?:添加|虚构|编造|补充|擅自)|禁止|请勿|勿加|避免添加|注[:：]|注释|备注|喜欢美妆|爱好美妆|热爱美妆)""")
     private val invalidDesign = setOf(
-        "无", "未知", "不详", "暂无", "null", "气质", "资料不足", "信息不足", "无法生成", "无法判断",
+        "无", "未知", "不详", "暂无", "null", "气质", "神态气质", "神态", "性格", "身份", "物种", "外貌", "资料不足", "信息不足", "无法生成", "无法判断",
         "人形面容", "保留自然中性神态", "不添加未经确认的显著标记", "保持自然中性神态",
     )
     private val nonFacialDesign = Regex("纯\\s*(?:本名|姓名|角色名)|仅(?:写|用于|说明)?(?:外貌|身份|注释)|仅有?衣物|衣物|服装|衣饰|服饰|背景|场景|吊坠|项链|腰带|鞋子?|裙子?|长袍|衬衫|外套|手持|武器|(?:括注|注释|备注)[:：]?")
@@ -31,14 +31,16 @@ internal object CardDesign {
     /** Separate card storage validity from display rendering: never write fallback/local aggregation here. */
     internal fun validPortrait(value: String, nonhuman: Boolean = false): String = withoutAnnotations(value).split(boundary).mapNotNull { raw ->
         val part = raw.trim(*edge).replace(garment, "").substringBefore("身穿").substringBefore("手持").trim(*edge)
-        part.takeUnless { it.isBlank() || it in invalidDesign || '�' in it ||
+        part.takeUnless { it.isBlank() || it.lowercase() in invalidDesign || '�' in it ||
             directionOnly.containsMatchIn(it) || conflicting.containsMatchIn(it) || nonFacialDesign.containsMatchIn(it) ||
             !nonhuman && ("甲壳" in it || "皮毛" in it) }
     }.distinct().joinToString("，")
 
+    private val contextLabel = Regex("""^(?:(?:时代背景|画风要求)\s*[:：]\s*)+""")
+
     /** Keep era/style prose intact; portrait-only exclusions must not erase world or art direction. */
-    internal fun cleanContext(value: String): String = value.split(boundary).map { it.trim(*edge) }
-        .filter { it.isNotBlank() && it !in invalidDesign && '�' !in it && !contextConflicting.containsMatchIn(it) }
+    internal fun cleanContext(value: String): String = value.split(boundary).map { contextLabel.replace(it.trim(), "").trim(*edge) }
+        .filter { it.isNotBlank() && it.lowercase() !in invalidDesign && '�' !in it && !contextConflicting.containsMatchIn(it) }
         .distinct().joinToString("，")
 
     fun joinPromptSegments(vararg segments: String): String = segments.mapNotNull { raw ->

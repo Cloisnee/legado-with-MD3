@@ -117,4 +117,41 @@ class PortraitPromptR2Test {
         assertEquals("保守兜底", portraitAggregatePreview(card, doc.copy(portraitSource="手动")).renderedSource)
     }
 
+    @Test fun r4FinalPromptHasOneSubjectAndNoEmptyFieldsRepeatedTraitsOrChangeMetadata() {
+        val card = RaCardEntity("c", "b", "正式编号_1", 1, "小五(幼年)【第2章】", cardDocumentJson = "{}")
+        fun f(s: String) = CardFact(s, "描述")
+        val style = RaVisualRepository.EffectiveStyle(VisualStyleCard("w", "水彩", "", "画风要求：清透水彩。，"),
+            RaBookVisualStyleEntity("s", "b", 0, "w", "时代背景：北宋年间；。"), "", "", "")
+        val doc = CardDocument(CardBase(f("小五"), f("核心"), f("女"), f("青年")),
+            details = CardDetails(appearance = listOf(f("银色长发与蓝色外套"), f("银色长发、圆脸（注：眉间红痣）"), f("发带")),
+                personality = listOf(f("神态气质：沉稳、沉稳"), f("气质：沉稳"), f("机敏"), f("洒脱"))), summary = CardText("小五"))
+        fun check(snapshot: CardDocument, expected: String) {
+            val plan = headPromptPlan(card, snapshot, style)
+            val actual = ImageGenRequest(plan.text, promptSource = plan.renderedSource).renderPrompt(0)
+            assertEquals(expected + "。时代背景：北宋年间。画风要求：清透水彩。", actual.substringBefore("构图规范："))
+            assertEquals(1, Regex("构图规范：").findAll(actual).count())
+            assertFalse(actual, Regex("[、，。；：]{2}|[（(][）)]|null|未设置|本地聚合|注释|蓝色外套|红痣|[\\[\\]]").containsMatchIn(actual))
+            if (snapshot.portraitDesign.isBlank()) assertEquals(expected, portraitAggregatePreview(card, snapshot).text)
+        }
+        check(doc, "单人主体，画面仅此一人，年轻女子，银色长发，圆脸，神态气质：沉稳、机敏")
+        check(doc.copy(portraitSource = "手动"), "单人主体，画面仅此一人，人形主体")
+        check(doc.copy(portraitSource = "模型", portraitDesign = "年轻女子，棕眸。。"), "单人主体，画面仅此一人，年轻女子，棕眸")
+        check(doc.copy(portraitSource = "手动", portraitDesign = "棕眸。"), "单人主体，画面仅此一人，棕眸")
+        check(doc.copy(portraitDesign = "单人主体，画面仅此一人，棕眸，棕眸"), "单人主体，画面仅此一人，棕眸")
+        check(doc.copy(details = CardDetails(appearance = listOf(f("外貌：卷发，外貌：卷发")),
+            personality = listOf(f("性格：NULL"), f("气质：未知")))), "单人主体，画面仅此一人，年轻女子，卷发")
+        assertEquals(headPrompt(card, doc, style), headPrompt(card, doc, style, "平静"))
+        val animal = doc.copy(base = doc.base.copy(bodyForm = f("非人形")), details = CardDetails(
+            identity = listOf(f("小五"), f("火犬"), f("火犬")), appearance = listOf(f("绿眼睛，尾巴最大"), f("尾巴最大")),
+            personality = listOf(f("无"), f("神态气质："), f("null"))))
+        check(animal, "单一主体，画面仅此一个主体：小五（火犬），成熟态，绿眼睛、尾巴最大")
+        val emptyStyle = style.copy(card = style.card.copy(artPrompt = "画风要求："), row = null)
+        assertEquals("单人主体，画面仅此一人，年轻女子，银色长发，圆脸，神态气质：沉稳、机敏。",
+            headPrompt(card, doc, emptyStyle).substringBefore("构图规范："))
+        assertEquals("单人主体，画面仅此一人，银色长发", headPrompt(card, doc, style,
+            evolvedAppearance = "银色长发与蓝色外套").substringBefore('。'))
+        assertEquals("单人主体，画面仅此一人，人形主体", headPrompt(card, doc.copy(portraitSource = "手动"), style,
+            evolvedAppearance = "银色长发").substringBefore('。'))
+    }
+
 }

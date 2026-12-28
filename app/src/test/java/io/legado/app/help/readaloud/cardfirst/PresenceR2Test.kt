@@ -358,4 +358,65 @@ class PresenceR2Test {
         assertEquals("年轻女子，短发", inferred.portraitDesign)
     }
 
+    @Test fun r4MissingPresenceUsesOnlyCurrentLocatedFactsAndNeverBorrowsFromTheOldCard() {
+        val old = history(2, "林砚").let { person ->
+            person.copy(aliases = listOf("阿砚"), document = person.document.copy(chapterPresence = listOf(
+                ChapterPresence("出场", "S1", listOf(CardRef("book", "source", 0, "old", 1)), "林砚出门"))))
+        }
+        val slices = listOf("客人进来。", "阿砚每天在诊所替人看病。")
+            .mapIndexed { i, s -> ChapterSlice(i + 1, i, 1, 0, s.length, s) }
+        val change = FactUpdate("add", value = "医生", reason = "在诊所接诊", ev = listOf(2, 2, 99))
+        fun read(update: FactUpdate, appearances: List<AppearanceEvidence> = emptyList(), people: List<CardHistoryView> = listOf(old)): CardExtraction {
+            val revision = CardRevision(old.cardId, detailUpdates = DetailUpdates(identity = listOf(update)), appearanceEv = appearances)
+            return CardExtractionContract.decodeChapter(CardExtractionContract.encode(CardExtraction(listOf(revision))), slices, people).extraction
+        }
+        val result = read(change)
+        val evidence = result.revisions.single().appearanceEv.single()
+        assertEquals("提及", evidence.kind)
+        assertEquals(listOf(2), evidence.slices)
+        assertEquals(listOf(CardRef("book", "source", 1, "hash", 2)), plan(result, listOf(old)).cards.single().document.chapterPresence.single().refs)
+        assertEquals(result, CardExtractionContract.decodeChapter(CardExtractionContract.encode(result), slices, listOf(old)).extraction)
+        for (bad in listOf(change.copy(ev = listOf(1)), change.copy(ev = listOf(99)), change.copy(reason = "根据上下文"),
+            change.copy(reason = "常识推断"), change.copy(action = "remove", target = "医生", value = ""))) {
+            assertTrue(read(bad).revisions.isEmpty())
+        }
+        assertTrue(read(change, people = listOf(old, history(3, "阿砚"))).revisions.isEmpty())
+        val unlocated = listOf(AppearanceEvidence("出场", emptyList(), "林砚走进诊所接诊"))
+        assertEquals(unlocated, read(change, unlocated).revisions.single().appearanceEv)
+    }
+
+    @Test fun r4RemovalPreservesParaphrasesButDoesNotInvertAnAffirmativeAction() {
+        val old = history(1, "林青")
+        fun remove(text: String, reason: String, target: String = "医术"): List<FactUpdate> {
+            val rev = CardRevision(old.cardId, detailUpdates = DetailUpdates(ability = listOf(
+                FactUpdate("remove", target = target, reason = reason, ev = listOf(1)))),
+                appearanceEv = listOf(AppearanceEvidence("出场", listOf(1), "林青向家人讲述过去")))
+            return CardExtractionContract.decodeChapter(CardExtractionContract.encode(CardExtraction(listOf(rev))),
+                listOf(ChapterSlice(1, 0, 1, 0, text.length, text)), listOf(old)).extraction.revisions.single().detailUpdates.ability
+        }
+        assertTrue(remove("林青学习医术。", "林青从未学过医术").isEmpty())
+        assertEquals(1, remove("林青压根没学过医术。", "林青从未学过医术").size)
+        assertEquals(1, remove("林青学的并不是医术。", "林青从未学过医术").size)
+        assertEquals(1, remove("林青把最后一张行医证交还了。", "已经退隐，取消执业资格").size)
+        assertEquals(1, remove("林青从小只跟师傅学算账。", "林青从未学过医术").size)
+        assertEquals(1, remove("林青讲起了医术的渊源。", "林青从未学过医术").size)
+        assertTrue(remove("林青学习医术。", "根据上下文").isEmpty())
+    }
+
+    @Test fun r4NameOnlyForNewCardsNeedsTheActualCitedName() {
+        val line = "小五盯着播报器。"
+        val rows = listOf(ChapterSlice(1, 0, 1, 0, line.length, line))
+        fun read(name: String, reason: String, index: Int): List<NewCard> {
+            val fresh = NewCard("临时编号_1", ExtractionBase(ExtractionFact(name), ExtractionFact("核心"),
+                ExtractionFact("男"), ExtractionFact("幼年")), appearanceEv = listOf(AppearanceEvidence("出场", listOf(index), reason)))
+            return CardExtractionContract.decodeChapter(CardExtractionContract.encode(CardExtraction(newCards = listOf(fresh))),
+                rows, emptyList()).extraction.newCards
+        }
+        assertEquals(listOf(1), read("小五", "小五", 1).single().appearanceEv.single().slices)
+        assertTrue(read("小五", "小五", 2).isEmpty())
+        assertTrue(read("阿六", "阿六", 1).isEmpty())
+        assertTrue(read("小五", "小五出现了", 1).isEmpty())
+        assertTrue(read("小五", "根据上下文", 1).isEmpty())
+    }
+
 }

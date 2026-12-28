@@ -19,6 +19,20 @@ internal object ChapterEvidence {
         .thenByDescending { it.source == "S1" }.thenByDescending { it.refs.isNotEmpty() }).first()
     fun describe(p: ChapterPresence) = "${p.kind} · ${p.reason}" + if (p.refs.isEmpty()) "（未定位切片）" else ""
     internal fun inferred(reason: String) = listOf("推断","推测","默认","常识","无线索","猜测","用户","无依据","不详").any(reason::contains)
+
+    // An explicit “never did X” cannot erase X when the cited clause directly shows this person doing it.
+    // No positive wording, word overlap or correction keyword is required for an ordinary removal.
+    private val deniedExperience = Regex("""(?:从未|未曾|不曾|从没|从来没(?:有)?)(\p{L}+)过$""")
+    private fun contradictsAction(change: FactUpdate, actor: String, rows: Map<Int, ChapterSlice>): Boolean {
+        val beforeTarget = change.reason.substringBeforeLast(change.target, "")
+        val action = deniedExperience.find(beforeTarget)?.groupValues?.get(1) ?: return false
+        return change.ev.any { no ->
+            val predicate = rows.getValue(no).text.substringAfter(actor, "").trimStart()
+                .removePrefix("正").removePrefix("在").substringBefore(change.target, "")
+            predicate.startsWith(action) && predicate.all { it.isLetter() && it !in "不未没非无" }
+        }
+    }
+
     /** The model owns attribution. We verify real row numbers, not literal proximity or synonyms. */
     fun verify(input: ValidatedExtraction, slices: List<ChapterSlice>, history: List<CardHistoryView>): ValidatedExtraction {
         val rows = slices.filter { it.sliceNo in 1..slices.size && it.text.isNotBlank() }.associateBy { it.sliceNo }
@@ -31,8 +45,14 @@ internal object ChapterEvidence {
             val subject = CardDesign.key(CardTextUtils.baseName(name))
             val kept = entries.mapNotNull { item ->
                 val reason = CardDesign.key(item.reason)
-                if (!specific(reason) || !specific(reason.removePrefix(subject))) return@mapNotNull null
+                if (!specific(reason)) return@mapNotNull null
                 val numbers = refs(item.slices)
+                if (reason == subject && !historical) {
+                    // A brief name citation only establishes the new card at rows actually naming it.
+                    val named = numbers.filter { subject in CardDesign.key(rows.getValue(it).text) }
+                    return@mapNotNull if (named.isEmpty()) null else item.copy(slices = named)
+                }
+                if (!specific(reason.removePrefix(subject))) return@mapNotNull null
                 // A copied, unattributed sentence is not a reason for reviving a historical card.
                 if (historical && subject !in reason && numbers.any { rows.getValue(it).text.trim() == item.reason.trim() })
                     return@mapNotNull null
@@ -44,10 +64,23 @@ internal object ChapterEvidence {
         fun fact(f: ExtractionFact) = f.copy(ev = if (inferred(f.reason)) emptyList() else refs(f.ev))
         fun located(f: ExtractionFact) = fact(f).takeIf { valid(it.value) && specific(it.reason) && it.ev.isNotEmpty() }
         fun facts(items: List<ExtractionFact>) = items.mapNotNull(::located)
-        fun updates(items: List<FactUpdate>) = items.mapNotNull { change ->
-            change.copy(ev = refs(change.ev)).takeIf {
-                it.ev.isNotEmpty() && concrete(it.reason) && (if (it.action == "remove") valid(it.target) else valid(it.value))
-            }
+        fun updates(items: List<FactUpdate>, actor: String) = items.mapNotNull { change ->
+            val clean = change.copy(ev = refs(change.ev))
+            if (clean.ev.isEmpty() || !concrete(clean.reason)) return@mapNotNull null
+            if (clean.action == "remove") clean.takeIf { valid(it.target) && !contradictsAction(it, actor, rows) }
+            else clean.takeIf { valid(it.value) }
+        }
+        // Missing presence is not permission to reuse a prior chapter. Only a cited, non-destructive
+        // detail naming this one existing identity can establish a mention; never a proposed name or merge.
+        fun knownNames(person: CardHistoryView) = (person.aliases + person.displayName).map(CardTextUtils::baseName).distinct()
+        val nameCounts by lazy { history.flatMap(::knownNames).groupingBy { it }.eachCount() }
+        fun mentioned(person: CardHistoryView, details: DetailUpdates): List<AppearanceEvidence> {
+            val candidates = details.fields().values.flatten().filterNot { it.action == "remove" }.flatMap { it.ev }.distinct()
+            if (candidates.isEmpty()) return emptyList()
+            val names = knownNames(person).filter { it.isNotBlank() && !CardTextUtils.isGeneric(it) && nameCounts[it] == 1 }
+            val cited = candidates.filter { no -> names.any(rows.getValue(no).text::contains) }
+            if (cited.isEmpty()) return emptyList()
+            return listOf(AppearanceEvidence("提及", cited, "本章人物细节所引原文点名${person.displayName}"))
         }
         fun prose(field: ExtractionText?, names: List<String>? = null) = field?.copy(ev = refs(field.ev))?.takeIf {
             it.ev.isNotEmpty() && valid(it.text) && !CardExtractionContract.isAbsentChapterText(it.text) &&
@@ -87,7 +120,12 @@ internal object ChapterEvidence {
         }
         val revisions = input.extraction.revisions.mapNotNull { item ->
             val person = old[item.id] ?: return@mapNotNull null
-            val evidence = presence(item.appearanceEv, person.displayName, true)
+            val actor = CardTextUtils.baseName(person.displayName)
+            fun checked(items: List<FactUpdate>) = updates(items, actor)
+            val details = with(item.detailUpdates) { DetailUpdates(checked(identity), checked(faction), checked(ability),
+                checked(appearance), checked(personality), checked(speech), checked(behavior)) }
+            val evidence = if (item.appearanceEv.isEmpty()) mentioned(person, details)
+                else presence(item.appearanceEv, person.displayName, true)
             if (evidence.isEmpty()) { dropped++; return@mapNotNull null }
             // Proposed names, aliases and merge targets never supply their own missing citations.
             val base = item.baseUpdates?.run {
@@ -95,11 +133,9 @@ internal object ChapterEvidence {
                     age = age?.let(::fact), bodyForm = bodyForm?.let { it.copy(ev = refs(it.ev)) },
                     addAliases = facts(addAliases), removeAliases = facts(removeAliases))
             }?.takeUnless { it == BaseUpdates() }
-            val details = with(item.detailUpdates) { DetailUpdates(updates(identity), updates(faction), updates(ability),
-                updates(appearance), updates(personality), updates(speech), updates(behavior)) }
             item.copy(appearanceEv = evidence, baseUpdates = base, detailUpdates = details,
                 relationAdds = relations(item.relationAdds), relationRemoves = relations(item.relationRemoves),
-                doubtUpdates = updates(item.doubtUpdates), linkedCardAdds = links(item.id, item.linkedCardAdds),
+                doubtUpdates = checked(item.doubtUpdates), linkedCardAdds = links(item.id, item.linkedCardAdds),
                 linkedCardRemoves = links(item.id, item.linkedCardRemoves),
                 mergeInto = item.mergeInto?.run { copy(ev = refs(ev)) }?.takeIf {
                     it.id != item.id && it.id in old && concrete(it.reason) && it.ev.isNotEmpty()
