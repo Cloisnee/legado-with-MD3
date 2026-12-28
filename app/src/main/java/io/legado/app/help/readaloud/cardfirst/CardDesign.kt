@@ -41,8 +41,6 @@ internal object CardDesign {
         .filter { it.isNotBlank() && it !in invalidDesign && '�' !in it && !contextConflicting.containsMatchIn(it) }
         .distinct().joinToString("，")
 
-    internal fun clean(value: String, nonhuman: Boolean = false): String = validPortrait(value, nonhuman)
-
     fun joinPromptSegments(vararg segments: String): String = segments.mapNotNull { raw ->
         raw.trim(*edge).replace(Regex("[，。；,;]\\s*[，。；,;]+"), "，").takeIf(String::isNotBlank)
     }.joinToString("。", postfix = "。")

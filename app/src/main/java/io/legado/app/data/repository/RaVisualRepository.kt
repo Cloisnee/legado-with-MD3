@@ -129,13 +129,9 @@ class RaVisualRepository(
     suspend fun insertAsset(row:RaVisualAssetEntity)=dao.insertAssetIfMissing(row)!=-1L
     suspend fun updateAsset(id:String,status:String,path:String,width:Int,height:Int,modelId:String,reason:String)=
         dao.updateGeneratedAsset(id,status,path,width,height,modelId,reason,System.currentTimeMillis())
-    suspend fun claimAsset(row: RaVisualAssetEntity) = dao.claimGeneratedAsset(
-        row.id, row.promptText, row.referenceAssetId, row.styleCardId, row.changeSummary, System.currentTimeMillis(),
-    ) == 1
     suspend fun failAsset(id:String,reason:String)=dao.failGeneratedAsset(id,reason,System.currentTimeMillis())
     suspend fun resetGeneratedAsset(id:String,prompt:String)=dao.resetGeneratedAsset(id,"PENDING",prompt,System.currentTimeMillis())
     suspend fun markAssetUser(id:String,path:String,width:Int,height:Int)=dao.updateUserAsset(id,path,width,height,System.currentTimeMillis())
-    suspend fun removeAsset(id:String):RaVisualAssetEntity? = database.withTransaction { dao.asset(id)?.also { dao.deleteAsset(id) } }
     suspend fun setPortraitPathIfEmpty(id:String,path:String):Boolean = database.withTransaction {
         val card=database.characterCardDao.cardByInternalId(id)?:return@withTransaction false
         if(card.portraitPath.isNotBlank()) return@withTransaction false

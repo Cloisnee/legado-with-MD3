@@ -168,11 +168,6 @@ data class MatchDecision(
 )
 
 @Serializable
-data class HistoryMatch(
-    @SerialName("results") val results: List<MatchDecision>,
-)
-
-@Serializable
 data class ClosedScriptLine(
     @SerialName("sliceNo") val sliceNo: Int,
     @SerialName("cardId") val cardId: String? = null,
@@ -180,9 +175,4 @@ data class ClosedScriptLine(
     @SerialName("instruction") val instruction: String = "",
     /** bit0 emotion, bit1 instruction, bit2 extra elements. */
     @SerialName("softFixed") val softFixed: Int = 0,
-)
-
-@Serializable
-data class ClosedScript(
-    @SerialName("lines") val lines: List<ClosedScriptLine>,
 )

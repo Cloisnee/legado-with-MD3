@@ -432,7 +432,7 @@ class PortraitVisualService(
                 headPrompt(card, doc, style),
             )
         }
-        val updated = CardDesign.clean(doc?.details?.appearance.orEmpty().joinToString("，") { it.value }, animal)
+        val updated = CardDesign.validPortrait(doc?.details?.appearance.orEmpty().joinToString("，") { it.value }, animal)
         val description = updated.ifBlank { doc?.portraitDesign.orEmpty().ifBlank { change.substringBefore(" · ") } }
         return CardDesign.joinPromptSegments(if (animal) "保持参考图中的同一主体身份，仅调整外观变化" else "保持参考图人脸身份，仅调整面部特征",
             headPrompt(card, doc, style, evolvedAppearance = description))
@@ -446,7 +446,7 @@ class PortraitVisualService(
         fun stableFact(text: String) = CardDesign.key(text).replace("头发", "发").replace("黑色", "黑").replace("银色", "银")
             .replace("眼睛", "眼").replace("双目", "眼").replace("双眼", "眼").replace("疤痕", "疤").replace("一道", "").replace("有", "")
         fun traits(d: CardDocument) = d.details.appearance.flatMap { fact ->
-            CardDesign.clean(fact.value, animal).split('，').filter { s ->
+            CardDesign.validPortrait(fact.value, animal).split('，').filter { s ->
                 s.isNotBlank() && listOf("暂时", "此刻", "一时", "染血", "神情", "表情", "眼神", "笑容", "化妆").none(s::contains) &&
                     (animal || s.traits().isNotEmpty() && faceWords.any(s::contains))
             }.map { it to fact.refs }

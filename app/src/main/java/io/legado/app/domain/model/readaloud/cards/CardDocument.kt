@@ -99,23 +99,6 @@ data class CardDocument(
     @SerialName("chapterPresence") val chapterPresence: List<ChapterPresence> = emptyList(),
 )
 
-/** 展示读最新 head，模型读冻结 snapshot，二者不得混用。 */
-@Serializable
-data class CardSnapshot(
-    @SerialName("internalId") val internalId: String,
-    @SerialName("bookKey") val bookKey: String,
-    @SerialName("cardId") val cardId: String,
-    @SerialName("chapterIndex") val chapterIndex: Int,
-    @SerialName("buildId") val buildId: String,
-    @SerialName("revisionHash") val revisionHash: String,
-    @SerialName("document") val document: CardDocument,
-)
-
-enum class ChapterCardState {
-    NO_CONTENT, CACHED, CARDS_BUILDING, CARDS_READY,
-    SCRIPT_BUILDING, SCRIPT_READY, FAILED, STALE,
-}
-
 object CardIds {
     private val official = Regex("正式编号_[1-9][0-9]*")
     private val temporary = Regex("临时编号_[1-9][0-9]*")

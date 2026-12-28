@@ -4,12 +4,9 @@ import io.legado.app.help.readaloud.voice.*
 import kotlinx.coroutines.CancellationException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-enum class VoiceDesignCapability { LOCAL_REF, CLOUD_ID }
-
 object VoiceSynthPlatforms {
     val kinds = listOf("chat", "voice_design", "voice_clone", "audio", "image")
-    data class Template(val id: String, val name: String, val baseUrl: String, val models: List<String>,
-        val capability: VoiceDesignCapability = VoiceDesignCapability.LOCAL_REF)
+    data class Template(val id: String, val name: String, val baseUrl: String, val models: List<String>)
     private const val MIMO = "https://api.xiaomimimo.com/v1"
     private const val FISH = "https://api.fish.audio/v1"
     private val fish = listOf("s3-pro-free", "s3-pro", "s2.1-pro-free", "s2.1-pro")
@@ -17,7 +14,7 @@ object VoiceSynthPlatforms {
         Template("mimo_vd", "小米 MiMo · 声音设计", MIMO, listOf("mimo-v2.5-tts-voicedesign")),
         Template("moss_vd", "MOSSLAND · 设计与云端复用", "https://api.moss.cn/v1", listOf("moss-voice-design-2.0")),
         Template("dashscope_vd", "阿里云百炼 · 设计与云端复用", "https://dashscope.aliyuncs.com/api/v1",
-            listOf("cosyvoice-v3.5-plus", "cosyvoice-v3.5-flash"), VoiceDesignCapability.CLOUD_ID),
+            listOf("cosyvoice-v3.5-plus", "cosyvoice-v3.5-flash")),
         Template("fish_vd", "Fish Audio · 原生设计", FISH, listOf("voice-design-1")),
         Template("custom", "自定义声音设计平台", "", emptyList()),
     )

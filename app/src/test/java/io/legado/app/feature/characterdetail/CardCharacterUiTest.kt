@@ -310,7 +310,7 @@ internal fun installArchiveViews(f: CardFirstIntegrationFixture) {
         single { CharacterManageViewModel(f.room.builds, f.catalog, get(), get(), f.designs, get(), f.maintenance) }
         single { BookCharacterArchiveViewModel(f.room.cards, f.visual) }
         single { CharacterDetailViewModel(RaCharacterRepository(f.room.cards),f.catalog,f.identities,f.planA,
-            f.room.chapters,f.room.cards,f.textProvider,ReadAloudVoicePoolRepository(f.app),RaPortraitRepository(f.app),f.visual,
+            f.room.chapters,f.room.cards,ReadAloudVoicePoolRepository(f.app),RaPortraitRepository(f.app),f.visual,
             get(), WordLibraryRepository(f.app), f.portraitVisual, f.imageScheduler, f.designs) }
     })
 }

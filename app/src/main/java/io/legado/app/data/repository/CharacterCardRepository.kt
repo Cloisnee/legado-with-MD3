@@ -802,9 +802,4 @@ class CharacterCardRepository(
         document.base.aliases.forEach { array.put(it.value) }
         return array.toString()
     }
-
-    private fun parseArray(json: String): List<String> = runCatching {
-        val array = JSONArray(json)
-        buildList { for (i in 0 until array.length()) array.optString(i).takeIf { it.isNotBlank() }?.let(::add) }
-    }.getOrDefault(emptyList())
 }

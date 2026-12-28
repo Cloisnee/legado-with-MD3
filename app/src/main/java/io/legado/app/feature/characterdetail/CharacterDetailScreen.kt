@@ -74,7 +74,6 @@ import io.legado.app.data.repository.RaVisualRepository
 import io.legado.app.data.repository.RaVoiceAuditionRepository
 import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.data.repository.ReadAloudVoicePoolRepository
-import io.legado.app.help.readaloud.analysis.ChapterTextProvider
 import io.legado.app.data.repository.WordLibraryRepository
 import io.legado.app.domain.gateway.RaBookIdentityGateway
 import io.legado.app.domain.gateway.RaCharacterGateway
@@ -180,7 +179,6 @@ class CharacterDetailViewModel(
     private val planA: RaPlanARepository,
     private val chapterCards: ChapterCardRepository,
     private val cards: CharacterCardRepository,
-    private val texts: ChapterTextProvider,
     internal val voicePool: ReadAloudVoicePoolRepository,
     private val portraits: RaPortraitRepository,
     private val visual: RaVisualRepository,
