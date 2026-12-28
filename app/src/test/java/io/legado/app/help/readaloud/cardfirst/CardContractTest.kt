@@ -62,8 +62,8 @@ class CardContractTest {
         }
         val s2Bytes = requireNotNull(javaClass.classLoader?.getResourceAsStream("cardfirst/prompts/2_S2历史人物卡比对.txt")).use { it.readBytes() }
         assertArrayEquals(s2Bytes, CardPrompts.DEFAULT_S2.toByteArray(Charsets.UTF_8))
-        assertEquals(24, CardPrompts.SCHEMA_VERSION)
-        assertEquals(24, io.legado.app.help.readaloud.analysis.AnalysisConfigStore.PROMPT_SCHEMA_VERSION)
+        assertEquals(25, CardPrompts.SCHEMA_VERSION)
+        assertEquals(25, io.legado.app.help.readaloud.analysis.AnalysisConfigStore.PROMPT_SCHEMA_VERSION)
         resources.forEach { (path, prompt) ->
             listOf("阶段1", "阶段2", "阶段3", "阶段一", "阶段二", "阶段三", "detailAdds", "detailRemoves", "\"resolve\"")
                 .forEach { forbidden -> assertFalse("$path contains forbidden token $forbidden", prompt.contains(forbidden)) }
@@ -691,4 +691,18 @@ class CardContractTest {
         }
         assertTrue(CardDesign.delta(old, old.copy(portraitDesign = "$oldText；；")).isEmpty())
     }
+    @Test fun v25CanonicalDigestsAndAttributionRules() {
+        fun digest(text: String) = java.security.MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray()).toHexString()
+        val first = CardPrompts.DEFAULT_S1
+        val third = CardPrompts.DEFAULT_S3
+        assertEquals("4c31c4ef28a5828eb156b5fcbe235576073080e75022be184b30b6dedf85e96f", digest(first))
+        assertEquals("50db55e4c978f617f9f32400bf11d432e7a9c205d526202a360a5cb87ed4366a", digest(third))
+        assertTrue(first.encodeToByteArray().size * 10 <= 43242 * 7)
+        assertTrue("网友热评" in first && "弹幕" in first && "网友A" in first)
+        assertTrue("自由间接引语式内心" in third && "第三方客观心理概括" in third)
+        assertEquals(14, first.lineSequence().count { it.matches(Regex("""\[\d+] .+""")) })
+        assertEquals(9, ClosedScriptContract.decode(third.lineSequence().single { it.startsWith("{\"lines\":") },
+            9, (1..3).map { "正式编号_$it" }.toSet()).lines.size)
+    }
+
 }
