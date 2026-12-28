@@ -142,6 +142,8 @@ internal data class CharacterDetailUiState(
     val chapterLabels: ImmutableMap<Int, String> = persistentMapOf(),
     val preview: CardReferencePreview? = null,
     val portraitPath: String = "",
+    val portraitPreviewPrompt: String = "",
+    val portraitPreviewSource: String = "",
     val targetChapter: Int? = null,
     val chapterChoices: ImmutableList<Int> = persistentListOf(),
     val deletion: io.legado.app.data.repository.ImageImpact? = null,
@@ -279,7 +281,10 @@ class CharacterDetailViewModel(
                 _state.value = CharacterDetailUiState(bookKey = bookKey, loading = false)
                 return@launch
             }
-            val document = characters.document(id)
+            val entity = cards.card(id)
+            val document = entity?.let { cards.document(it) }
+            val preview = if (entity != null && document != null && document.portraitDesign.isBlank())
+                io.legado.app.help.readaloud.visual.portraitAggregatePreview(entity, document) else null
             val identitiesForBook = identities.identitiesOf(bookKey)
             val book = catalog.booksWithData().firstOrNull { it.bookKey == bookKey }
             val activeIdentity = identitiesForBook.firstOrNull { it.bookUrl == book?.bookUrl }
@@ -300,6 +305,8 @@ class CharacterDetailViewModel(
                 bookUrl = book?.bookUrl ?: activeIdentity?.bookUrl.orEmpty(),
                 actor = actor,
                 document = document,
+                portraitPreviewPrompt = preview?.text.orEmpty(),
+                portraitPreviewSource = preview?.renderedSource.orEmpty(),
                 aliases = characters.aliasesOf(id).map { it.surface }
                     .let { CardAliasProjection.visible(actor.displayName, it).toImmutableList() },
                 lockedFields = planA.overrides(bookKey, id)
@@ -621,8 +628,17 @@ fun CharacterDetailRouteScreen(
                         }
                         AppText("声音 · $source",style=LegadoTheme.typography.bodySmall)
                         if (owner==null && document.base.roleType.value=="核心") DesignLine("声音设计提示词", document.voiceDesign) { openEdit("voiceDesign", document.voiceDesign) }
-                        AppText("画像 · ${if (document.portraitSource=="模型") "模型原词" else document.portraitSource.ifBlank { "未设置" }}",style=LegadoTheme.typography.bodySmall)
+                        val imageSource = when {
+                            document.portraitDesign.isBlank() -> "未设置（出图时将使用${state.portraitPreviewSource}）"
+                            document.portraitSource == "手动" -> "手动"
+                            else -> "模型原词"
+                        }
+                        AppText("画像 · $imageSource", style = LegadoTheme.typography.bodySmall)
                         DesignLine("画像设计提示词", document.portraitDesign) { openEdit("portraitDesign", document.portraitDesign) }
+                        if (state.portraitPreviewPrompt.isNotBlank()) {
+                            AppText("当前聚合预览：${state.portraitPreviewPrompt}", style = LegadoTheme.typography.bodySmall,
+                                color = LegadoTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
                 item("voice") {

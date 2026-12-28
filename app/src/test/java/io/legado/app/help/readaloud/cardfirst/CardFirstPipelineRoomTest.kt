@@ -548,4 +548,27 @@ class CardFirstPipelineRoomTest {
             }
         }
     }
+    @Test fun r4CrowdAndReviewersShareACitationAndReachTheClosedScriptRoster() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val names = listOf("顾客A", "网友A", "网友B")
+            val input = f.input(text = "顾客们和网友们在热评里议论：好看！")
+            f.response = { request -> if (request.getString("model") != "stage1") f.defaultResponse(request) else {
+                val cards = names.mapIndexed { i, name ->
+                    val c = JSONObject(f.newCardResponse(name)).getJSONArray("newCards").getJSONObject(0)
+                    c.getJSONObject("base").getJSONObject("roleType").put("value", "路人")
+                    c.put("tempId", "临时编号_${i + 1}")
+                }
+                JSONObject().put("newCards", JSONArray(cards)).toString()
+            } }
+            assertTrue(f.pipeline.ensureCards(input, AiPriority.P3_BACKGROUND) is CardsOutcome.Ready)
+            val published = f.room.cards.cards(f.bookKey)
+            assertEquals(3, published.size)
+            assertEquals(names.toSet(), published.map { it.displayName.substringBefore('【') }.toSet())
+            for (actor in published) assertEquals(1, requireNotNull(f.room.cards.document(actor)).chapterPresence.single().refs.single().sliceNo)
+            assertTrue(f.pipeline.ensureScript(input,AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            val cards = f.user(f.requests.first { it.getString("model") == "stage3" }).getJSONArray("cards")
+            assertEquals(published.map { it.cardId }.toSet(), List(cards.length()) { cards.getJSONObject(it).getString("id") }.toSet())
+        }
+    }
+
 }

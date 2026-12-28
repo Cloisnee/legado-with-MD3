@@ -71,7 +71,7 @@ class PresenceR2Test {
           "baseUpdates":{"age":{"value":"老年","reason":"妹妹提到她","ev":[1]}},
           "detailUpdates":{"appearance":[{"action":"add","value":"悲伤","reason":"泪水滑落说明她很难过","ev":[1]}]}}]}"""
         val revision = CardExtractionContract.decodeChapter(raw, slices, history).extraction.revisions.single()
-        assertNull("kinship-only overlap must not certify age", revision.baseUpdates?.age)
+        assertEquals(ExtractionFact("老年", "妹妹提到她", listOf(1)), revision.baseUpdates?.age)
         assertEquals("a concrete phrase in this fact's own slice remains supported", "悲伤",
             revision.detailUpdates.appearance.single().value)
 
@@ -82,8 +82,8 @@ class PresenceR2Test {
             "age":{"value":"老年","reason":"妹妹提到她","ev":[1]}}}],"revisions":[]}"""
         val newSlice = listOf(ChapterSlice(1, 0, 1, 0, 8, "顾言站在窗边。"))
         val fresh = CardExtractionContract.decodeChapter(newCard, newSlice, emptyList()).extraction.newCards.single()
-        assertTrue("presence/name evidence cannot be copied onto gender", fresh.base.gender.ev.isEmpty())
-        assertTrue("presence/name evidence cannot be copied onto age", fresh.base.age.ev.isEmpty())
+        assertEquals(listOf(1), fresh.base.gender.ev)
+        assertEquals(listOf(1), fresh.base.age.ev)
     }
 
     @Test fun changeDisplayJoinsOnlyOneSeparatorAndKeepsBusinessValuesUntouched() {
@@ -160,7 +160,8 @@ class PresenceR2Test {
         val (mixed,mixedCard)=run(""""slices":[0,"2",2,3,"5-8",3.5,true,99],""","妹妹主动发来消息，称林溪为姐，符合妹妹身份")
         assertEquals(listOf(2,3),mixed.extraction.revisions.single().appearanceEv.single().slices)
         assertEquals(setOf(2,3),mixedCard?.changeRefs?.map { it.sliceNo }?.toSet())
-        for (badSlices in listOf("", "\"slices\":[55],", "\"slices\":[4],")) {
+        assertEquals(listOf(4), run("\"slices\":[4],", "妹妹主动发来消息，称林溪为姐，符合妹妹身份").second?.changeRefs?.map { it.sliceNo })
+        for (badSlices in listOf("", "\"slices\":[55],")) {
             val (onlyReason,card)=run(badSlices,"妹妹主动发来消息，称林溪为姐，符合妹妹身份")
             assertEquals(emptyList<Int>(),onlyReason.extraction.revisions.single().appearanceEv.single().slices)
             assertEquals("APPEAR",card?.changeOp); assertTrue(card?.changeRefs.orEmpty().isEmpty())
@@ -179,7 +180,7 @@ class PresenceR2Test {
         for (bad in listOf(raw.replace("_1","_5"),raw.replace("\"id\":","\"id\":0,\"id\":"))) {
             assertTrue(runCatching { CardExtractionContract.decodeChapter(bad,slices,h) }.exceptionOrNull() is CardContractException)
         }
-        assertTrue(CardExtractionContract.decodeChapter(raw,slices,h + history(2,"林青")).extraction.revisions.isEmpty())
+        assertEquals("正式编号_1", CardExtractionContract.decodeChapter(raw,slices,h + history(2,"林青")).extraction.revisions.single().id)
     }
 
     @Test fun separateReasonsAndMissingLocationsDoNotBorrowSlices() {
@@ -207,25 +208,31 @@ class PresenceR2Test {
 
     @Test fun newNamesAndActionsCannotSelfCertifyMergesRenamesOrAge() {
         val people = listOf(history(5, "程小雨"), history(4, "林溪"))
-        fun check(text: String, why: String = "程小雨端着茶走进房间") : CardRevision? {
-            val fact = ExtractionFact("方晴", "端着茶走进房间", listOf(1))
-            val rev = CardRevision("正式编号_5", BaseUpdates(name = fact, addAliases = listOf(fact), age = fact.copy(value = "老年")),
-                mergeInto = CardMerge("正式编号_4", "端着茶走进房间", listOf(1)),
+        fun check(text: String, why: String = "程小雨端着茶走进房间", reason: String = "信件揭开了两重身份",
+            ev: List<Int> = listOf(1)): CardRevision? {
+            val fact = ExtractionFact("方晴", reason, ev)
+            val rev = CardRevision("正式编号_5", BaseUpdates(name = fact, addAliases = listOf(fact.copy(value = "晴晴")), age = fact.copy(value = "老年")),
+                mergeInto = CardMerge("正式编号_4", reason, ev),
                 appearanceEv = listOf(AppearanceEvidence("出场", listOf(1), why)))
             val json = CardExtractionContract.encode(CardExtraction(listOf(rev)))
             return CardExtractionContract.decodeChapter(json, listOf(ChapterSlice(1,0,1,0,text.length,text)), people)
                 .extraction.revisions.singleOrNull()
         }
-        val stranger = requireNotNull(check("方晴端着茶走进房间。"))
-        assertNull(stranger.baseUpdates); assertTrue(stranger.appearanceEv.single().slices.isEmpty())
+        val stranger = requireNotNull(check("方晴端着茶走进房间。", ev = emptyList()))
+        assertNull(stranger.baseUpdates?.name); assertNull(stranger.mergeInto)
+        assertEquals(listOf(1), stranger.appearanceEv.single().slices)
         for (line in listOf("程小雨端着茶走进房间。", "程小雨端着茶走进房间，林溪正等她。", "程小雨并不是林溪。")) {
-            val result = requireNotNull(check(line))
-            assertNull(result.baseUpdates); assertNull(result.mergeInto)
+            for (reason in listOf("根据上下文", "推断方晴就是林溪", "前情说过她的真名")) {
+                val result = requireNotNull(check(line, reason = reason))
+                assertNull(result.baseUpdates?.name); assertNull(result.mergeInto)
+                assertTrue(result.baseUpdates?.addAliases.orEmpty().isEmpty())
+                if (ChapterEvidence.inferred(reason)) assertEquals(emptyList<Int>(), result.baseUpdates?.age?.ev)
+            }
         }
         assertEquals("方晴", check("程小雨本名方晴。")?.baseUpdates?.name?.value)
         assertEquals("正式编号_4", check("程小雨就是林溪。")?.mergeInto?.id)
-        for (age in listOf("65岁", "七十岁", "老年")) assertEquals("老年", check("程小雨已经$age。")?.baseUpdates?.age?.value)
-        assertNull(check("程小雨已经64岁。")?.baseUpdates)
+        for (age in listOf("65岁", "七十岁", "老年", "64岁")) assertEquals("老年", check("程小雨已经$age。")?.baseUpdates?.age?.value)
+        assertNull(check("程小雨已经64岁。", ev = listOf(2))?.baseUpdates?.name)
         listOf("本章有出现", "出现过", "本章有出场", "登场", "程小雨本章有出现").forEach { why ->
             assertNull(why, check("灯灭了。", why))
         }
@@ -240,7 +247,9 @@ class PresenceR2Test {
                 "summary":{"text":"$summary","ev":[$n]},"event":{"text":"在校执教已八年。","ev":[$n]}}]}""",
             slices, listOf(history(5,"程小雨"), history(4,"林溪"))).extraction.revisions.single()
         assertEquals(summary, read(1).summary?.text); assertEquals("在校执教已八年。", read(1).event?.text)
-        assertNull(read(2).summary); assertNull(read(2).event)
+        assertEquals(ExtractionText(summary, listOf(2)), read(2).summary)
+        assertEquals(ExtractionText("在校执教已八年。", listOf(2)), read(2).event)
+        assertNull(read(3).summary); assertNull(read(3).event)
     }
 
     @Test fun kinshipDoesNotLocateAnotherFamilyAndUniqueAnonymousSpeechDoesNotNameTheAddressee() {
@@ -252,7 +261,7 @@ class PresenceR2Test {
             return CardExtractionContract.decodeChapter(raw, listOf(ChapterSlice(1,0,1,0,text.length,text)),
                 listOf(old, history(4,"林溪"))).extraction.revisions.single().appearanceEv.single().slices
         }
-        assertEquals(emptyList<Int>(), check("张三的妹妹正在修车。"))
+        assertEquals(listOf(1), check("张三的妹妹正在修车。"))
         assertEquals(listOf(1), check("林溪的妹妹发来消息。"))
         val line = "“程小雨，等等！”"
         val witness = NewCard("临时编号_1", ExtractionBase(ExtractionFact("同学"), ExtractionFact("路人"),
@@ -278,8 +287,8 @@ class PresenceR2Test {
             val view = io.legado.app.help.readaloud.visual.headPromptPlan(card, doc, style)
             assertTrue(doc.base.age.refs.isEmpty() && doc.base.gender.refs.isEmpty())
             assertEquals("", doc.portraitSource); assertEquals("", doc.portraitDesign)
-            assertEquals("保守兜底", view.renderedSource); assertFalse("年轻男子" in view.text)
-            assertEquals("单人主体，画面仅此一人，人形主体", view.text.substringBefore('。'))
+            assertEquals("本地聚合", view.renderedSource); assertTrue("年轻男子" in view.text)
+            assertEquals("单人主体，画面仅此一人，年轻男子", view.text.substringBefore('。'))
         }
     }
     @Test fun acceptedAliasAndDescriptiveNameTraceOnlyTheirOwnCitedActionChain() {
@@ -320,6 +329,33 @@ class PresenceR2Test {
         val equivalent = before.copy(summary = CardText("旧综述。"),
             details = CardDetails(identity = listOf(CardFact("教师", "新证据"))))
         assertEquals(emptyList<String>(), CardDesign.delta(before, equivalent))
+    }
+
+    @Test fun r4FactsKeepParaphrasesAndFilterBlankInvalidAndInferredCitations() {
+        val text = "顾客们远远地看见奶奶走来，" + "人头攒动，".repeat(10) + "那团小家伙朝她扑过去。"
+        val rows = listOf(ChapterSlice(1,0,1,0,text.length,text), ChapterSlice(2,1,1,0,1," "))
+        val cited = listOf(1,2,3,1)
+        fun fact(value: String, why: String = "从叙述得知它尚未长成") = ExtractionFact(value, why, cited)
+        val card = NewCard("临时编号_1", ExtractionBase(fact("小五"),fact("核心"),fact("男", "称为小公犬"),
+            fact("幼年"), bodyForm = fact("非人形")), details = ExtractionDetails(
+            appearance = listOf(fact("火红皮毛"),fact("未知"),fact("方脸", "出现了"),fact("白毛").copy(ev=listOf(2,3))),
+            personality = listOf(fact("亲人"),fact("多疑","推测为多疑"))), doubts = listOf(fact("疑有分魂")),
+            relations = listOf(ExtractionRelation(null,"李婆婆","祖母","曾祖辈照料幼兽",cited)),
+            appearanceEv = listOf(AppearanceEvidence("出场", cited, "小五扑向了祖母")),
+            portraitDesign = "幼年雄性火犬，火红皮毛（注：想象），吊坠")
+        fun decode(c: NewCard) = CardExtractionContract.decodeChapter(CardExtractionContract.encode(
+            CardExtraction(newCards = listOf(c))), rows, emptyList()).extraction.newCards.single()
+        val result = decode(card)
+        assertEquals("非人形", result.base.bodyForm?.value)
+        assertEquals(listOf(1), result.base.bodyForm?.ev); assertEquals(listOf(1), result.appearanceEv.single().slices)
+        assertEquals(listOf(1), result.base.age.ev); assertEquals(listOf(1), result.base.gender.ev)
+        assertEquals("火红皮毛", result.details.appearance.single().value); assertEquals("亲人", result.details.personality.single().value)
+        assertEquals("祖母", result.relations.single().relation); assertEquals("疑有分魂", result.doubts.single().value)
+        assertEquals("幼年雄性火犬，火红皮毛", result.portraitDesign)
+        val inferred = decode(card.copy(base = card.base.copy(gender=fact("女","常识推断"),age=fact("青年","默认"),
+            bodyForm=fact("人形")), portraitDesign="年轻女子，短发，吊坠"))
+        assertTrue(inferred.base.gender.ev.isEmpty()); assertTrue(inferred.base.age.ev.isEmpty())
+        assertEquals("年轻女子，短发", inferred.portraitDesign)
     }
 
 }

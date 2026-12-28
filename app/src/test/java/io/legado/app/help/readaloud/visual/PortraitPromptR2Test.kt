@@ -49,8 +49,8 @@ class PortraitPromptR2Test {
         val card = RaCardEntity("id", "b", "正式编号_1", 1, "员工", gender = "男", ageBand = "青年", cardDocumentJson = "{}")
         fun doc(reason: String) = CardDocument(CardBase(CardFact("员工", "原文"), CardFact("路人", "原文"),
             CardFact("男", reason), CardFact("青年", reason)), summary = CardText("员工"))
-        assertEquals("单人角色", card.features(doc("默认")))
-        assertEquals("单人角色", card.features(null))
+        assertEquals("年轻男子", card.features(doc("默认")))
+        assertEquals("年轻男子", card.features(null))
         assertEquals("年轻男子", card.features(doc("用户手动修改")))
     }
 
@@ -64,8 +64,8 @@ class PortraitPromptR2Test {
         val later = earlier.copy(base = earlier.base.copy(age = fact("少年",1)),
             details = CardDetails(appearance = listOf(fact("黑发、吊坠、注释",1)), personality = listOf(fact("沉静",1))))
         val a = headPromptPlan(card, earlier, style)
-        assertEquals("本地聚合", a.renderedSource); assertTrue("女性人物" in a.text)
-        assertFalse("少女" in a.text || "黑发" in a.text || "沉静" in a.text)
+        assertEquals("本地聚合", a.renderedSource); assertTrue("十几岁少女" in a.text)
+        assertFalse("黑发" in a.text || "沉静" in a.text)
         for (value in listOf("", "资料不足，无法生成")) {
             val b = headPromptPlan(card, later.copy(portraitDesign = value), style)
             assertEquals("本地聚合", b.renderedSource)
@@ -101,4 +101,20 @@ class PortraitPromptR2Test {
         val hostFace = host.copy(portraitDesign = "宿主的面貌，银发，慈眉善目", portraitSource = "模型")
         assertEquals("单人主体，画面仅此一人，宿主的面貌，银发，慈眉善目", headPrompt(card, hostFace, style).substringBefore('。'))
     }
+    @Test fun r4AggregateUsesSnapshotWithoutRefsAndIsTheExactRenderedSubject() {
+        val card = RaCardEntity("c", "book", "正式编号_1", 1, "小五(兽态)【第3章】", cardDocumentJson="{}")
+        fun f(v: String) = CardFact(v, "常识推断")
+        val doc = CardDocument(CardBase(f("小五"),f("核心"),f("女"),f("幼年"),bodyForm=f("非人形")),
+            details = CardDetails(identity = listOf(f("灵兽"), f("幼火犬"), f("第三项")), appearance = listOf(f("橙色皮毛，吊坠")),
+                personality = listOf(f("沉稳"), f("机敏"), f("温顺"))), summary=CardText("小五"))
+        val style = RaVisualRepository.EffectiveStyle(VisualStyleCard("w", "水彩", "", "水彩"), null, "", "", "")
+        val preview = portraitAggregatePreview(card, doc)
+        assertEquals("单一主体，画面仅此一个主体：小五（灵兽、幼火犬），幼年态，橙色皮毛，神态气质：沉稳、机敏", preview.text)
+        assertEquals(preview.text, headPromptPlan(card, doc, style).text.substringBefore('。'))
+        assertEquals("本地聚合", preview.renderedSource); assertEquals("", doc.portraitDesign)
+        val human = doc.copy(base = doc.base.copy(bodyForm=f("人形")), details = doc.details.copy(appearance=listOf(f("卷发，外套，鼻尖小痣"))))
+        assertEquals("单人主体，画面仅此一人，年幼女孩，卷发，鼻尖小痣，神态气质：沉稳、机敏", portraitAggregatePreview(card, human).text)
+        assertEquals("保守兜底", portraitAggregatePreview(card, doc.copy(portraitSource="手动")).renderedSource)
+    }
+
 }

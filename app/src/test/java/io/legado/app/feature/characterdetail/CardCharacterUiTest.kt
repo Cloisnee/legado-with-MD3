@@ -244,6 +244,23 @@ class CardCharacterUiTest {
         compose.onNodeWithText("永久删除 2 个角色？").assertDoesNotExist()
     }
 
+    @Test fun r4PreviewIsVisibleUntilAHandwrittenDesignIsSaved() {
+        compose.setContent { AppTheme(AppUiConfiguration(appShell=AppShellSettings(composeEngine="md3"))) {
+            CharacterDetailRouteScreen(f.bookKey,id,{}, { _,_,_-> }, {})
+        } }
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("detail-photo").fetchSemanticsNodes().isNotEmpty() }
+        val list = compose.onNodeWithTag("archive-detail")
+        val preview = "当前聚合预览：单人主体，画面仅此一人，年轻男子"
+        list.performScrollToNode(hasText(preview))
+        compose.onNodeWithText("画像 · 未设置（出图时将使用本地聚合）").assertExists()
+        compose.onNodeWithText(preview).assertExists()
+        val vm = org.koin.core.context.GlobalContext.get().get<CharacterDetailViewModel>()
+        compose.runOnIdle { vm.onIntent(ArchiveIntent.EditBase("portraitDesign", "银白短发", true)) }
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("画像 · 手动").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("银白短发").assertExists()
+        compose.onNodeWithText(preview).assertDoesNotExist()
+    }
+
     @Test fun archiveShowsDesignSourcesAndConfirmsBothImageGenerations() {
         val base = io.legado.app.data.entities.readaloud.RaVisualAssetEntity("baseline",f.bookKey,"portrait_base",id,
             styleCardId="style",source="user")
