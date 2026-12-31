@@ -1,6 +1,6 @@
 package io.legado.app.domain.usecase
 
-import io.legado.app.data.entities.readaloud.RaDirectionLineEntity
+import io.legado.app.data.entities.readaloud.RaChapterBuildEntity
 import io.legado.app.data.entities.readaloud.RaSegmentEntity
 import io.legado.app.data.repository.ChapterCardRepository
 import io.legado.app.data.repository.ReadAloudCatalogRepository
@@ -97,8 +97,7 @@ class PrepareChapterSpeechPlanUseCase(
         val build = chapterCards.build(bookKey, sourceKey, chapterIndex)
         val ready = build?.takeIf { it.state == "SCRIPT_READY" && it.contentHash == contentHash }
         if (ready != null) {
-            readyItems(bookUrl, bookKey, sourceKey, chapterIndex, contentHash, ready.analysisId.orEmpty(), analysisContext, input.generation)
-                ?.let { return it }
+            return readyItems(bookUrl, ready, analysisContext, input.generation, onBlocked)
         }
         if (readyOnly) return blocked(BlockReason.ANALYSIS_FAILED, "本章剧本尚未就绪")
         val missing = pipeline.missingCardModelReason(bookKey, sourceKey, chapterIndex, contentHash)
@@ -116,11 +115,7 @@ class PrepareChapterSpeechPlanUseCase(
             is ScriptOutcome.Ready -> {
                 val current = chapterCards.build(bookKey, sourceKey, chapterIndex)
                 if (current?.state == "SCRIPT_READY" && current.contentHash == contentHash) {
-                    readyItems(
-                        bookUrl, bookKey, sourceKey, chapterIndex, contentHash,
-                        current.analysisId.orEmpty(), analysisContext,
-                        input.generation.takeIf { outcome.fromCache },
-                    )?.let { return it }
+                    return readyItems(bookUrl, current, analysisContext, input.generation.takeIf { outcome.fromCache }, onBlocked)
                 }
                 return blocked(BlockReason.ANALYSIS_FAILED, "【朗读准备·$label】剧本结果为空，已暂停朗读")
             }
@@ -145,18 +140,22 @@ class PrepareChapterSpeechPlanUseCase(
 
     private suspend fun readyItems(
         bookUrl: String,
-        bookKey: String,
-        sourceKey: String,
-        chapterIndex: Int,
-        contentHash: String,
-        analysisId: String,
+        build: RaChapterBuildEntity,
         analysisContext: AiSchedulerContext?,
         cachedGeneration: Long?,
-    ): PlanOutcome.Ready? {
-        if (analysisId.isBlank()) return null
-        val entities = chapterCards.scripts(analysisId)
-        if (entities.isEmpty()) return null
-        val lines: List<RaDirectionLineEntity> = chapterCards.lines(analysisId)
+        onBlocked: (String) -> Unit,
+    ): PlanOutcome {
+        val (entities, lines) = try {
+            chapterCards.verifyPublishedScript(build)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val message = "【朗读准备】${e.message ?: "剧本校验失败"}，已暂停朗读"
+            onBlocked(message)
+            return PlanOutcome.Blocked(BlockReason.ANALYSIS_FAILED, message)
+        }
+        if (entities.isEmpty()) return PlanOutcome.Ready(emptyList())
+        val bookKey = build.bookKey
         val emotion = lines.mapNotNull { line ->
             line.emotionTag.takeIf { it.isNotBlank() }?.let { line.segmentId to it }
         }.toMap()
@@ -164,7 +163,7 @@ class PrepareChapterSpeechPlanUseCase(
             line.instruction.takeIf { it.isNotBlank() }?.let { line.segmentId to it }
         }.toMap()
         val segments = entities.map { it.toDomain() }
-        soundscape.schedule(bookUrl, bookKey, sourceKey, chapterIndex, contentHash, analysisId,
+        soundscape.schedule(bookUrl, bookKey, build.sourceKey, build.chapterIndex, build.contentHash, requireNotNull(build.analysisId),
             entities, raBuild.generation(), analysisContext)
         return PlanOutcome.Ready(
             buildSpeechPlan(

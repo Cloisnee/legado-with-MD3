@@ -119,6 +119,34 @@ class PrepareChapterSpeechPlanUseCaseFenceTest {
         }
     }
 
+    @Test fun missingSlicesBlockReadyPlaybackAndPreloadBeforeAnyDirectorOrVoiceRequest() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val input = f.input(0, "雨声渐远，天色初明。")
+            f.response = { if (it.getString("model") == "stage1") """{"revisions":[],"newCards":[]}""" else f.defaultResponse(it) }
+            assertTrue(f.pipeline.ensureScript(input, AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            val build = requireNotNull(f.room.chapters.build(f.bookKey, f.sourceKey, 0))
+            val id = requireNotNull(build.analysisId)
+            assertEquals(input.paragraphs.single().text, f.room.chapters.scripts(id).single().text)
+            f.db.chapterCardDao.deleteSlicesOfAnalysis(f.bookKey, id)
+            val plans = f.db.raDirectionDao.plansOfBook(f.bookKey)
+            f.requests.clear()
+            val prepare = useCase(f)
+            val blocked = mutableListOf<String>()
+            for (preload in listOf(true, false)) {
+                val result = prepare(f.book.bookUrl, f.bookKey, f.sourceKey, 0, input.paragraphs,
+                    readyOnly = preload, onBlocked = { blocked += it })
+                assertTrue(result.toString(), result is PlanOutcome.Blocked)
+                assertEquals(BlockReason.ANALYSIS_FAILED, (result as PlanOutcome.Blocked).reason)
+                assertTrue(result.message.contains("本章剧本原片不完整，请重新分析"))
+                assertEquals(result.message, blocked.last())
+            }
+            assertEquals(2, blocked.size)
+            assertEquals(plans, f.db.raDirectionDao.plansOfBook(f.bookKey))
+            assertEquals(build, f.room.chapters.build(f.bookKey, f.sourceKey, 0))
+            assertTrue(f.requests.isEmpty())
+        }
+    }
+
     @Test fun multiSpeakerRequiresModelAndPreloadNeverStartsAnAnalysis() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val prepare = useCase(f)

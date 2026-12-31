@@ -434,6 +434,8 @@ class CardFirstPipeline(
                     previousMappings = samePeople(input, extraction, previousRow?.cardBuildId, words),
                 )
             } catch (e: CardContractException) {
+                chapterCards.discardRejected(input.bookKey,input.sourceKey,input.chapterIndex,input.contentHash,input.generation,
+                    mapOf(STAGE_CARDS_DRAFT to s1Fingerprint,STAGE_CARDS_MATCHED to s2Fingerprint))
                 return@withContext CardsOutcome.Failed("发布计划被拒：${e.message}")
             }
             val candidate = chapterCards.candidate(publication, input.bookKey, input.sourceKey, input.chapterIndex,
@@ -499,7 +501,13 @@ class CardFirstPipeline(
             val playable = published?.state == "SCRIPT_READY" && published.contentHash == input.contentHash && cardsRow != null
             if (!input.rebuildCards && input.rebuildScript && !playable) return@withContext ScriptOutcome.Failed("仅剧本模式要求本源同正文的剧本与名册")
             if (!input.rebuildCards && !input.rebuildScript && playable) {
-                return@withContext ScriptOutcome.Ready(chapterCards.scripts(requireNotNull(published.analysisId)).size, fromCache = true)
+                return@withContext try {
+                    ScriptOutcome.Ready(chapterCards.verifyPublishedScript(published).segments.size, fromCache = true)
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (e: Exception) {
+                    ScriptOutcome.Failed(e.message ?: "本章剧本原片不完整，请重新分析")
+                }
             }
             val frozen = freeze(input)
             if (input.expectedParent != null && frozen.parent != input.expectedParent) return@withContext ScriptOutcome.Stale
@@ -688,7 +696,10 @@ class CardFirstPipeline(
                 }
             }
             val overrides = chapterCards.overrides(input.bookKey, input.chapterIndex, input.sourceKey, input.contentHash)
-            val merged = CardSegmentMerger.merge(segments, emotionBySeq, instructionBySeq, overrides)
+            val merged = CardSegmentMerger.merge(segments, emotionBySeq, instructionBySeq, overrides).map { row ->
+                val name = documents[row.characterId]?.base?.name?.value
+                if (name != null && row.surfaceName != name) row.copy(surfaceName = name) else row
+            }
             val usedInternal = merged.mapNotNull { it.characterId }.distinct()
             val usedCards = usedInternal.map { internal ->
                 CardVoiceCasting.UsedCard(internal, documents[internal] ?: return@withContext ScriptOutcome.Failed("人工目标不在当章名册"))

@@ -146,6 +146,17 @@ class ChapterCardRepository(
                 if (build.state == "SCRIPT_READY" && (analysis == null || analysis.contentHash != contentHash || analysis.bookKey != bookKey ||
                     analysis.chapterIndex != chapterIndex || analysis.cardBuildId != key.first || analysis.status != "RESOLVED" ||
                     analysis.splitterVersion != ChapterSlicer.VERSION || analysis.resolverVersion != "cards_v1.0")) return@withTransaction false
+                if (build.state == "SCRIPT_READY") {
+                    try {
+                        verifyPublishedScript(build)
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        throw cancel
+                    } catch (_: IllegalArgumentException) {
+                        return@withTransaction false
+                    } catch (_: IllegalStateException) {
+                        return@withTransaction false
+                    }
+                }
                 val now = System.currentTimeMillis()
                 chapterCardDao.upsert(original.copy(
                     id = stableId("$bookKey|$sourceKey|$chapterIndex|$contentHash"),
@@ -794,11 +805,50 @@ class ChapterCardRepository(
         })
     }
 
-    suspend fun scripts(analysisId: String): List<RaSegmentEntity> = withContext(Dispatchers.IO) {
+    internal data class PublishedSpeech(val segments: List<RaSegmentEntity>, val lines: List<RaDirectionLineEntity>)
+
+    /** 共享源沿用原件 owner；合法空章也必须有完整的 0 片凭据。演绎和段在同一快照读出。 */
+    internal suspend fun verifyPublishedScript(build: RaChapterBuildEntity): PublishedSpeech {
+        val invalid = "本章剧本原片不完整，请重新分析"
+        val id = build.analysisId ?: error(invalid)
+        return database.withTransaction {
+            val analysis = buildDao.getAnalysisById(id) ?: error(invalid)
+            check(build.state == "SCRIPT_READY" && analysis.status == "RESOLVED" &&
+                analysis.bookKey == build.bookKey && analysis.chapterIndex == build.chapterIndex &&
+                analysis.contentHash == build.contentHash && analysis.cardBuildId == build.cardBuildId &&
+                analysis.splitterVersion == ChapterSlicer.VERSION) { invalid }
+            val original = chapterCardDao.original(build.bookKey,build.cardBuildId) ?: error(invalid)
+            check(original.contentHash == analysis.contentHash && original.chapterIndex == build.chapterIndex &&
+                original.expectedN == analysis.expectedN && original.sliceDigest == analysis.sliceDigest &&
+                original.splitterVersion == analysis.splitterVersion && original.emptyReason == analysis.emptyReason) { invalid }
+            val rows = chapterCardDao.slices(build.bookKey, id)
+            check(rows.size == analysis.expectedN && rows.all {
+                it.chapterIndex == build.chapterIndex && it.contentHash == build.contentHash &&
+                    it.splitterVersion == analysis.splitterVersion
+            } && analysis.emptyReason == (if (rows.isEmpty()) PublicationProof.EMPTY else "")) { invalid }
+            val slices = PublicationProof.read(rows)
+            val segments = buildDao.segments(id)
+            val plan = directionDao.plan(id, "LINE_PERFORMANCE") ?: error(invalid)
+            check(plan.id == "line_$id" && plan.status == "READY" && plan.bookKey == build.bookKey &&
+                plan.chapterIndex == build.chapterIndex) { invalid }
+            val lines = directionDao.lines(plan.id)
+            check(segments.all { it.bookKey == build.bookKey && it.chapterIndex == build.chapterIndex } &&
+                PublicationProof.original(slices) == analysis.sliceDigest &&
+                PublicationProof.script(id, slices, segments, lines) == analysis.scriptDigest) { invalid }
+            check(buildDao.getBuild(build.bookKey, build.sourceKey, build.chapterIndex)?.publicationId == build.publicationId) {
+                "本章已换版，请重新读取"
+            }
+            PublishedSpeech(segments, lines)
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun scripts(analysisId: String): List<RaSegmentEntity> = withContext(Dispatchers.IO) {
         buildDao.segments(analysisId)
     }
 
-    suspend fun lines(analysisId: String): List<RaDirectionLineEntity> = withContext(Dispatchers.IO) {
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun lines(analysisId: String): List<RaDirectionLineEntity> = withContext(Dispatchers.IO) {
         directionDao.plan(analysisId, "LINE_PERFORMANCE")?.let { directionDao.lines(it.id) } ?: emptyList()
     }
 
@@ -817,6 +867,18 @@ class ChapterCardRepository(
         val root = buildDao.getBuild(bookKey,source,chapterIndex)
         buildDao.overrides(bookKey, chapterIndex).filter { it.sourceKey == source && it.contentHash == hash &&
             it.analysisId == (root?.analysisId ?: root?.cardBuildId) }
+    }
+
+    /** 结构能解码但身份闭集失败的草稿不可反复命中。只撤销同代、同输入的候选。 */
+    internal suspend fun discardRejected(book: String, source: String, chapter: Int, hash: String,
+        generation: Long, fingerprints: Map<String,String>) {
+        generationGate.withPublication(book,generation) {
+            database.withTransaction {
+                for ((stage,fingerprint) in fingerprints) {
+                    planADao.discardCandidate(stableId("$book|$source|$chapter|$hash|$stage|$generation"),fingerprint)
+                }
+            }
+        }
     }
 
     suspend fun saveCheckpoint(

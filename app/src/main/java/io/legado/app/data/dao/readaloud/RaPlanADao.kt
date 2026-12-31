@@ -34,6 +34,9 @@ interface RaPlanADao {
     )
     suspend fun deleteChapterCheckpoints(bookKey: String, sourceKey: String, chapterIndex: Int, contentHash: String)
 
+    @Query("delete from ra_stage_checkpoint where id = :id and inputFingerprint = :fingerprint")
+    suspend fun discardCandidate(id: String, fingerprint: String)
+
     @Query("delete from ra_stage_checkpoint where bookKey = :bookKey")
     suspend fun deleteBookCheckpoints(bookKey: String)
 

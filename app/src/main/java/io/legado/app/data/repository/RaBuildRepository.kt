@@ -65,7 +65,7 @@ class RaBuildRepository(
     ): List<RaSegment> = withContext(Dispatchers.IO) {
         val build = buildDao.getBuild(bookKey, sourceKey, chapterIndex)
         if (build?.state != "SCRIPT_READY") return@withContext emptyList()
-        buildDao.segments(build.analysisId ?: return@withContext emptyList()).map { it.toDomain() }
+        chapterCards.verifyPublishedScript(build).segments.map { it.toDomain() }
     }
 
     override suspend fun lineCounts(bookKey: String, sourceKey: String): Map<Int, Int> =

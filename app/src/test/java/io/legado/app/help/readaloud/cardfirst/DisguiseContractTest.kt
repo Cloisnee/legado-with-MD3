@@ -67,4 +67,71 @@ class DisguiseContractTest {
             assertEquals("默认对话" to if (gender=="男") "duihuaA" else "duihuaB",pools.last())
         }
     }
+    @Test fun hiddenMainAndWrongBorrowTargetCannotCollapseEitherState() {
+        val outside = cases.single { it.getValue("id").jsonPrimitive.content == "outside" }
+        val main = "临时编号_1"
+        val state = "临时编号_2"
+        val actor = "正式编号_2"
+        val victim = "正式编号_1"
+        val label = "李四(伪装张三)"
+        // A missing group does not require a fabricated comparison. A genuine B must resolve to the same actor.
+        val skipped = runCase(outside) { it - state }
+        val b = HistoryMatchContract.decode("""{"results":[{"tempId":"$state","decision":"B","targetId":"$actor","linkedLabel":"李四（伪装张三）"}]}""",
+            listOf(S2GroupExpectation(state,setOf(actor)))).results.single()
+        val linked = runCase(outside) { it + (state to b) }
+        for (plan in listOf(skipped, linked)) {
+            assertEquals(1,plan.cards.count { it.isNew })
+            assertEquals("id2",plan.cards.single { it.document.base.name.value=="李四" }.internalId)
+            assertEquals(label,plan.cards.single { it.isNew }.document.base.name.value)
+            assertEquals(plan.chapterInternalIds.toSet(),plan.links.single().let { setOf(it.lowInternalId,it.highInternalId) })
+        }
+        for (decision in listOf(b.copy(targetId=victim),MatchDecision(state,"C",victim),MatchDecision(state,"C",actor))) {
+            val error = assertThrows(CardContractException::class.java) { runCase(outside) { it + (state to decision) } }
+            assertTrue(error.message.orEmpty().contains("伪装身份"))
+        }
+        val first = cases.first()
+        for (mistake in listOf("borrow","alias","self","reverse")) {
+            val error = assertThrows(CardContractException::class.java) { runCase(first, { input ->
+                input.copy(newCards=input.newCards.map { card -> if (card.tempId==main) card else when (mistake) {
+                    "borrow" -> card.copy(voiceFrom=victim)
+                    "alias" -> card.copy(base=card.base.copy(alias=card.base.name.copy(value="张三")))
+                    "self" -> card.copy(linkedCards=listOf(ExtractionLink(state)))
+                    else -> card.copy(base=card.base.copy(name=card.base.name.copy(value="张三(伪装李四)")))
+                } })
+            }) }
+            assertTrue(mistake,error.message.orEmpty().contains("伪装身份"))
+        }
+        val both = cases.single { it.getValue("id").jsonPrimitive.content=="both" }
+        val bad = assertThrows(CardContractException::class.java) { runCase(both, { input ->
+            input.copy(revisions=input.revisions.map { it.copy(mergeInto=CardMerge(it.id)) })
+        }) }
+        assertTrue(bad.message.orEmpty().contains("伪装身份"))
+    }
+
+    @Test fun equalNamesIndependentVictimAndPossessionDoNotCreateAnImpersonationMerge() {
+        val first = cases.first()
+        val plan = runCase(first, { input ->
+            val actor = input.newCards.first()
+            val sameName = actor.copy(tempId="临时编号_3", base=actor.base.copy(name=actor.base.name.copy(value="张三")),
+                linkedCards=emptyList(),voiceFrom="正式编号_1")
+            val possession = actor.copy(tempId="临时编号_4",base=actor.base.copy(name=actor.base.name.copy(value="李四(附身木偶)")),
+                linkedCards=listOf(ExtractionLink(actor.tempId)))
+            input.copy(newCards=input.newCards+sameName+possession, revisions=listOf(CardRevision("正式编号_1",
+                appearanceEv=actor.appearanceEv)))
+        })
+        val victims = plan.cards.filter { it.document.base.name.value=="张三" }
+        assertEquals(2,victims.size)
+        assertEquals("id1",victims.single { !it.isNew }.internalId)
+        assertEquals("id1",victims.single { it.isNew }.document.voiceFrom)
+        assertEquals(5,plan.chapterInternalIds.distinct().size)
+        assertTrue(plan.redirects.isEmpty());assertEquals(2,plan.links.size)
+        val ids = victims.map { it.internalId }
+        assertTrue(plan.links.none { it.lowInternalId in ids || it.highInternalId in ids })
+        val rename = runCase(first, { input -> CardExtraction(revisions=listOf(CardRevision("正式编号_1",
+            baseUpdates=BaseUpdates(name=input.newCards.first().base.name.copy(value="张晓梅")),
+            appearanceEv=input.newCards.first().appearanceEv)),newCards=emptyList()) })
+        assertEquals("id1",rename.cards.single().internalId)
+        assertEquals("张晓梅",rename.cards.single().document.base.name.value)
+        assertTrue(rename.links.isEmpty());assertTrue(rename.redirects.isEmpty())
+    }
 }
