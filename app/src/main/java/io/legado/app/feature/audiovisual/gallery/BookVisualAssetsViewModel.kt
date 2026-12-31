@@ -1,6 +1,7 @@
 package io.legado.app.feature.audiovisual.gallery
 
 import io.legado.app.data.repository.BookImportPreview
+import io.legado.app.data.repository.BookExportDestination
 import io.legado.app.data.repository.BookZipExportOptions
 import io.legado.app.data.repository.ExportSizeBreakdown
 
@@ -25,13 +26,25 @@ internal data class BookAlbum(val key: String, val name: String, val portraits: 
 internal data class AssetsUiState(
     val books: ImmutableList<RaBookSummary> = persistentListOf(),
     val albums: ImmutableList<BookAlbum> = persistentListOf(),
-    val estimate: ExportSizeBreakdown = ExportSizeBreakdown(),
+    val estimates: ImmutableMap<String, EstimateRow> = persistentMapOf(),
+    val estimated: AssetsIntent.Estimate? = null,
+    val selectFolder: String? = null,
+    val completed: String? = null,
     val transferError: Pair<String, String>? = null,
     val pendingImport: BookImportPreview? = null,
     val transferring: Boolean = false,
 )
 
+internal sealed interface EstimateRow {
+    data object Loading : EstimateRow
+    data class Known(val bytes: ExportSizeBreakdown) : EstimateRow
+    data class Failed(val reason: String) : EstimateRow
+}
+
 internal sealed interface AssetsIntent {
+    data class Pack(val keys: List<String>, val options: BookZipExportOptions) : AssetsIntent
+    data class FolderOpened(val token: String) : AssetsIntent
+    data object CancelExport : AssetsIntent
     data object Refresh : AssetsIntent
     data class Clear(val book: String, val impact: io.legado.app.data.repository.ImageImpact) : AssetsIntent
     data class Export(val keys: List<String>, val uri: Uri, val options: BookZipExportOptions) : AssetsIntent
@@ -53,6 +66,9 @@ internal class BookVisualAssetsViewModel(
     val effects = messages.asSharedFlow()
     private var reading: Job? = null
     private var estimating: Job? = null
+    private var estimateId = 0L
+    private data class Packed(val file: java.io.File, val keys: List<String>, val options: BookZipExportOptions)
+    @Volatile private var prepared: Packed? = null
 
     init {
         viewModelScope.launch { scheduler.events.filter { it.state == "READY" }.collect { refresh() } }
@@ -61,16 +77,26 @@ internal class BookVisualAssetsViewModel(
     fun onIntent(intent: AssetsIntent) {
         when (intent) {
             AssetsIntent.Refresh -> refresh()
+            is AssetsIntent.Pack -> pack(intent.keys, intent.options)
+            is AssetsIntent.FolderOpened -> state.update { if (it.selectFolder == intent.token) it.copy(selectFolder = null) else it }
+            AssetsIntent.CancelExport -> { prepared?.file?.delete(); prepared = null }
             is AssetsIntent.Export -> exportBooks(intent.keys, intent.uri, intent.options)
             AssetsIntent.DismissTransferError -> state.update { it.copy(transferError = null) }
             is AssetsIntent.Estimate -> {
                 estimating?.cancel()
+                val ticket = ++estimateId
+                val rows = intent.keys.distinct().associateWith<String, EstimateRow> { EstimateRow.Loading }.toMutableMap()
+                state.update { it.copy(estimated = intent, estimates = rows.toImmutableMap()) }
                 estimating = viewModelScope.launch {
-                    try {
-                        val result = maintenance.estimateExportSizeBytes(intent.keys, intent.options)
-                        state.update { it.copy(estimate = result) }
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { state.update { it.copy(estimate = ExportSizeBreakdown()) } }
+                    for (key in rows.keys.toList()) {
+                        val item = try {
+                            EstimateRow.Known(maintenance.estimateExportSizeBytes(listOf(key), intent.options))
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { EstimateRow.Failed(e.localizedMessage?.take(160) ?: "预估失败") }
+                        if (ticket != estimateId) return@launch
+                        rows[key] = item
+                        state.update { it.copy(estimates = rows.toImmutableMap()) }
+                    }
                 }
             }
             is AssetsIntent.Import -> if (state.value.pendingImport == null) preview(intent.uri)
@@ -130,17 +156,33 @@ internal class BookVisualAssetsViewModel(
         }
     }
 
-    private fun exportBooks(bookKeys: List<String>, uri: Uri, options: BookZipExportOptions) = transfer("导出书籍资产失败") {
-        // Only open the user's destination once the entire snapshot has succeeded.
+    private fun pack(bookKeys: List<String>, options: BookZipExportOptions) = transfer("预检资产包失败") {
+        val current = state.value
+        check(bookKeys.isNotEmpty() && current.estimated?.options == options && current.estimates.keys == bookKeys.toSet() &&
+            current.estimates.values.all { it is EstimateRow.Known }) { "计算未完成或有失败书籍，请检查后重试" }
+        check(prepared == null) { "上次导出尚未结束" }
         val zip = java.io.File.createTempFile("book-assets-", ".zip", app.cacheDir)
-        val count = try {
-            val n = zip.outputStream().use { maintenance.exportBooksZip(bookKeys,it,options) }
+        try {
+            val count = zip.outputStream().use { maintenance.exportBooksZip(bookKeys,it,options) }
             currentCoroutineContext().ensureActive()
-            app.contentResolver.openOutputStream(uri,"wt")?.use { out -> zip.inputStream().use { it.copyTo(out) } }
-                ?: error("无法写入所选位置，请检查文件权限与剩余空间")
-            n
+            check(count == bookKeys.size && zip.length() > 0L) { "预检不完整，未写入" }
+            prepared = Packed(zip,bookKeys.toList(),options)
+            if (!viewModelScope.isActive) throw CancellationException()
+            state.update { it.copy(selectFolder = zip.name) }
+        } catch (e: Throwable) { prepared = null; zip.delete(); throw e }
+        null
+    }
+
+    private fun exportBooks(bookKeys: List<String>, uri: Uri, options: BookZipExportOptions) = transfer("导出书籍资产失败") {
+        val ready = requireNotNull(prepared) { "预检结果已失效，请重新打包" }
+        prepared = null
+        val zip = ready.file
+        try {
+            check(ready.keys == bookKeys && ready.options == options) { "选择已变化，请重新打包" }
+            val name = BookExportDestination.save(app,uri,zip)
+            state.update { it.copy(completed = name) }
+            "已导出 ${bookKeys.size} 本书资产包：$name"
         } finally { zip.delete() }
-        "已导出 $count 本书资产包"
     }
 
     private fun preview(uri: Uri) = transfer("导入书籍资产失败") {
@@ -152,6 +194,7 @@ internal class BookVisualAssetsViewModel(
     }
 
     override fun onCleared() {
+        prepared?.file?.delete()
         state.value.pendingImport?.let { maintenance.cancelImportPreview(it.token) }
     }
 }
