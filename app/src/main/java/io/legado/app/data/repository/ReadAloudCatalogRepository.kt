@@ -29,27 +29,71 @@ class ReadAloudCatalogRepository(
 
     companion object {
         const val KEY_CURRENT_BOOK = "ra_current_book_key"
+        private const val KEY_CURRENT_SOURCE = "ra_current_source_key"
         const val KEY_CHARACTER_FILTER = "ra_character_filter"
         const val DEFAULT_BOOK_LABEL = "默认"
     }
 
-    suspend fun booksWithData(): List<RaBookSummary> = withContext(Dispatchers.IO) {
+    /** 浏览不建身份。同一来源的多个旧 URL 只展示一次，优先在架地址；不按书名合并。 */
+    suspend fun cinemaSources(): List<RaBookSummary> = withContext(Dispatchers.IO) {
         val identities = identityDao.allIdentities()
-        if (identities.isEmpty()) return@withContext emptyList()
-        val byKey = identities.groupBy { it.bookKey }
-        byKey.mapNotNull { (bookKey, rows) ->
-            val book = rows.firstNotNullOfOrNull { bookDao.getBook(it.bookUrl) }
-            val source = rows.firstOrNull { bookDao.getBook(it.bookUrl) != null } ?: rows.first()
-            RaBookSummary(
-                bookKey = bookKey,
-                bookUrl = source.bookUrl,
-                sourceKey = source.sourceKey,
-                name = book?.name?.takeIf { it.isNotBlank() }
-                    ?: source.bookName.takeIf { it.isNotBlank() } ?: "已下架书籍",
-                author = book?.author?.takeIf { it.isNotBlank() } ?: source.author,
-                chapterCount = book?.totalChapterNum ?: 0,
-            )
-        }.sortedBy { it.name }
+        val shelf = identities.map { it.bookUrl }.chunked(800).flatMap { bookDao.getBooksByUrls(it.toSet()) }
+            .associateBy { it.bookUrl }
+        val entries = identities.groupBy { it.bookKey to it.sourceKey }.values.map { rows ->
+            val source = rows.firstOrNull { it.bookUrl in shelf } ?: rows.first()
+            val book = shelf[source.bookUrl]
+            RaBookSummary(source.bookKey, source.bookUrl, source.sourceKey,
+                book?.name?.takeIf(String::isNotBlank) ?: source.bookName.ifBlank { "已下架书籍" },
+                book?.author?.takeIf(String::isNotBlank) ?: source.author, book?.totalChapterNum ?: 0,
+                onShelf = book != null)
+        }.sortedWith(compareBy({ it.name }, { it.bookKey }, { it.sourceKey }))
+        val bookNumbers = entries.map { it.bookKey }.distinct().sorted().withIndex().associate { it.value to it.index + 1 }
+        val sourceNumbers = entries.groupBy { it.bookKey }.values.flatMap { rows ->
+            rows.mapIndexed { i, row -> (row.bookKey to row.sourceKey) to (i + 1) }
+        }.toMap()
+        val duplicates = entries.groupingBy { it.name }.eachCount()
+        entries.map { row ->
+            val label = buildString {
+                append(row.name)
+                if (duplicates.getValue(row.name) > 1) {
+                    append(" · 书${bookNumbers.getValue(row.bookKey)} / 源${sourceNumbers.getValue(row.bookKey to row.sourceKey)}")
+                }
+                if (!row.onShelf && row.name != "已下架书籍") append(" · 已下架")
+            }
+            row.copy(selectionLabel = label)
+        }
+    }
+
+    /** 书籍资产仍按书键去重；影视中心则明确选源。 */
+    suspend fun booksWithData(): List<RaBookSummary> = cinemaSources().groupBy { it.bookKey }.values.map { rows ->
+        rows.firstOrNull { it.onShelf } ?: rows.first()
+    }
+
+    fun selectedCinemaBook(list: List<RaBookSummary>, book: String = currentBookKey()): RaBookSummary? {
+        if (book.isBlank()) return list.singleOrNull()
+        val rows = list.filter { it.bookKey == book }
+        val source = if (book == currentBookKey()) AppConfigStore.getString(KEY_CURRENT_SOURCE) else null
+        if (source != null) return rows.singleOrNull { it.sourceKey == source }
+        return rows.singleOrNull() ?: rows.singleOrNull { it.onShelf }
+    }
+
+    fun selectCinemaBook(row: RaBookSummary) {
+        AppConfigStore.putAll(mapOf(KEY_CURRENT_BOOK to row.bookKey, KEY_CURRENT_SOURCE to row.sourceKey))
+    }
+
+    /** 嵌入页固定使用传入 URL，不能因为同源的另一个 URL 在架就改绑。 */
+    suspend fun cinemaBook(list: List<RaBookSummary>, url: String?): RaBookSummary? {
+        if (url == null) return selectedCinemaBook(list)
+        val row = identityDao.getIdentity(url) ?: return null
+        return list.singleOrNull { it.bookKey == row.bookKey && it.sourceKey == row.sourceKey }?.copy(bookUrl = url)
+    }
+
+    fun selectionProblem(list: List<RaBookSummary>, row: RaBookSummary?, embedded: Boolean): String? = when {
+        row != null -> if (row.sourceKey.isBlank()) "没有可用的书源，请重新选择" else null
+        embedded -> "此书源尚无分析记录"
+        currentBookKey().isBlank() -> if (list.isEmpty()) "暂无已分析书籍" else "请选择书籍和来源"
+        list.none { it.bookKey == currentBookKey() } -> "书籍记录失效，请重新选择"
+        else -> "请重新选择本书的来源"
     }
 
     suspend fun bookByKey(bookKey: String): Book? = withContext(Dispatchers.IO) {
@@ -76,13 +120,11 @@ class ReadAloudCatalogRepository(
     /** 整书目录一次解析：卷名页/序章/番外不占正章号，无编号正文顺次补全。 */
     suspend fun resolvedChapters(bookUrl: String): Map<Int, ChapterLabels.Resolved> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                ChapterLabels.resolveBook(
-                    bookChapterDao.getChapterList(bookUrl).map { chapter ->
-                        ChapterLabels.ChapterInput(chapter.index, chapter.title, chapter.isVolume)
-                    },
-                )
-            }.getOrDefault(emptyMap())
+            ChapterLabels.resolveBook(
+                bookChapterDao.getChapterList(bookUrl).map { chapter ->
+                    ChapterLabels.ChapterInput(chapter.index, chapter.title, chapter.isVolume)
+                },
+            )
         }
 
     suspend fun visualChapterLabel(bookKey: String, index: Int, bookUrl: String = ""): String {
@@ -110,18 +152,24 @@ class ReadAloudCatalogRepository(
         // 书已下架：使用 ra_book_identity 的章名快照，绝不显示 content:// URI 或 index+1。
         val snapshot = identityDao.identitiesOf(bookKey).firstOrNull { it.chapterLabelsJson != "{}" }
             ?.chapterLabelsJson ?: return emptyMap()
-        return runCatching {
-            val root = org.json.JSONObject(snapshot)
-            buildMap {
-                root.keys().forEach { key ->
-                    val index = key.toIntOrNull() ?: return@forEach
-                    val row = root.optJSONObject(key) ?: return@forEach
-                    put(index, ChapterLabels.Resolved(index,
-                        row.optString("full", "第${index + 1}章"),
-                        row.optString("short", "第${index + 1}章")))
-                }
+        return snapshotLabels(snapshot)
+    }
+
+    suspend fun sourceLabels(url: String): Map<Int, ChapterLabels.Resolved> = resolvedChapters(url).ifEmpty {
+        identityDao.getIdentity(url)?.chapterLabelsJson?.let(::snapshotLabels).orEmpty()
+    }
+
+    private fun snapshotLabels(snapshot: String): Map<Int, ChapterLabels.Resolved> {
+        val root = org.json.JSONObject(snapshot)
+        return buildMap {
+            root.keys().forEach { key ->
+                val index = key.toIntOrNull() ?: return@forEach
+                val row = root.optJSONObject(key) ?: return@forEach
+                put(index, ChapterLabels.Resolved(index,
+                    row.optString("full", "第${index + 1}章"),
+                    row.optString("short", "第${index + 1}章")))
             }
-        }.getOrDefault(emptyMap())
+        }
     }
 
     /** 收敛用的整书章号短标；必须在 Room 挂起事务之外取好，再以纯内存 Map 传入。 */
@@ -137,7 +185,7 @@ class ReadAloudCatalogRepository(
     fun currentBookKey(): String = AppConfigStore.getString(KEY_CURRENT_BOOK) ?: ""
 
     fun setCurrentBookKey(bookKey: String) {
-        AppConfigStore.putString(KEY_CURRENT_BOOK, bookKey)
+        AppConfigStore.putAll(mapOf(KEY_CURRENT_BOOK to bookKey, KEY_CURRENT_SOURCE to null))
     }
 
     fun characterFilter(): String =

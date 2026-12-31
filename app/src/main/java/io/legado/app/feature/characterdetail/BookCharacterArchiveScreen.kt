@@ -93,9 +93,10 @@ class BookCharacterArchiveViewModel(
             is BookCharacterArchiveIntent.Load -> loading = viewModelScope.launch {
                 _state.value = _state.value.takeIf { it.roster?.scope?.bookKey == intent.bookKey }?.copy(loading=true,error="") ?: BookCharacterArchiveUiState()
                 try {
-                    val summary = catalog.booksWithData().firstOrNull { it.bookKey == intent.bookKey }
-                    val roster = cards.archiveRoster(intent.bookKey, summary?.sourceKey.orEmpty())
-                    val labels = visual.archiveLabels(intent.bookKey)
+                    val sources = catalog.cinemaSources()
+                    val summary = requireNotNull(catalog.selectedCinemaBook(sources, intent.bookKey)) { "请在影视中心重新选择书籍和来源" }
+                    val roster = cards.archiveRoster(intent.bookKey, summary.sourceKey)
+                    val labels = visual.archiveLabels(summary.bookUrl)
                     val rows = cards.archiveRows(intent.bookKey)
                     val gallery = visual.archiveCovers(intent.bookKey)
                     if (request != token) return@launch

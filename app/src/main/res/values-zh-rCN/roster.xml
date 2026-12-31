@@ -17,4 +17,10 @@
     <string name="roster_search_empty">搜索未找到匹配人物</string>
     <string name="roster_type_empty">当前类型下没有匹配人物</string>
     <string name="roster_clear">点此清除搜索和筛选</string>
+    <string name="role_protected">当前卡受保护，不会修改。新词只用于后续分析和另行勾选的卡。</string>
+    <string name="role_store_only">仅存词，不改卡</string>
+    <string name="portrait_pick_target">选择生图章节</string>
+    <string name="portrait_no_plan">本源暂无可用的生图章节，请先完成视听规划。</string>
+    <string name="script_lost">所选章节已失效，请另选章节。</string>
+    <string name="script_blank">本章确无可朗读正文。</string>
 </resources>

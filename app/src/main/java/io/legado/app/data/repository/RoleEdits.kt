@@ -106,7 +106,10 @@ internal class RoleEdits(
 
     suspend fun apply(plan: RolePreview, selected: Set<String>, redraw: Set<String>): Int = withContext(Dispatchers.IO) {
         val chosen = plan.rows.filter { it.id in selected }
-        require(plan.actor in selected && chosen.size == selected.size && chosen.none { it.conflict != null }) { "请先解决人工覆盖冲突" }
+        val protected = plan.word != null && plan.current.conflict != null
+        require((protected || plan.actor in selected) && chosen.size == selected.size && chosen.none { it.conflict != null }) {
+            "请先解决人工覆盖冲突"
+        }
         require(redraw.all { id -> chosen.any { it.id == id && it.canRedraw && it.choices.isNotEmpty() } }) { "声线不可重抽" }
         val current = preview(plan.book,plan.actor,plan.type,plan.locked,plan.word,plan.alias)
         check(current == plan) { "档案、词库或音色池已变化，请重新预览" }

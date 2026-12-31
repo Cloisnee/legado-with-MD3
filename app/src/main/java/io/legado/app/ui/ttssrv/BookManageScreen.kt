@@ -175,7 +175,7 @@ fun BookManageScreen(
 
     fun tailMin(): Int = vm.tailMin()
 
-    var showReanalysis by remember(state.currentBookKey, hostTab, embedded) { mutableStateOf(false) }
+    var showReanalysis by remember(state.currentBookKey, state.currentSourceKey, hostTab, embedded) { mutableStateOf(false) }
     if (showReanalysis) ChapterRerunSheet(hostTab == 2, state.chapters, state.selectedChapter, ::chFullTitle,
         dismiss = { showReanalysis = false }, snapshot = state.takeIf { hostTab == 1 },
         execute = { showReanalysis = false; vm.reanalyze(it) }) { selected, _ ->
@@ -191,7 +191,7 @@ fun BookManageScreen(
         vm.effects.collect { context.toastOnUi(it) }
     }
     LaunchedEffect(refreshKey) { vm.load() }
-    LaunchedEffect(state.currentBookKey, state.selectedChapter) {
+    LaunchedEffect(state.currentBookKey, state.currentSourceKey, state.selectedChapter) {
         pending.clear()
         pendingIds.clear()
         selLines = emptySet()
@@ -320,14 +320,14 @@ fun BookManageScreen(
                                 ) { dismiss ->
                                     state.books.forEach { b ->
                                         RoundDropdownMenuItem(
-                                            text = b.name,
+                                            text = b.selectionLabel,
                                             onClick = {
                                                 dismiss()
-                                                if (b.bookKey != state.currentBookKey) {
-                                                    vm.selectBook(b.bookKey)
+                                                if (b.bookKey != state.currentBookKey || b.sourceKey != state.currentSourceKey) {
+                                                    vm.selectBook(b)
                                                 }
                                             },
-                                            trailingIcon = if (b.bookKey == state.currentBookKey) {
+                                            trailingIcon = if (b.bookKey == state.currentBookKey && b.sourceKey == state.currentSourceKey) {
                                                 {
                                                     Icon(
                                                         imageVector = Icons.Default.Check,
@@ -409,14 +409,11 @@ fun BookManageScreen(
                         }
                     }
                 }
-                if (hostTab == 2) {
-                    item(key = "visual_$hostTab") {
-                        AudioVisualRoute(state.currentBookKey, state.currentBookUrl, state.currentSourceKey,
-                            state.selectedChapter, plan)
-                    }
-                } else if (state.failure.isNotBlank() || state.loading && state.lines.isEmpty()) {
+                if (state.failure.isNotBlank() || state.loading && state.lines.isEmpty()) {
                     item(key = "load-result") { TinyClickableSettingItem(title = state.failure.ifBlank { "正在读取章节…" },
                         description = if (state.loading) "" else "点击重新读取", onClick = { if (!state.loading) vm.load() }) }
+                } else if (state.selectionLost) {
+                    item(key = "lost") { AppText(stringResource(R.string.script_lost)) }
                 } else if (state.chapters.isEmpty()) {
                     item(key = "empty") {
                         TinyClickableSettingItem(
@@ -433,8 +430,15 @@ fun BookManageScreen(
                             onClick = { showChapterSheet = true },
                         )
                     }
+                } else if (state.lines.isEmpty()) {
+                    item(key = "blank") { AppText(stringResource(R.string.script_blank)) }
+                } else if (hostTab == 2) {
+                    item(key = "visual_$hostTab") {
+                        AudioVisualRoute(state.currentBookKey, state.currentBookUrl, state.currentSourceKey,
+                            state.selectedChapter, plan)
+                    }
                 } else {
-                    if (shown.isEmpty()) item { AppText(if (query.isNotBlank()) "没有匹配的台词" else "本章没有正文片段") }
+                    if (shown.isEmpty()) item { AppText("没有匹配的台词") }
                     items(shown, key = { "ln_${it.segmentId}" }) { row ->
                         val displayedSpeaker = pending[row.absIndex] ?: row.speaker
                         val selActive = selLines.isNotEmpty()
@@ -702,7 +706,7 @@ fun BookManageScreen(
         title = "删除书籍",
     ) {
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            val deletable = state.books
+            val deletable = state.books.distinctBy { it.bookKey }
             if (deletable.isEmpty()) {
                 TinyClickableSettingItem(title = "（暂无可删除的书籍）", onClick = {})
             }

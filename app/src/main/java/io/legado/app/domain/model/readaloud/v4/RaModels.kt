@@ -44,6 +44,7 @@ enum class RaCharacterStatus(val storageValue: String) {
     }
 }
 
+@androidx.compose.runtime.Stable
 data class RaBookSummary(
     val bookKey: String,
     val bookUrl: String,
@@ -51,6 +52,8 @@ data class RaBookSummary(
     val name: String,
     val author: String = "",
     val chapterCount: Int = 0,
+    val selectionLabel: String = name,
+    val onShelf: Boolean = false,
 )
 
 data class RaChapterBuild(

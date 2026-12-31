@@ -8,8 +8,20 @@ import io.legado.app.data.entities.readaloud.RaBookVisualStyleEntity
 import io.legado.app.data.entities.readaloud.RaStoryboardShotEntity
 import io.legado.app.data.entities.readaloud.RaVisualAssetEntity
 
+data class PlannedChapter(val chapterIndex: Int, val analysisId: String, val contentHash: String, val directorRevision: Long)
+
 @Dao
 interface RaVisualDao {
+    @Query("""SELECT b.chapterIndex, a.id AS analysisId, b.contentHash, p.directorRevision FROM ra_chapter_build b
+        JOIN ra_chapter_analysis a ON a.id=b.analysisId AND a.bookKey=b.bookKey AND a.chapterIndex=b.chapterIndex
+            AND a.cardBuildId=b.cardBuildId AND a.contentHash=b.contentHash AND a.status='RESOLVED'
+        JOIN ra_direction_plan p ON p.analysisId=a.id AND p.bookKey=b.bookKey AND p.chapterIndex=b.chapterIndex
+            AND p.module='PLAYBACK_BASE' AND p.status='READY' AND p.directorRevision>0
+        WHERE b.bookKey=:book AND b.sourceKey=:source AND b.state='SCRIPT_READY'
+          AND EXISTS(SELECT 1 FROM ra_storyboard_shot s WHERE s.planId=p.id AND s.analysisId=a.id
+            AND s.bookKey=b.bookKey AND s.chapterIndex=b.chapterIndex) ORDER BY b.chapterIndex""")
+    suspend fun plannedChapters(book: String, source: String): List<PlannedChapter>
+
     @Query("""SELECT DISTINCT l.emotionTag FROM ra_direction_line l
         JOIN ra_direction_plan p ON p.id=l.planId AND p.module='LINE_PERFORMANCE'
         JOIN ra_segment s ON s.id=l.segmentId AND s.analysisId=p.analysisId

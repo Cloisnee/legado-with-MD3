@@ -1149,7 +1149,8 @@ private fun compactChapterLabel(label: String): String {
 
 @Composable
 private fun RoleDecisionSheet(plan: RolePreview, send: (ArchiveIntent) -> Unit) {
-    var selected by remember(plan) { mutableStateOf(setOf(plan.actor)) }
+    val protected = plan.current.conflict != null
+    var selected by remember(plan) { mutableStateOf(if (protected) emptySet() else setOf(plan.actor)) }
     var redraw by remember(plan) { mutableStateOf(emptySet<String>()) }
     var expanded by remember(plan) { mutableStateOf(false) }
     val cancel = { send(ArchiveIntent.DismissRole) }
@@ -1160,7 +1161,11 @@ private fun RoleDecisionSheet(plan: RolePreview, send: (ArchiveIntent) -> Unit) 
             if (plan.word == null) AppText("只改本卡，不写词库 · ${if (plan.locked) "锁定类型" else "保留人工类型"}")
             else {
                 AppText("${plan.word} · 规范键 ${RoleWords.key(plan.word)}${if (plan.known) " · 已收录" else ""}")
-                AppText(if (plan.alias) "当前卡只停用这个别名，不改类型。新规则用于后续分析。" else "默认应用于当前卡和后续新章，不回写旧剧本。")
+                AppText(when {
+                    protected -> androidx.compose.ui.res.stringResource(io.legado.app.R.string.role_protected)
+                    plan.alias -> "当前卡只停用这个别名，不改类型。新规则用于后续分析。"
+                    else -> "默认应用于当前卡和后续新章，不回写旧剧本。"
+                })
             }
             val others = plan.rows.filterNot { it.id == plan.actor }
             if (others.isNotEmpty()) SheetAction(if (expanded) "收起其他匹配卡" else "预览本书其他匹配卡（${others.size}）") { expanded = !expanded }
@@ -1181,8 +1186,10 @@ private fun RoleDecisionSheet(plan: RolePreview, send: (ArchiveIntent) -> Unit) 
                     }
                 }
             }
-            if (plan.current.conflict == null) SheetAction("确认应用（${selected.size} 张卡）") {
-                send(ArchiveIntent.ApplyRole(plan,selected,redraw))
+            if (!protected || plan.word != null) {
+                val label = if (selected.isEmpty()) androidx.compose.ui.res.stringResource(io.legado.app.R.string.role_store_only)
+                    else "确认应用（${selected.size} 张卡）"
+                SheetAction(label) { send(ArchiveIntent.ApplyRole(plan,selected,redraw)) }
             }
             SheetAction("取消", action = cancel)
         }

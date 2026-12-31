@@ -177,4 +177,26 @@ class RoleEditRoomTest {
             assertTrue(f.requests.isEmpty())
         }
     }
+
+    @Test fun protectedCurrentCardCanStoreOnlyTheWordAndCannotBeSilentlyRewritten() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val cards = f.room.cards
+            val word = "守辰者甲"
+            val book = f.bookKey
+            val actor = cards.createCard(book, word, "核心", "女", "青年", 0, emptyList(), manualType = true)
+            val previous = f.maintenance.snapshot(book)
+            val id = actor.internalId
+            val edits = f.edits()
+            val plan = edits.preview(book,id,"特殊",false,word)
+            assertEquals("人工类型已保护，请先单独修改",plan.current.conflict)
+            assertEquals("请先解决人工覆盖冲突",runCatching { edits.apply(plan,setOf(id),emptySet()) }.exceptionOrNull()?.message)
+            assertNull(f.wordLibrary.snapshot().decide(word,"核心").hit)
+            assertEquals(1,edits.apply(plan,emptySet(),emptySet()))
+            previous.ledger().requireMatches(f.maintenance.snapshot(book).ledger())
+            assertEquals("特殊",cards.createCard(book,word,"核心","女","青年",1,emptyList()).roleType)
+            assertEquals(actor,cards.card(id))
+            val typeOnly = edits.preview(book,id,"路人",false)
+            assertEquals("请先解决人工覆盖冲突",runCatching { edits.apply(typeOnly,emptySet(),emptySet()) }.exceptionOrNull()?.message)
+        }
+    }
 }

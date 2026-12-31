@@ -275,15 +275,15 @@ fun CharacterManageScreen(
                                 ) { dismiss ->
                                     state.books.forEach { b ->
                                         RoundDropdownMenuItem(
-                                            text = b.name,
+                                            text = b.selectionLabel,
                                             onClick = {
                                                 dismiss()
-                                                if (b.bookKey != state.currentBookKey) {
+                                                if (b.bookKey != state.currentBookKey || b.sourceKey != state.currentSourceKey) {
                                                     sel = emptySet()
-                                                    vm.selectBook(b.bookKey)
+                                                    vm.selectBook(b)
                                                 }
                                             },
-                                            trailingIcon = if (b.bookKey == state.currentBookKey) {
+                                            trailingIcon = if (b.bookKey == state.currentBookKey && b.sourceKey == state.currentSourceKey) {
                                                 {
                                                     Icon(
                                                         imageVector = Icons.Default.Check,

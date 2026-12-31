@@ -3,12 +3,8 @@ package io.legado.app.ui.ttssrv
 import io.legado.app.domain.model.readaloud.v4.ChapterRerun
 import io.legado.app.domain.model.readaloud.v4.RaChapterBuild
 import io.legado.app.domain.model.readaloud.v4.RaChapterState
-import android.app.Application
-import android.content.Context
-import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import io.legado.app.constant.AppLog
 import io.legado.app.data.repository.RaBookMaintenanceRepository
 import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.data.repository.ReadAloudVoicePoolRepository
@@ -22,16 +18,15 @@ import io.legado.app.domain.model.readaloud.v4.RaScriptLineRow
 import io.legado.app.help.readaloud.analysis.ReadAloudBuildCoordinator
 import io.legado.app.utils.ChapterLabels
 import io.legado.app.domain.model.readaloud.spanOverrideKey
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.koin.core.context.GlobalContext
 
+@androidx.compose.runtime.Stable
 data class BookManageUiState(
     val books: List<RaBookSummary> = emptyList(),
     val currentBookKey: String = "",
@@ -51,9 +46,10 @@ data class BookManageUiState(
     val rerunMessage: String? = null,
     val running: Boolean = false,
     val failure: String = "",
+    val selectionLost: Boolean = false,
 ) {
     val currentBookName: String
-        get() = books.firstOrNull { it.bookKey == currentBookKey }?.name ?: "默认"
+        get() = books.firstOrNull { it.bookKey == currentBookKey && it.sourceKey == currentSourceKey }?.selectionLabel ?: "默认"
 }
 
 class BookManageViewModel : ViewModel() {
@@ -83,7 +79,7 @@ class BookManageViewModel : ViewModel() {
         viewModelScope.launch {
             io.legado.app.help.readaloud.audio.AudioPlanStore.updates.collect { event ->
                 val state = uiState.value
-                if (state.currentBookKey == event.bookKey && state.selectedChapter == event.chapterIndex) reloadLines()
+                if (state.currentBookKey == event.bookKey && state.currentBookUrl == event.bookUrl && state.selectedChapter == event.chapterIndex) reloadLines()
             }
         }
     }
@@ -99,76 +95,63 @@ class BookManageViewModel : ViewModel() {
     private var opening: kotlinx.coroutines.Job? = null
     fun load() {
         val seq = ++loadSeq
+        lineSeq++
         opening?.cancel()
         opening = viewModelScope.launch {
             try {
-            _uiState.update { it.copy(loading = true) }
-            val list = catalog.booksWithData()
-            var key = if (externalBookUrl != null) {
-                catalog.bookKeyByBookUrl(externalBookUrl!!)
-            } else {
-                catalog.currentBookKey()
-            }
-            if (!embedded && key.isNullOrBlank()) key = list.firstOrNull()?.bookKey
-            val bookKey = key.orEmpty()
-            if (bookKey.isNotBlank() && catalog.currentBookKey() != bookKey && externalBookUrl == null) {
-                catalog.setCurrentBookKey(bookKey)
-            }
-            val summary = list.firstOrNull { it.bookKey == bookKey }
-            val bookUrl = externalBookUrl ?: summary?.bookUrl.orEmpty()
-            val sourceKey = if (embedded) catalog.sourceKeyByBookUrl(bookUrl).orEmpty() else summary?.sourceKey.orEmpty()
-            val roots = if (bookKey.isBlank() || sourceKey.isBlank()) emptyList() else raBuild.builds(bookKey,sourceKey)
-                .filter { it.state == RaChapterState.CARDS_READY || it.state == RaChapterState.SCRIPT_READY }
-            val failure = when {
-                bookKey.isBlank() -> "尚未选择有分析记录的书籍"
-                summary == null -> "书籍记录失效，请重新选择"
-                sourceKey.isBlank() -> "没有可用的书源，请重新选择"
-                roots.isEmpty() -> "当前来源还没有已发布章节"
-                else -> ""
-            }
-            val records = if (bookKey.isBlank()) emptyList() else characters.characters(bookKey)
-            val lineCounts = if (bookKey.isBlank()) emptyMap() else raBuild.lineCounts(bookKey, sourceKey)
-            val chapters = if (embedded) listOfNotNull(initialChapter).filter { it in lineCounts } else lineCounts.keys.sorted()
-            val resolvedChapters = if (bookKey.isBlank()) emptyMap() else catalog.resolvedChapters(bookUrl)
-                .ifEmpty { catalog.resolvedChaptersByBookKey(bookKey) }
-            if (seq != loadSeq) return@launch
-            val previous = _uiState.value.selectedChapter
-            val selected = when {
-                embedded -> initialChapter
-                bookKey == _uiState.value.currentBookKey && previous != null && previous in chapters -> previous
-                else -> chapters.lastOrNull()
-            }
-            _uiState.update {
-                it.copy(
-                    books = list, roots = roots, failure = failure,
-                    currentBookKey = bookKey,
-                    currentBookUrl = bookUrl,
-                    currentSourceKey = sourceKey,
-                    records = records,
-                    chapters = chapters,
-                    resolvedChapters = resolvedChapters,
-                    selectedChapter = selected,
-                    loading = false,
-                )
-            }
-            reloadLines()
+                _uiState.update { it.copy(loading = true) }
+                val list = catalog.cinemaSources()
+                val summary = catalog.cinemaBook(list, externalBookUrl)
+                val problem = catalog.selectionProblem(list, summary, embedded)
+                val bookKey = summary?.bookKey.orEmpty()
+                val bookUrl = summary?.bookUrl.orEmpty()
+                val sourceKey = summary?.sourceKey.orEmpty()
+                val roots = if (problem != null) emptyList() else raBuild.builds(bookKey,sourceKey)
+                    .filter { it.state == RaChapterState.CARDS_READY || it.state == RaChapterState.SCRIPT_READY }
+                val records = if (problem != null) emptyList() else characters.characters(bookKey)
+                val lineCounts = if (problem != null) emptyMap() else raBuild.lineCounts(bookKey, sourceKey)
+                val chapters = if (embedded) listOfNotNull(initialChapter).filter { it in lineCounts } else lineCounts.keys.sorted()
+                val labels = if (problem != null) emptyMap() else catalog.sourceLabels(bookUrl)
+                if (seq != loadSeq) return@launch
+                val previous = _uiState.value.takeIf { it.currentBookKey == bookKey && it.currentSourceKey == sourceKey }
+                val requested = if (embedded) initialChapter else previous?.selectedChapter
+                val lost = requested != null && requested !in chapters && (!embedded || roots.none { it.chapterIndex == requested })
+                val selected = if (lost || embedded) requested?.takeIf { it in chapters } else requested ?: chapters.lastOrNull()
+                val failure = problem ?: when {
+                    roots.isEmpty() -> "当前来源还没有已发布章节"
+                    roots.any { it.state == RaChapterState.SCRIPT_READY && it.chapterIndex !in lineCounts } -> "本章剧本原片不完整，请重新分析"
+                    else -> ""
+                }
+                _uiState.update {
+                    it.copy(
+                        books = list, roots = roots, failure = failure, selectionLost = lost,
+                        currentBookKey = bookKey, currentBookUrl = bookUrl, currentSourceKey = sourceKey,
+                        records = records, chapters = chapters, resolvedChapters = labels,
+                        selectedChapter = selected, loading = selected != null && failure.isBlank(),
+                        lines = previous?.takeIf { old -> old.selectedChapter == selected }?.lines.orEmpty(),
+                        chapterCardIds = previous?.takeIf { old -> old.selectedChapter == selected }?.chapterCardIds.orEmpty(),
+                    )
+                }
+                if (selected != null && failure.isBlank()) reloadLines()
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { if (seq == loadSeq) _uiState.update { it.copy(loading=false,failure="读取失败：${e.localizedMessage}") } }
         }
     }
 
-    fun selectBook(bookKey: String) {
-        if (bookKey == _uiState.value.currentBookKey) return
+    fun selectBook(row: RaBookSummary) {
+        val state = _uiState.value
+        if (row !in state.books || row.bookKey == state.currentBookKey && row.sourceKey == state.currentSourceKey) return
         viewModelScope.launch {
-            catalog.setCurrentBookKey(bookKey)
+            catalog.selectCinemaBook(row)
             _uiState.update { it.copy(selectedChapter = null) }
             load()
         }
     }
 
     fun selectChapter(chapter: Int) {
-        if (embedded) return
-        _uiState.update { it.copy(selectedChapter = chapter) }
+        if (embedded || chapter !in _uiState.value.chapters) return
+        _uiState.update { it.copy(selectedChapter = chapter, selectionLost = false, failure = "", loading = true,
+            lines = emptyList(), chapterCardIds = emptySet()) }
         viewModelScope.launch { reloadLines() }
     }
 
@@ -196,38 +179,54 @@ class BookManageViewModel : ViewModel() {
             _uiState.update { it.copy(lines = emptyList()) }
             return
         }
-        val chapterCardIds = raBuild.chapterCardIds(state.currentBookKey, state.currentSourceKey, ch)
-        val segments = raBuild.segmentsOfChapter(state.currentBookKey, state.currentSourceKey, ch)
-        val analysisId = raBuild.getBuild(state.currentBookKey, state.currentSourceKey, ch)?.analysisId
-        val cues = visual.cues(analysisId)
-        val directionLines = analysisId?.let { id ->
-            raDirection.plan(id, "LINE_PERFORMANCE")?.let { plan -> raDirection.lines(plan.id) }
-        }.orEmpty().associateBy { it.segmentId }
-        val names = state.records.associate { it.id to it.name }
-        val redirect = GlobalContext.get().get<io.legado.app.data.repository.CharacterCardRepository>().redirectIndex(state.currentBookKey)
-        fun displayNameOf(characterId: String?): String = names[redirect[characterId] ?: characterId].orEmpty()
-        val rows = segments.mapIndexed { index, segment ->
-            val displayName = if (segment.roleType == SpeechRoleType.Narrator) {
-                "旁白"
-            } else {
-                displayNameOf(segment.characterId).ifBlank { segment.surfaceName.ifBlank { "未识别" } }
+        fun current(it: BookManageUiState) = request == lineSeq && it.currentBookKey == state.currentBookKey &&
+            it.selectedChapter == ch && it.currentSourceKey == state.currentSourceKey
+        try {
+            val root = raBuild.getBuild(state.currentBookKey, state.currentSourceKey, ch)
+            if (root?.state != RaChapterState.SCRIPT_READY) {
+                _uiState.update { if (current(it)) it.copy(selectionLost = true, loading = false,
+                    lines = emptyList(), chapterCardIds = emptySet()) else it }
+                return
             }
-            RaScriptLineRow(
-                segmentId = segment.id,
-                absIndex = index,
-                paragraphIndex = segment.paragraphIndex,
-                speaker = displayName,
-                characterId = segment.characterId,
-                text = segment.text,
-                emotion = directionLines[segment.id]?.emotionTag.orEmpty(),
-                audio = cues.tags(index + 1),
-                shotBadge = cues.badge(index + 1),
-                overrideKey = segment.spanOverrideKey(),
-            )
-        }
-        _uiState.update {
-            if (request == lineSeq && it.currentBookKey == state.currentBookKey && it.selectedChapter == ch && it.currentSourceKey == state.currentSourceKey)
-                it.copy(lines = rows, chapterCardIds = chapterCardIds) else it
+            val chapterCardIds = raBuild.chapterCardIds(state.currentBookKey, state.currentSourceKey, ch)
+            val segments = raBuild.segmentsOfChapter(state.currentBookKey, state.currentSourceKey, ch)
+            val analysisId = root.analysisId
+            val cues = visual.cues(analysisId)
+            val directionLines = analysisId?.let { id ->
+                raDirection.plan(id, "LINE_PERFORMANCE")?.let { plan -> raDirection.lines(plan.id) }
+            }.orEmpty().associateBy { it.segmentId }
+            val names = state.records.associate { it.id to it.name }
+            val redirect = GlobalContext.get().get<io.legado.app.data.repository.CharacterCardRepository>().redirectIndex(state.currentBookKey)
+            fun displayNameOf(characterId: String?): String = names[redirect[characterId] ?: characterId].orEmpty()
+            val rows = segments.mapIndexed { index, segment ->
+                val displayName = if (segment.roleType == SpeechRoleType.Narrator) {
+                    "旁白"
+                } else {
+                    displayNameOf(segment.characterId).ifBlank { segment.surfaceName.ifBlank { "未识别" } }
+                }
+                RaScriptLineRow(
+                    segmentId = segment.id,
+                    absIndex = index,
+                    paragraphIndex = segment.paragraphIndex,
+                    speaker = displayName,
+                    characterId = segment.characterId,
+                    text = segment.text,
+                    emotion = directionLines[segment.id]?.emotionTag.orEmpty(),
+                    audio = cues.tags(index + 1),
+                    shotBadge = cues.badge(index + 1),
+                    overrideKey = segment.spanOverrideKey(),
+                )
+            }
+            check(raBuild.getBuild(state.currentBookKey, state.currentSourceKey, ch)?.publicationId == root.publicationId) {
+                "本章已换版，请重新读取"
+            }
+            _uiState.update {
+                if (current(it)) it.copy(lines = rows, chapterCardIds = chapterCardIds, failure = "",
+                    selectionLost = false, loading = false) else it
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            _uiState.update { if (current(it)) it.copy(failure = e.message ?: "剧本读取失败", loading = false) else it }
         }
     }
 

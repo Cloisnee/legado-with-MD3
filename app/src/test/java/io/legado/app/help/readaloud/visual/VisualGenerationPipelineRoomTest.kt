@@ -874,7 +874,7 @@ class VisualGenerationPipelineRoomTest {
                 val key=ChapterKey(f.bookKey,f.book.bookUrl,f.sourceKey,null)
                 vm.onIntent(PlanIntent.Open(key))
                 withTimeout(8_000){vm.uiState.first{it.key==key}}
-                for (intent in listOf(PlanIntent.GeneratePortrait(id),PlanIntent.Evolve(id,"空章换装"))) {
+                for (intent in listOf(PlanIntent.GeneratePortrait(id,0),PlanIntent.Evolve(id,"空章换装",0))) {
                     val denial=async(start=CoroutineStart.UNDISPATCHED) { vm.effects.first() }
                     vm.onIntent(intent)
                     assertEquals("请先选择目标章节",withTimeout(8000){denial.await()})

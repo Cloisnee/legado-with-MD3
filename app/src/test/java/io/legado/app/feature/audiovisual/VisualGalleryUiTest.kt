@@ -89,11 +89,13 @@ class VisualGalleryUiTest {
     }
 
     @Test fun compactPortraitCardKeepsNameActionsAndPickerResultVisibleAndClickable() {
-        show(AudioVisualUiState(portraits=persistentListOf(RaVisualRepository.Portrait(cardId,name,""))))
+        show(AudioVisualUiState(portraits=persistentListOf(RaVisualRepository.Portrait(cardId,name,"")), portraitTargets=persistentListOf(0)))
         visiblePositiveWidth(name)
         visiblePositiveWidth("尚无立绘")
         visiblePositiveWidth("生图").assertHasClickAction().performClick()
-        assertEquals(PlanIntent.GeneratePortrait(cardId),intents.single())
+        assertTrue(intents.isEmpty())
+        compose.onNodeWithTag("chapter-0").assertIsDisplayed().performClick()
+        assertEquals(PlanIntent.GeneratePortrait(cardId,0),intents.single())
         visiblePositiveWidth("详情").performClick()
         assertEquals(listOf(cardId),opened)
         compose.onNodeWithText("演进外观").assertDoesNotExist()
@@ -130,7 +132,7 @@ class VisualGalleryUiTest {
         val asset = RaVisualAssetEntity("unready-base", "book", "portrait_base", cardId,
             styleCardId = VisualStyleStore.DEFAULT, status = status, failReason = reason)
         show(AudioVisualUiState(portraits = persistentListOf(RaVisualRepository.Portrait(cardId, name, "")),
-            assets = persistentListOf(asset), hasImageModels = true))
+            assets = persistentListOf(asset), hasImageModels = true, portraitTargets = persistentListOf(0)))
         val placeholder = visiblePositiveWidth(statusLabel).assertHasClickAction()
         listOf("演进外观", "相册替换").forEach { label ->
             compose.onAllNodes(hasText(label) or hasContentDescription(label)).assertCountEquals(0)
@@ -139,7 +141,9 @@ class VisualGalleryUiTest {
         val expected = mutableListOf<PlanIntent>()
         if (status == "FAILED") {
             visiblePositiveWidth("生图").assertHasClickAction().performClick()
-            expected += PlanIntent.GeneratePortrait(cardId)
+            assertTrue(intents.isEmpty())
+            compose.onNodeWithTag("chapter-0").assertIsDisplayed().performClick()
+            expected += PlanIntent.GeneratePortrait(cardId,0)
         } else {
             compose.onNodeWithText("生图").assertDoesNotExist()
         }
@@ -218,7 +222,7 @@ class VisualGalleryUiTest {
             base.copy(id = "v", kind = "portrait_appearance", appearanceVersion = 1, effectiveChapter = 4,
                 changeSummary = "眉间浅痣 · 第5章 [1]", promptText = "冻结后的画面", referenceAssetId = base.id),
             base.copy(id = "angry", kind = "portrait_emotion", emotionBucket = "愤怒"),
-            base.copy(id = "b", internalCardId = "b", filePath = "/b.webp")), hasImageModels = true))
+            base.copy(id = "b", internalCardId = "b", filePath = "/b.webp")), hasImageModels = true, portraitTargets = persistentListOf(0)))
         compose.onNodeWithText("生图").assertDoesNotExist()
         compose.onNodeWithText("相册替换").assertDoesNotExist()
         compose.onNodeWithText("演进外观").assertDoesNotExist()
@@ -242,7 +246,7 @@ class VisualGalleryUiTest {
         compose.onNodeWithContentDescription("演进外观").performClick()
         compose.onNode(hasSetTextAction()).performTextReplacement("眉间多了一颗痣")
         compose.onNodeWithText("提交生成").performClick()
-        compose.runOnIdle { assertEquals(PlanIntent.Evolve(cardId, "眉间多了一颗痣"), intents.single()) }
+        compose.runOnIdle { assertEquals(PlanIntent.Evolve(cardId, "眉间多了一颗痣",0), intents.single()) }
     }
 
     @Test fun compactCinemaHasOnlyThreeTabsInCanonicalOrder() {

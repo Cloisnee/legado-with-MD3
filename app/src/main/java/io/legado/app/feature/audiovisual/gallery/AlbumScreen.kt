@@ -33,6 +33,9 @@ import io.legado.app.domain.model.readaloud.archive.ArchiveFilterState
 import io.legado.app.feature.characterdetail.ArchiveAppliedChips
 import io.legado.app.feature.characterdetail.ArchiveFilterAction
 import io.legado.app.feature.characterdetail.ArchiveFilterSheet
+import io.legado.app.feature.characterdetail.ChapterPickSheet
+import io.legado.app.R
+import androidx.compose.ui.res.stringResource
 import io.legado.app.feature.audiovisual.*
 import kotlinx.collections.immutable.toImmutableList
 import io.legado.app.ui.widget.components.*
@@ -130,6 +133,7 @@ private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (Strin
     LaunchedEffect(selected) {
         if (!shots && state.roster != null) send(PlanIntent.Expand(state.assets.firstOrNull { it.id == selected }?.internalCardId))
     }
+    var generating by rememberSaveable { mutableStateOf<String?>(null) }
     var evolve by rememberSaveable { mutableStateOf<String?>(null) }
     var redraw by rememberSaveable { mutableStateOf<String?>(null) }
     var prompt by rememberSaveable { mutableStateOf("") }
@@ -169,7 +173,7 @@ private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (Strin
                                 Text(person.name, style = MaterialTheme.typography.titleSmall)
                                 Text(if (rows.isEmpty()) "尚无立绘" else "本角色相册 · 共 ${rows.size} 张", style = MaterialTheme.typography.bodySmall)
                             }
-                            if (!hasActiveBase) TextButton(onClick = { send(PlanIntent.GeneratePortrait(person.id)) }) { Text("生图") }
+                            if (!hasActiveBase) TextButton(onClick = { generating = person.id }) { Text("生图") }
                             TextButton(onClick = { open(person.id) }) { Text("详情") }
                         }
                         if (rows.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -243,12 +247,28 @@ private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (Strin
                 selected = null
             })
     }
+    if (!shots) generating?.let { person ->
+        val title = stringResource(R.string.portrait_pick_target)
+        if (state.portraitTargets.isEmpty()) {
+            AppModalBottomSheet(show = true, title = title, onDismissRequest = { generating = null }) {
+                Text(stringResource(R.string.portrait_no_plan), Modifier.padding(16.dp))
+            }
+        } else ChapterPickSheet(state.portraitTargets,
+            { number -> state.chapters[number] ?: io.legado.app.utils.ChapterLabels.of(null, number) },
+            selected = null, dismiss = { generating = null }, allOption = false, title = title) { target ->
+            if (target != null) send(PlanIntent.GeneratePortrait(person, target))
+            generating = null
+        }
+    }
     if (evolve != null || redraw != null) AppModalBottomSheet(show = true,
         onDismissRequest = { evolve = null; redraw = null }, title = when { evolve != null -> "演进人物外观"; shots -> "重绘分镜"; else -> "重画人物立绘" }) {
         Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
             OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth().heightIn(min = 110.dp), label = { Text("外观变化或提示词") })
-            Button(enabled = prompt.isNotBlank(), onClick = {
-                evolve?.let { send(PlanIntent.Evolve(it, prompt)) }
+            val target = state.key?.index?.takeIf { it in state.portraitTargets } ?: state.portraitTargets.lastOrNull()
+            if (evolve != null) Text(if (target == null) stringResource(R.string.portrait_no_plan)
+                else state.chapters[target] ?: io.legado.app.utils.ChapterLabels.of(null, target))
+            Button(enabled = prompt.isNotBlank() && (evolve == null || target != null), onClick = {
+                evolve?.let { send(PlanIntent.Evolve(it, prompt, requireNotNull(target))) }
                 redraw?.let { send(if (shots) PlanIntent.RegenerateShot(it, prompt) else PlanIntent.RegenerateAsset(it, prompt)) }
                 evolve = null; redraw = null; selected = null
             }) { Text("提交生成") }

@@ -17,4 +17,10 @@
     <string name="roster_search_empty">No matching characters</string>
     <string name="roster_type_empty">No characters for this role</string>
     <string name="roster_clear">Clear search and filters</string>
+    <string name="role_protected">Keep the current card protected. The word will apply to future cards and only the other cards selected here.</string>
+    <string name="role_store_only">Save word only · Keep existing cards</string>
+    <string name="portrait_pick_target">Choose a chapter for this portrait</string>
+    <string name="portrait_no_plan">Complete audiovisual planning for a chapter in this source first.</string>
+    <string name="script_lost">Selected chapter is no longer available. Choose another one.</string>
+    <string name="script_blank">This chapter has no readable text.</string>
 </resources>

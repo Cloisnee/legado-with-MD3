@@ -154,4 +154,19 @@ class ArchiveRosterUiTest {
         compose.onNodeWithTag("filter-confirm").performClick()
         compose.runOnIdle { assertEquals(listOf(ArchiveFilterState(1199,setOf("核心"))),picked) }
     }
+
+    @Test fun manualGenerationRequiresAnIndependentPlannedChapterAndFilterNeverEnqueues() {
+        val settings = AppUiConfiguration(appShell=AppShellSettings(composeEngine="md3",themeMode="1"))
+        val state = AudioVisualUiState(key=ChapterKey(scope.bookKey,"url",scope.sourceKey,null),
+            portraits=portraits,roster=roster,filter=ArchiveFilterState(0,setOf("核心")),
+            portraitTargets=persistentListOf(5,7),hasImageModels=true)
+        compose.setContent { AppTheme(settings) { AlbumScreen(state,false,{},{},{},{ events += it }) } }
+        compose.onAllNodesWithText("生图")[0].performClick()
+        assertTrue(events.all { it == PlanIntent.Expand(null) })
+        compose.onNodeWithTag("chapter-0").assertDoesNotExist()
+        compose.onNodeWithTag("chapter-5").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(PlanIntent.GeneratePortrait("0",5)),events.filterNot { it == PlanIntent.Expand(null) })
+        }
+    }
 }

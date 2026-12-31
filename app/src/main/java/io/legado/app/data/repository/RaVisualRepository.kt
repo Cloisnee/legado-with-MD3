@@ -290,7 +290,7 @@ class RaVisualRepository(
 
     data class Gallery(val portraits: List<Portrait>, val assets: List<RaVisualAssetEntity>)
 
-    internal suspend fun archiveLabels(book: String) = catalog.resolvedChaptersByBookKey(book).mapValues { (_,value) ->
+    internal suspend fun archiveLabels(url: String) = catalog.sourceLabels(url).mapValues { (_,value) ->
         if (value.shortLabel in value.fullTitle) value.fullTitle else "${value.shortLabel} · ${value.fullTitle}"
     }
 
@@ -417,12 +417,24 @@ class RaVisualRepository(
             frames.map { it.chapterIndex }.distinct())
     }
 
-    suspend fun albumKey(book: String) = catalog.booksWithData().firstOrNull { it.bookKey == book }
+    suspend fun albumKey(book: String) = catalog.selectedCinemaBook(catalog.cinemaSources(), book)
+
+    /** 这是选章范围而非发图许可。真正提交仍由 portraitSnapshot 重验人物、计划、画风和版本。 */
+    internal suspend fun portraitChapters(book: String, source: String): List<Int> {
+        val plans = dao.plannedChapters(book, source).associateBy { it.chapterIndex }
+        if (plans.isEmpty()) return emptyList()
+        val urls = database.raBuildDao.identitiesOf(book).filter { it.sourceKey == source }.mapTo(hashSetOf()) { it.bookUrl }
+        return AudioPlanStore.publishedChapters(book, urls) { index, analysis, hash, revision ->
+            val row = plans[index]
+            row != null && row.analysisId == analysis && row.contentHash == hash && row.directorRevision == revision
+        }
+    }
 
     suspend fun albumChapters(book: String, source: String): Map<Int, String> {
-        val labels = catalog.chapterShortLabelsByBookKey(book)
+        val url = database.raBuildDao.identitiesOf(book).firstOrNull { it.sourceKey == source }?.bookUrl
+        val labels = url?.let { catalog.sourceLabels(it) }.orEmpty()
         return dao.publishedShots(book, source).associateWith {
-            labels[it] ?: io.legado.app.utils.ChapterLabels.of(null, it)
+            labels[it]?.shortLabel ?: io.legado.app.utils.ChapterLabels.of(null, it)
         }
     }
 

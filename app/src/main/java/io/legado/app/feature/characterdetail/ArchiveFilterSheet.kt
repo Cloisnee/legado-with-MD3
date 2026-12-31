@@ -134,11 +134,13 @@ internal fun ArchiveFilterSheet(
 
 /** 独立选章弹层：可搜章号、短标与标题，懒加载并带快滚；定位已选。 */
 @Composable
-private fun ChapterPickSheet(
+internal fun ChapterPickSheet(
     chapters: List<Int>,
     chapterLabel: (Int) -> String,
     selected: Int?,
     dismiss: () -> Unit,
+    allOption: Boolean = true,
+    title: String = stringResource(R.string.roster_pick),
     pick: (Int?) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -149,9 +151,9 @@ private fun ChapterPickSheet(
                 labels.getValue(chapter).contains(query.trim(), ignoreCase = true)
         }
     }
-    AppModalBottomSheet(show = true, onDismissRequest = dismiss, modifier = Modifier.testTag("chapter-pick"), title = stringResource(R.string.roster_pick)) {
+    AppModalBottomSheet(show = true, onDismissRequest = dismiss, modifier = Modifier.testTag("chapter-pick"), title = title) {
         SearchBar(Modifier.fillMaxWidth(), query = query, onQueryChange = { query = it }, placeholder = stringResource(R.string.roster_hint))
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { pick(null) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (allOption) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { pick(null) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             AppText(if (selected == null) "● 全部章节" else "○ 全部章节")
         }
         if (hits.isEmpty()) AppText("没有匹配的章节", Modifier.padding(12.dp))

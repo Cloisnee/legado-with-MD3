@@ -187,6 +187,22 @@ object AudioPlanStore {
         }
     }
 
+    /** 只核对计划头。整本文件一次读取，绝不按目录逐章反复解码。 */
+    internal suspend fun publishedChapters(
+        book: String, urls: Set<String>, matches: (Int, String, String, Long) -> Boolean,
+    ): List<Int> = withContext(Dispatchers.IO) {
+        val context = contextOrNull() ?: return@withContext emptyList()
+        val f = file(context, book)
+        if (!f.isFile) return@withContext emptyList()
+        val plans = read(f).getJSONObject("plans")
+        plans.keys().asSequence().mapNotNull { entry ->
+            if (entry.substringBeforeLast('|') !in urls) return@mapNotNull null
+            val index = entry.substringAfterLast('|').toIntOrNull() ?: return@mapNotNull null
+            val plan = plans.getJSONObject(entry)
+            index.takeIf { matches(it, plan.optString("analysisId"), plan.optString("scriptHash"), plan.optLong("directorRevision")) }
+        }.distinct().sorted().toList()
+    }
+
     suspend fun load(book: String, bookUrl: String, chapterIndex: Int): AudioPlan? =
         withContext(Dispatchers.IO) {
             val context = contextOrNull() ?: return@withContext null

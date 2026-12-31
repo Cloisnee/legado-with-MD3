@@ -341,4 +341,65 @@ class PublicationIsolationTest {
             assertEquals(count,f.requests.size)
         }
     }
+
+    @Test fun ambiguousBooksAndUnavailableSourcesStayExplicitAndBrowseNeverCreatesAnIdentity() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val dao = f.db.raBuildDao
+            val original = requireNotNull(dao.getIdentity(f.book.bookUrl))
+            val second = original.copy(bookKey="other-book",bookUrl="https://offline.test/same-name")
+            val alternate = original.copy(bookUrl="https://offline.test/source",sourceKey="B")
+            dao.upsertIdentity(second)
+            dao.upsertIdentity(alternate)
+            val catalog = f.catalog
+            catalog.setCurrentBookKey("")
+            val before = dao.allIdentities().toSet()
+            val list = catalog.cinemaSources()
+            assertEquals(3,list.size)
+            assertEquals(3,list.map { it.selectionLabel }.distinct().size)
+            assertNull(catalog.selectedCinemaBook(list))
+            catalog.setCurrentBookKey("absent")
+            assertNull(catalog.selectedCinemaBook(list))
+            assertEquals("absent",catalog.currentBookKey())
+            catalog.selectCinemaBook(list.single { it.sourceKey=="B" })
+            assertEquals(alternate.bookUrl,catalog.selectedCinemaBook(list)?.bookUrl)
+            assertEquals(alternate.sourceKey,f.visual.albumKey(f.bookKey)?.sourceKey)
+            assertEquals(emptyList<Int>(),f.room.cards.archiveRoster(f.bookKey,"B").chapters)
+            assertEquals(2,catalog.booksWithData().size)
+            assertEquals(before,dao.allIdentities().toSet())
+            catalog.setCurrentBookKey(f.bookKey)
+            assertEquals(f.sourceKey,catalog.selectedCinemaBook(list)?.sourceKey)
+            assertTrue(f.requests.isEmpty())
+        }
+    }
+
+    @Test fun validNarrationIsReadableButMissingSpeechEvidenceCannotMasqueradeAsEmpty() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val text = "雨声渐远，天色初明。"
+            f.response = { if (it.getString("model")=="stage1") """{"revisions":[],"newCards":[]}""" else f.defaultResponse(it) }
+            val result = f.pipeline.ensureScript(f.input(0,text),front)
+            assertTrue(result.toString(),result is ScriptOutcome.Ready)
+            val book = f.bookKey
+            val source = f.sourceKey
+            val build = requireNotNull(f.room.chapters.build(book,source,0))
+            assertEquals(mapOf(0 to 0),f.room.builds.lineCounts(book,source))
+            assertTrue(f.room.builds.lineCounts(book,"foreign").isEmpty())
+            f.room.chapters.verifyPublishedScript(build)
+            val old = f.maintenance.snapshot(book)
+            assertEquals(text,old.segments.single().text)
+            assertTrue(old.directionLines.isEmpty())
+            val zip = ByteArrayOutputStream()
+            assertEquals(1,f.maintenance.exportBooksZip(listOf(book),zip))
+            val preview = f.maintenance.previewBooksZip(zip.toByteArray().inputStream())
+            val (ok,msg) = f.maintenance.confirmImportBooksZip(preview.token)
+            assertTrue(msg,ok)
+            old.ledger().requireMatches(f.maintenance.snapshot(book).ledger())
+            f.db.chapterCardDao.deleteSlicesOfAnalysis(book,requireNotNull(build.analysisId))
+            val error = runCatching { f.room.chapters.verifyPublishedScript(build) }.exceptionOrNull()
+            val invalid = "本章剧本原片不完整，请重新分析"
+            assertEquals(invalid,error?.message)
+            assertEquals(invalid,runCatching { f.room.builds.segmentsOfChapter(book,source,0) }.exceptionOrNull()?.message)
+            assertEquals(ScriptOutcome.Failed(invalid), f.pipeline.ensureScript(f.input(0,text),front))
+            assertEquals(2,f.requests.size)
+        }
+    }
 }

@@ -27,6 +27,7 @@ data class CharacterManageUiState(
     val error: String? = null,
     val books: List<RaBookSummary> = emptyList(),
     val currentBookKey: String = "",
+    val currentSourceKey: String = "",
     val records: List<RaCharacterView> = emptyList(),
     val resolvedChapters: Map<Int, ChapterLabels.Resolved> = emptyMap(),
     val roleFilter: String = "全部",
@@ -35,7 +36,7 @@ data class CharacterManageUiState(
     val deleting: Boolean = false,
 ) {
     val currentBookName: String
-        get() = books.firstOrNull { it.bookKey == currentBookKey }?.name ?: "默认"
+        get() = books.firstOrNull { it.bookKey == currentBookKey && it.sourceKey == currentSourceKey }?.selectionLabel ?: "默认"
 }
 
 class CharacterManageViewModel(
@@ -98,27 +99,27 @@ class CharacterManageViewModel(
         loadingJob = viewModelScope.launch {
             _uiState.update { it.copy(loading = true, error = null) }
             try {
-                val list = catalog.booksWithData()
-                val key = if (chapter != null) catalog.bookKeyByBookUrl(chapter.first).orEmpty()
-                    else catalog.currentBookKey().takeIf(String::isNotBlank) ?: list.singleOrNull()?.bookKey.orEmpty()
-                check(key.isNotBlank() || list.isEmpty()) { "请选择有分析记录的书籍" }
-                check(key.isBlank() || list.any { it.bookKey == key }) { "书籍记录失效，请重新选择" }
-                val bookUrl = chapter?.first ?: list.firstOrNull { it.bookKey == key }?.bookUrl.orEmpty()
-                val records = if (key.isBlank()) emptyList() else if (chapter == null) characters.characters(key) else {
-                    val source = catalog.sourceKeyByBookUrl(bookUrl).orEmpty()
-                    check(source.isNotBlank()) { "没有可用的书源，请重新选择" }
+                val list = catalog.cinemaSources()
+                val row = catalog.cinemaBook(list, chapter?.first)
+                val problem = catalog.selectionProblem(list, row, chapter != null)
+                val source = row?.sourceKey.orEmpty()
+                val bookUrl = row?.bookUrl.orEmpty()
+                val key = row?.bookKey.orEmpty()
+                val records = if (problem != null) emptyList() else if (chapter == null) characters.characters(key) else {
                     val chapterCards = builds.chapterCardIds(key, source, chapter.second)
                     val chapterSpeakers = builds.segmentsOfChapter(key, source, chapter.second).mapNotNull { it.characterId }
                     val visible = characters.characterChanges(key, chapterCards + chapterSpeakers)
                     chapterActors(visible, chapterCards, chapterSpeakers)
                 }
-                val resolved = if (bookUrl.isBlank()) emptyMap() else catalog.resolvedChapters(bookUrl)
+                val resolved = if (bookUrl.isBlank()) emptyMap() else catalog.sourceLabels(bookUrl)
                 val filter = if (chapter == null) catalog.characterFilter() else "全部"
                 if (sequence != seq) return@launch
                 _uiState.update {
                     it.copy(
                         books = list,
                         currentBookKey = key,
+                        currentSourceKey = source,
+                        error = problem,
                         preview = it.preview?.takeIf { plan -> plan.book == key },
                         records = records,
                         resolvedChapters = resolved,
@@ -133,10 +134,11 @@ class CharacterManageViewModel(
         }
     }
 
-    fun selectBook(bookKey: String) {
-        if (bookKey == _uiState.value.currentBookKey) return
+    fun selectBook(row: RaBookSummary) {
+        val state = _uiState.value
+        if (row !in state.books || row.bookKey == state.currentBookKey && row.sourceKey == state.currentSourceKey) return
         viewModelScope.launch {
-            catalog.setCurrentBookKey(bookKey)
+            catalog.selectCinemaBook(row)
             load()
         }
     }

@@ -53,6 +53,7 @@ internal data class AudioVisualUiState(
     val roster: io.legado.app.domain.model.readaloud.archive.ArchiveRoster? = null,
     val filter: io.legado.app.domain.model.readaloud.archive.ArchiveFilterState =
         io.legado.app.domain.model.readaloud.archive.ArchiveFilterState(),
+    val portraitTargets: ImmutableList<Int> = persistentListOf(),
     val error: String? = null,
     val previewVersion: Long = 0,
     val deletion: io.legado.app.data.repository.ImageImpact? = null,
@@ -71,8 +72,8 @@ internal sealed interface PlanIntent {
     data class Delete(val id: String) : PlanIntent
     data object FillShots : PlanIntent
     data object RedrawShots : PlanIntent
-    data class GeneratePortrait(val cardId:String):PlanIntent
-    data class Evolve(val cardId:String,val summary:String):PlanIntent
+    data class GeneratePortrait(val cardId: String, val chapter: Int) : PlanIntent
+    data class Evolve(val cardId: String, val summary: String, val chapter: Int) : PlanIntent
     data class RegenerateAsset(val id:String,val prompt:String?):PlanIntent
     data class ReplaceAsset(val id:String,val uri:Uri):PlanIntent
     data class DeleteAsset(val id:String):PlanIntent
@@ -173,7 +174,8 @@ internal class AudioVisualPlanViewModel(
     init {
         viewModelScope.launch {
             AudioPlanStore.updates.collect { event ->
-                selection?.takeIf { it.book == event.bookKey && it.index == event.chapterIndex }?.let(::reload)
+                selection?.takeIf { it.book == event.bookKey && it.url == event.bookUrl &&
+                    (portraitsOnly || it.index == event.chapterIndex) }?.let(::reload)
             }
         }
         viewModelScope.launch { styles.config.collect { selection?.let(::reload) } }
@@ -208,9 +210,9 @@ internal class AudioVisualPlanViewModel(
             opening = viewModelScope.launch {
                 try {
                     val key = requireNotNull(visual.albumKey(intent.book)) { "书籍记录失效，请重新选择" }
-                    val selected = if (!intent.shots) null else intent.index ?: visual.albumChapters(intent.book, key.sourceKey).keys.firstOrNull()
+                    val selected = if (!intent.shots) intent.index else intent.index ?: visual.albumChapters(intent.book, key.sourceKey).keys.firstOrNull()
                     if (ticket != owner) return@launch
-                    albumName = key.name
+                    albumName = key.selectionLabel
                     val chapter = ChapterKey(intent.book, key.bookUrl, key.sourceKey, selected)
                     selection = chapter
                     reload(chapter)
@@ -252,8 +254,15 @@ internal class AudioVisualPlanViewModel(
                     }
                     PlanIntent.FillShots -> generateChapter(key, false)
                     PlanIntent.RedrawShots -> generateChapter(key, true)
-                    is PlanIntent.GeneratePortrait -> portraitsService.scheduleChapter(key.book,requireNotNull(key.index) { "请先选择目标章节" },listOf(intent.cardId),priority=ImageTaskPriority.P0_MANUAL,source=key.source)
-                    is PlanIntent.Evolve -> portraitsService.evolveAppearance(key.book,intent.cardId,intent.summary,requireNotNull(key.index) { "请先选择目标章节" },key.source)
+                    is PlanIntent.GeneratePortrait -> {
+                        require(state.value.key == key && intent.chapter in state.value.portraitTargets) { "请先选择目标章节" }
+                        portraitsService.scheduleChapter(key.book, intent.chapter, listOf(intent.cardId),
+                            priority = ImageTaskPriority.P0_MANUAL, source = key.source)
+                    }
+                    is PlanIntent.Evolve -> {
+                        require(state.value.key == key && intent.chapter in state.value.portraitTargets) { "请先选择目标章节" }
+                        portraitsService.evolveAppearance(key.book, intent.cardId, intent.summary, intent.chapter, key.source)
+                    }
                     is PlanIntent.RegenerateAsset -> portraitsService.regenerateAsset(intent.id,intent.prompt,key.source.takeIf { it.isNotBlank() })
                     is PlanIntent.ReplaceAsset -> portraitsService.replaceAssetFromUri(intent.id,intent.uri)
                     is PlanIntent.DeleteAsset -> {
@@ -348,14 +357,16 @@ internal class AudioVisualPlanViewModel(
         val cfg = styles.load()
         val chapter = key.index ?: 0
         val style = visual.effectiveStyleForChapter(key.book, chapter, cfg)
-        val chapters = when { portraitsOnly -> visual.archiveLabels(key.book); album -> visual.albumChapters(key.book, key.source); else -> emptyMap() }
+        val chapters = when { portraitsOnly -> visual.archiveLabels(key.url); album -> visual.albumChapters(key.book, key.source); else -> emptyMap() }
         val (portraits, assets) = visual.gallery(key.book, thumbnails = portraitsOnly)
         val roster = if (portraitsOnly) cards.archiveRoster(key.book, key.source) else null
         val filter = roster?.let { filters.get(it.scope) } ?: io.legado.app.domain.model.readaloud.archive.ArchiveFilterState()
         val hasImageModels=models.queueRefs("synthPortrait").isNotEmpty()||models.queueRefs("synthStoryboard").isNotEmpty()
         val tasks=imageScheduler.taskCount(key.book).let{if(it>0) persistentListOf("$it 张图片正在排队或生成") else persistentListOf()}
         val names = portraits.associate { it.id to it.name }
-        val cues = visual.chapterCues(key.book, key.source, chapter)
+        val targets = if (portraitsOnly) visual.portraitChapters(key.book, key.source) else emptyList()
+        val cues = if (portraitsOnly || key.index == null) RaVisualRepository.ScriptCues(emptyList(), emptyList())
+            else visual.chapterCues(key.book, key.source, chapter)
         val frames = if (portraitsOnly) emptyList() else cues.shots
         val sounds = cues.audio.map { item ->
             val lane = when (item.type) { AudioTagCodec.TYPE_AMB -> "环境声"; AudioTagCodec.TYPE_BGM -> "BGM"; else -> "音效" }
@@ -376,7 +387,7 @@ internal class AudioVisualPlanViewModel(
             style.locked, chapters.toImmutableMap(), cfg.cards.toImmutableList(), sounds.toImmutableList(),
             shots.toImmutableList(), updates.toImmutableList(), portraits.toImmutableList(), assets.toImmutableList(),
             frames.map { it.copy(imagePath=visual.displayImagePath(it.imagePath)) }.toImmutableList(),hasImageModels,tasks,
-            previewVersion = revision, roster = roster, filter = filter)
+            previewVersion = revision, roster = roster, filter = filter, portraitTargets = targets.toImmutableList())
     }
 
     /** 立绘页只提交章节×类型；文本查询只作用于档案页。 */
