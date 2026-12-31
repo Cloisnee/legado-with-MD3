@@ -95,7 +95,18 @@ class CharacterCardRepository(
     }
 
     suspend fun changesOfCard(bookKey: String, internalId: String) = withContext(Dispatchers.IO) {
-        cardDao.changesOfCard(bookKey, internalId)
+        val changes = cardDao.changesOfCard(bookKey, internalId).toMutableList()
+        val scripts = database.raBuildDao.allBuildsOf(bookKey).mapNotNullTo(hashSetOf()) { it.analysisId }
+        val versions = cardDao.versionsOfCard(bookKey, internalId).associateBy { it.cardBuildId }
+        for (script in database.raBuildDao.allAnalysesOf(bookKey).filter { it.id in scripts }) {
+            val spoken = SpokenPresence.overlay(script)[internalId] ?: continue
+            val version = versions[script.cardBuildId] ?: continue
+            val old = changes.singleOrNull { it.source == "ai" && it.requestKey == script.cardBuildId }
+            val change = SpokenPresence.change(version, spoken, old) ?: continue
+            if (old != null) changes.remove(old)
+            changes.add(change)
+        }
+        changes.sortedByDescending { it.createdAt }
     }
 
     suspend fun recordChange(
@@ -213,7 +224,7 @@ class CharacterCardRepository(
      * 取本章以前所有有效卡：文档按 asOf(N-1) 快照，不读未来 head；
      * lastAppearanceChapter 只统计 `< N` 的当前批次有效出场证据。
      */
-    suspend fun historyCorpus(bookKey: String, chapterIndex: Int): List<CardHistoryView> =
+    suspend fun historyCorpus(bookKey: String, chapterIndex: Int, sourceKey: String? = null): List<CardHistoryView> =
         withContext(Dispatchers.IO) {
             val allCards = cardDao.allCards(bookKey)
             val redirects = cardDao.redirectsOfBook(bookKey).filter { it.createdChapter < chapterIndex }
@@ -221,37 +232,40 @@ class CharacterCardRepository(
             val cards = allCards.filter { it.internalId !in redirects }
             if (cards.isEmpty()) return@withContext emptyList()
             val internalToOfficial = allCards.associate { it.internalId to it.cardId }
-            val chapters = chapterCardDao.ofBook(bookKey).filter { it.chapterIndex < chapterIndex && it.status == "CARDS_READY" }
-            val batches = chapters.groupBy { it.cardBuildId }
-            val analyses = database.raBuildDao.allAnalysesOf(bookKey).associateBy { it.id }
-            val slices = chapterCardDao.slicesOfBook(bookKey).groupBy { it.analysisId }
+            val roots = database.raBuildDao.allBuildsOf(bookKey).filter {
+                it.chapterIndex < chapterIndex && (sourceKey == null || sourceKey == it.sourceKey) &&
+                    it.state in setOf("SCRIPT_READY", "CARDS_READY")
+            }
+            val active = roots.mapTo(hashSetOf()) { it.cardBuildId }
+            val owners = chapterCardDao.originals(bookKey).associateBy { it.cardBuildId }
+            val scriptIds = roots.mapNotNullTo(hashSetOf()) { it.analysisId }
             val seen = hashMapOf<String, MutableSet<Int>>()
-            val snapshots = cardDao.versionsOfBook(bookKey).filter { it.isCurrent && it.chapterIndex < chapterIndex }
+            val snapshots = cardDao.versionsOfBook(bookKey).filter { it.isCurrent && it.cardBuildId in active && it.chapterIndex < chapterIndex }
+                .sortedBy { it.chapterIndex }
+            val replay = hashMapOf<String, CardDocument>()
             snapshots.forEach { version ->
-                val rows = batches[version.cardBuildId].orEmpty()
-                val presence = decode(version.cardDocumentJson)?.chapterPresence.orEmpty()
-                val valid = presence.any { evidence -> evidence.kind in setOf("出场", "提及") && evidence.refs.any { ref ->
-                    if (ref.bookKey != bookKey || ref.chapterIndex != version.chapterIndex || ref.sliceNo <= 0 || ref.contentHash.isBlank()) return@any false
-                    val batch = rows.firstOrNull { it.chapterIndex == version.chapterIndex && it.contentHash == ref.contentHash &&
-                        it.sourceKey == ref.sourceKey } ?: return@any false
-                    val sourceIds = buildList {
-                        add(batch.cardBuildId)
-                        analyses.values.filter { it.bookKey == bookKey && it.sourceKey == batch.sourceKey &&
-                            it.chapterIndex == batch.chapterIndex && it.contentHash == batch.contentHash }.forEach { add(it.id) }
-                    }.toSet()
-                    sourceIds.any { analysisId -> slices[analysisId].orEmpty().any { slice ->
-                        slice.sliceNo == ref.sliceNo && slice.bookKey == bookKey && slice.chapterIndex == ref.chapterIndex &&
-                            slice.contentHash == ref.contentHash && slice.text.isNotBlank() && slice.start >= 0 && slice.end > slice.start
-                    } }
+                val owner = owners.getValue(version.cardBuildId)
+                val doc = requireNotNull(decode(version.cardDocumentJson))
+                val last = replay[version.internalCardId]
+                val parent = version.priorDocumentJson.takeIf(String::isNotBlank)?.let { requireNotNull(decode(it)) }
+                replay[version.internalCardId] = if (last != null && parent != null && last != parent)
+                    PublicationDelta.replay(last, parent, doc) else doc
+                val valid = doc.chapterPresence.any { evidence -> evidence.refs.any { ref ->
+                    ref.bookKey == bookKey && ref.ownerId == owner.cardBuildId && ref.ownerKind == "cards" &&
+                        ref.chapterIndex == owner.chapterIndex && ref.sourceKey == owner.sourceKey && ref.contentHash == owner.contentHash &&
+                        ref.sliceNo in 1..owner.expectedN
                 } }
                 if (valid) seen.getOrPut(resolveRedirect(version.internalCardId, redirects)) { hashSetOf() }.add(version.chapterIndex)
+            }
+            database.raBuildDao.allAnalysesOf(bookKey).filter { it.id in scriptIds }.forEach { analysis ->
+                for (id in SpokenPresence.overlay(analysis).keys) seen.getOrPut(resolveRedirect(id, redirects)) { hashSetOf() }.add(analysis.chapterIndex)
             }
             val overridesByCard = database.raPlanADao.overridesOfBook(bookKey).groupBy { it.subjectKey }
             val versionsByCard = snapshots.groupBy { it.internalCardId }.mapValues { (_, versions) -> versions.maxBy { it.chapterIndex } }
             val documents = HashMap<String, CardDocument>()
             allCards.forEach { card ->
                 val version = versionsByCard[card.internalId]
-                val baseDoc = version?.cardDocumentJson?.let(::decode)
+                val baseDoc = replay[card.internalId]
                     ?: card.takeIf { it.userEdited && it.currentChapter < chapterIndex }?.cardDocumentJson?.let(::decode)
                 if (baseDoc != null) {
                     documents[card.internalId] = applyUserOverrides(
@@ -273,9 +287,9 @@ class CharacterCardRepository(
                 val appearance = seen[card.internalId].orEmpty()
                 val displayName = document.base.name.value
                 val linked = linksByCard[card.internalId].orEmpty().mapNotNull { (other, _) ->
-                    val otherCard = cards.firstOrNull { it.internalId == other } ?: return@mapNotNull null
+                    val otherCardId = internalToOfficial[other] ?: return@mapNotNull null
                     val otherDocument = documents[other] ?: return@mapNotNull null
-                    PromptLinkedCard(otherCard.cardId, otherDocument.base.name.value, otherDocument.summary.text)
+                    PromptLinkedCard(otherCardId, otherDocument.base.name.value, otherDocument.summary.text)
                 }
                 CardHistoryView(
                     internalId = card.internalId,
@@ -424,7 +438,10 @@ class CharacterCardRepository(
     }
 
     suspend fun versionAt(bookKey: String, internalId: String, chapterIndex: Int) = withContext(Dispatchers.IO) {
-        cardDao.versionAt(bookKey, internalId, chapterIndex)
+        val v = cardDao.versionAt(bookKey, internalId, chapterIndex) ?: return@withContext null
+        val script = database.raBuildDao.allBuildsOf(bookKey).filter { it.cardBuildId == v.cardBuildId }
+            .mapNotNull { it.analysisId }.distinct().singleOrNull()?.let { database.raBuildDao.getAnalysisById(it) }
+        SpokenPresence.project(v, script?.let { SpokenPresence.overlay(it)[internalId] })
     }
 
     // ---------------- 声线（严格一卡一行） ----------------

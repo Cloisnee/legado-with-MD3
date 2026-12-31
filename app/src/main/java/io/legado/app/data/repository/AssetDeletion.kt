@@ -232,7 +232,6 @@ internal class RemovalJournal(private val root: File, private val book: String, 
     private fun safe(file:File) = file.absoluteFile==file.canonicalFile && listOf("audio","visual","portraits").any {
         file.path==File(root,"data/$it/$book").path || file.path.startsWith(File(root,"data/$it/$book").path+File.separator) }
     fun stage(obsolete: List<File>, transfer: Map<String,String>) {
-        if (obsolete.isEmpty() && transfer.isEmpty()) return
         check(dir.mkdirs()) { "无法创建删除暂存目录" }
         val list=JSONArray()
         obsolete.distinct().forEachIndexed { n, old ->
@@ -248,6 +247,7 @@ internal class RemovalJournal(private val root: File, private val book: String, 
     suspend fun mark() {
         if (manifest.isFile) db.raPlanADao.upsertEvent(RaIdentityEventEntity(op,book,"ASSET_COMMIT",source="SYSTEM"))
     }
+    suspend fun committed(): Boolean = db.raPlanADao.event(book, op)?.op == "ASSET_COMMIT"
     fun rollback() {
         moves.asReversed().forEach { (old,new) -> if (!old.exists() && new.exists()) check(new.renameTo(old)) { "暂存还原未完成" } }
         if (manifest.exists()) check(manifest.delete()) { "暂存恢复凭据未清理" }
@@ -266,7 +266,10 @@ internal class RemovalJournal(private val root: File, private val book: String, 
                     val pair=rows.getJSONArray(i)
                     val old=File(root,pair.getString(0));val new=File(root,pair.getString(1))
                     require(safe(old) && new.absoluteFile==new.canonicalFile && (new.parentFile==item || safe(new)))
-                    if (!new.exists()) continue
+                    if (!new.exists()) {
+                        check(if (committed) new.parentFile == item else old.exists()) { "文件去向待核对" }
+                        continue
+                    }
                     if (!committed) check(!old.exists() && new.renameTo(old))
                     else if (new.parentFile==item) check(new.deleteRecursively())
                 }

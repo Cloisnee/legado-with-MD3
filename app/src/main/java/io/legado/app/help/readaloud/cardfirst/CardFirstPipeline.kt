@@ -125,7 +125,7 @@ class CardFirstPipeline(
             if (stage1.isEmpty()) {
                 return@withContext CardsOutcome.WaitingForModel("阶段1·人物建卡与修订 未配置模型")
             }
-            val corpus = cards.historyCorpus(input.bookKey, input.chapterIndex)
+            val corpus = cards.historyCorpus(input.bookKey, input.chapterIndex, input.sourceKey)
             val officialByInternal = corpus.associate { it.internalId to it.cardId }
             val internalByOfficial = corpus.associate { it.cardId to it.internalId }
             val selected = HistoryCardSelector.select(
@@ -602,7 +602,7 @@ class CardFirstPipeline(
                             ValidateOutcome(null, e.message.orEmpty().take(300))
                         }
                     },
-                ) ?: return@withContext ScriptOutcome.WaitingForModel("阶段3请求失败（CARDS_READY 已保留）")
+                ) ?: return@withContext ScriptOutcome.WaitingForModel("阶段3请求失败，未换版")
                 script = S3Draft(
                     lines = validated.lines,
                     fingerprint = fingerprint,

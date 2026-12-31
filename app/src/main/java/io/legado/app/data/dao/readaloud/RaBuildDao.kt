@@ -67,6 +67,9 @@ interface RaBuildDao {
     @Query("delete from ra_chapter_build where bookKey = :bookKey and chapterIndex in (:chapters)")
     suspend fun deleteBuildsAllSources(bookKey: String, chapters: List<Int>)
 
+    @Query("delete from ra_segment_override where bookKey=:book and sourceKey=:source and chapterIndex=:chapter and contentHash=:hash and analysisId=:owner")
+    suspend fun deleteScriptEdits(book: String, source: String, chapter: Int, hash: String, owner: String)
+
     // ---------------- 章节分析 ----------------
 
     @Query("select * from ra_chapter_analysis where id = :id limit 1")

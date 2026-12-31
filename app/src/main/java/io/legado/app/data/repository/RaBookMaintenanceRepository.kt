@@ -148,31 +148,65 @@ class RaBookMaintenanceRepository(
         }
     }
 
+    data class RemovalPreview(val affected: Int, val exclusive: List<Int>, val message: String, val stamp: String)
+
+    suspend fun previewChapters(book: String, source: String, chapters: List<Int>, tail: Int?): RemovalPreview = database.withTransaction {
+        val roots = buildDao.allBuildsOf(book)
+        val selected = roots.filter { if (tail != null) it.chapterIndex >= tail else
+            it.chapterIndex in chapters && it.sourceKey == source && it.state == "SCRIPT_READY" }
+        val other = roots - selected.toSet()
+        val exclusive = (selected.map { it.chapterIndex }.toSet() - other.map { it.chapterIndex }.toSet()).sorted()
+        val selectedScripts = selected.mapNotNullTo(hashSetOf()) { it.analysisId }
+        val overrides = buildDao.overridesOfBook(book).filter { if (tail == null) it.sourceKey == source && it.analysisId in selectedScripts else it.chapterIndex >= tail }
+        val stamp = PublicationProof("delete").apply {
+            add(book,source,tail,RaJsonCodec.encode(chapters.sorted()),RaJsonCodec.encode(roots.sortedBy { it.publicationId }),
+                RaJsonCodec.encode(overrides),RaJsonCodec.encode(cardDao.voicesOfBook(book)),RaJsonCodec.encode(planADao.overridesOfBook(book)))
+        }.finish()
+        val message = if (tail == null) {
+            "删除本来源所选 ${selected.size} 章的剧本及对应演绎、规划、分镜和可独占缓存；保留人物卡和其他来源。\n共享保留 ${selected.size-exclusive.size} 章，移除人工台词修改 ${overrides.size} 条；卡层待复核标记保留。"
+        } else {
+            val indexes = roots.filter { it.sourceKey == source && it.chapterIndex >= tail }.map { it.chapterIndex }.sorted()
+            require(indexes.isNotEmpty() && indexes.first() == tail && indexes.zipWithNext().all { (a,b) -> b == a+1 }) { "仅可回滚连续尾章" }
+            "全书尾部回滚（所有来源），移除 ${overrides.size} 条人工修改：\n" + selected.groupBy { it.sourceKey }.values.mapIndexed { index, rows ->
+                "来源 ${index+1}${if(rows.first().sourceKey == source) "（当前）" else ""}：第${rows.minOf { it.chapterIndex }+1}–${rows.maxOf { it.chapterIndex }+1}章，共 ${rows.size} 章"
+            }.joinToString("\n")
+        }
+        RemovalPreview(selected.size,exclusive,message,stamp)
+    }
+
     suspend fun deleteChapters(
         bookKey: String,
         sourceKey: String,
         chapterIndexes: List<Int>,
         rollbackFrom: Int? = null,
         bookName: String = "",
-    ) = withContext(Dispatchers.IO) {
-        generationGate.withDeletion(bookKey) {
-        val urls = buildDao.identitiesOf(bookKey).mapTo(LinkedHashSet()) { it.bookUrl }
+        preview: RemovalPreview? = null,
+    ): String = withContext(Dispatchers.IO) {
+        val scope = preview ?: previewChapters(bookKey, sourceKey, chapterIndexes, rollbackFrom)
+        if (scope.affected == 0) return@withContext "仅有名册或无有效剧本，未删除"
+        val journal = RemovalJournal(base, bookKey, database)
+        generationGate.withConfirmedDeletion(bookKey, validate = {
+            check(journal.recover() == 0) { "状态待核对：仍有未完成的文件操作" }
+            check(scope == previewChapters(bookKey,sourceKey,chapterIndexes,rollbackFrom)) { "章节已变化，请重新确认" }
+        }) {
+        val urls = buildDao.identitiesOf(bookKey).filter { rollbackFrom != null || it.sourceKey == sourceKey }.mapTo(LinkedHashSet()) { it.bookUrl }
         val targetChapters = if (rollbackFrom != null) {
             (chapterCardDao.ofBook(bookKey).map { it.chapterIndex } +
                 buildDao.allBuildsOf(bookKey).map { it.chapterIndex } +
                 audioCache.listChapters(bookKey) + raVisual.visualChaptersOfBook(bookKey))
                 .filter { it >= rollbackFrom }.distinct().sorted()
-        } else chapterIndexes.distinct()
+        } else scope.exclusive
         imageTasks.revoke(bookKey)
         coordinator.stopBook(bookKey)
         designs.cancelBook(bookKey)
         soundscape.cancelBook(bookKey)
         AudioSynthRegistry.cancelBook(bookKey)
-        val journal=RemovalJournal(base,bookKey,database)
         var slots=emptyList<Pair<String,String>>()
         try {
             database.withTransaction {
                 val before=snapshot(bookKey)
+                before.checkRuntime()
+                check(scope == previewChapters(bookKey,sourceKey,chapterIndexes,rollbackFrom)) { "章节已变化，请重新确认" }
                 val dead=if (rollbackFrom==null) emptySet() else before.cards.filter { c ->
                     before.cardVersions.none { it.isCurrent && it.internalCardId==c.internalId && it.chapterIndex<rollbackFrom } &&
                         before.userOverrides.none { it.subjectKey==c.internalId && !it.deleted && it.value.isNotBlank() } &&
@@ -184,17 +218,29 @@ class RaBookMaintenanceRepository(
                 chapterCards.preserveNumber(bookKey,before.cardNumberHighWaterMark)
                 slots=removal?.slots().orEmpty()
                 removal?.apply(transfer)
-                val files=raVisual.deleteChapters(bookKey,chapterIndexes,rollbackFrom)
+                val files=if (targetChapters.isEmpty()) emptyList() else raVisual.deleteChapters(bookKey,targetChapters,rollbackFrom)
                 val caches=targetChapters.map { audioCache.chapterDir(bookKey,it) }.filter(File::isDirectory)
                 chapterCards.deleteChapters(bookKey,sourceKey,chapterIndexes,rollbackFrom,deferPlanRemoval=true)
                 snapshot(bookKey).checkRuntime()
                 journal.stage((files.filter(File::isFile) + removal?.files(base).orEmpty() + caches).distinct(),transfer)
                 journal.mark()
             }
-        } catch (e:Throwable) { journal.rollback();throw e }
-        releaseCloud(slots)
-        var failed=journal.recover()>0
-        AudioPlanStore.delete(bookKey,urls,if (rollbackFrom==null) targetChapters.toSet() else null,rollbackFrom)
+        } catch (e: Throwable) {
+            val committed = withContext(NonCancellable) {
+                try {
+                    if (journal.committed()) true else { journal.rollback(); false }
+                } catch (recovery: Throwable) {
+                    e.addSuppressed(recovery)
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    throw IllegalStateException("状态待核对：保留恢复清单，禁止重复删除", e)
+                }
+            }
+            if (!committed || e is kotlinx.coroutines.CancellationException) throw e
+        }
+        withContext(NonCancellable) {
+        var failed = runCatching { releaseCloud(slots) }.isFailure
+        if (journal.recover() > 0) failed = true
+        if (targetChapters.isNotEmpty()) runCatching { AudioPlanStore.delete(bookKey,urls,if (rollbackFrom==null) targetChapters.toSet() else null,rollbackFrom) }.onFailure { failed = true }
         targetChapters.forEach { chapter ->
             val dir = audioCache.chapterDir(bookKey, chapter)
             if (dir.exists() && !audioCache.deleteChapter(bookKey, chapter)) failed = true
@@ -205,7 +251,10 @@ class RaBookMaintenanceRepository(
                 }.onFailure { failed = true }
             }
         }
-        if (failed) AppLog.putAnalysis("【资产维护】删章资产清理失败：${bookName.ifBlank { bookKey }}，可重试")
+        val result = if (failed) "已删除 ${scope.affected} 章，仍有资源待清理" else "已${if (rollbackFrom != null) "回滚" else "删除本来源剧本"} ${scope.affected} 章"
+        AppLog.putAnalysis("【资产维护】$result")
+        result
+        }
         }
     }
 

@@ -41,6 +41,9 @@ data class BookManageUiState(
     val chapterCardIds: Set<String> = emptySet(),
     val resolvedChapters: Map<Int, ChapterLabels.Resolved> = emptyMap(),
     val loading: Boolean = false,
+    val removalMessage: String? = null,
+    val removalConfirm: Boolean = false,
+    val removing: Boolean = false,
 ) {
     val currentBookName: String
         get() = books.firstOrNull { it.bookKey == currentBookKey }?.name ?: "默认"
@@ -250,27 +253,48 @@ class BookManageViewModel : ViewModel() {
         return saved
     }
 
-    fun deleteChapters(target: Int, rollback: Boolean) {
+    private var pendingRemoval: (suspend () -> String)? = null
+
+    fun dismissRemoval() {
+        pendingRemoval = null
+        _uiState.update { it.copy(removalMessage = null, removalConfirm = false) }
+    }
+
+    private fun removalAction(action: suspend () -> Unit) {
+        if (_uiState.value.removing) return
+        _uiState.update { it.copy(removing = true) }
         viewModelScope.launch {
-            doDeleteChapters(target, rollback)
-            _effects.tryEmit(
-                if (rollback) "已回滚：${chLabel(target)}起全部撤销" else "已删除${chLabel(target)}剧本（轻量）",
-            )
+            try { action() }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                val reason = e.message.orEmpty().take(160)
+                _uiState.update { it.copy(removalMessage = if (reason.startsWith("状态待核对")) reason else "删除失败，未删除：$reason", removalConfirm = false) }
+            } finally { _uiState.update { it.copy(removing = false) } }
         }
     }
 
-    private suspend fun doDeleteChapters(target: Int, rollback: Boolean) {
+    fun deleteChapters(target: Int, rollback: Boolean) = removalAction {
         val state = _uiState.value
-        val set = if (rollback) state.chapters.filter { it >= target }.toSet() else setOf(target)
-        maintenance.deleteChapters(
-            bookKey = state.currentBookKey,
-            sourceKey = state.currentSourceKey,
-            chapterIndexes = set.toList(),
-            rollbackFrom = target.takeIf { rollback },
-            bookName = state.currentBookName,
-        )
-        _uiState.update { it.copy(selectedChapter = null) }
-        load()
+        val targets = if (rollback) state.chapters.filter { it >= target } else listOf(target)
+        val start = target.takeIf { rollback }
+        val preview = maintenance.previewChapters(state.currentBookKey,state.currentSourceKey,targets,start)
+        if (state.currentBookKey != _uiState.value.currentBookKey || state.currentSourceKey != _uiState.value.currentSourceKey) return@removalAction
+        pendingRemoval = if (preview.affected == 0) null else suspend {
+            check(state.currentBookKey == _uiState.value.currentBookKey && state.currentSourceKey == _uiState.value.currentSourceKey) { "书源已切换" }
+            maintenance.deleteChapters(state.currentBookKey,state.currentSourceKey,targets,start,state.currentBookName,preview)
+        }
+        _uiState.update { it.copy(removalConfirm = preview.affected > 0, removalMessage = if (preview.affected > 0) preview.message else "只有人物名册，没有可删除的剧本") }
+    }
+
+    fun confirmRemoval() = removalAction {
+        val submit = pendingRemoval
+        dismissRemoval()
+        if (submit != null) {
+            val result = submit()
+            _uiState.update { it.copy(selectedChapter = null) }
+            load()
+            if ("待清理" in result) _uiState.update { it.copy(removalMessage = result) } else _effects.tryEmit(result)
+        }
     }
 
     fun deleteBook(bookKey: String) {

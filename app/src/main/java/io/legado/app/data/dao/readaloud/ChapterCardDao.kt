@@ -46,6 +46,9 @@ interface ChapterCardDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertOriginal(value: RaCardPublicationEntity)
 
+    @androidx.room.Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun redactOriginal(value: RaCardPublicationEntity): Int
+
     @Query("select * from ra_card_publication where bookKey=:book order by cardBuildId")
     suspend fun originals(book: String): List<RaCardPublicationEntity>
 

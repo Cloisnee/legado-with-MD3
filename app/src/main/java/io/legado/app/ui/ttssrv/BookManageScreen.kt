@@ -647,6 +647,12 @@ fun BookManageScreen(
         }
     }
 
+    AppAlertDialog(
+        show = state.removalMessage != null, onDismissRequest = vm::dismissRemoval,
+        title = if (state.removalConfirm) "确认操作范围" else "章节维护",
+        text = state.removalMessage.orEmpty(), confirmText = if (state.removalConfirm) "确认" else "知道了",
+        onConfirm = vm::confirmRemoval, dismissText = "关闭", onDismiss = vm::dismissRemoval,
+    )
     // ---------------- 删除章节 ----------------
     AppModalBottomSheet(
         animateContentSize = false,
@@ -660,7 +666,7 @@ fun BookManageScreen(
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 TinyClickableSettingItem(
                     title = "轻量删除（本章）",
-                    description = "删除该章剧本、缓存、音频与分析记录；人物与合并日志不动",
+                    description = "仅删除本来源剧本和独占缓存；保留人物卡与其他来源",
                     onClick = {
                         deleteChapterTarget = null
                         vm.deleteChapters(target, false)

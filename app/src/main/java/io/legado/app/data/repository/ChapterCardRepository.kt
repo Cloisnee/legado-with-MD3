@@ -174,10 +174,10 @@ class ChapterCardRepository(
                 val ids = runCatching { val array = JSONArray(row.cardIdsJson); (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }.toMutableSet() }.getOrDefault(LinkedHashSet())
                 ids.add(internalCardId)
                 chapterCardDao.upsert(row.copy(cardIdsJson = JSONArray(ids.toList()).toString(), updatedAt = now))
-                val previous = cardDao.versionAt(bookKey, internalCardId, chapter)
+                val previous = cardDao.versionsForBuild(bookKey, row.cardBuildId).singleOrNull { it.internalCardId == internalCardId }
                 cardDao.upsertVersion(
                     RaCardVersionEntity(
-                        id = previous?.id ?: stableId("$bookKey|$internalCardId|$chapter|manual"),
+                        id = previous?.id ?: stableId("$bookKey|$internalCardId|$chapter|${row.cardBuildId}|manual"),
                         bookKey = bookKey,
                         internalCardId = internalCardId,
                         cardId = card.cardId,
@@ -664,79 +664,40 @@ class ChapterCardRepository(
     }
 
     private suspend fun recountPresence(book: String, ids: Collection<String>) {
-        val chapters = chapterCardDao.ofBook(book).filter { it.status == "CARDS_READY" }
-        val batches = chapters.groupBy { it.cardBuildId }
-        val analyses = buildDao.allAnalysesOf(book).associateBy { it.id }
-        val slices = chapterCardDao.slicesOfBook(book).groupBy { it.analysisId }
-        fun valid(version: io.legado.app.data.entities.readaloud.RaCardVersionEntity, ref: CardRef): Boolean {
-            if (ref.bookKey != book || ref.chapterIndex != version.chapterIndex || ref.sliceNo <= 0 || ref.contentHash.isBlank()) return false
-            val row = batches[version.cardBuildId].orEmpty().firstOrNull {
-                it.chapterIndex == version.chapterIndex && it.sourceKey == ref.sourceKey && it.contentHash == ref.contentHash
-            } ?: return false
-            val owners = buildList {
-                add(row.cardBuildId)
-                analyses.values.filter { it.sourceKey == row.sourceKey && it.chapterIndex == row.chapterIndex &&
-                    it.contentHash == row.contentHash && it.bookKey == book }.forEach { add(it.id) }
-            }.toSet()
-            return owners.any { analysisId -> slices[analysisId].orEmpty().any { slice ->
-                slice.sliceNo == ref.sliceNo && slice.bookKey == book && slice.chapterIndex == ref.chapterIndex &&
-                    slice.contentHash == ref.contentHash && slice.text.isNotBlank() && slice.start >= 0 && slice.end > slice.start
-            } }
+        val roots = buildDao.allBuildsOf(book).filter { it.state == "SCRIPT_READY" || it.state == "CARDS_READY" }
+        val active = roots.mapTo(hashSetOf()) { it.cardBuildId }
+        val analyses = roots.mapNotNullTo(hashSetOf()) { it.analysisId }
+        val owners = chapterCardDao.originals(book).associateBy { it.cardBuildId }
+        val hits = hashMapOf<String, MutableSet<Int>>()
+        val wanted = ids.toSet()
+        for (version in cardDao.versionsOfBook(book)) {
+            if (version.internalCardId !in wanted || version.cardBuildId !in active || !version.isCurrent) continue
+            val owner = owners.getValue(version.cardBuildId)
+            val doc = requireNotNull(characterCards.decode(version.cardDocumentJson))
+            if (doc.chapterPresence.any { p -> p.refs.any { ref -> ref.ownerId == owner.cardBuildId &&
+                ref.sourceKey == owner.sourceKey && ref.bookKey == book && ref.chapterIndex == owner.chapterIndex &&
+                ref.contentHash == owner.contentHash && ref.sliceNo in 1..owner.expectedN } }) {
+                hits.getOrPut(version.internalCardId) { hashSetOf() }.add(version.chapterIndex)
+            }
         }
-        for (id in ids.distinct()) {
-            val hits = cardDao.versionsOfCard(book, id).filter { version -> version.isCurrent &&
-                characterCards.decode(version.cardDocumentJson)?.chapterPresence.orEmpty().any { presence ->
-                    presence.kind in setOf("出场", "提及") && presence.refs.any { valid(version, it) }
-                }
-            }.map { it.chapterIndex }.distinct()
-            cardDao.updatePresence(book, id, hits.size, hits.maxOrNull() ?: -1)
+        buildDao.allAnalysesOf(book).filter { it.id in analyses }.forEach { script ->
+            for (id in SpokenPresence.overlay(script).keys) hits.getOrPut(id) { hashSetOf() }.add(script.chapterIndex)
+        }
+        for (id in wanted) {
+            val chapters = hits[id].orEmpty()
+            cardDao.updatePresence(book, id, chapters.size, chapters.maxOrNull() ?: -1)
         }
     }
 
-    /** Rebuild the revocable part, never merge S3 proof into S1 facts. Caller holds the Room transaction. */
-    private suspend fun updateUtterances(row: RaChapterCardsEntity, analysis: String?) {
-        val book = row.bookKey
-        val batch = row.cardBuildId
-        val analysisRow = analysis?.let { buildDao.getAnalysisById(it) }?.takeIf {
-            it.bookKey == book && it.sourceKey == row.sourceKey && it.chapterIndex == row.chapterIndex &&
-                it.contentHash == row.contentHash && it.status == "RESOLVED"
-        }
-        val build = buildDao.getBuild(book, row.sourceKey, row.chapterIndex)?.takeIf {
-            it.state == "SCRIPT_READY" && it.analysisId == analysisRow?.id && it.contentHash == row.contentHash
-        }
-        val activeAnalysis = analysisRow?.id?.takeIf { build != null }
-        val slices = activeAnalysis?.let { chapterCardDao.slices(book, it) }.orEmpty().filter {
-            it.bookKey == book && it.chapterIndex == row.chapterIndex && it.contentHash == row.contentHash &&
-                it.text.isNotBlank() && it.start >= 0 && it.end > it.start
-        }.associate { it.sliceNo to ChapterSlice(it.sliceNo, it.paragraphIndex, it.fragIndex, it.start, it.end, it.text) }
-        val actors = activeAnalysis?.let { buildDao.segments(it) }.orEmpty().filter {
-            it.bookKey == book && it.chapterIndex == row.chapterIndex
-        }.groupBy { it.characterId }
-        val versions = cardDao.versionsForBuild(book, batch).filter { it.isCurrent && it.chapterIndex == row.chapterIndex }
-        val existing = cardDao.allChangesOfBook(book).filter { it.requestKey == batch && it.source == "ai" }
-        val substantial = existing.filterNot { it.op in setOf("APPEAR", "MENTION") }.map { it.internalCardId }.toSet()
-        cardDao.clearAppearances(book, batch)
-        for (v in versions) {
-            val old = characterCards.decode(v.cardDocumentJson) ?: continue
-            val refs = actors[v.internalCardId].orEmpty().flatMap { ChapterEvidence.utterance(it, slices) }.distinct()
-                .map { CardRef(book, row.sourceKey, row.chapterIndex, row.contentHash, it) }
-            val s1 = old.chapterPresence.filter { it.source == "S1" }
-            val s3 = refs.takeIf { it.isNotEmpty() }?.let {
-                ChapterPresence("出场", "S3", it, "本章已校验的台词归属")
-            }
-            val presence = s1 + listOfNotNull(s3)
-            if (presence != old.chapterPresence) cardDao.upsertVersion(v.copy(
-                cardDocumentJson = characterCards.encode(old.copy(chapterPresence = presence))))
-            if (v.internalCardId in substantial || presence.isEmpty()) continue
-            val chosen = ChapterEvidence.selected(presence)
-            val prior = existing.firstOrNull { it.internalCardId == v.internalCardId }
-            cardDao.insertChange(RaCardChangeEntity(id = prior?.id ?: stableId("$batch|${v.id}|presence"),
-                bookKey = book, chapterIndex = row.chapterIndex, internalCardId = v.internalCardId,
-                op = if (chosen.kind == "出场") "APPEAR" else "MENTION",
-                reason = ChapterEvidence.describe(chosen), refsJson = characterCards.encodeRefs(chosen.refs.distinct()),
-                requestKey = batch, modelId = prior?.modelId.orEmpty(), createdAt = prior?.createdAt ?: v.createdAt))
-        }
-        recountPresence(book, versions.map { it.internalCardId })
+    private suspend fun updateUtterances(row: RaChapterCardsEntity, analysis: String) {
+        val current = requireNotNull(buildDao.getAnalysisById(analysis))
+        require(current.cardBuildId == row.cardBuildId && current.bookKey == row.bookKey && current.contentHash == row.contentHash)
+        val segments = buildDao.segments(analysis)
+        val presence = SpokenPresence.derive(current, segments)
+        val ids = RaJsonCodec.decode<List<String>>(row.cardIdsJson)
+        require(ids.containsAll(presence.keys)) { "发言身份不在指定名册" }
+        buildDao.upsertAnalysis(current.copy(presenceJson = RaJsonCodec.encode(presence)))
+        recountPresence(row.bookKey, ids)
     }
 
     suspend fun assign(book: String, chapter: Int, segments: List<String>, actor: String?, name: String) = database.withTransaction {
@@ -847,51 +808,51 @@ class ChapterCardRepository(
                 chapterIndexes.distinct()
             }
             if (chapters.isEmpty()) return@withTransaction emptySet<Int>()
-            chapters.forEach { planADao.deleteChapterCheckpoints(bookKey, it) }
-            val analyses = buildDao.analysesForChapters(bookKey, chapters)
-            if (rollbackFrom == null) chapters.forEach { chapter ->
-                chapterCardDao.atChapter(bookKey, chapter).distinctBy { it.cardBuildId }.forEach { updateUtterances(it, null) }
-            }
-            val analysisIds = analyses.map { it.id }
-            if (analysisIds.isNotEmpty()) {
-                buildDao.deleteSegmentsByAnalysisIds(analysisIds)
-                buildDao.deleteAnalysesByIds(analysisIds)
-            }
-            if (rollbackFrom != null) chapterCardDao.deleteSlicesOfChapters(bookKey, chapters)
-            else {
-                val owners=chapterCardDao.ofBook(bookKey).map { it.cardBuildId }.toSet()
-                analysisIds.filterNot { it in owners }.forEach { chapterCardDao.deleteSlicesOfAnalysis(bookKey, it) }
-            }
-            buildDao.deleteOverridesOfChapters(bookKey, chapters)
-            directionDao.deletePlansCompletely(directionDao.plansOfChapters(bookKey, chapters).map { it.id })
-            if (rollbackFrom != null) {
-                cardDao.maxCardNumber(bookKey)?.let { characterCards.rememberCardNumber(bookKey, it) }
-                cardDao.deleteVersionsFrom(bookKey, rollbackFrom)
-                cardDao.deleteChangesFrom(bookKey, rollbackFrom)
-                cardDao.deleteLinksFrom(bookKey, rollbackFrom)
-                cardDao.deleteRedirectsFrom(bookKey, rollbackFrom)
-                chapterCardDao.deleteFrom(bookKey, rollbackFrom)
-                chapterCardDao.deleteOriginals(bookKey, rollbackFrom)
-            }
-            val builds = buildDao.allBuildsOf(bookKey).filter { it.chapterIndex in chapters }
-            builds.forEach { build ->
-                val hasCards = chapterCardDao.atChapter(bookKey, build.chapterIndex).isNotEmpty()
-                if (!hasCards || rollbackFrom != null) {
-                    buildDao.deleteBuildsAllSources(bookKey, listOf(build.chapterIndex))
-                } else {
-                    buildDao.upsertBuild(
-                        build.copy(
-                            state = "CARDS_READY",
-                            analysisId = null,
-                            failReason = "",
-                            updatedAt = now,
-                        ),
-                    )
+            if (rollbackFrom == null) {
+                val roots = buildDao.allBuildsOf(bookKey)
+                val selected = roots.filter { it.sourceKey == sourceKey && it.chapterIndex in chapters && it.state == "SCRIPT_READY" }
+                val others = roots - selected.toSet()
+                val retained = others.mapNotNullTo(hashSetOf()) { it.analysisId }
+                val roster = chapterCardDao.active(bookKey, sourceKey).associateBy { it.chapterIndex }
+                val touched = hashSetOf<String>()
+                val remove = hashSetOf<String>()
+                for (root in selected) {
+                    val id = requireNotNull(root.analysisId)
+                    val c = requireNotNull(roster[root.chapterIndex]) { "本源名册已失效" }
+                    val a = requireNotNull(buildDao.getAnalysisById(id))
+                    check(a.bookKey == bookKey && a.cardBuildId == root.cardBuildId && a.contentHash == root.contentHash &&
+                        a.chapterIndex == root.chapterIndex && chapterCardDao.original(bookKey, root.cardBuildId) != null)
+                    planADao.deleteChapterCheckpoints(bookKey, sourceKey, root.chapterIndex, root.contentHash)
+                    buildDao.deleteScriptEdits(bookKey, sourceKey, root.chapterIndex, root.contentHash, id)
+                    if (id !in retained) remove += id
+                    touched += RaJsonCodec.decode<List<String>>(c.cardIdsJson)
+                    buildDao.upsertBuild(root.copy(state = "CARDS_READY", analysisId = null, failReason = "",
+                        publicationId = UUID.randomUUID().toString(), updatedAt = now))
                 }
+                if (remove.isNotEmpty()) {
+                    directionDao.deletePlansCompletely(directionDao.plansOfBook(bookKey).filter { it.analysisId in remove }.map { it.id })
+                    remove.forEach { chapterCardDao.deleteSlicesOfAnalysis(bookKey, it) }
+                    remove.chunked(800).forEach { buildDao.deleteSegmentsByAnalysisIds(it); buildDao.deleteAnalysesByIds(it) }
+                }
+                if (touched.isNotEmpty()) recountPresence(bookKey, touched)
+                return@withTransaction selected.map { it.chapterIndex }.toSet() - others.map { it.chapterIndex }.toSet()
             }
-            if (rollbackFrom != null) {
-                restoreCardsFromVersions(bookKey, rollbackFrom, now)
+            val analysisIds = buildDao.allAnalysesOf(bookKey).filter { it.chapterIndex >= rollbackFrom }.map { it.id }
+            directionDao.deletePlansCompletely(directionDao.plansOfBook(bookKey).filter { it.chapterIndex >= rollbackFrom }.map { it.id })
+            analysisIds.chunked(800).forEach { buildDao.deleteSegmentsByAnalysisIds(it); buildDao.deleteAnalysesByIds(it) }
+            chapters.chunked(800).forEach {
+                chapterCardDao.deleteSlicesOfChapters(bookKey, it)
+                buildDao.deleteOverridesOfChapters(bookKey, it)
+                buildDao.deleteBuildsAllSources(bookKey, it)
             }
+            cardDao.maxCardNumber(bookKey)?.let { characterCards.rememberCardNumber(bookKey, it) }
+            cardDao.deleteVersionsFrom(bookKey, rollbackFrom)
+            cardDao.deleteChangesFrom(bookKey, rollbackFrom)
+            cardDao.deleteLinksFrom(bookKey, rollbackFrom)
+            cardDao.deleteRedirectsFrom(bookKey, rollbackFrom)
+            chapterCardDao.deleteFrom(bookKey, rollbackFrom)
+            chapterCardDao.deleteOriginals(bookKey, rollbackFrom)
+            restoreCardsFromVersions(bookKey, rollbackFrom, now)
             chapters.toSet()
         }
         if (!deferPlanRemoval && affected.isNotEmpty()) AudioPlanStore.delete(bookKey,
