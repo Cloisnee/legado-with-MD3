@@ -52,10 +52,12 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     val base: File = TtsDirProvider.baseDir(app)
     private val storeNames = listOf("clone_voice_cache.json", "pending_cloud_voice_deletes.json", "visual_styles.json", "ai_models.json", "analysis_config.json", "readaloud_ext.json", "voices.json", "plugins.json")
     private val saved = storeNames.associateWith { File(base,"_store/$it").takeIf(File::isFile)?.readBytes() }
+    private val savedSpecialWords = File(base, "data/${WordLibraryRepository.SPECIAL_WORDS_FILE}").takeIf(File::isFile)?.readBytes()
     private val savedBareWords = File(base, "data/${WordLibraryRepository.BARE_WORDS_FILE}").takeIf(File::isFile)?.readBytes()
     private val memory = InMemoryAppDatabaseFixture(app)
     val db = memory.database
-    val room = CardFirstRoomFixture(db)
+    val wordLibrary = WordLibraryRepository(app,db)
+    val room = CardFirstRoomFixture(db,wordLibrary)
     val models = AiModelRepository(app)
     val config = AnalysisConfigStore(app)
     val scheduler = AiRequestScheduler()
@@ -80,7 +82,6 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
     val storyboardVisual=io.legado.app.help.readaloud.visual.StoryboardVisualService(app,db,visual,visualStorage,models,imageScheduler,portraitVisual,styles)
     val soundscape = SoundscapeDirectorService(db.raDirectionDao,models,ai,config,catalog,room.builds,db,room.gate,visual,styles,storyboardVisual)
     val reading = ReadingSettings()
-    val wordLibrary = WordLibraryRepository(app)
     val genericClassifier: io.legado.app.domain.gateway.GenericNameClassifier get() = wordLibrary
     val pipeline = newPipeline()
     val textProvider = ChapterTextProvider(db.bookChapterDao,reading)
@@ -245,6 +246,9 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
         saved.forEach { (name,bytes) -> File(base,"_store/$name").let { file ->
             if(bytes==null) file.delete() else { file.parentFile?.mkdirs();file.writeBytes(bytes) }
         } }
+        File(base, "data/${WordLibraryRepository.SPECIAL_WORDS_FILE}").let { file ->
+            if (savedSpecialWords == null) file.delete() else { file.parentFile?.mkdirs(); file.writeBytes(savedSpecialWords) }
+        }
         File(base, "data/${WordLibraryRepository.BARE_WORDS_FILE}").let { file ->
             if (savedBareWords == null) file.delete() else { file.parentFile?.mkdirs(); file.writeBytes(savedBareWords) }
         }

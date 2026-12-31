@@ -2,6 +2,9 @@ package io.legado.app.data.repository
 
 import io.legado.app.help.readaloud.cardfirst.withWitness
 import androidx.room.withTransaction
+import io.legado.app.help.readaloud.cardfirst.classified
+import io.legado.app.domain.gateway.RoleWords
+import io.legado.app.domain.gateway.GenericNameClassifier
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.dao.readaloud.CharacterCardDao
 import io.legado.app.data.dao.readaloud.ChapterCardDao
@@ -43,10 +46,11 @@ data class CardArchiveRow(
  * 列表投影只做展示用途的过滤在 UI 层；仓库永远返回全量卡，避免历史窗/关系丢人。
  */
 class CharacterCardRepository(
-    private val database: AppDatabase,
+    internal val database: AppDatabase,
     private val cardDao: CharacterCardDao,
     private val chapterCardDao: ChapterCardDao,
     private val overrides: RaPlanARepository = RaPlanARepository(database, database.raPlanADao),
+    private val classifier: GenericNameClassifier = RoleWords.empty,
 ) {
 
     // ---------------- 基础读取 ----------------
@@ -504,36 +508,32 @@ class CharacterCardRepository(
 
     // ---------------- 人工维护 ----------------
 
-    suspend fun updateDisplayName(bookKey: String, internalId: String, newName: String) =
-        withContext(Dispatchers.IO) {
-            database.withTransaction {
-                val card = cardDao.cardByInternalId(internalId) ?: return@withTransaction
-                val document = decode(card.cardDocumentJson) ?: return@withTransaction
-                val cleanName = newName.trim()
-                if (cleanName.isEmpty()) return@withTransaction
-                val aliases = CardAliasProjection.visible(cleanName, document.base.aliases.map { it.value })
-                    .map { value -> document.base.aliases.firstOrNull { it.value == value } ?: CardFact(value, "用户手动修改") }
-                val updated = document.copy(base = document.base.copy(
-                    name = CardFact(cleanName, "用户手动修改", document.base.name.refs),
-                    aliases = aliases,
-                ))
-                cardDao.updateHead(
-                    internalId = internalId,
-                    displayName = cleanName,
-                    roleType = card.roleType,
-                    gender = card.gender,
-                    ageBand = card.ageBand,
-                    aliasesJson = encodeAliases(updated),
-                    hasOpenDoubts = updated.doubts.isNotEmpty(),
-                    documentJson = encode(updated),
-                    lastChapter = card.lastChapter,
-                    currentChapter = card.currentChapter,
-                    appearanceCount = card.appearanceCount,
-                    updatedAt = System.currentTimeMillis(),
-                )
-                cardDao.markUserEdited(internalId, System.currentTimeMillis())
+    suspend fun updateDisplayName(bookKey: String, internalId: String, newName: String, locked: Boolean = true) {
+        val rules = classifier.snapshot()
+        val name = RoleWords.clean(newName)
+        require(name.isNotBlank() && !io.legado.app.utils.ChapterLabels.hasPasserbySuffix(name)) { "无效主名" }
+        database.withTransaction {
+            val card = requireNotNull(cardDao.cardByInternalId(internalId)?.takeIf { it.bookKey == bookKey && it.status == "ACTIVE" })
+            val doc = requireNotNull(decode(card.cardDocumentJson))
+            val fields = overrides.overrides(bookKey,internalId)
+            val manual = fields.singleOrNull { it.fieldKey == "roleType" && !it.deleted }?.value
+            val updated = doc.copy(base = doc.base.copy(name = doc.base.name.copy(value = name,reason = "用户手动修改")))
+                .classified(rules,manual,null)
+            val removed = doc.base.aliases - updated.base.aliases.toSet()
+            check(fields.none { f -> f.fieldKey.startsWith("alias:") && f.locked && !f.deleted &&
+                removed.any { RoleWords.key(it.value) == RoleWords.key(f.value) } }) { "与锁定别名冲突，请先解除" }
+            overrides.applyUserOverride(bookKey,internalId,"name",name,false,locked,"用户手动修改主名") {
+                saveProjection(card,updated)
+                recordChange(bookKey,internalId,card.lastChapter,"FIELD","修改主名：${card.displayName} → ${updated.base.name.value}")
             }
         }
+    }
+
+    internal suspend fun saveProjection(card: RaCardEntity, doc: CardDocument) {
+        cardDao.upsertCard(card.copy(displayName = doc.base.name.value, roleType = doc.base.roleType.value,
+            typeOrigin = doc.classification,cardDocumentJson = encode(doc),aliasesJson = encodeAliases(doc),
+            cardRevision = card.cardRevision + 1,userEdited = true,updatedAt = System.currentTimeMillis()))
+    }
 
     suspend fun updateBase(
         bookKey: String,
@@ -636,45 +636,50 @@ class CharacterCardRepository(
     }
 
     /** 以库中最新的别名为准；编辑、墓碑、用户锁和变更记录原子提交，保留未改项的证据。 */
-    suspend fun editAlias(bookKey: String, id: String, old: String?, replacement: String?) = database.withTransaction {
-        val card = cardDao.cardByInternalId(id)?.takeIf { it.bookKey == bookKey && it.status != "MERGED" }
-            ?: error("原人物卡不存在")
-        val document = decode(card.cardDocumentJson) ?: error("原人物档案损坏")
-        val oldKey = old?.let(CardAliasProjection::normalize)
-        val name = replacement?.trim()
-        val newKey = name?.let(CardAliasProjection::normalize)
-        val aliases = document.base.aliases
-        if (oldKey != null) require(aliases.any { CardAliasProjection.normalize(it.value) == oldKey }) { "该别名已不存在" }
-        if (newKey != null) {
-            require(newKey.isNotEmpty()) { "别名不能为空" }
-            require(newKey != CardAliasProjection.normalize(card.displayName)) { "别名不能与主名相同" }
-            require(oldKey == newKey || aliases.none { CardAliasProjection.normalize(it.value) == newKey }) { "别名已存在" }
-        } else require(old != null)
-        val edited = aliases.filterNot { CardAliasProjection.normalize(it.value) == oldKey } +
-            listOfNotNull(name?.let { CardFact(it, "用户手动修改") })
-        val updated = document.copy(base = document.base.copy(aliases = edited))
-        val now = System.currentTimeMillis()
-        cardDao.updateHead(id, card.displayName, card.roleType, card.gender, card.ageBand,
-            encodeAliases(updated), updated.doubts.isNotEmpty(), encode(updated),
-            card.lastChapter, card.currentChapter, card.appearanceCount, now)
-        cardDao.markUserEdited(id, now)
-        if (old != null && oldKey != newKey) overrides.applyUserOverride(bookKey, id, "alias:$oldKey", old, true, true)
-        if (name != null) overrides.applyUserOverride(bookKey, id, "alias:$newKey", name, false, true)
-        val (op, reason) = when {
-            old == null -> "ALIAS_ADD" to "手动添加别名：$name"
-            name == null -> "ALIAS_REMOVE" to "手动删除别名：$old"
-            else -> "ALIAS_RENAME" to "别名「$old」修改为「$name」"
+    suspend fun editAlias(bookKey: String, id: String, old: String?, replacement: String?) {
+        val rules = if (replacement == null) null else classifier.snapshot()
+        database.withTransaction {
+            val card = cardDao.cardByInternalId(id)?.takeIf { it.bookKey == bookKey && it.status != "MERGED" }
+                ?: error("原人物卡不存在")
+            val document = decode(card.cardDocumentJson) ?: error("原人物档案损坏")
+            val oldKey = old?.let(CardAliasProjection::normalize)
+            val name = replacement?.trim()
+            val newKey = name?.let(CardAliasProjection::normalize)
+            val aliases = document.base.aliases
+            if (oldKey != null) require(aliases.any { CardAliasProjection.normalize(it.value) == oldKey }) { "该别名已不存在" }
+            if (newKey != null) {
+                require(card.roleType != "路人" && !requireNotNull(rules).banned(requireNotNull(name))) { "路人或禁用词不能添加别名" }
+                require(newKey.isNotEmpty()) { "别名不能为空" }
+                require(newKey != CardAliasProjection.normalize(card.displayName)) { "别名不能与主名相同" }
+                require(oldKey == newKey || aliases.none { CardAliasProjection.normalize(it.value) == newKey }) { "别名已存在" }
+            } else require(old != null)
+            val edited = aliases.filterNot { CardAliasProjection.normalize(it.value) == oldKey } +
+                listOfNotNull(name?.let { CardFact(it, "用户手动修改") })
+            val updated = document.copy(base = document.base.copy(aliases = edited))
+            val now = System.currentTimeMillis()
+            cardDao.updateHead(id, card.displayName, card.roleType, card.gender, card.ageBand,
+                encodeAliases(updated), updated.doubts.isNotEmpty(), encode(updated),
+                card.lastChapter, card.currentChapter, card.appearanceCount, now)
+            cardDao.markUserEdited(id, now)
+            if (old != null && oldKey != newKey) overrides.applyUserOverride(bookKey, id, "alias:$oldKey", old, true, true)
+            if (name != null) overrides.applyUserOverride(bookKey, id, "alias:$newKey", name, false, true)
+            val (op, reason) = when {
+                old == null -> "ALIAS_ADD" to "手动添加别名：$name"
+                name == null -> "ALIAS_REMOVE" to "手动删除别名：$old"
+                else -> "ALIAS_RENAME" to "别名「$old」修改为「$name」"
+            }
+            fun snapshot(doc: CardDocument) = RaJsonCodec.encode(mapOf("aliases" to doc.base.aliases.map { it.value }))
+            recordChange(bookKey, id, card.lastChapter, op, reason, snapshot(document), snapshot(updated))
         }
-        fun snapshot(doc: CardDocument) = RaJsonCodec.encode(mapOf("aliases" to doc.base.aliases.map { it.value }))
-        recordChange(bookKey, id, card.lastChapter, op, reason, snapshot(document), snapshot(updated))
     }
 
     /**
      * 将现有别名释放成独立人物卡。原卡别名移除、抑制覆盖、新卡编号/插入与双侧审计记录
      * 在同一个 Room 事务里提交，避免中途失败留下“别名已删但新卡未建”的半状态。
      */
-    suspend fun releaseAliasAsCard(bookKey: String, internalId: String, alias: String): RaCardEntity =
-        database.withTransaction {
+    suspend fun releaseAliasAsCard(bookKey: String, internalId: String, alias: String): RaCardEntity {
+        val words = classifier.snapshot()
+        return database.withTransaction {
             val source = cardDao.cardByInternalId(internalId)
                 ?.takeIf { it.bookKey == bookKey && it.status != "MERGED" }
                 ?: error("原人物卡不存在")
@@ -706,7 +711,7 @@ class CharacterCardRepository(
             cardDao.markUserEdited(source.internalId, now)
 
             overrides.setOverride(bookKey, internalId, "alias:$normalized", name, deleted = true, locked = true)
-            val created = createCard(bookKey, name, source.roleType, source.gender, source.ageBand,
+            val created = insertManual(words,false,bookKey, name, source.roleType, source.gender, source.ageBand,
                 source.firstChapter, emptyList())
             val newId = created.internalId
 
@@ -739,6 +744,7 @@ class CharacterCardRepository(
             )
             created
         }
+    }
 
     /** 手动新增人物卡（剧本页/旧 UI 入口）。 */
     suspend fun createCard(
@@ -749,11 +755,21 @@ class CharacterCardRepository(
         ageBand: String,
         chapterIndex: Int,
         aliases: List<String>,
-    ): RaCardEntity = database.withTransaction {
+        manualType: Boolean = false,
+    ): RaCardEntity {
+        val words = classifier.snapshot()
+        return database.withTransaction {
+            insertManual(words,manualType,bookKey,displayName,roleType,gender,ageBand,chapterIndex,aliases)
+        }
+    }
+
+    private suspend fun insertManual(words: RoleWords, manualType: Boolean, bookKey: String, displayName: String,
+        roleType: String, gender: String, ageBand: String, chapterIndex: Int, aliases: List<String>): RaCardEntity {
         val number = nextCardNumber(bookKey)
         rememberCardNumber(bookKey, number)
         val internalId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
+        require(aliases.none(words::banned)) { "不能添加禁用别名" }
         val cleanAliases = aliases.map { it.trim() }
             .filter { it.isNotEmpty() && it != displayName }
             .distinct()
@@ -767,14 +783,15 @@ class CharacterCardRepository(
                 aliases = cleanAliases,
             ),
             summary = io.legado.app.domain.model.readaloud.cards.CardText(""),
-        ))
+        ).classified(words,roleType.takeIf { manualType },null))
         val entity = RaCardEntity(
             internalId = internalId,
             bookKey = bookKey,
             cardId = io.legado.app.domain.model.readaloud.cards.CardIds.official(number),
             cardNumber = number,
-            displayName = displayName,
-            roleType = roleType,
+            displayName = document.base.name.value,
+            roleType = document.base.roleType.value,
+            typeOrigin = document.classification,
             gender = gender,
             ageBand = ageBand,
             aliasesJson = encodeAliases(document),
@@ -790,7 +807,8 @@ class CharacterCardRepository(
             updatedAt = now,
         )
         cardDao.insertCard(entity)
-        entity
+        if (manualType) overrides.setOverride(bookKey,internalId,"roleType",roleType,false,false)
+        return entity
     }
 
     /** 手动合并：旧ID写入 redirect 并标记 MERGED，永不重用。 */
@@ -840,10 +858,13 @@ class CharacterCardRepository(
 
     suspend fun replaceAliases(bookKey: String, internalId: String, names: Collection<String>) =
         withContext(Dispatchers.IO) {
+            val rules = classifier.snapshot()
+            require(names.none(rules::banned)) { "不能添加禁用别名" }
             database.withTransaction {
                 val card = cardDao.cardByInternalId(internalId)
                     ?.takeIf { it.bookKey == bookKey && it.status != "MERGED" } ?: return@withTransaction
                 val document = decode(card.cardDocumentJson) ?: return@withTransaction
+                require(card.roleType != "路人" || names.isEmpty()) { "路人不能添加别名" }
                 val aliases = CardAliasProjection.visible(document.base.name.value, names)
                     .map { CardFact(it, "用户手动修改") }
                 val updated = document.copy(base = document.base.copy(aliases = aliases))

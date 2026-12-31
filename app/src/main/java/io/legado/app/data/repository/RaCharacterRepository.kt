@@ -95,6 +95,7 @@ class RaCharacterRepository(
             ageBand = ageBand,
             chapterIndex = chapterIndex,
             aliases = aliases,
+            manualType = true,
         ).toDomain()
     }
 

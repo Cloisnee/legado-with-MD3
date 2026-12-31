@@ -62,6 +62,7 @@ internal data class FrozenCards(
     val label: String,
     val prior: Map<String, CardDocument>,
     val dependencies: Set<String>,
+    val wordRevision: String? = null,
 ) {
     val warm get() = plan.cards.filter { c -> c.document.base.roleType.value == "核心" && c.document.base.bodyForm.value == "人形" &&
         c.document.voiceFrom == null && c.document.chapterPresence.any { it.kind == "出场" } }
@@ -103,7 +104,7 @@ class ChapterCardRepository(
     private val directionDao: RaDirectionDao,
     private val planADao: RaPlanADao,
     private val characterCards: CharacterCardRepository,
-    private val generationGate: RaBuildGenerationGate,
+    internal val generationGate: RaBuildGenerationGate,
 ) {
 
     suspend fun chapterCards(

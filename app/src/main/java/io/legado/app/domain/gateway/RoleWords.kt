@@ -82,6 +82,12 @@ class RoleWords private constructor(
         return RoleWords(entries, extra, digest(revision, *extra.flatMap { listOf(it.key,it.value) }.toTypedArray()))
     }
 
+    internal fun plus(key: String, kind: String): RoleWords {
+        require(user[key] == null || user[key] == kind) { "两份外挂词库归属冲突，请先确认" }
+        val all = user + (key to kind)
+        return withUsers(all.filterValues { it != "special" }.keys,all.filterValues { it != "bare" }.keys)
+    }
+
     fun exact(k: String): String? = user[k] ?: entries[k]
     fun decide(input: String, model: String, manual: String? = null, prior: AppearanceAnchor? = null,
         witnessed: AppearanceAnchor? = null): RoleDecision {

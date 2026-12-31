@@ -374,7 +374,7 @@ class BookManageViewModel : ViewModel() {
         chapter: Int,
     ): Pair<String, String>? {
         val state = _uiState.value
-        val finalName = io.legado.app.domain.gateway.RoleWords.clean(name)
+        val finalName = name.trim()
         val created = characters.ensureCharacter(
             bookKey = state.currentBookKey,
             displayName = finalName,
@@ -391,7 +391,7 @@ class BookManageViewModel : ViewModel() {
             characters.setDefaultVoice(created.id, voice, entryId)
         }
         _uiState.update { it.copy(records = characters.characters(it.currentBookKey)) }
-        _effects.tryEmit("已新增人物：$finalName")
-        return created.id to finalName
+        _effects.tryEmit("已新增人物：${created.displayName}")
+        return created.id to created.displayName
     }
 }

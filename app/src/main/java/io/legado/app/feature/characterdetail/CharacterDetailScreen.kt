@@ -75,6 +75,10 @@ import io.legado.app.data.repository.RaVoiceAuditionRepository
 import io.legado.app.data.repository.ReadAloudCatalogRepository
 import io.legado.app.data.repository.ReadAloudVoicePoolRepository
 import io.legado.app.data.repository.WordLibraryRepository
+import io.legado.app.data.repository.RoleEdits
+import io.legado.app.data.repository.RolePreview
+import io.legado.app.domain.gateway.RoleWords
+import kotlinx.coroutines.CancellationException
 import io.legado.app.domain.gateway.RaBookIdentityGateway
 import io.legado.app.domain.gateway.RaCharacterGateway
 import io.legado.app.domain.model.readaloud.cards.CardAliasProjection
@@ -158,7 +162,9 @@ internal sealed interface ArchiveIntent {
     data class ReleaseAlias(val alias: String) : ArchiveIntent
     data object UndoMerge : ArchiveIntent
     data class UndoMergeSource(val id: String) : ArchiveIntent
-    data class AddWord(val word: String, val special: Boolean) : ArchiveIntent
+    data class AddWord(val word: String, val special: Boolean, val alias: Boolean = false) : ArchiveIntent
+    data class ApplyRole(val preview: RolePreview, val selected: Set<String>, val redraw: Set<String>) : ArchiveIntent
+    data object DismissRole : ArchiveIntent
     data class ChooseVoice(val tag: String) : ArchiveIntent
     data object Audition : ArchiveIntent
     data object Redesign : ArchiveIntent
@@ -188,6 +194,10 @@ class CharacterDetailViewModel(
     private val imageTasks: ImageSynthScheduler,
     private val designs: VoiceDesignService,
 ) : ViewModel() {
+    private val edits = RoleEdits(cards,planA,words,voicePool,chapterCards.generationGate)
+    private val _preview = MutableStateFlow<RolePreview?>(null)
+    internal val preview = _preview.asStateFlow()
+    private var previewSequence = 0L
     private val _state = MutableStateFlow(CharacterDetailUiState())
     internal val state = _state.asStateFlow()
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -218,7 +228,7 @@ class CharacterDetailViewModel(
     internal fun onIntent(intent: ArchiveIntent) {
         when (intent) {
             is ArchiveIntent.Load -> load(intent.bookKey, intent.id)
-            is ArchiveIntent.EditBase -> editBase(intent)
+            is ArchiveIntent.EditBase -> if (intent.key == "roleType") previewRole(intent.value,intent.locked) else editBase(intent)
             is ArchiveIntent.AddAlias -> editAlias(null, intent.alias)
             is ArchiveIntent.SaveAlias -> editAlias(intent.oldAlias, intent.newAlias)
             is ArchiveIntent.RemoveAlias -> editAlias(intent.alias, null)
@@ -233,7 +243,9 @@ class CharacterDetailViewModel(
                     load(state.bookKey, actor.id)
                 }
             }
-            is ArchiveIntent.AddWord -> addWord(intent)
+            is ArchiveIntent.AddWord -> previewRole(if (intent.special) "特殊" else "路人",false,intent.word,intent.alias)
+            is ArchiveIntent.ApplyRole -> applyRole(intent)
+            ArchiveIntent.DismissRole -> { previewSequence++; _preview.value = null }
             is ArchiveIntent.ChooseVoice -> chooseVoice(intent.tag)
             ArchiveIntent.Audition, ArchiveIntent.Redesign, ArchiveIntent.GenerateBase, ArchiveIntent.GenerateEmotions -> {
                 val state = _state.value
@@ -335,11 +347,13 @@ class CharacterDetailViewModel(
             runCatching {
                 val key = intent.key
                 if (key != "voiceDesign" && key != "portraitDesign") require(intent.value.isNotBlank()) { "基础信息不能为空" }
+                if (key == "name") {
+                    cards.updateDisplayName(state.bookKey,actor.id,intent.value,intent.locked)
+                    return@runCatching
+                }
                 val oldValue = when (key) {
                     "voiceDesign" -> state.document?.voiceDesign.orEmpty()
                     "portraitDesign" -> state.document?.portraitDesign.orEmpty()
-                    "name" -> actor.displayName
-                    "roleType" -> actor.roleType
                     "gender" -> actor.gender
                     "bodyForm" -> state.document?.base?.bodyForm?.value?.ifBlank { "人形" } ?: "人形"
                     "age" -> actor.ageBand
@@ -352,8 +366,6 @@ class CharacterDetailViewModel(
                     when (key) {
                         "voiceDesign" -> cards.updateBase(state.bookKey, actor.id, voiceDesign = intent.value)
                         "portraitDesign" -> cards.updateBase(state.bookKey, actor.id, portraitDesign = intent.value)
-                        "name" -> characters.updateDisplayName(actor.id, intent.value)
-                        "roleType" -> characters.updateAttributes(actor.id, roleType = intent.value)
                         "gender" -> characters.updateAttributes(actor.id, gender = intent.value)
                         "age" -> characters.updateAttributes(actor.id, ageBand = intent.value)
                         "bodyForm" -> characters.updateAttributes(actor.id, bodyForm = intent.value)
@@ -409,14 +421,33 @@ class CharacterDetailViewModel(
         }
     }
 
-    private fun addWord(intent: ArchiveIntent.AddWord) {
+    private fun previewRole(type: String, locked: Boolean, word: String? = null, alias: Boolean = false) {
         val state = _state.value
         val actor = state.actor ?: return
+        val request = ++previewSequence
         viewModelScope.launch {
-            val file = if (intent.special) WordLibraryRepository.SPECIAL_WORDS_FILE else WordLibraryRepository.BARE_WORDS_FILE
-            val count = words.append(file, listOf(intent.word))
-            _notices.emit(if (count > 0) "已加入${if (intent.special) "特殊" else "裸属类"}词库" else "词库已有该词或写入失败")
-            if (count > 0) cards.recordChange(state.bookKey, actor.id, actor.lastChapter, "WORD_LIBRARY", "加入词库：${intent.word}")
+            try {
+                val plan = edits.preview(state.bookKey, actor.id, type, locked, word, alias)
+                if (request == previewSequence && _state.value.actor?.id == actor.id && _state.value.bookKey == state.bookKey)
+                    _preview.value = plan
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _notices.emit("预览失败：${e.message ?: e.javaClass.simpleName}") }
+        }
+    }
+
+    private fun applyRole(intent: ArchiveIntent.ApplyRole) {
+        val plan = intent.preview
+        if (_preview.value !== plan || _state.value.actor?.id != plan.actor || _state.value.bookKey != plan.book) return
+        _preview.value = null
+        previewSequence++
+        viewModelScope.launch {
+            try {
+                val added = edits.apply(plan,intent.selected,intent.redraw)
+                _notices.emit(if (plan.word == null) "已修改本卡，词库未变" else
+                    "${if (added == 0) "已收录" else "新增 $added 词"}，应用 ${intent.selected.size} 张卡")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _notices.emit("操作未确认：${e.message ?: e.javaClass.simpleName}") }
+            if (_state.value.actor?.id == plan.actor && _state.value.bookKey == plan.book) load(plan.book,plan.actor)
         }
     }
 
@@ -799,6 +830,10 @@ fun CharacterDetailRouteScreen(
         }
     }
 
+    val rolePreview by vm.preview.collectAsStateWithLifecycle()
+    rolePreview?.takeIf { it.book == bookKey && it.actor == characterId }?.let { plan ->
+        RoleDecisionSheet(plan,vm::onIntent)
+    }
     val field = editField
     AppModalBottomSheet(
         show = field != null,
@@ -815,8 +850,8 @@ fun CharacterDetailRouteScreen(
                 } else if (field == "name") {
                     AppTextField(value = editValue, onValueChange = { editValue = it }, modifier = Modifier.fillMaxWidth(),
                         label = "主名", singleLine = true)
-                    SheetAction("加入裸属类词库") { actor?.let { vm.onIntent(ArchiveIntent.AddWord(it.displayName, false)) } }
-                    SheetAction("加入特殊词库") { actor?.let { vm.onIntent(ArchiveIntent.AddWord(it.displayName, true)) } }
+                    SheetAction("加入裸属类词库") { actor?.let { editField = null; vm.onIntent(ArchiveIntent.AddWord(it.displayName, false)) } }
+                    SheetAction("加入特殊词库") { actor?.let { editField = null; vm.onIntent(ArchiveIntent.AddWord(it.displayName, true)) } }
                 } else {
                     val choices = when (field) {
                         "roleType" -> listOf("核心", "路人", "特殊")
@@ -864,8 +899,8 @@ fun CharacterDetailRouteScreen(
                 AppTextField(value = aliasEditDraft, onValueChange = { aliasEditDraft = it }, modifier = Modifier.fillMaxWidth(),
                     label = "修改别名", singleLine = true)
                 SheetAction("保存别名修改") { vm.onIntent(ArchiveIntent.SaveAlias(alias, aliasEditDraft)); selectedAlias = null }
-                SheetAction("加入裸属类词库") { vm.onIntent(ArchiveIntent.AddWord(alias, false)); selectedAlias = null }
-                SheetAction("加入特殊词库") { vm.onIntent(ArchiveIntent.AddWord(alias, true)); selectedAlias = null }
+                SheetAction("加入裸属类词库") { vm.onIntent(ArchiveIntent.AddWord(alias, false, alias = true)); selectedAlias = null }
+                SheetAction("加入特殊词库") { vm.onIntent(ArchiveIntent.AddWord(alias, true, alias = true)); selectedAlias = null }
                 SheetAction("释放为独立角色") { vm.onIntent(ArchiveIntent.ReleaseAlias(alias)); selectedAlias = null }
                 SheetAction("删除别名", destructive = true) { vm.onIntent(ArchiveIntent.RemoveAlias(alias)); selectedAlias = null }
             }
@@ -1110,4 +1145,46 @@ private fun chapterLabel(index: Int, labels: Map<Int, String>): String =
 private fun compactChapterLabel(label: String): String {
     val regular = Regex("^第(.+?)[章回节篇集幕卷]$").matchEntire(label)
     return regular?.groupValues?.get(1) ?: label
+}
+
+@Composable
+private fun RoleDecisionSheet(plan: RolePreview, send: (ArchiveIntent) -> Unit) {
+    var selected by remember(plan) { mutableStateOf(setOf(plan.actor)) }
+    var redraw by remember(plan) { mutableStateOf(emptySet<String>()) }
+    var expanded by remember(plan) { mutableStateOf(false) }
+    val cancel = { send(ArchiveIntent.DismissRole) }
+    AppModalBottomSheet(show = true, onDismissRequest = cancel,
+        title = if (plan.word == null) "修改角色类型" else if (plan.type == "路人") "加入裸称词库" else "加入特殊词库") {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("role-impact"),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (plan.word == null) AppText("只改本卡，不写词库 · ${if (plan.locked) "锁定类型" else "保留人工类型"}")
+            else {
+                AppText("${plan.word} · 规范键 ${RoleWords.key(plan.word)}${if (plan.known) " · 已收录" else ""}")
+                AppText(if (plan.alias) "当前卡只停用这个别名，不改类型。新规则用于后续分析。" else "默认应用于当前卡和后续新章，不回写旧剧本。")
+            }
+            val others = plan.rows.filterNot { it.id == plan.actor }
+            if (others.isNotEmpty()) SheetAction(if (expanded) "收起其他匹配卡" else "预览本书其他匹配卡（${others.size}）") { expanded = !expanded }
+            val rows = if (expanded) listOf(plan.current) + others.sortedByDescending { it.nameMatch } else listOf(plan.current)
+            rows.forEach { row ->
+                val checked = row.id in selected
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (row.id != plan.actor) Checkbox(checked = checked, enabled = row.conflict == null, onCheckedChange = { yes ->
+                        selected = if (yes) selected + row.id else selected - row.id
+                        if (!yes) redraw = redraw - row.id
+                    })
+                    AppText("${if (row.nameMatch) "主名" else "别名"} · ${row.summary}")
+                }
+                if (checked && row.canRedraw && row.conflict == null && row.choices.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.FilterChip(selected = row.id !in redraw, onClick = { redraw = redraw - row.id }, label = { AppText("保留原声") })
+                        androidx.compose.material3.FilterChip(selected = row.id in redraw, onClick = { redraw = redraw + row.id }, label = { AppText("按新类型重抽") })
+                    }
+                }
+            }
+            if (plan.current.conflict == null) SheetAction("确认应用（${selected.size} 张卡）") {
+                send(ArchiveIntent.ApplyRole(plan,selected,redraw))
+            }
+            SheetAction("取消", action = cancel)
+        }
+    }
 }

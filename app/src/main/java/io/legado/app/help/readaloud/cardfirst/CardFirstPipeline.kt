@@ -106,10 +106,14 @@ class CardFirstPipeline(
             val label = runCatching { catalog.chapterShortLabel(input.bookUrl, input.chapterIndex) }
                 .getOrDefault(input.chapterLabel.ifBlank { "第${input.chapterIndex + 1}章" })
             val requestKey = "cards_${UUID.randomUUID()}"
-            suspend fun finish(candidate: FrozenCards): CardsOutcome {
+            val words = genericNameClassifier.snapshot()
+            suspend fun finish(draft: FrozenCards): CardsOutcome {
+                val candidate = draft.copy(wordRevision = words.revision)
                 if (stage != null) stage(candidate) else {
-                    val ok = chapterCards.publish(candidate, null, null, input.generation, replacing, frozen) {
-                        input.matchesContent() && raBuild.canUseGeneration(input.bookKey, input.chapterIndex, input.generation)
+                    val ok = genericNameClassifier.publishIfCurrent(words.revision) {
+                        chapterCards.publish(candidate, null, null, input.generation, replacing, frozen) {
+                            input.matchesContent() && raBuild.canUseGeneration(input.bookKey, input.chapterIndex, input.generation)
+                        }
                     }
                     if (!ok) return CardsOutcome.Stale
                     voiceCasting.preheat(input.bookKey, candidate.warm, input.generation)
@@ -128,7 +132,6 @@ class CardFirstPipeline(
             if (stage1.isEmpty()) {
                 return@withContext CardsOutcome.WaitingForModel("阶段1·人物建卡与修订 未配置模型")
             }
-            val words = genericNameClassifier.snapshot()
             val guards = frozen.constraints.associateBy { it.internalId }
             val corpus = cards.historyCorpus(input.bookKey, input.chapterIndex, input.sourceKey).map { view ->
                 val doc = view.document.classified(words, guards[view.internalId]?.manualType(), null)
@@ -503,6 +506,9 @@ class CardFirstPipeline(
             }
             val row = requireNotNull(cardsRow)
             val candidate = prepared
+            suspend fun commit(write: suspend () -> Boolean): Boolean = candidate?.wordRevision?.let {
+                genericNameClassifier.publishIfCurrent(it,write)
+            } ?: write()
             val cfg = config.load()
             val slices = ChapterSlicer.slice(input.paragraphs)
             val label = runCatching { catalog.chapterShortLabel(input.bookUrl, input.chapterIndex) }
@@ -527,7 +533,7 @@ class CardFirstPipeline(
                     expectedCardBuildId = row.cardBuildId,
                 )
                 if (input.paragraphs.isEmpty() || input.paragraphs.any { it.text.isNotBlank() }) return@withContext ScriptOutcome.Failed("未确认正文为空")
-                val ok = chapterCards.publish(candidate, publication, null, input.generation, input.rebuildCards, frozen, ::current)
+                val ok = commit { chapterCards.publish(candidate, publication, null, input.generation, input.rebuildCards, frozen, ::current) }
                 return@withContext if (ok) ScriptOutcome.Ready(0) else ScriptOutcome.Stale
             }
 
@@ -709,7 +715,7 @@ class CardFirstPipeline(
                 replaceExisting = input.rebuildScript || input.rebuildCards,
                 expectedCardBuildId = row.cardBuildId,
             )
-            val ok = chapterCards.publish(candidate, publication, bindings, input.generation, input.rebuildCards, frozen, ::current)
+            val ok = commit { chapterCards.publish(candidate, publication, bindings, input.generation, input.rebuildCards, frozen, ::current) }
             if (!ok) return@withContext ScriptOutcome.Stale
             voiceCasting.afterCommit(input.bookKey, usedInternal, candidate?.warm.orEmpty(), input.generation)
             val charLines = merged.count { it.roleType == SpeechRoleType.Character.storageValue }
