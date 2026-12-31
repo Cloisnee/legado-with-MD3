@@ -151,7 +151,7 @@ class CardCharacterUiTest {
     @Test fun embeddedActorsIncludeUnvoicedChapterCardsButExcludeOtherChaptersAndArchive() {
         val other = runBlocking { f.room.cards.cards(f.bookKey).single { it.internalId != id }.internalId }
         runBlocking {
-            f.db.raBuildDao.upsertBuild(RaChapterBuildEntity(f.bookKey, f.sourceKey, 3, "hash", "CARDS_READY"))
+            f.db.raBuildDao.upsertBuild(RaChapterBuildEntity(f.bookKey, f.sourceKey, 3, "hash", "CARDS_READY", cardBuildId = "b3"))
             f.db.chapterCardDao.upsert(RaChapterCardsEntity("c3", f.bookKey, f.sourceKey, 3, "hash", "b3",
                 cardIdsJson = RaJsonCodec.encode(listOf(other)), status = "CARDS_READY"))
             val all = RaCharacterRepository(f.room.cards).characters(f.bookKey)

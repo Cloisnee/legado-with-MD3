@@ -563,17 +563,31 @@ class VisualGenerationPipelineRoomTest {
     @Test fun deletingChapterCancelsAnInFlightShotAndKeepsOtherChapterAssets()=runBlocking {
         val client=ImageFixtureClient()
         CardFirstIntegrationFixture(client).use { f ->
-            configure(f)
+            suspend fun bookShot(chapter: Int, shot: RaStoryboardShotEntity) {
+                val input = f.input(chapter, "空荡荡的屋子里没有人。")
+                val result = f.pipeline.ensureScript(input, io.legado.app.help.readaloud.analysis.AiPriority.P0_CURRENT)
+                assertTrue(result.toString(), result is io.legado.app.help.readaloud.cardfirst.ScriptOutcome.Ready)
+                val script = requireNotNull(f.room.chapters.build(f.bookKey, f.sourceKey, chapter)?.analysisId)
+                f.visual.saveAiStyleUpdate(f.bookKey, chapter, VisualStyleStore.DEFAULT)
+                f.db.raDirectionDao.upsertPlan(RaDirectionPlanEntity(shot.planId, script, f.bookKey, chapter,
+                    SoundscapeDirectorService.MODULE, "READY"))
+                f.visual.saveStoryboard(shot.planId, listOf(shot.copy(analysisId = script, chapterIndex = chapter)))
+                assertTrue(AudioPlanStore.save(f.bookKey, f.book.bookUrl, chapter,
+                    AudioPlan(scriptHash = input.contentHash, analysisId = script, directorRevision = 1)))
+            }
+            f.response = { if (it.getString("model") == "stage1") """{"revisions":[],"newCards":[]}""" else f.defaultResponse(it) }
             val plan="delete-plan-${f.bookKey}"
             val shot=RaStoryboardShotEntity("delete-shot-${f.bookKey}",plan,"analysis-${f.bookKey}",f.bookKey,0,1,1,1,1,1,
                 sceneName="待删除场景",imagePrompt="删除中空房间",styleCardId=VisualStyleStore.DEFAULT)
-            insertShotPlan(f,listOf(shot))
+            bookShot(0, shot)
+            val retained=f.visualStorage.saveImage(f.bookKey,"shots","retained_chapter",client.png,1600)
+            bookShot(1, shot.copy(id="other-shot",planId="other-plan",status="READY",imagePath=retained.relativePath))
+            f.maintenance.snapshot(f.bookKey).checkRuntime()
+            configure(f)
             client.entered=kotlinx.coroutines.CompletableDeferred();client.release=kotlinx.coroutines.CompletableDeferred()
             client.hold={it.prompt.contains("删除中空房间")}
             f.storyboardVisual.scheduleChapterVisuals(f.bookKey,f.sourceKey,0,emptyList())
             withTimeout(3_000){client.entered!!.await()}
-            val retained=f.visualStorage.saveImage(f.bookKey,"shots","retained_chapter",client.png,1600)
-            ready(f,chapter=1,shots=listOf(shot.copy(id="other-shot",planId="other-plan",analysisId="other-analysis",chapterIndex=1,status="READY",imagePath=retained.relativePath)))
             f.maintenance.deleteChapters(f.bookKey,f.sourceKey,listOf(0))
             client.release!!.complete(Unit)
             assertNull(f.visual.shot(shot.id))

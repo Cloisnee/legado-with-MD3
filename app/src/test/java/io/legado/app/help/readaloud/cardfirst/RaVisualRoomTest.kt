@@ -94,7 +94,12 @@ class RaVisualRoomTest {
             f.visual.clearUserBookStyleLock(book)
             assertEquals("cyber_neon", at(7).card.id)
             assertEquals("9:16", at(7).preferredAspect)
+            for (chapter in 4..7) {
+                val result = f.pipeline.ensureCards(f.input(chapter), AiPriority.P3_BACKGROUND)
+                assertTrue(result.toString(), result is CardsOutcome.Ready)
+            }
             f.maintenance.deleteChapters(book, f.sourceKey, emptyList(), rollbackFrom = 4)
+            assertTrue(f.maintenance.snapshot(book).builds.isEmpty())
             assertEquals("guofeng_ink", at(7).card.id)
             val dir = File(f.base, "data/visual/$book")
             dir.mkdirs()

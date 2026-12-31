@@ -528,11 +528,11 @@ class ReadAloudBuildCoordinator(
                 val start = s.anchor + preloadCount() + 1
                 val end = minOf(start + ahead - 1, s.book.totalChapterNum - 1)
                 if (ahead <= 0 || start >= s.book.totalChapterNum) {
-                    setStatus(BackgroundState.BUFFER_READY, s)
                     if (announcedWindowAnchor != s.anchor) {
                         announcedWindowAnchor = s.anchor
                         AppLog.putAnalysis("【朗读分析】当前窗口已就绪")
                     }
+                    setStatus(BackgroundState.BUFFER_READY, s)
                     s.bgWake.receive()
                     continue
                 }
@@ -606,17 +606,16 @@ class ReadAloudBuildCoordinator(
                     }
                     attemptFailed -> setStatus(BackgroundState.RUNNING, s)
                     else -> {
-                        setStatus(BackgroundState.BUFFER_READY, s)
                         if (announcedReadyRange != rangeKey) {
                             announcedReadyRange = rangeKey
                             val lastLabel = runCatching { catalog.chapterShortLabel(s.book.bookUrl, end) }
                                 .getOrDefault("第${end + 1}章")
                             when {
-                                ahead == 0 -> AppLog.putAnalysis("【朗读分析】当前窗口已就绪")
                                 end == s.book.totalChapterNum - 1 -> AppLog.putAnalysis("【后台预建】缓冲已就绪（已预建至 $lastLabel，已达全书末章）")
                                 else -> AppLog.putAnalysis("【后台预建】缓冲已就绪（已预建至 $lastLabel）")
                             }
                         }
+                        setStatus(BackgroundState.BUFFER_READY, s)
                     }
                 }
                 // 成功完成一轮后也在此等待；事件（切章/模型配置/正文缓存）负责唤醒。

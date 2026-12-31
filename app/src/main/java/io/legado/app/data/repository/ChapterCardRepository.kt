@@ -65,7 +65,7 @@ internal data class FrozenCards(
     val wordRevision: String? = null,
 ) {
     val warm get() = plan.cards.filter { c -> c.document.base.roleType.value == "核心" && c.document.base.bodyForm.value == "人形" &&
-        c.document.voiceFrom == null && c.document.chapterPresence.any { it.kind == "出场" } }
+        c.document.voiceFrom == null && c.document.chapterPresence.isNotEmpty() }
         .map { it.internalId }
 }
 

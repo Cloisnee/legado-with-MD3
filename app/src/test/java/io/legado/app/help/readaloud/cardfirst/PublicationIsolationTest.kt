@@ -2,6 +2,8 @@ package io.legado.app.help.readaloud.cardfirst
 
 import android.app.Application
 import io.legado.app.data.repository.BookZipExportOptions
+import io.legado.app.data.repository.ledger
+import io.legado.app.data.repository.requireMatches
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.help.readaloud.analysis.AiPriority
@@ -49,6 +51,21 @@ class PublicationIsolationTest {
         val paragraphs = List(n) { CanonicalSpeechParagraph(it,"林砚第${it}句话。",it * 20) }
         assertEquals(n, ChapterSlicer.slice(paragraphs).size)
         return input().copy(paragraphs = paragraphs, contentHash = SpeechIdentity.chapterContentHash(paragraphs))
+    }
+
+    @Test fun cardsAloneNeverDemoteAPlayableChapterAndScriptAloneNeverBuildsCards() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            assertTrue(f.pipeline.ensureScript(f.input(), front) is ScriptOutcome.Ready)
+            assertTrue(f.pipeline.ensureCards(f.input(1), back) is CardsOutcome.Ready)
+            val old = f.maintenance.snapshot(f.bookKey)
+            val count = f.requests.size
+            assertEquals(CardsOutcome.Failed("已有剧本，须完整重析"),
+                f.pipeline.ensureCards(f.input().copy(rebuildCards = true), back))
+            for (i in 1..2) assertEquals(ScriptOutcome.Failed("仅剧本模式要求本源同正文的剧本与名册"),
+                f.pipeline.ensureScript(f.input(i).copy(rebuildScript = true), front))
+            assertEquals(count, f.requests.size)
+            old.ledger().requireMatches(f.maintenance.snapshot(f.bookKey).ledger())
+        }
     }
 
     @Test fun failedRebuildIsInvisibleBeforeAndAfterS3() = runBlocking {

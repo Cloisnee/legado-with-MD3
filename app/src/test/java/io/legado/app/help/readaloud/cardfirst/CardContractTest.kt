@@ -564,8 +564,15 @@ class CardContractTest {
             .substringAfter("```json").substringBefore("```")
         val rows = (kotlinx.serialization.json.Json.parseToJsonElement(requireNotNull(javaClass.getResourceAsStream("/r2/S1_14片原文.json"))
             .bufferedReader().use { it.readText() }) as JsonObject).getValue("rows") as JsonArray
-        assertEquals(kotlinx.serialization.json.Json.parseToJsonElement(requireNotNull(javaClass.getResourceAsStream("/r2/S1_完整标准答卷.json"))
-            .bufferedReader().use { it.readText() }), kotlinx.serialization.json.Json.parseToJsonElement(sample))
+        // Keep the R2 fixture unchanged for its own replay. Only two full values changed direction in v26.
+        val r2 = requireNotNull(javaClass.getResourceAsStream("/r2/S1_完整标准答卷.json"))
+            .bufferedReader().use { it.readText() }
+        val previous = "\"上古大能(附身张晓梅)\""
+        val canonical = "\"张晓梅(上古大能附身)\""
+        assertEquals(2, r2.split(previous).size - 1)
+        assertFalse(sample.contains(previous))
+        assertEquals(kotlinx.serialization.json.Json.parseToJsonElement(r2.replace(previous, canonical)),
+            kotlinx.serialization.json.Json.parseToJsonElement(sample))
         val slices = io.legado.app.help.readaloud.cardfirst.ChapterSlicer.slice(List(rows.size) { i ->
             io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph(i, ((rows[i] as JsonArray)[1] as JsonPrimitive).content, 0)
         })
