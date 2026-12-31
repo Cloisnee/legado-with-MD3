@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.io.File
 
-internal fun ByteArrayOutputStream.manifest(): ExportPackageV7 =
+internal fun ByteArrayOutputStream.manifest(): ExportPackageV8 =
     RaJsonCodec.decode(entries().getValue("manifest.json").decodeToString())
 
 private fun ByteArrayOutputStream.entries(): Map<String, ByteArray> = ZipInputStream(toByteArray().inputStream()).use { zip ->
@@ -42,7 +42,7 @@ private fun pack(entries: Map<String, ByteArray>) = ByteArrayOutputStream().appl
 @Config(application=Application::class,sdk=[35])
 class CardAssetMaintenanceTest {
     private suspend fun seed(f:CardFirstIntegrationFixture) = f.room.cards.createCard(f.bookKey,"林砚","核心","男","青年",0,emptyList())
-    private suspend fun import(f:CardFirstIntegrationFixture,pkg:ExportPackageV7) = f.maintenance.importBooksZip(pack(mapOf("manifest.json" to RaJsonCodec.encode(pkg).toByteArray())))
+    private suspend fun import(f:CardFirstIntegrationFixture,pkg:ExportPackageV8) = f.maintenance.importBooksZip(pack(mapOf("manifest.json" to RaJsonCodec.encode(pkg).toByteArray())))
     @Test fun exportByBookKeyContainsRealRoomAssetsForChineseBookName() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             f.book.name = "网恋对象不是人"
@@ -73,7 +73,7 @@ class CardAssetMaintenanceTest {
             f.room.cards.bindVoice(RaCardVoiceEntity(two.internalId,f.bookKey,voiceTag="男青年01"))
             val out=ByteArrayOutputStream();assertEquals(1,f.maintenance.exportBooksZip(listOf(f.bookKey),out))
             val decoded=out.manifest()
-            assertEquals(7,decoded.schemaVersion);assertEquals(2,decoded.books.single().cards.size)
+            assertEquals(8,decoded.schemaVersion);assertEquals(2,decoded.books.single().cards.size)
             assertTrue(f.maintenance.deleteBook(f.bookKey,"测试"))
             assertTrue(f.maintenance.importBooksZip(out.toByteArray().inputStream()).first)
             assertEquals(setOf(one.internalId,two.internalId),f.room.cards.cards(f.bookKey).map { it.internalId }.toSet())
@@ -84,7 +84,7 @@ class CardAssetMaintenanceTest {
         CardFirstIntegrationFixture().use { f ->
             val card=seed(f)
             assertFalse(f.maintenance.importBooksZip("""{"schemaVersion":5,"books":[]}""".byteInputStream()).first)
-            val base=ExportBookV7(f.bookKey,cards=listOf(card))
+            val base=ExportBookV8(f.bookKey,cards=listOf(card))
             val bad=listOf(
                 base.copy(cardVoices=listOf(RaCardVoiceEntity(card.internalId,"another",voiceTag="坏声线"))),
                 base.copy(cardVoices=listOf(RaCardVoiceEntity("missing",f.bookKey))),
@@ -94,7 +94,7 @@ class CardAssetMaintenanceTest {
                 base.copy(segments=listOf(RaSegmentEntity("s","a","other",0,0,0,1,0,"x","character",characterId=card.internalId)))
             )
             bad.forEachIndexed { index,b ->
-                assertFalse("bad package $index must reject",import(f,ExportPackageV7(books=listOf(b))).first)
+                assertFalse("bad package $index must reject",import(f,ExportPackageV8(books=listOf(b))).first)
                 assertEquals(card,f.room.cards.card(card.internalId))
             }
         }
@@ -105,10 +105,10 @@ class CardAssetMaintenanceTest {
             val foreign=f.room.cards.createCard("other","其他书人物","核心","男","青年",0,emptyList())
             val foreignVoice=RaCardVoiceEntity(foreign.internalId,"other",voiceTag="其他书声线")
             f.room.cards.bindVoice(foreignVoice)
-            val bad=ExportPackageV7(books=listOf(ExportBookV7(f.bookKey,cards=listOf(card),
+            val bad=ExportPackageV8(books=listOf(ExportBookV8(f.bookKey,cards=listOf(card),
                 cardRedirects=listOf(RaCardRedirectEntity(foreign.internalId,f.bookKey,card.internalId,"跨书攻击",createdChapter=0)))))
             assertFalse(import(f,bad).first)
-            val badUrl=ExportPackageV7(books=listOf(ExportBookV7("new-book",identities=listOf(RaBookIdentityEntity(f.book.bookUrl,"new-book",f.sourceKey)))))
+            val badUrl=ExportPackageV8(books=listOf(ExportBookV8("new-book",identities=listOf(RaBookIdentityEntity(f.book.bookUrl,"new-book",f.sourceKey)))))
             assertFalse(import(f,badUrl).first)
             assertEquals(foreignVoice,f.room.cards.voice(foreign.internalId))
             assertNull(f.db.characterCardDao.redirect(foreign.internalId))
@@ -117,9 +117,9 @@ class CardAssetMaintenanceTest {
     }
     @Test fun importRejectsDuplicateBooksBadDocumentAndTamperedPortraitWithoutClearingExistingData() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
-            val card=seed(f);val b=ExportBookV7(f.bookKey,cards=listOf(card))
-            val bad=listOf(ExportPackageV7(books=listOf(b,b)),ExportPackageV7(books=listOf(b.copy(cards=listOf(card.copy(cardDocumentJson="{}"))))),
-                ExportPackageV7(books=listOf(b.copy(mediaSha256=mapOf("portraits/legacy/${card.internalId}.webp" to "wrong")))))
+            val card=seed(f);val b=ExportBookV8(f.bookKey,cards=listOf(card))
+            val bad=listOf(ExportPackageV8(books=listOf(b,b)),ExportPackageV8(books=listOf(b.copy(cards=listOf(card.copy(cardDocumentJson="{}"))))),
+                ExportPackageV8(books=listOf(b.copy(mediaSha256=mapOf("portraits/legacy/${card.internalId}.webp" to "wrong")))))
             bad.forEach { assertFalse(import(f,it).first);assertEquals(card,f.room.cards.card(card.internalId)) }
         }
     }
@@ -256,7 +256,7 @@ class CardAssetMaintenanceTest {
             val marker = File(f.base, "data/audio/$first/1/0001_hash.mp3").apply { parentFile!!.mkdirs(); writeText("不可丢失") }
             val blocker = File(f.base, "data/visual/$second").apply { parentFile!!.mkdirs(); writeText("冲突") }
             try {
-                val result = import(f, ExportPackageV7(books = listOf(ExportBookV7(first), ExportBookV7(second))))
+                val result = import(f, ExportPackageV8(books = listOf(ExportBookV8(first), ExportBookV8(second))))
                 assertFalse(result.first); assertTrue(result.second, result.second.contains("无法备份原目录"))
                 assertEquals(row, f.room.cards.card(row.internalId)); assertEquals("不可丢失", marker.readText())
             } finally { blocker.delete(); marker.delete() }
@@ -312,7 +312,7 @@ class CardAssetMaintenanceTest {
             val book = f.bookKey
             val before = f.maintenance.snapshot(book)
             val generation = f.room.gate.generation()
-            val bytes = RaJsonCodec.encode(ExportPackageV7(books = listOf(ExportBookV7(book)))).toByteArray()
+            val bytes = RaJsonCodec.encode(ExportPackageV8(books = listOf(ExportBookV8(book)))).toByteArray()
             val preview = f.maintenance.previewBooksZip(pack(mapOf("manifest.json" to bytes)))
             val archive = File(f.app.cacheDir, "ra_import_preview_${preview.token}.zip")
             val unrelated = File(f.app.cacheDir, "ra_import_preview_personal.zip").apply { writeText("保留") }
@@ -342,7 +342,7 @@ class CardAssetMaintenanceTest {
             val old = repo.snapshot(k)
             val generation = f.room.gate.generation()
             suspend fun preview() = repo.previewBooksZip(pack(mapOf("manifest.json" to RaJsonCodec.encode(
-                ExportPackageV7(books = listOf(ExportBookV7(k)))).toByteArray())))
+                ExportPackageV8(books = listOf(ExportBookV8(k)))).toByteArray())))
             val journal = File(f.base, "_store/pending_cloud_voice_deletes.json")
             val journalBefore = journal.takeIf { it.isFile }?.readText()
             val inFlight = f.designs.scheduler.schedule(
@@ -442,7 +442,7 @@ class CardAssetMaintenanceTest {
         val parent = RaVisualAssetEntity("p",key,"portrait_base","id",styleCardId="s",filePath=BookMedia.path(key,"portraits/visual/base.webp"))
         val smile = parent.copy(id="e",kind="portrait_emotion",referenceAssetId="p",filePath=BookMedia.path(key,"portraits/visual/smile.webp"))
         val changed = parent.copy(id="v",kind="portrait_appearance",referenceAssetId="p",appearanceVersion=1,filePath=BookMedia.path(key,"portraits/visual/changed.webp"))
-        fun book(k: String) = ExportBookV7(k,identities=listOf(RaBookIdentityEntity(k,k,"s","同名书")))
+        fun book(k: String) = ExportBookV8(k,identities=listOf(RaBookIdentityEntity(k,k,"s","同名书")))
         val old = book(key).copy(visualAssets=listOf(parent, smile, changed))
         val next = book(key).copy(visualAssets=listOf(parent,smile), mediaSha256=after.associateWith { "0".repeat(64) })
         val summary = importImpact(old,next,before.mapTo(hashSetOf()) { BookMedia.path(key,it) })

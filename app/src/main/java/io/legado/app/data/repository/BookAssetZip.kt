@@ -54,7 +54,7 @@ internal object BookMedia {
         require(clip.ext == file.extension) { "参考音格式与扩展名不符" }
     }
 
-    fun collect(root: File, data: ExportBookV7, options: BookZipExportOptions): Map<String, File> = buildMap {
+    fun collect(root: File, data: ExportBookV8, options: BookZipExportOptions): Map<String, File> = buildMap {
         val book = data.bookKey
         require(validBook(book)) { "书籍标识不合法" }
         val base = root.canonicalFile
@@ -95,7 +95,7 @@ internal object BookMedia {
         }
     }
 
-    fun portable(book: ExportBookV7, files: Map<String, File>, options: BookZipExportOptions): ExportBookV7 {
+    fun portable(book: ExportBookV8, files: Map<String, File>, options: BookZipExportOptions): ExportBookV8 {
         val key = book.bookKey
         val paths = files.keys.mapTo(HashSet()) { path(key, it) }
         return book.copy(
@@ -128,7 +128,7 @@ internal object BookMedia {
         )
     }
 
-    fun validate(book: ExportBookV7) {
+    fun validate(book: ExportBookV8) {
         val key = book.bookKey
         val paths = book.mediaSha256.keys.mapTo(HashSet()) { path(key, it) }
         val reachable = (book.cardVoices.map { it.localRefPath } + book.visualAssets.map { it.filePath } +
@@ -168,7 +168,7 @@ internal suspend fun transferBookBytes(input: InputStream, out: OutputStream, li
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
-internal data class BookZipSnapshot(val book: ExportBookV7, val files: Map<String, File>, val omitted: List<String> = emptyList())
+internal data class BookZipSnapshot(val book: ExportBookV8, val files: Map<String, File>, val omitted: List<String> = emptyList())
 
 internal fun List<BookZipSnapshot>.estimate(): ExportSizeBreakdown {
     val counter = object : OutputStream() {
@@ -176,8 +176,8 @@ internal fun List<BookZipSnapshot>.estimate(): ExportSizeBreakdown {
         override fun write(b: Int) { size++ }
         override fun write(b: ByteArray, off: Int, len: Int) { size += len }
     }
-    val books = map { s -> s.book.copy(mediaSha256 = s.files.mapValues { "0".repeat(64) }) }
-    RaJsonCodec.json.encodeToStream(ExportPackageV7(books = books), counter)
+    val books = map { s -> s.book.copy(mediaBytes = s.files.mapValues { it.value.length() }, mediaSha256 = s.files.mapValues { "0".repeat(64) }) }
+    RaJsonCodec.json.encodeToStream(ExportPackageV8(books = books), counter)
     fun bytes(prefix: String) = sumOf { it.files.entries.sumOf { (path, f) -> if (path.startsWith(prefix)) f.length() else 0L } }
     return ExportSizeBreakdown(counter.size, bytes("voices/"), bytes("portraits/"), bytes("shots/"), bytes("audio_cache/"), flatMap { it.omitted })
 }
@@ -185,16 +185,18 @@ internal fun List<BookZipSnapshot>.estimate(): ExportSizeBreakdown {
 internal suspend fun List<BookZipSnapshot>.writeZip(out: OutputStream) {
     ZipOutputStream(out.buffered(BUFFER)).use { zip ->
         val books = map { snapshot ->
+            val sizes = snapshot.files.mapValues { it.value.length() }
             val hashes = snapshot.files.mapValues { (path, file) ->
                 zip.putNextEntry(ZipEntry("books/${snapshot.book.bookKey}/$path"))
                 val hash = file.inputStream().use { transferBookBytes(it, zip) }
                 zip.closeEntry()
                 hash
             }
-            snapshot.book.copy(mediaSha256 = hashes).also(BookMedia::validate)
+            if (snapshot.book.mediaSha256.isNotEmpty()) check(snapshot.book.mediaSha256 == hashes && snapshot.book.mediaBytes == sizes) { "打包时媒体内容变化" }
+            snapshot.book.copy(mediaBytes = sizes, mediaSha256 = hashes).also(BookMedia::validate)
         }
         zip.putNextEntry(ZipEntry(MANIFEST))
-        RaJsonCodec.json.encodeToStream(ExportPackageV7(books = books), zip)
+        RaJsonCodec.json.encodeToStream(ExportPackageV8(books = books), zip)
         zip.closeEntry()
     }
 }
@@ -207,8 +209,9 @@ internal class BookZipImport(private val root: File, cache: File) : AutoCloseabl
     private val changes = mutableListOf<Pair<File, File?>>()
     private var keepBackup = false
 
-    suspend fun prepare(archive: File): List<ExportBookV7> {
+    suspend fun prepare(archive: File): List<ExportBookV8> {
         check(stage.mkdirs()) { "无法创建临时目录" }
+        require(archive.inputStream().use { it.read() == 80 && it.read() == 75 }) { "不支持此资产版本，未导入" }
         val index = ZipFile(archive).use { zip ->
             require(zip.size() in 1..250000) { "资产条目数量异常" }
             val entries = zip.entries().asSequence().associate { it.name to it.crc }
@@ -241,13 +244,19 @@ internal class BookZipImport(private val root: File, cache: File) : AutoCloseabl
             }
         }
         check(seen.size == index.size) { "压缩包不完整" }
-        val pkg = File(stage, MANIFEST).inputStream().use { RaJsonCodec.json.decodeFromStream<ExportPackageV7>(it) }
-        require(pkg.schemaVersion == 7 && pkg.format == "ra-book-assets-zip") { "仅支持 v7 书籍资产 ZIP 包" }
+        val manifest = File(stage, MANIFEST)
+        checkManifest(manifest)
+        val pkg = manifest.inputStream().use { RaJsonCodec.json.decodeFromStream<ExportPackageV8>(it) }
+        require(pkg.schemaVersion == 8 && pkg.format == "ra-book-assets-zip") { "不支持此资产版本，未导入" }
+        require(pkg.ledger.size == pkg.books.size) { "缺少书籍账本" }
+        pkg.books.zip(pkg.ledger).forEach { (b, expected) -> expected.requireMatches(b.ledger()) }
         require(pkg.books.isNotEmpty() && pkg.books.distinctBy { it.bookKey.lowercase() }.size == pkg.books.size) { "书籍为空或书键重复" }
         pkg.books.forEach { book ->
             book.validateForImport()?.let { error("${book.bookKey} 校验失败：$it") }
             BookMedia.validate(book)
+            require(book.mediaBytes.keys == book.mediaSha256.keys) { "媒体长度清单缺失" }
             book.mediaSha256.forEach { (name, hash) ->
+                require(File(stage,"books/${book.bookKey}/$name").length() == book.mediaBytes[name]) { "媒体长度变化" }
                 if (name.startsWith("voices/")) BookMedia.inspectReference(File(stage,"books/${book.bookKey}/$name"))
                 if (name.startsWith("audio_cache/")) require(File(stage,"books/${book.bookKey}/$name").isUsableCacheFile()) { "章节音频无效" }
                 require(hashes.remove("books/${book.bookKey}/$name") == hash) { "文件缺失或校验和错误：$name" }
@@ -257,7 +266,7 @@ internal class BookZipImport(private val root: File, cache: File) : AutoCloseabl
         return pkg.books.sortedBy { it.bookKey }
     }
 
-    suspend fun prepareForCommit(book: ExportBookV7): ExportBookV7 {
+    suspend fun prepareForCommit(book: ExportBookV8): ExportBookV8 {
         check(prepared.exists() || prepared.mkdirs()) { "无法创建导入切换目录" }
         val key = book.bookKey
         book.mediaSha256.forEach { (name, hash) ->
@@ -303,5 +312,36 @@ internal class BookZipImport(private val root: File, cache: File) : AutoCloseabl
     override fun close() {
         stage.deleteRecursively()
         if (!keepBackup) prepared.deleteRecursively()
+    }
+}
+
+/** Check at token level: parsing into a map first would silently discard repeated keys. */
+private fun checkManifest(file: File) {
+    android.util.JsonReader(file.bufferedReader()).use { reader ->
+        fun value(depth: Int) {
+            require(depth < 100) { "清单嵌套过深" }
+            when (reader.peek()) {
+                android.util.JsonToken.BEGIN_OBJECT -> {
+                    val keys = hashSetOf<String>()
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        val key = reader.nextName()
+                        require(keys.add(key)) { "清单出现重复键" }
+                        if (depth == 0 && key == "schemaVersion") {
+                            require(reader.peek() == android.util.JsonToken.NUMBER && reader.nextInt() == 8) { "不支持此资产版本，未导入" }
+                        } else value(depth + 1)
+                    }
+                    reader.endObject()
+                }
+                android.util.JsonToken.BEGIN_ARRAY -> {
+                    reader.beginArray()
+                    while (reader.hasNext()) value(depth + 1)
+                    reader.endArray()
+                }
+                else -> reader.skipValue()
+            }
+        }
+        value(0)
+        require(reader.peek() == android.util.JsonToken.END_DOCUMENT) { "清单尾部非法" }
     }
 }

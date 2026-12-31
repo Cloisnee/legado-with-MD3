@@ -1,6 +1,9 @@
 package io.legado.app.data.repository
 
 import androidx.room.withTransaction
+import io.legado.app.domain.model.readaloud.spanOverrideKey
+import io.legado.app.domain.model.readaloud.SpeechIdentity
+import io.legado.app.data.entities.readaloud.RaSegmentOverrideEntity
 import io.legado.app.data.entities.readaloud.RaCardPublicationEntity
 import io.legado.app.data.entities.readaloud.RaCardVoiceEntity
 import io.legado.app.help.readaloud.cardfirst.CardUserConstraint
@@ -223,7 +226,11 @@ class ChapterCardRepository(
         contentHash: String,
         resolverVersion: String,
     ): Boolean = withContext(Dispatchers.IO) {
-        buildDao.getAnalysis(bookKey, sourceKey, chapterIndex, contentHash, resolverVersion) != null
+        val root = buildDao.getBuild(bookKey,sourceKey,chapterIndex) ?: return@withContext false
+        val script = root.analysisId?.let { buildDao.getAnalysisById(it) } ?: return@withContext false
+        root.state == "SCRIPT_READY" && root.contentHash == contentHash && root.cardBuildId == script.cardBuildId &&
+            script.bookKey == bookKey && script.chapterIndex == chapterIndex && script.contentHash == contentHash &&
+            script.resolverVersion == resolverVersion && script.status == "RESOLVED"
     }
 
     suspend fun build(bookKey: String, sourceKey: String, chapterIndex: Int): RaChapterBuildEntity? =
@@ -327,8 +334,12 @@ class ChapterCardRepository(
                     val voices = cardDao.voicesOfBook(book).associateBy { it.internalCardId }
                     if (!constraintsMatch(book, fence?.constraints ?: candidate?.plan?.userConstraints.orEmpty(),heads,voices)) throw Changed()
                     if (bindings != null && bindings.previous != voices) throw Changed()
+                    val carry = if (script != null && old?.contentHash == script.contentHash) buildDao.overrides(book,chapter).filter {
+                        it.sourceKey == source && it.contentHash == old.contentHash && it.analysisId == (old.analysisId ?: old.cardBuildId)
+                    } else emptyList()
                     if (candidate != null && !writeCards(candidate, generation, replace, heads)) throw Changed()
                     if (script != null && !writeScript(script,generation,requireNotNull(checkedScript))) throw Changed()
+                    if (script != null) carry.forEach { buildDao.upsertOverride(it.copy(analysisId=script.analysisId)) }
                     bindings?.writes?.forEach { check(it.bookKey == book); cardDao.upsertVoice(it) }
                     currentCoroutineContext().ensureActive()
                     if (!generationGate.isCurrent(book, generation) || !guard()) throw Changed()
@@ -700,16 +711,73 @@ class ChapterCardRepository(
         recountPresence(row.bookKey, ids)
     }
 
-    suspend fun assign(book: String, chapter: Int, segments: List<String>, actor: String?, name: String) = database.withTransaction {
-        buildDao.assignSegments(book, chapter, segments, actor, if (actor == null) "narrator" else "character", name, System.currentTimeMillis())
-        val touched = segments.mapNotNull { buildDao.segment(it)?.analysisId }.distinct()
-        for (id in touched) {
-            val analysis = buildDao.getAnalysisById(id) ?: continue
-            if (analysis.bookKey != book || analysis.chapterIndex != chapter) continue
-            val row = chapterCardDao.get(book, analysis.sourceKey, chapter, analysis.contentHash) ?: continue
-            if (actor != null) attachManualCardToChapters(book, analysis.sourceKey, setOf(chapter), actor)
-            updateUtterances(row, id)
+    suspend fun saveEdit(book: String, chapter: Int, paragraph: Int, key: String, actor: String?, narrator: Boolean) =
+        database.withTransaction {
+            val root = buildDao.allBuildsOf(book).single { it.chapterIndex == chapter && it.state in setOf("CARDS_READY", "SCRIPT_READY") }
+            val owner = root.analysisId ?: root.cardBuildId
+            val cut = chapterCardDao.slices(book, owner).singleOrNull { it.paragraphIndex == paragraph && spanOverrideKey(it.text,it.start,it.end) == key }
+            val row = root.analysisId?.let { buildDao.segments(it) }?.singleOrNull { it.paragraphIndex == paragraph && spanOverrideKey(it.text,it.start,it.end) == key }
+            require(cut != null || row != null) { "原句无法定位" }
+            buildDao.upsertOverride(RaSegmentOverrideEntity(book,chapter,paragraph,key,actor,narrator,
+                sourceKey=root.sourceKey,contentHash=root.contentHash,analysisId=owner,
+                start=cut?.start ?: requireNotNull(row).start,end=cut?.end ?: requireNotNull(row).end))
         }
+
+    /** A manual assignment and its replay guard are one transaction. Fork shared scripts before changing any sentence. */
+    suspend fun assign(book: String, chapter: Int, segments: List<String>, actor: String?, name: String, source: String?) {
+        val generation = generationGate.generation()
+        checkNotNull(generationGate.withPublication(book,generation) {
+            database.withTransaction {
+                val old = segments.map { id -> requireNotNull(buildDao.segment(id)) { "原剧本已变化" } }
+                val owner = old.map { it.analysisId }.distinct().single()
+                val roots = buildDao.allBuildsOf(book).filter { it.analysisId == owner && it.chapterIndex == chapter && it.state == "SCRIPT_READY" }
+                val root = roots.single { source == null || it.sourceKey == source }
+                val original = requireNotNull(buildDao.getAnalysisById(owner))
+                val input = PublicationProof.read(chapterCardDao.slices(book,owner))
+                val rows = buildDao.segments(owner)
+                val perf = directionDao.lines("line_$owner")
+                require(PublicationProof.original(input) == original.sliceDigest && PublicationProof.script(owner,input,rows,perf) == original.scriptDigest)
+                val clone = roots.size > 1 || root.sourceKey != original.sourceKey
+                val id = if (clone) "script_${UUID.randomUUID()}" else owner
+                val now = System.currentTimeMillis()
+                val lines = perf.associateBy { it.segmentId }
+                val performance = mutableListOf<RaDirectionLineEntity>()
+                if (actor != null) {
+                    require(cardDao.cardByInternalId(actor)?.bookKey == book)
+                    attachManualCardToChapters(book,root.sourceKey,setOf(chapter),actor)
+                }
+                val roster = requireNotNull(chapterCardDao.get(book,root.sourceKey,chapter,root.contentHash))
+                val result = rows.map { line ->
+                    val newId = if (clone) SpeechIdentity.segmentId(id,line.paragraphIndex,line.start,line.end) else line.id
+                    val row = line.copy(id=newId,analysisId=id)
+                    val next = if (line.id !in segments) row else {
+                        val fragments = input.filter { it.sliceNo in line.sliceNoStart..line.sliceNoEnd }
+                        for (unit in fragments) buildDao.upsertOverride(RaSegmentOverrideEntity(book,chapter,unit.paragraphIndex,
+                            spanOverrideKey(unit.text,unit.start,unit.end),actor,actor==null,sourceKey=root.sourceKey,
+                            contentHash=root.contentHash,analysisId=id,start=unit.start,end=unit.end))
+                        row.copy(characterId=actor,roleType=if(actor==null) "narrator" else "character",
+                            surfaceName=if(actor==null) "" else name,source="user",updatedAt=now)
+                    }
+                    if (next.characterId != null) performance += lines[line.id]?.copy(planId="line_$id",segmentId=newId)
+                        ?: RaDirectionLineEntity("line_$id",newId)
+                    next
+                }
+                if (clone) {
+                    require(writeScript(ScriptPublication(book,root.sourceKey,chapter,root.contentHash,"",id,input,result,performance,
+                        modelId=original.modelId,replaceExisting=true,expectedCardBuildId=root.cardBuildId),generation,
+                        PublicationProof.script(id,input,result,performance)))
+                } else {
+                    buildDao.upsertSegments(result)
+                    directionDao.purgeLines(listOf("line_$id"))
+                    if (performance.isNotEmpty()) directionDao.upsertLines(performance)
+                    buildDao.upsertAnalysis(original.copy(scriptDigest=PublicationProof.script(id,input,result,performance),updatedAt=now))
+                    buildDao.upsertBuild(root.copy(publicationId=UUID.randomUUID().toString(),updatedAt=now))
+                    updateUtterances(roster,id)
+                }
+                directionDao.stalePlaybackPlan(id,now)
+                check(generationGate.isCurrent(book,generation))
+            }
+        })
     }
 
     suspend fun scripts(analysisId: String): List<RaSegmentEntity> = withContext(Dispatchers.IO) {
@@ -731,8 +799,10 @@ class ChapterCardRepository(
         planADao.checkpoint(bookKey, sourceKey, chapterIndex, contentHash, stage, generation)
     }
 
-    suspend fun overrides(bookKey: String, chapterIndex: Int) = withContext(Dispatchers.IO) {
-        buildDao.overrides(bookKey, chapterIndex)
+    suspend fun overrides(bookKey: String, chapterIndex: Int, source: String, hash: String) = withContext(Dispatchers.IO) {
+        val root = buildDao.getBuild(bookKey,source,chapterIndex)
+        buildDao.overrides(bookKey, chapterIndex).filter { it.sourceKey == source && it.contentHash == hash &&
+            it.analysisId == (root?.analysisId ?: root?.cardBuildId) }
     }
 
     suspend fun saveCheckpoint(

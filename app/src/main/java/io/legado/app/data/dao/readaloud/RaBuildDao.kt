@@ -128,10 +128,11 @@ interface RaBuildDao {
     suspend fun allSegmentsOf(bookKey: String): List<RaSegmentEntity>
 
     @Query(
-        "select chapterIndex, count(*) as lineCount from ra_segment where bookKey = :bookKey " +
-            "and roleType = 'character' group by chapterIndex",
+        "select b.chapterIndex, count(s.id) as lineCount from ra_chapter_build b left join ra_segment s " +
+            "on b.analysisId=s.analysisId and b.bookKey=s.bookKey and s.roleType='character' " +
+            "where b.bookKey=:bookKey and b.sourceKey=:sourceKey and b.state='SCRIPT_READY' group by b.chapterIndex",
     )
-    suspend fun lineCounts(bookKey: String): List<RaChapterLineCount>
+    suspend fun lineCounts(bookKey: String, sourceKey: String): List<RaChapterLineCount>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSegments(entities: List<RaSegmentEntity>)

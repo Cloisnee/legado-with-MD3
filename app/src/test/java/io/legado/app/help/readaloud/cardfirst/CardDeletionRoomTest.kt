@@ -216,9 +216,21 @@ class CardDeletionRoomTest {
             val slices=cuts.map { cut -> RaChapterSliceEntity(old.analysisId,k,0,cut.sliceNoStart,old.paragraphIndex,cut.start,cut.start,cut.end,cut.text,contentHash=b.analyses.first().contentHash) }
             val merged=CardSegmentMerger.merge(cuts.take(2),emptyMap(),emptyMap(),emptyList()).single()
             val prior=RaSegmentOverrideEntity(k,0,old.paragraphIndex,spanOverrideKey("走",2,3),narrator=true)
-            AnonymousBook.seed(f,b.copy(segments=b.segments.filter { it.analysisId!=old.analysisId }+merged+cuts.last(),
-                slices=b.slices.filterNot { it.analysisId==old.analysisId }+slices,segmentOverrides=listOf(prior),
-                directionLines=b.directionLines.filterNot { it.planId==b.directionPlans[1].id }))
+            val script = b.analyses.single { it.id == old.analysisId }
+            val extra = 2
+            fun shifted(n: Int) = if (n > start) n+extra else n
+            val retained = b.segments.filter { it.id != old.id }.map { row ->
+                if (row.analysisId != script.id || row.sliceNoStart < start) row else row.copy(
+                    sliceNoStart=shifted(row.sliceNoStart),sliceNoEnd=shifted(row.sliceNoEnd),sliceNosJson="[${shifted(row.sliceNoStart)}]")
+            }
+            val owners = setOf(script.id,script.cardBuildId)
+            val raw = b.slices.filterNot { it.analysisId in owners && it.sliceNo == start }.map { row ->
+                if (row.analysisId !in owners) row else row.copy(sliceNo=shifted(row.sliceNo))
+            } + owners.flatMap { owner -> slices.map { it.copy(analysisId=owner,splitterVersion=ChapterSlicer.VERSION,publishGen=owner.substringAfter('_')) } }
+            val edited = listOf(merged,cuts.last())
+            val perf = b.directionLines.filterNot { it.segmentId==old.id } + edited.map { RaDirectionLineEntity("line_${script.id}",it.id,"平静") }
+            AnonymousBook.seed(f,b.copy(segments=retained+edited,slices=raw,segmentOverrides=listOf(prior.copy(
+                sourceKey=script.sourceKey,contentHash=script.contentHash,analysisId=script.id,start=2,end=3)),directionLines=perf).fixtureEvidence())
             m.confirmDelete(m.previewDelete(k,listOf(actor)))
             val after=m.snapshot(k)
             val rows=CardSegmentMerger.merge(cuts,emptyMap(),emptyMap(),after.segmentOverrides.filter { it.chapterIndex==0 })

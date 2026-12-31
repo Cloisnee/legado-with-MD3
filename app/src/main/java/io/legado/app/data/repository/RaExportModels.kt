@@ -25,17 +25,18 @@ import io.legado.app.help.readaloud.cardfirst.ChapterEvidence
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** ZIP v7：清单只含结构化分析和相对路径，媒体逐文件流式传输。 */
+/** ZIP v8：清单只含结构化分析和相对路径，媒体逐文件流式传输。 */
 @Serializable
-data class ExportPackageV7(
+data class ExportPackageV8(
     @kotlinx.serialization.Required @SerialName("format") val format: String = "ra-book-assets-zip",
-    @kotlinx.serialization.Required @SerialName("schemaVersion") val schemaVersion: Int = 7,
+    @kotlinx.serialization.Required @SerialName("schemaVersion") val schemaVersion: Int = 8,
     @SerialName("exportedAt") val exportedAt: Long = System.currentTimeMillis(),
-    @SerialName("books") val books: List<ExportBookV7> = emptyList(),
+    @kotlinx.serialization.Required @SerialName("books") val books: List<ExportBookV8> = emptyList(),
+    @kotlinx.serialization.Required @SerialName("ledger") val ledger: List<BookLedger> = books.map { it.ledger() },
 )
 
 @Serializable
-data class ExportBookV7(
+data class ExportBookV8(
     @SerialName("bookKey") val bookKey: String,
     @SerialName("cardNumberHighWaterMark") val cardNumberHighWaterMark: Int = 0,
     @SerialName("identities") val identities: List<RaBookIdentityEntity> = emptyList(),
@@ -58,7 +59,9 @@ data class ExportBookV7(
     @SerialName("visualStyles") val visualStyles: List<RaBookVisualStyleEntity> = emptyList(),
     @SerialName("storyboardShots") val storyboardShots: List<RaStoryboardShotEntity> = emptyList(),
     @SerialName("visualAssets") val visualAssets: List<RaVisualAssetEntity> = emptyList(),
-    @SerialName("mediaSha256") val mediaSha256: Map<String, String> = emptyMap(),
+    @kotlinx.serialization.Required @SerialName("originals") val originals: List<io.legado.app.data.entities.readaloud.RaCardPublicationEntity> = emptyList(),
+    @kotlinx.serialization.Required @SerialName("mediaBytes") val mediaBytes: Map<String,Long> = emptyMap(),
+    @kotlinx.serialization.Required @SerialName("mediaSha256") val mediaSha256: Map<String, String> = emptyMap(),
 ) {
     /** 全批拒绝：每一行归属、唯一键、文档与引用必须闭合，之后才允许替换数据。 */
     fun validateForImport(): String? = runCatching { validateContent() }.getOrElse {
@@ -71,6 +74,7 @@ data class ExportBookV7(
 
     private fun validateContent(portable: Boolean = true): String? {
         if (!BookMedia.validBook(bookKey)) return "bookKey 非法"
+        checkCoverage()
         val ids = cards.map { it.internalId }.toSet()
         val cardMap = cards.associateBy { it.internalId }
         if (cardNumberHighWaterMark < 0 || cardNumberHighWaterMark == Int.MAX_VALUE) return "编号水位非法"
@@ -95,7 +99,7 @@ data class ExportBookV7(
             cardLinks.map { "${it.lowCardId}|${it.highCardId}" },
             directionPlans.map { "${it.analysisId}|${it.module}" },
             directionLines.map { "${it.planId}|${it.segmentId}" }, directionAudio.map { "${it.planId}|${it.idx}" },
-            segmentOverrides.map { "${it.chapterIndex}|${it.paragraphIndex}|${it.textHash}" },
+            segmentOverrides.map { RaJsonCodec.encode(it.copy(characterId=null,narrator=false,createdAt=0,updatedAt=0)) },
             userOverrides.map { "${it.subjectKey}|${it.fieldKey}" }, slices.map { "${it.analysisId}|${it.sliceNo}" })
         if (keys.any { it.size != it.toSet().size }) return "资产唯一键重复"
         if (cardVersions.any { it.internalCardId !in ids || cardMap[it.internalCardId]?.cardId != it.cardId }) return "版本引用悬空"
@@ -156,29 +160,37 @@ data class ExportBookV7(
                 analysisMap[it.analysisId]?.contentHash != it.contentHash) }) return "分析时点或正文不符"
         val segmentMap = segments.associateBy { it.id }
         if (directionLines.any { segmentMap[it.segmentId]?.analysisId != plans[it.planId]?.analysisId }) return "演绎引用错版"
-        val batches = chapterCards.groupBy { Triple(it.sourceKey,it.chapterIndex,it.contentHash) }
+        val origins = originals.associateBy { it.cardBuildId }
         val sourceSlices = slices.associateBy { it.analysisId to it.sliceNo }
-        fun valid(ref: io.legado.app.domain.model.readaloud.cards.CardRef): Boolean {
+        fun valid(ref: CardRef): Boolean {
             if (ref.bookKey != bookKey || ref.sliceNo <= 0 || ref.contentHash.isBlank()) return false
-            val keys = batches[Triple(ref.sourceKey,ref.chapterIndex,ref.contentHash)].orEmpty().map { it.cardBuildId } +
-                analyses.filter { it.sourceKey == ref.sourceKey && it.contentHash == ref.contentHash && it.chapterIndex == ref.chapterIndex }.map { it.id }
-            return keys.any { sourceSlices[it to ref.sliceNo]?.let { s -> s.contentHash == ref.contentHash &&
-                s.chapterIndex == ref.chapterIndex && s.text.isNotBlank() && s.end > s.start } == true }
+            val matched = when (ref.ownerKind) {
+                "cards" -> origins[ref.ownerId]?.let { it.sourceKey == ref.sourceKey && it.chapterIndex == ref.chapterIndex && it.contentHash == ref.contentHash }
+                "script" -> analysisMap[ref.ownerId]?.let { it.sourceKey == ref.sourceKey && it.chapterIndex == ref.chapterIndex && it.contentHash == ref.contentHash }
+                else -> false
+            }
+            return matched == true && sourceSlices[ref.ownerId to ref.sliceNo]?.let { s -> s.contentHash == ref.contentHash &&
+                s.chapterIndex == ref.chapterIndex && s.text.isNotBlank() && s.end > s.start } == true
         }
         val batchChanges = cardChanges.filter { it.source == "ai" && it.requestKey.isNotBlank() }
             .groupBy { Triple(it.requestKey, it.chapterIndex, it.internalCardId) }
         if (cardChanges.any { change ->
-            JSONObject(change.beforeJson); JSONObject(change.afterJson)
+            for (json in listOf(change.beforeJson,change.afterJson)) {
+                val obj = runCatching { JSONObject(json) }.getOrNull() ?: return "第${change.chapterIndex+1}章 ${change.op} 快照不是对象"
+                if (change.op in setOf("ALIAS_ADD", "ALIAS_RENAME", "ALIAS_REMOVE")) {
+                    val array = obj.optJSONArray("aliases") ?: return "别名快照缺少 aliases"
+                    if ((0 until array.length()).any { array.get(it) !is String }) return "别名快照格式非法"
+                }
+            }
             val refs = RaJsonCodec.decode<List<io.legado.app.domain.model.readaloud.cards.CardRef>>(change.refsJson)
             val presenceOp = change.op in setOf("APPEAR", "MENTION")
             if (refs.any { !valid(it) }) return@any true
             if (!presenceOp) return@any false
             if (change.source != "ai" || change.reason.isBlank() || change.requestKey.isBlank()) return@any true
             val kind = if (change.op == "APPEAR") "出场" else "提及"
-            val row = chapterCards.singleOrNull { it.cardBuildId == change.requestKey && it.bookKey == bookKey &&
-                it.chapterIndex == change.chapterIndex && it.status == "CARDS_READY" } ?: return@any true
+            val row = origins[change.requestKey]?.takeIf { it.chapterIndex == change.chapterIndex } ?: return@any true
             val version = cardVersions.singleOrNull { it.cardBuildId == row.cardBuildId && it.internalCardId == change.internalCardId &&
-                it.chapterIndex == row.chapterIndex && it.isCurrent } ?: return@any true
+                it.chapterIndex == row.chapterIndex } ?: return@any true
             val document = runCatching { RaJsonCodec.decode<CardDocument>(version.cardDocumentJson) }.getOrNull()
                 ?: return@any true
             if (document.chapterPresence.isEmpty()) return@any true
@@ -202,15 +214,13 @@ data class ExportBookV7(
                 d.relations.flatMap { it.refs } + d.events.flatMap { it.refs } + d.doubts.flatMap { it.refs } + d.summary.refs
             val version = ownerVersion ?: cardVersions.filter { it.internalCardId == ownerId && it.isCurrent }
                 .maxByOrNull { it.chapterIndex }
-            val chapterRow = version?.let { v -> chapterCards.singleOrNull {
-                it.cardBuildId == v.cardBuildId && it.bookKey == bookKey && it.chapterIndex == v.chapterIndex && it.status == "CARDS_READY"
-            } }
+            val chapterRow = version?.let { origins[it.cardBuildId] }
             val ownPresence = d.chapterPresence.all { p ->
                 if (p.kind !in setOf("出场", "提及") || p.reason.isBlank() || p.source !in setOf("S1", "S3")) return@all false
                 val row = chapterRow ?: return@all false
-                if (p.source == "S3" && (p.kind != "出场" || p.refs.isEmpty())) return@all false
+                if (p.source == "S3") return@all false
                 if (p.source == "S1" && p.refs.isEmpty()) {
-                    if (!ChapterEvidence.specific(p.reason) || !version.isCurrent) return@all false
+                    if (!ChapterEvidence.specific(p.reason) || version == null) return@all false
                     // The head may lack a later S3 confirmation, but may not invent an S1 registration.
                     if (ownerVersion == null && p !in RaJsonCodec.decode<CardDocument>(version.cardDocumentJson).chapterPresence)
                         return@all false
@@ -219,7 +229,7 @@ data class ExportBookV7(
                     val change = batchChanges[Triple(row.cardBuildId, row.chapterIndex, ownerId)]?.singleOrNull()
                     return@all change?.op in setOf("CREATE", "MERGE", "UPDATE", "APPEAR", "MENTION")
                 }
-                p.refs.isNotEmpty() && p.refs.all(::valid) && p.refs.all { ref -> ref.sourceKey == row.sourceKey &&
+                p.refs.isNotEmpty() && p.refs.all(::valid) && p.refs.all { ref -> ref.ownerId == row.cardBuildId && ref.sourceKey == row.sourceKey &&
                     ref.chapterIndex == row.chapterIndex && ref.contentHash == row.contentHash }
             }
             return refs.all(::valid) && ownPresence

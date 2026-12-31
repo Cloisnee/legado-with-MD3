@@ -544,7 +544,7 @@ class CardFirstPipeline(
                     age = document.base.age.value,
                 ) to (internal to version)
             }
-            if (cardViews.isEmpty() && slices.any { it.dialogue } && chapterCards.overrides(input.bookKey, input.chapterIndex).isEmpty()) {
+            if (cardViews.isEmpty() && slices.any { it.dialogue } && chapterCards.overrides(input.bookKey, input.chapterIndex, input.sourceKey, input.contentHash).isEmpty()) {
                 return@withContext ScriptOutcome.Failed("本章有对白，但没有可核实的发话人，请检查人物卡或重新建卡")
             }
             val cardsJson = kotlinx.serialization.json.buildJsonArray { cardViews.forEach { add(it.first) } }
@@ -662,7 +662,7 @@ class CardFirstPipeline(
                     )
                 }
             }
-            val overrides = chapterCards.overrides(input.bookKey, input.chapterIndex)
+            val overrides = chapterCards.overrides(input.bookKey, input.chapterIndex, input.sourceKey, input.contentHash)
             val merged = CardSegmentMerger.merge(segments, emotionBySeq, instructionBySeq, overrides)
             val usedInternal = merged.mapNotNull { it.characterId }.distinct()
             val usedCards = usedInternal.map { internal ->

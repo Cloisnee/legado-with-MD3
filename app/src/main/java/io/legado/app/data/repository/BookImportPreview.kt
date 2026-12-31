@@ -4,7 +4,7 @@ import java.io.File
 
 data class BookImportPreview(val token: String, val summary: String)
 
-internal fun ExportBookV7.actorLabel(id: String): String {
+internal fun ExportBookV8.actorLabel(id: String): String {
     val actor = cards.firstOrNull { it.internalId == id } ?: return "未命名角色"
     return "${actor.displayName.ifBlank { "未命名角色" }}（#${actor.cardNumber}）"
 }
@@ -18,19 +18,19 @@ internal fun bookFiles(root: File, key: String): List<File> = listOf("audio", "v
     }.toList()
 }.sortedBy { it.path }
 
-internal fun importImpact(old: ExportBookV7, next: ExportBookV7, files: Set<String>): String = buildString {
+internal fun importImpact(old: ExportBookV8, next: ExportBookV8, files: Set<String>): String = buildString {
     val key = next.bookKey
     val incoming = next.mediaSha256.keys.mapTo(hashSetOf()) { BookMedia.path(key, it) }
     fun counts(title: String, unit: String, before: Set<String>, after: Set<String>) {
         appendLine("$title：将写入 ${after.size} $unit（其中覆盖 ${before.intersect(after).size} $unit），将移除 ${(before - after).size} $unit")
     }
-    fun ExportBookV7.records() = buildSet {
+    fun ExportBookV8.records() = buildSet {
         cards.forEach { add("卡/${it.internalId}") }; cardVersions.forEach { add("版本/${it.id}") }
         analyses.forEach { add("分析/${it.id}") }; chapterCards.forEach { add("章卡/${it.id}") }
         segments.forEach { add("剧本/${it.id}") }; directionPlans.forEach { add("规划/${it.id}") }
         slices.forEach { add("切片/${it.analysisId}/${it.sliceNo}") }
     }
-    fun ExportBookV7.chapters() = (analyses.map { it.chapterIndex } + slices.map { it.chapterIndex } +
+    fun ExportBookV8.chapters() = (analyses.map { it.chapterIndex } + slices.map { it.chapterIndex } +
         segments.map { it.chapterIndex }).distinct().sorted().joinToString("、") { (it + 1).toString() }.ifBlank { "无" }
     val title = (next.identities + old.identities).firstOrNull { it.bookName.isNotBlank() }?.bookName ?: "未命名书籍"
     appendLine("《$title》· ${key.takeLast(10)}")

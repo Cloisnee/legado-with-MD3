@@ -236,15 +236,7 @@ class BookManageViewModel : ViewModel() {
             if (!isNarrator && newCharacterId.isNullOrBlank()) return@forEach
             if (name == line.speaker && newCharacterId == line.characterId) return@forEach
             raBuild.assignSegments(state.currentBookKey, ch, listOf(line.segmentId), newCharacterId,
-                if (isNarrator) "" else name)
-            raBuild.saveOverride(
-                bookKey = state.currentBookKey,
-                chapterIndex = ch,
-                paragraphIndex = line.paragraphIndex,
-                textHash = line.overrideKey,
-                characterId = newCharacterId,
-                narrator = isNarrator,
-            )
+                if (isNarrator) "" else name, state.currentSourceKey)
             saved++
         }
         raBuild.getBuild(state.currentBookKey, state.currentSourceKey, ch)?.analysisId

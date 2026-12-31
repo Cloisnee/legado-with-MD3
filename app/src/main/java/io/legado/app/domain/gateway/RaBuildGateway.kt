@@ -44,7 +44,7 @@ interface RaBuildGateway {
 
     suspend fun overrides(bookKey: String, chapterIndex: Int): List<RaSegmentOverride>
 
-    suspend fun assignSegments(bookKey: String, chapterIndex: Int, segmentIds: List<String>, characterId: String?, displayName: String)
+    suspend fun assignSegments(bookKey: String, chapterIndex: Int, segmentIds: List<String>, characterId: String?, displayName: String, sourceKey: String? = null)
 
     suspend fun saveOverride(
         bookKey: String,

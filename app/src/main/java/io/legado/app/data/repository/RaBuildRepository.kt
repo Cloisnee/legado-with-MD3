@@ -70,7 +70,7 @@ class RaBuildRepository(
 
     override suspend fun lineCounts(bookKey: String, sourceKey: String): Map<Int, Int> =
         withContext(Dispatchers.IO) {
-            buildDao.lineCounts(bookKey).associate { it.chapterIndex to it.lineCount }
+            buildDao.lineCounts(bookKey,sourceKey).associate { it.chapterIndex to it.lineCount }
         }
 
     override suspend fun chapterCardIds(bookKey: String, sourceKey: String, chapterIndex: Int): Set<String> =
@@ -78,6 +78,7 @@ class RaBuildRepository(
             val build = buildDao.getBuild(bookKey, sourceKey, chapterIndex) ?: return@withContext emptySet()
             val row = chapterCardDao.get(bookKey, sourceKey, chapterIndex, build.contentHash)
                 ?: return@withContext emptySet()
+            if (build.state !in setOf("SCRIPT_READY","CARDS_READY") || row.status != "CARDS_READY" || row.cardBuildId != build.cardBuildId) return@withContext emptySet()
             val array = org.json.JSONArray(row.cardIdsJson)
             (0 until array.length()).mapTo(LinkedHashSet()) { array.getString(it) }
         }
@@ -97,9 +98,10 @@ class RaBuildRepository(
         segmentIds: List<String>,
         characterId: String?,
         displayName: String,
+        sourceKey: String?,
     ) = withContext(Dispatchers.IO) {
         if (segmentIds.isEmpty()) return@withContext
-        chapterCards.assign(bookKey, chapterIndex, segmentIds, characterId, displayName)
+        chapterCards.assign(bookKey, chapterIndex, segmentIds, characterId, displayName, sourceKey)
     }
 
     override suspend fun saveOverride(
@@ -110,19 +112,7 @@ class RaBuildRepository(
         characterId: String?,
         narrator: Boolean,
     ) = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        buildDao.upsertOverride(
-            RaSegmentOverrideEntity(
-                bookKey = bookKey,
-                chapterIndex = chapterIndex,
-                paragraphIndex = paragraphIndex,
-                textHash = textHash,
-                characterId = characterId,
-                narrator = narrator,
-                createdAt = now,
-                updatedAt = now,
-            ),
-        )
+        chapterCards.saveEdit(bookKey, chapterIndex, paragraphIndex, textHash, characterId, narrator)
     }
 
     override suspend fun deleteChapters(

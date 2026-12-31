@@ -33,7 +33,7 @@ internal class AnonymousBook(private val shape: JSONObject) {
     private val chapters = shape.getJSONArray("chapters").rows()
     private fun id(label: String) = "${key}_$label"
     private fun hash(ch: Int) = "body_${key}_$ch"
-    private fun batch(ch: Int) = id("batch$ch")
+    private fun batch(ch: Int) = "cards_${java.util.UUID.nameUUIDFromBytes(id("batch$ch").toByteArray())}"
     private fun display(label: String) = "演员${label.drop(1)}"
     private fun JSONObject.history() = getJSONArray("versionChapters").let { a -> List(a.length()) { a.getInt(it) } }
     val deletes = actors.associate { it.getString("deleteCase") to id(it.getString("id")) }
@@ -56,7 +56,7 @@ internal class AnonymousBook(private val shape: JSONObject) {
         }
         while (this.size < chapter.getJSONArray("castOfShots").length()) add(null to "远处传来脚步声。")
     }
-    fun model(user: Boolean = false): ExportBookV7 {
+    fun model(user: Boolean = false): ExportBookV8 {
         val assets = shape.getJSONArray("images").rows().map { im ->
             val tag = im.getString("asset")
             val kind = im.getString("kind")
@@ -84,7 +84,7 @@ internal class AnonymousBook(private val shape: JSONObject) {
             for (ch in raw.history()) {
                 val pos = words(ch).indexOfFirst { it.first==null && it.second.startsWith("${name}在") }
                 if (pos>=0) {
-                    val refs=listOf(CardRef(key,source,ch,hash(ch),pos+1))
+                    val refs=listOf(CardRef(key,source,ch,hash(ch),pos+1,batch(ch)))
                     fun fact(s: String) = CardFact(s,"正文定位",refs)
                     doc=RaJsonCodec.encode(CardDocument(CardBase(fact(name),fact("核心"),fact("男"),fact("青年"),bodyForm=fact("人形")),
                         summary=CardText("$name 到场。",refs),portraitDesign="单人特写",portraitSource="模型",
@@ -110,16 +110,16 @@ internal class AnonymousBook(private val shape: JSONObject) {
         val audio = mutableListOf<RaDirectionAudioEntity>()
         for (chapter in chapters) {
             val ch = chapter.getInt("index")
-            val analysis = id("script$ch")
+            val analysis = "script_${java.util.UUID.nameUUIDFromBytes(id("script$ch").toByteArray())}"
             val plan = id("plan$ch")
-            val performance = id("line$ch")
+            val performance = "line_$analysis"
             val ids = chapterCast(ch).map(::id)
             val mapping = JSONObject()
             ids.forEachIndexed { i, who -> mapping.put("临时编号_${i+1}",JSONObject().put("internalId",who)
                 .put("cardId",heads.single { it.internalId==who }.cardId)) }
             roster += RaChapterCardsEntity(id("roster$ch"),key,source,ch,hash(ch),batch(ch),RaJsonCodec.encode(ids),mapping.toString(),status="CARDS_READY")
-            builds += RaChapterBuildEntity(key,source,ch,hash(ch),"SCRIPT_READY",analysis)
-            analyses += RaChapterAnalysisEntity(analysis,key,source,ch,hash(ch),"cards_v1.0","READY")
+            builds += RaChapterBuildEntity(key,source,ch,hash(ch),"SCRIPT_READY",analysis,cardBuildId=batch(ch))
+            analyses += RaChapterAnalysisEntity(analysis,key,source,ch,hash(ch),"cards_v1.0","RESOLVED",batchId=batch(ch),cardBuildId=batch(ch))
             plans += RaDirectionPlanEntity(plan,analysis,key,ch,"PLAYBACK_BASE","READY")
             plans += RaDirectionPlanEntity(performance,analysis,key,ch,"LINE_PERFORMANCE","READY")
             audio += RaDirectionAudioEntity(plan,0,"sfx",tag="推门声",delayMs=300)
@@ -127,13 +127,13 @@ internal class AnonymousBook(private val shape: JSONObject) {
             val texts=words(ch)
             texts.forEachIndexed { p,(who,text) ->
                 val n=p+1
-                val cut = RaChapterSliceEntity(batch(ch),key,ch,n,p,0,0,text.length,text,contentHash=hash(ch))
-                cuts += cut; cuts += cut.copy(analysisId=analysis)
+                val cut = RaChapterSliceEntity(batch(ch),key,ch,n,p,0,0,text.length,text,contentHash=hash(ch),splitterVersion=ChapterSlicer.VERSION)
+                cuts += cut; cuts += cut.copy(analysisId=analysis,publishGen=analysis.substringAfter('_'))
                 val line = RaSegmentEntity(id("${ch}_$n"),analysis,key,ch,p,0,text.length,position,text,
                     if (who==null) "narrator" else "character",p,who?.let(::id),who?.let(::display).orEmpty(),
                     sliceNoStart=n,sliceNoEnd=n,sliceNosJson="[$n]")
                 lines += line; position += text.length+1
-                directions += RaDirectionLineEntity(performance,line.id,if (who==null) "" else "平静")
+                if (who!=null) directions += RaDirectionLineEntity(performance,line.id,"平静")
             }
             val cast = chapter.getJSONArray("castOfShots")
             for (i in 0 until cast.length()) {
@@ -144,10 +144,10 @@ internal class AnonymousBook(private val shape: JSONObject) {
                     imagePrompt="全景",styleCardId="ink",status="READY",imagePath="data/visual/$key/shots/shot_${ch}_$n.png")
             }
         }
-        return ExportBookV7(key,heads.size,listOf(RaBookIdentityEntity("https://example.invalid/$key",key,source,"合成书")),
+        return ExportBookV8(key,heads.size,listOf(RaBookIdentityEntity("https://example.invalid/$key",key,source,"合成书")),
             heads,versions,roster,cardVoices=voices,cardChanges=changes,builds=builds,analyses=analyses,slices=cuts,
             segments=lines,directionPlans=plans,directionLines=directions,directionAudio=audio,userOverrides=locked,
-            visualStyles=listOf(RaBookVisualStyleEntity(id("era"),key,0,"ink","现代")),storyboardShots=shots,visualAssets=assets)
+            visualStyles=listOf(RaBookVisualStyleEntity(id("era"),key,0,"ink","现代")),storyboardShots=shots,visualAssets=assets).fixtureEvidence()
             .also { assertNull(it.validateForImport()) }
     }
     companion object {
@@ -159,7 +159,7 @@ internal class AnonymousBook(private val shape: JSONObject) {
         val all = BookZipExportOptions(true,true,true,true)
         private val png = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
         private val frames = requireNotNull(AnonymousBook::class.java.getResourceAsStream("/r3/quiet.mp3")).use { it.readBytes() }
-        suspend fun seed(f: CardFirstIntegrationFixture, vararg books: ExportBookV7) {
+        suspend fun seed(f: CardFirstIntegrationFixture, vararg books: ExportBookV8) {
             val files=books.map { b ->
                 b.checkRuntime()
                 val k=b.bookKey
@@ -200,7 +200,7 @@ internal class AnonymousBook(private val shape: JSONObject) {
 @RunWith(RobolectricTestRunner::class)
 @Config(application=Application::class,sdk=[35])
 class AssetMatrixRoomTest {
-    private suspend fun replay(f: CardFirstIntegrationFixture, b: ExportBookV7) {
+    private suspend fun replay(f: CardFirstIntegrationFixture, b: ExportBookV8) {
         val source=object: SpeechVoiceSource {
             fun voice(id:String)=ReadAloudVoice(id,"fixture",id,id,id)
             override suspend fun byTag(tag:String) = voice(tag)
@@ -230,7 +230,7 @@ class AssetMatrixRoomTest {
             }
         }
     }
-    private suspend fun apply(f: CardFirstIntegrationFixture, book: AnonymousBook, case:String, op:String, ch:Int): ExportBookV7 {
+    private suspend fun apply(f: CardFirstIntegrationFixture, book: AnonymousBook, case:String, op:String, ch:Int): ExportBookV8 {
         val m=f.maintenance
         val k=book.key
         val before=m.snapshot(k)
@@ -328,4 +328,22 @@ class AssetMatrixRoomTest {
         }
         assertEquals(82,executed.size)
     }
+}
+
+/** Build the same publication-time proofs from the synthetic book's raw sentences before injecting faults. */
+internal fun ExportBookV8.fixtureEvidence(): ExportBookV8 {
+    val originals = chapterCards.map { c ->
+        val raw = PublicationProof.read(slices.filter { it.analysisId == c.cardBuildId })
+        RaCardPublicationEntity(bookKey,c.cardBuildId,c.sourceKey,c.chapterIndex,c.contentHash,ChapterSlicer.VERSION,
+            raw.size,PublicationProof.original(raw),if(raw.isEmpty()) PublicationProof.EMPTY else "",c.cardIdsJson,c.tempMapJson,"[]","{}","")
+    }
+    val checked = analyses.map { a ->
+        val raw = PublicationProof.read(slices.filter { it.analysisId == a.id })
+        val lines = segments.filter { it.analysisId == a.id }
+        val perf = directionLines.filter { it.planId == "line_${a.id}" }
+        a.copy(expectedN=raw.size,splitterVersion=ChapterSlicer.VERSION,sliceDigest=PublicationProof.original(raw),
+            emptyReason=if(raw.isEmpty()) PublicationProof.EMPTY else "",scriptDigest=PublicationProof.script(a.id,raw,lines,perf),
+            presenceJson=RaJsonCodec.encode(SpokenPresence.derive(a,lines)))
+    }
+    return copy(originals=originals,analyses=checked)
 }

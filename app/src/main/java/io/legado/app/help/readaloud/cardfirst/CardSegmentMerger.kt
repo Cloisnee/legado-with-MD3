@@ -6,7 +6,6 @@ import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.spanOverrideKey
-import io.legado.app.utils.MD5Utils
 import org.json.JSONArray
 
 /**
@@ -30,10 +29,11 @@ object CardSegmentMerger {
         fun instruction(segment: RaSegmentEntity): String =
             if (segment.roleType == SpeechRoleType.Narrator.storageValue) "" else instructionBySeq[segment.seq].orEmpty()
 
-        val protected = overrides.associateBy { it.paragraphIndex to it.textHash }
+        val protected = overrides.groupBy { it.paragraphIndex to it.textHash }
         val effective = segments.map { segment ->
             val override = protected[segment.paragraphIndex to spanOverrideKey(segment.text, segment.start, segment.end)]
-                ?: protected[segment.paragraphIndex to MD5Utils.md5Encode16(segment.text)]
+                ?.singleOrNull { it.bookKey == segment.bookKey && it.chapterIndex == segment.chapterIndex &&
+                    it.start == segment.start && it.end == segment.end }
                 ?: return@map segment
             when {
                 override.narrator -> segment.copy(

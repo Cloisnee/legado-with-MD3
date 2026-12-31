@@ -72,7 +72,7 @@ class RaBookMaintenanceRepository(
         database.withTransaction { impact(snapshot(book), actors.sorted(), titles) }
     }
 
-    private suspend fun impact(data: ExportBookV7, request: List<String>, titles: Map<Int, String>): DeleteImpact {
+    private suspend fun impact(data: ExportBookV8, request: List<String>, titles: Map<Int, String>): DeleteImpact {
         data.checkRuntime()
         val book = data.bookKey
         val removal = ActorRemoval(database,data,data.identityClosure(request))
@@ -103,7 +103,7 @@ class RaBookMaintenanceRepository(
         val book=preview.book
         val journal=RemovalJournal(base,book,database)
         val titles = raVisual.chapterLabels(book)
-        suspend fun validateSnapshot(data: ExportBookV7) {
+        suspend fun validateSnapshot(data: ExportBookV8) {
             val current = impact(data, preview.requested, titles)
             if (current != preview) throw StaleDeletion(current)
         }
@@ -323,7 +323,7 @@ class RaBookMaintenanceRepository(
         })
     }
 
-    private suspend fun target(books: List<ExportBookV7>, impacts: MutableList<String>? = null): String = database.withTransaction {
+    private suspend fun target(books: List<ExportBookV8>, impacts: MutableList<String>? = null): String = database.withTransaction {
         validateOwners(books)
         RaPlanARepository.digest(buildString {
             for (book in books) {
@@ -361,7 +361,7 @@ class RaBookMaintenanceRepository(
         try {
             BookZipImport(base, app.cacheDir).use { stage ->
                 val locked = session.keys.associateWith { buildDao.identitiesOf(it).mapTo(mutableSetOf()) { row -> row.bookUrl } }
-                lateinit var prepared: List<ExportBookV7>
+                lateinit var prepared: List<ExportBookV8>
                 generationGate.withConfirmedReplacement(locked, validate = {
                     check(session.archive.isFile && hash(session.archive) == session.hash) { "资产包已变化，请重新预览" }
                     val books = stage.prepare(session.archive)
@@ -383,6 +383,9 @@ class RaBookMaintenanceRepository(
                                 prepared.forEach { book ->
                                     buildDao.identitiesOf(book.bookKey).forEach { audioDownloads.deleteForBook(it.bookUrl) }
                                     clearBook(book.bookKey); insertBook(book)
+                                    val readBack = snapshot(book.bookKey)
+                                    readBack.checkRuntime()
+                                    book.ledger().requireMatches(readBack.copy(mediaBytes = book.mediaBytes,mediaSha256 = book.mediaSha256).ledger())
                                 }
                                 prepared.forEach { stage.swap(it.bookKey) }
                             }
@@ -398,15 +401,16 @@ class RaBookMaintenanceRepository(
         finally { session.archive.delete() }
     }
 
-    internal suspend fun snapshot(bookKey: String): ExportBookV7 {
+    internal suspend fun snapshot(bookKey: String): ExportBookV8 {
         val cards = cardDao.allCards(bookKey)
-        return ExportBookV7(
+        return ExportBookV8(
             bookKey = bookKey,
             cardNumberHighWaterMark = chapterCards.nextCardNumber(bookKey) - 1,
             identities = buildDao.identitiesOf(bookKey),
             cards = cards,
             cardVersions = cardDao.versionsOfBook(bookKey),
             chapterCards = chapterCardDao.ofBook(bookKey),
+            originals = chapterCardDao.originals(bookKey),
             cardLinks = cardDao.linksOfBook(bookKey),
             cardRedirects = cardDao.redirectsOfBook(bookKey),
             cardVoices = cardDao.voicesOfBook(bookKey),
@@ -428,11 +432,15 @@ class RaBookMaintenanceRepository(
 
     private suspend fun snapshots(keys: List<String>, options: BookZipExportOptions): List<BookZipSnapshot> {
         val root = TtsDirProvider.baseDir(app)
-        return keys.distinct().map { bookKey ->
-            val data = snapshot(bookKey)
+        val frozen = database.withTransaction { keys.distinct().map { snapshot(it) } }
+        return frozen.map { data ->
+            val bookKey = data.bookKey
             data.checkRuntime()
             val files = BookMedia.collect(root, data, options)
-            val portable = BookMedia.portable(data, files, options)
+            val portable = BookMedia.portable(data, files, options).copy(mediaBytes = files.mapValues { it.value.length() },
+                mediaSha256 = files.mapValues { hash(it.value) })
+            portable.validateForImport()?.let { error("$bookKey：$it") }
+            BookMedia.validate(portable)
             val retained = portable.cardVoices.filter { it.localRefPath.isNotBlank() }.map { it.internalCardId }.toSet()
             val omitted = data.cardVoices.filter { it.voiceMode != "pool" && it.internalCardId !in retained }
                 .map { "${data.identities.firstOrNull()?.bookName.orEmpty()} · ${data.actorLabel(it.internalCardId)}" }
@@ -441,7 +449,7 @@ class RaBookMaintenanceRepository(
     }
 
     suspend fun estimateExportSizeBytes(bookKeys: List<String>, options: BookZipExportOptions) = withContext(Dispatchers.IO) {
-        if (bookKeys.isEmpty()) ExportSizeBreakdown() else database.withTransaction { snapshots(bookKeys, options) }.estimate()
+        if (bookKeys.isEmpty()) ExportSizeBreakdown() else snapshots(bookKeys, options).estimate()
     }
 
     suspend fun exportBooksZip(books: List<String>, out: OutputStream, options: BookZipExportOptions = BookZipExportOptions()): Int =
@@ -454,15 +462,27 @@ class RaBookMaintenanceRepository(
                     checkNotNull(generationGate.withPublication(keys[index],generation) { write(index+1) }) { "书籍已变更，请重新导出" }
                     return
                 }
-                val data = database.withTransaction { snapshots(keys, options) }
+                val data = snapshots(keys, options)
                 data.forEach { it.book.validateForImport()?.let { reason -> error("${it.book.bookKey}：$reason") } }
-                data.writeZip(out)
+                val expected = data.map { it.book.ledger() }
+                val file = File.createTempFile("ra-export-", ".zip", app.cacheDir)
+                try {
+                    file.outputStream().use { data.writeZip(it) }
+                    require(file.length() > 0L) { "空压缩包" }
+                    BookZipImport(base, app.cacheDir).use { isolated ->
+                        val decoded = isolated.prepare(file)
+                        require(decoded.size == expected.size) { "书籍数量不符" }
+                        expected.zip(decoded).forEach { (ledger, book) -> ledger.requireMatches(book.ledger()) }
+                    }
+                    file.inputStream().use { transferBookBytes(it, out) }
+                    out.flush()
+                } finally { file.delete() }
             }
             write(0)
             keys.size
         }
 
-    private suspend fun validateOwners(books: List<ExportBookV7>) {
+    private suspend fun validateOwners(books: List<ExportBookV8>) {
         val owners = HashMap<String, String>()
         books.forEach { book ->
             book.cards.forEach { card ->
@@ -473,7 +493,7 @@ class RaBookMaintenanceRepository(
                 check(owners.put("url/${row.bookUrl}", book.bookKey) == null) { "书籍 URL 跨书重复" }
                 check(buildDao.getIdentity(row.bookUrl)?.bookKey.let { it == null || it == book.bookKey }) { "书籍URL已属于其他书" }
             }
-            book.slices.map { it.analysisId }.distinct().forEach { id ->
+            (book.originals.map { it.cardBuildId } + book.analyses.map { it.id }).forEach { id ->
                 check(owners.put("slice/$id", book.bookKey) == null) { "切片 ID 跨书重复" }
                 database.openHelper.writableDatabase.query("SELECT bookKey FROM ra_chapter_slice WHERE analysisId=? AND bookKey<>? LIMIT 1",
                     arrayOf(id, book.bookKey)).use { check(!it.moveToFirst()) { "切片 ID 与其他书冲突" } }
@@ -504,6 +524,7 @@ class RaBookMaintenanceRepository(
         cardDao.deleteVoicesOfBook(bookKey)
         cardDao.deleteVersionsOfBook(bookKey)
         cardDao.deleteCardsOfBook(bookKey)
+        chapterCardDao.deleteOriginals(bookKey)
         chapterCardDao.deleteOfBook(bookKey)
         chapterCardDao.deleteSlicesOfBook(bookKey)
         val builds = buildDao.allBuildsOf(bookKey)
@@ -521,7 +542,7 @@ class RaBookMaintenanceRepository(
         directionDao.deletePlansOfBook(bookKey)
     }
 
-    private suspend fun insertBook(book: ExportBookV7) {
+    private suspend fun insertBook(book: ExportBookV8) {
         book.identities.forEach { buildDao.upsertIdentity(it) }
         if (book.cards.isNotEmpty()) cardDao.insertCards(book.cards)
         val watermark = maxOf(book.cardNumberHighWaterMark, book.cards.maxOfOrNull { it.cardNumber } ?: 0)
@@ -531,6 +552,7 @@ class RaBookMaintenanceRepository(
             reason = "导入已发布正式编号水位",
         ))
         if (book.cardVersions.isNotEmpty()) cardDao.upsertVersions(book.cardVersions)
+        book.originals.forEach { chapterCardDao.insertOriginal(it) }
         book.chapterCards.forEach { chapterCardDao.upsert(it) }
         if (book.cardLinks.isNotEmpty()) cardDao.upsertLinks(book.cardLinks)
         if (book.cardRedirects.isNotEmpty()) cardDao.upsertRedirects(book.cardRedirects)

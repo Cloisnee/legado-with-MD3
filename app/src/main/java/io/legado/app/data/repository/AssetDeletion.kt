@@ -59,7 +59,7 @@ internal fun payloadReferences(value: Any?, ids: Set<String>): Boolean = when (v
     else -> false
 }
 
-internal fun ExportBookV7.identityClosure(request: List<String>): Set<String> {
+internal fun ExportBookV8.identityClosure(request: List<String>): Set<String> {
     require(request.isNotEmpty() && request.toSet().size == request.size) { "请选择同一本书中的角色，不可重复" }
     val all = cards.associateBy { it.internalId }
     require(request.all { all[it]?.bookKey == bookKey && all[it]?.status == "ACTIVE" }) { "角色已不存在、已合并或不属于本书" }
@@ -70,7 +70,7 @@ internal fun ExportBookV7.identityClosure(request: List<String>): Set<String> {
     return ids
 }
 
-internal class ActorRemoval(private val db: AppDatabase, val data: ExportBookV7, val ids: Set<String>) {
+internal class ActorRemoval(private val db: AppDatabase, val data: ExportBookV8, val ids: Set<String>) {
     private val b = data.bookKey
     private val cards = db.characterCardDao
     private val builds = db.raBuildDao
@@ -155,30 +155,43 @@ internal class ActorRemoval(private val db: AppDatabase, val data: ExportBookV7,
     }
 
     private suspend fun unassign() {
-        val overrides = data.segmentOverrides.associateBy { Triple(it.chapterIndex,it.paragraphIndex,it.textHash) }
+        val overrides = data.segmentOverrides.groupBy { it.analysisId }
         val cuts = data.slices.groupBy { it.analysisId }
-        val batches = data.chapterCards.groupBy { it.chapterIndex to it.contentHash }
         val sources = data.analyses.associateBy { it.id }
         data.segmentOverrides.filter { it.characterId in ids }.forEach { builds.upsertOverride(it.copy(characterId=null)) }
         for (line in lines) {
             val key = spanOverrideKey(line.text,line.start,line.end)
-            val prior = overrides[Triple(line.chapterIndex,line.paragraphIndex,key)]
+            val a = sources.getValue(line.analysisId)
+            val local = overrides[a.id].orEmpty().filter { it.sourceKey == a.sourceKey && it.contentHash == a.contentHash && it.paragraphIndex == line.paragraphIndex }
+            val prior = local.singleOrNull { it.start == line.start && it.end == line.end && it.textHash == key }
             val narrator = prior?.narrator==true || line.roleType=="narrator"
             val replacement = prior?.characterId?.takeUnless { it in ids || narrator }
             val name = if (narrator) "" else data.cards.firstOrNull { it.internalId==replacement }?.displayName ?: "未指定角色"
             builds.upsertSegments(listOf(line.copy(characterId=replacement,roleType=if(narrator) "narrator" else "character",
                 surfaceName=name,voiceEffect="",source="user",updatedAt=System.currentTimeMillis())))
-            val a=sources.getValue(line.analysisId)
-            val batch=batches[line.chapterIndex to a.contentHash].orEmpty().firstOrNull { it.sourceKey==a.sourceKey }
             val numbers=CardSegmentMerger.sliceNos(line)
-            val units=(cuts[a.id] ?: cuts[batch?.cardBuildId]).orEmpty().filter { it.sliceNo in numbers && it.paragraphIndex==line.paragraphIndex &&
+            val units=cuts[a.id].orEmpty().filter { it.sliceNo in numbers && it.paragraphIndex==line.paragraphIndex &&
                 it.start>=line.start && it.end<=line.end && it.contentHash==a.contentHash }
             if (numbers.size>1) check(units.size==numbers.size && units.sortedBy { it.sliceNo }.joinToString("") { it.text }==line.text) { "合并对白原始切片不符" }
-            for (hash in (units.map { spanOverrideKey(it.text,it.start,it.end) }+key).distinct()) {
-                val old = overrides[Triple(line.chapterIndex,line.paragraphIndex,hash)]
+            val targets = units.map { Triple(it.start,it.end,spanOverrideKey(it.text,it.start,it.end)) } + Triple(line.start,line.end,key)
+            for ((start,end,hash) in targets.distinct()) {
+                val old = local.singleOrNull { it.start == start && it.end == end && it.textHash == hash }
                 if (old!=null && old.characterId !in ids && old!==prior) continue
-                builds.upsertOverride(RaSegmentOverrideEntity(b,line.chapterIndex,line.paragraphIndex,hash,replacement,narrator))
+                builds.upsertOverride(RaSegmentOverrideEntity(b,line.chapterIndex,line.paragraphIndex,hash,replacement,narrator,
+                    sourceKey=a.sourceKey,contentHash=a.contentHash,analysisId=a.id,start=start,end=end))
             }
+        }
+        for (id in lines.map { it.analysisId }.distinct()) {
+            val a = requireNotNull(builds.getAnalysisById(id))
+            val original = PublicationProof.read(cuts.getValue(id))
+            val plan = "line_$id"
+            val rows = builds.segments(id)
+            val assigned = rows.mapNotNull { it.id.takeIf { _ -> it.characterId != null } }.toSet()
+            val perf = db.raDirectionDao.lines(plan).filter { it.segmentId in assigned }
+            db.raDirectionDao.purgeLines(listOf(plan))
+            if (perf.isNotEmpty()) db.raDirectionDao.upsertLines(perf)
+            builds.upsertAnalysis(a.copy(scriptDigest = PublicationProof.script(id,original,rows,perf),
+                presenceJson = RaJsonCodec.encode(SpokenPresence.derive(a,rows))))
         }
         for (s in shots) {
             val user = s.modelId=="user"
@@ -190,6 +203,7 @@ internal class ActorRemoval(private val db: AppDatabase, val data: ExportBookV7,
     }
 
     suspend fun apply(repath: Map<String,String>) {
+        data.checkRuntime()
         stripHistory()
         unassign()
         for (v in foreign) {
@@ -203,11 +217,22 @@ internal class ActorRemoval(private val db: AppDatabase, val data: ExportBookV7,
         }
         data.cardVersions.filterNot { it.internalCardId in ids }.forEach { row ->
             val next=document(row.internalCardId,row.cardDocumentJson)
-            if(next!=row.cardDocumentJson) cards.upsertVersion(row.copy(cardDocumentJson=next))
+            val prior = row.priorDocumentJson.let { if (it.isBlank()) it else document(row.internalCardId,it) }
+            if(next!=row.cardDocumentJson || prior!=row.priorDocumentJson) cards.upsertVersion(row.copy(cardDocumentJson=next,priorDocumentJson=prior))
+        }
+        for (c in data.originals) {
+            val mapping = JSONObject(c.tempMapJson)
+            mapping.keys().asSequence().toList().filter { payloadReferences(mapping.getJSONObject(it), ids) }.forEach(mapping::remove)
+            val graph = RaJsonCodec.decode<Map<String,List<List<String>>>>(c.graphJson).mapValues { (_, edges) ->
+                edges.filterNot { pair -> pair.any(ids::contains) }
+            }
+            check(db.chapterCardDao.redactOriginal(c.copy(cardIdsJson=RaJsonCodec.encode(c.cardIdsJson.ids().filterNot(ids::contains)),
+                tempMapJson=mapping.toString(),graphJson=RaJsonCodec.encode(graph),
+                dependenciesJson=RaJsonCodec.encode(c.dependenciesJson.ids().filterNot(ids::contains)))) == 1)
         }
         for (c in invalidRows) {
             val mapping=JSONObject(c.tempMapJson)
-            mapping.keys().asSequence().toList().filter { mapping.getJSONObject(it).getString("internalId") in ids }.forEach(mapping::remove)
+            mapping.keys().asSequence().toList().filter { payloadReferences(mapping.getJSONObject(it),ids) }.forEach(mapping::remove)
             db.chapterCardDao.upsert(c.copy(cardIdsJson=RaJsonCodec.encode(c.cardIdsJson.ids().filterNot(ids::contains)),
                 tempMapJson=mapping.toString(),s1Fingerprint="",s2Fingerprint=""))
         }
