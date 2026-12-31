@@ -19,8 +19,7 @@ class V12MigrationTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val copy = File(app.cacheDir, "v12-migration-${System.nanoTime()}.db")
         File("src/test/resources/fourstage-v12/full-room114.db").copyTo(copy)
-        val db = Room.databaseBuilder(app, AppDatabase::class.java, copy.absolutePath)
-            .addMigrations(DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117, DatabaseMigrations.MIGRATION_117_118, DatabaseMigrations.MIGRATION_118_119).allowMainThreadQueries().build()
+        val db = io.legado.app.support.Historical119(app, copy, DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117, DatabaseMigrations.MIGRATION_117_118, DatabaseMigrations.MIGRATION_118_119)
         try {
             val sql = db.openHelper.writableDatabase
             assertEquals(119, sql.version)
@@ -37,8 +36,7 @@ class V12MigrationTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val copy = File(app.cacheDir, "v12-migration-${System.nanoTime()}.db")
         File("src/test/resources/fourstage-v12/full-room113.db").copyTo(copy)
-        val db = Room.databaseBuilder(app, AppDatabase::class.java, copy.absolutePath)
-            .addMigrations(DatabaseMigrations.migration_113_114, DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117, DatabaseMigrations.MIGRATION_117_118, DatabaseMigrations.MIGRATION_118_119).allowMainThreadQueries().build()
+        val db = io.legado.app.support.Historical119(app, copy, DatabaseMigrations.migration_113_114, DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117, DatabaseMigrations.MIGRATION_117_118, DatabaseMigrations.MIGRATION_118_119)
         try {
             val sql = db.openHelper.writableDatabase
             assertEquals(119, sql.version)
@@ -81,8 +79,7 @@ class V12MigrationTest {
                 .use { assertEquals(2, it.count) }
             v117.version = 117
         }
-        val db = Room.databaseBuilder(app, AppDatabase::class.java, file.absolutePath)
-            .addMigrations(*DatabaseMigrations.migrations).allowMainThreadQueries().build()
+        val db = io.legado.app.support.Historical119(app, file, *DatabaseMigrations.migrations)
         try {
             val sql = db.openHelper.writableDatabase
             assertEquals(119, sql.version)

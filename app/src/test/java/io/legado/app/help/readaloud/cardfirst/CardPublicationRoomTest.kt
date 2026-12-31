@@ -206,10 +206,7 @@ class CardPublicationRoomTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val dbFile = File(app.cacheDir, "card-first-115-116-${System.nanoTime()}.db")
         File("src/test/resources/fourstage-v12/full-room114.db").copyTo(dbFile)
-        val migrated = Room.databaseBuilder(app, AppDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117, DatabaseMigrations.MIGRATION_117_118, DatabaseMigrations.MIGRATION_118_119)
-            .allowMainThreadQueries()
-            .build()
+        val migrated = io.legado.app.support.Historical119(app, dbFile, DatabaseMigrations.migration_114_115, DatabaseMigrations.migration_115_116, DatabaseMigrations.migration_116_117, DatabaseMigrations.MIGRATION_117_118, DatabaseMigrations.MIGRATION_118_119)
         try {
             val sql = migrated.openHelper.writableDatabase
             assertEquals(119, sql.version)
