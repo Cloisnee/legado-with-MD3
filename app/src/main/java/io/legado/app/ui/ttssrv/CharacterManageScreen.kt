@@ -355,16 +355,27 @@ fun CharacterManageScreen(
                         }
                     }
                 }
-                if (state.records.isEmpty()) {
+                if (state.error != null) {
+                    item(key = "error") {
+                        TinyClickableSettingItem(title = stringResource(R.string.roster_retry), description = state.error.orEmpty(), onClick = { vm.load(chapter) })
+                    }
+                } else if (state.loading && state.records.isEmpty()) {
+                    item(key = "loading") { AppText(stringResource(R.string.roster_loading)) }
+                } else if (state.records.isEmpty()) {
                     item(key = "empty") {
                         TinyClickableSettingItem(title = "暂无角色数据", description = "朗读分析产出后自动出现", onClick = {})
                     }
                 } else if (filtered.isEmpty()) {
                     item(key = "empty-voiceless") {
                         TinyClickableSettingItem(
-                            title = if (embedded) "本章没有匹配角色" else "暂无已配音角色",
-                            description = if (embedded) "请检查搜索条件" else "可点右上角查看全部人物档案",
-                            onClick = {},
+                            title = when {
+                                visibleRecords.isEmpty() -> "暂无已配音角色"
+                                query.isNotBlank() -> stringResource(R.string.roster_search_empty)
+                                embedded -> "本章没有匹配角色"
+                                else -> stringResource(R.string.roster_type_empty)
+                            },
+                            description = if (visibleRecords.isEmpty()) "可点右上角查看全部人物档案" else stringResource(R.string.roster_clear),
+                            onClick = { query = ""; vm.setRoleFilter("全部") },
                         )
                     }
                 }

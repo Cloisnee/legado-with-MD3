@@ -20,8 +20,12 @@ class RaCharacterRepository(
     private val cards: CharacterCardRepository,
 ) : RaCharacterGateway {
 
-    override suspend fun characters(bookKey: String): List<RaCharacterView> = withContext(Dispatchers.IO) {
-        cards.actorIndex(bookKey).map { card ->
+    override suspend fun characters(bookKey: String) = list(bookKey, null)
+
+    override suspend fun characterChanges(bookKey: String, ids: Set<String>) = list(bookKey, ids)
+
+    private suspend fun list(bookKey: String, ids: Set<String>?) = withContext(Dispatchers.IO) {
+        cards.actorIndex(bookKey, ids).map { card ->
             RaCharacterView(
                 id = card.internalId,
                 name = card.displayName,

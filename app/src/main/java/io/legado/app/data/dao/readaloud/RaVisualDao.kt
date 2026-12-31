@@ -49,6 +49,25 @@ interface RaVisualDao {
     @Query("SELECT * FROM ra_visual_asset WHERE bookKey=:book AND kind='portrait_base' AND status='READY' AND filePath!='' ORDER BY effectiveChapter, appearanceVersion")
     suspend fun covers(book: String): List<RaVisualAssetEntity>
 
+    @Query("SELECT * FROM ra_visual_asset WHERE bookKey=:book AND id IN (:ids)")
+    suspend fun changedImages(book: String, ids: List<String>): List<RaVisualAssetEntity>
+
+    @Query("""SELECT DISTINCT b.chapterIndex FROM ra_chapter_build b
+        JOIN ra_direction_plan p ON p.analysisId=b.analysisId AND p.module='PLAYBACK_BASE' AND p.status='READY'
+        JOIN ra_storyboard_shot s ON s.planId=p.id AND s.analysisId=b.analysisId
+        WHERE b.bookKey=:book AND b.sourceKey=:source AND b.state='SCRIPT_READY'
+          AND s.bookKey=b.bookKey AND s.chapterIndex=b.chapterIndex ORDER BY b.chapterIndex""")
+    suspend fun publishedShots(book: String, source: String): List<Int>
+
+    @Query("""SELECT id,bookKey,kind,internalCardId,appearanceVersion,effectiveChapter,emotionBucket,
+        styleCardId,changeSummary,'' AS promptText,referenceAssetId,status,filePath,width,height,modelId,source,
+        failReason,createdAt,updatedAt FROM ra_visual_asset WHERE bookKey=:book ORDER BY effectiveChapter, appearanceVersion""")
+    suspend fun thumbnails(book: String): List<RaVisualAssetEntity>
+
+    @Query("""SELECT * FROM ra_visual_asset WHERE bookKey=:book AND internalCardId=:id
+        ORDER BY appearanceVersion,emotionBucket,id LIMIT 64 OFFSET :offset""")
+    suspend fun page(book: String, id: String, offset: Int): List<RaVisualAssetEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveStyle(row: RaBookVisualStyleEntity)
 

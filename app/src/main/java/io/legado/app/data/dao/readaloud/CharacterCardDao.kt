@@ -29,6 +29,12 @@ interface CharacterCardDao {
         WHERE c.bookKey=:book AND c.status='ACTIVE' ORDER BY c.cardNumber""")
     suspend fun actorIndex(book: String): List<ActorIndexRow>
 
+    @Query("""SELECT c.internalId,c.cardId,c.displayName,c.aliasesJson,c.roleType,c.gender,c.ageBand,
+        c.summaryText,c.portraitPath,c.userEdited,c.lastChapter,c.appearanceCount,c.status,v.voiceTag,v.voiceMode
+        FROM ra_card c LEFT JOIN ra_card_voice v ON v.bookKey=c.bookKey AND v.internalCardId=c.internalId
+        WHERE c.bookKey=:book AND c.status='ACTIVE' AND c.internalId IN (:ids) ORDER BY c.cardNumber""")
+    suspend fun actorChanges(book: String, ids: List<String>): List<ActorIndexRow>
+
     // ---------------- 卡（head） ----------------
 
     @Query("select * from ra_card where internalId = :internalId limit 1")

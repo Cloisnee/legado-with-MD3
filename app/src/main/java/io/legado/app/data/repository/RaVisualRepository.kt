@@ -154,10 +154,6 @@ class RaVisualRepository(
     fun userPortrait(book: String, owner: String): String =
         RaPortraitRepository(app).fileOf(book, owner).takeIf { it.isFile }?.absolutePath.orEmpty()
 
-    suspend fun shotsOfChapter(bookKey: String, chapterIndex: Int) =
-        direction.latestPlan(bookKey, chapterIndex, SoundscapeDirectorService.MODULE)
-            ?.takeIf { it.status == "READY" }?.let { dao.shots(it.id) }.orEmpty()
-
     data class ScriptCues(val audio: List<AudioPlanItem>, val shots: List<RaStoryboardShotEntity>) {
         private val byLine = audio.groupBy { it.para }
         fun tags(line: Int): String {
@@ -302,10 +298,22 @@ class RaVisualRepository(
         displayImagePath((bases.firstOrNull { it.source == "user" } ?: bases.maxBy { it.appearanceVersion }).filePath)
     }
 
-    suspend fun gallery(book: String): Gallery {
+    internal suspend fun changedImages(book: String, ids: Set<String>) = ids.chunked(800)
+        .flatMap { dao.changedImages(book, it) }.map { it.copy(filePath = displayImagePath(it.filePath)) }
+
+    internal suspend fun personPages(book: String, id: String) = database.withTransaction {
+        buildList {
+            do {
+                val page = dao.page(book, id, size)
+                addAll(page.map { it.copy(filePath = displayImagePath(it.filePath)) })
+            } while (page.size == 64)
+        }
+    }
+
+    suspend fun gallery(book: String, thumbnails: Boolean = false): Gallery {
         // 同一帧的头像、图集和演进信号共用一次快照，避免生图完成时混入两次查询的结果。
         val (rows, cards) = database.withTransaction {
-            assetsOfBook(book) to database.characterCardDao.actorIndex(book)
+            (if (thumbnails) dao.thumbnails(book) else assetsOfBook(book)) to database.characterCardDao.actorIndex(book)
         }
         val assets = rows.map { it.copy(filePath = displayImagePath(it.filePath)) }
         val byPerson = assets.filter { it.kind == "portrait_base" && it.status == "READY" && it.filePath.isNotBlank() }
@@ -411,9 +419,9 @@ class RaVisualRepository(
 
     suspend fun albumKey(book: String) = catalog.booksWithData().firstOrNull { it.bookKey == book }
 
-    suspend fun albumChapters(book: String): Map<Int, String> {
+    suspend fun albumChapters(book: String, source: String): Map<Int, String> {
         val labels = catalog.chapterShortLabelsByBookKey(book)
-        return dao.shotsOfBook(book).map { it.chapterIndex }.distinct().associateWith {
+        return dao.publishedShots(book, source).associateWith {
             labels[it] ?: io.legado.app.utils.ChapterLabels.of(null, it)
         }
     }

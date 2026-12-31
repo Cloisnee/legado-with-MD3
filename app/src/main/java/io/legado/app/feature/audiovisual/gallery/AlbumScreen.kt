@@ -127,6 +127,9 @@ private fun statusText(status: String, reason: String) = when (status) {
 private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (String) -> Unit, send: (PlanIntent) -> Unit,
     people: kotlinx.collections.immutable.ImmutableList<io.legado.app.data.repository.RaVisualRepository.Portrait>) {
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(selected) {
+        if (!shots && state.roster != null) send(PlanIntent.Expand(state.assets.firstOrNull { it.id == selected }?.internalCardId))
+    }
     var evolve by rememberSaveable { mutableStateOf<String?>(null) }
     var redraw by rememberSaveable { mutableStateOf<String?>(null) }
     var prompt by rememberSaveable { mutableStateOf("") }
@@ -147,7 +150,9 @@ private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (Strin
         if (!state.hasImageModels) item { Text("未配置图像合成模型，可在人物档案或大图预览中换图", style = MaterialTheme.typography.bodySmall) }
         items(state.imageTasks) { Text(it) }
         if (!shots) {
-            if (people.isEmpty()) item { Text(if (state.portraits.isEmpty()) "暂无人物档案" else "没有符合筛选的人物") }
+            if (people.isEmpty() && state.error == null && !state.filter.active) item {
+                Text(if (state.key == null) androidx.compose.ui.res.stringResource(io.legado.app.R.string.roster_loading) else "暂无人物档案")
+            }
             items(people, key = { it.id }) { person ->
                 val rows = versions[person.id].orEmpty()
                 val base = rows.firstOrNull { it.kind == "portrait_base" }

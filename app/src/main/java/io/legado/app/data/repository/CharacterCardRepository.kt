@@ -75,7 +75,8 @@ class CharacterCardRepository(
         return result
     }
 
-    internal suspend fun actorIndex(book: String) = cardDao.actorIndex(book)
+    internal suspend fun actorIndex(book: String, ids: Set<String>? = null) = if (ids == null) cardDao.actorIndex(book)
+        else ids.chunked(800).flatMap { cardDao.actorChanges(book, it) }
 
     /**
      * 档案/立绘共用的名册：一次轻列投影＋一次章节名册查询，按当章有效重定向归并。

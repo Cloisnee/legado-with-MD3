@@ -14,6 +14,8 @@ interface RaCharacterGateway {
 
     suspend fun characters(bookKey: String): List<RaCharacterView>
 
+    suspend fun characterChanges(bookKey: String, ids: Set<String>): List<RaCharacterView>
+
     suspend fun charactersRaw(bookKey: String): List<RaCharacter>
 
     suspend fun character(id: String): RaCharacter?

@@ -12,4 +12,9 @@
     <string name="roster_empty">没有匹配人物，点此清除筛选</string>
     <string name="roster_type">角色类型 · 可多选</string>
     <string name="roster_cancel">取消</string>
+    <string name="roster_loading">正在读取人物…</string>
+    <string name="roster_retry">读取失败，点此重试</string>
+    <string name="roster_search_empty">搜索未找到匹配人物</string>
+    <string name="roster_type_empty">当前类型下没有匹配人物</string>
+    <string name="roster_clear">点此清除搜索和筛选</string>
 </resources>
