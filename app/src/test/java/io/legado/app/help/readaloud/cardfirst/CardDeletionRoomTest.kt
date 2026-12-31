@@ -258,6 +258,7 @@ class CardDeletionRoomTest {
             val backup=photo.readBytes()
             for ((tag,trigger) in listOf("second" to "BEFORE DELETE ON ra_card WHEN OLD.internalId='${target[1]}' BEGIN SELECT RAISE(ABORT,'second'); END",
                 "closure" to "AFTER DELETE ON ra_card BEGIN UPDATE ra_segment SET characterId='dangling' WHERE bookKey='$k'; END",
+                "after_marker" to "AFTER INSERT ON ra_identity_event WHEN NEW.op='ASSET_COMMIT' BEGIN SELECT RAISE(ABORT,'after_marker'); END",
                 "marker" to "BEFORE INSERT ON ra_identity_event WHEN NEW.op='ASSET_COMMIT' BEGIN SELECT RAISE(ABORT,'marker'); END")) {
                 sql.execSQL("CREATE TRIGGER interrupt_$tag $trigger")
                 val p=m.previewDelete(k,target)
@@ -280,6 +281,29 @@ class CardDeletionRoomTest {
                 }
             } catch (_:CancellationException) { /* process exits without ordinary cleanup */ }
             assertFalse(photo.exists());assertEquals(0,m.recoverRemovals());assertArrayEquals(backup,photo.readBytes())
+            val occupied=journal()
+            occupied.stage(listOf(photo),emptyMap())
+            val records=File(root,"data/.asset-removal/$k")
+            val log=records.walkTopDown().single { it.name=="moves.json" }
+            val other="此处另有一张新图".encodeToByteArray()
+            photo.writeBytes(other)
+            assertEquals("暂存还原未完成",fails { occupied.rollback() }.message)
+            repeat(2) {
+                assertEquals(1,m.recoverRemovals())
+                assertTrue(log.isFile)
+                assertArrayEquals(other,photo.readBytes())
+                assertArrayEquals(backup,File(log.parentFile,"trash-0").readBytes())
+            }
+            assertTrue(photo.delete())
+            assertEquals(0,m.recoverRemovals())
+            assertFalse(log.exists());assertArrayEquals(backup,photo.readBytes())
+            val clash=journal()
+            val sibling=File(photo.parentFile,"occupied.png").apply { writeBytes(other) }
+            val transfer=mapOf(photo.relativeTo(root).path to sibling.relativeTo(root).path)
+            assertEquals("暂存路径冲突",fails { clash.stage(listOf(photo), transfer) }.message)
+            clash.rollback()
+            assertArrayEquals(backup,photo.readBytes());assertArrayEquals(other,sibling.readBytes())
+            assertTrue(sibling.delete())
             val successful=journal()
             f.db.withTransaction {
                 successful.stage(listOf(photo),emptyMap());f.db.raVisualDao.deleteAsset(b.visualAssets.first().id);successful.mark()

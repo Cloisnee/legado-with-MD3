@@ -11,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 
 /** Only the confirmation is exposed. File paths, credentials and the undo journal never reach UI state. */
@@ -266,17 +267,29 @@ internal class RemovalJournal(private val root: File, private val book: String, 
             list.put(JSONArray().put(old.relativeTo(root).path).put(destination.relativeTo(root).path))
         }
         require(transfer.keys.all { File(root,it) in obsolete }) { "共享参考音丢失，已取消删除" }
+        require(moves.map { it.second }.distinct().size == moves.size) { "暂存路径冲突" }
         VoiceRefAudioProcessor.publish(manifest,list.toString().encodeToByteArray())
-        moves.forEach { (from,to) -> check(from.renameTo(to)) { "暂存失败，未删除资料" } }
+        // 同卷移动，不用可能替换现有目标的 renameTo。目录由书锁保护。
+        moves.forEach { (from,to) -> Files.move(from.toPath(),to.toPath()) }
     }
     suspend fun mark() {
-        if (manifest.isFile) db.raPlanADao.upsertEvent(RaIdentityEventEntity(op,book,"ASSET_COMMIT",source="SYSTEM"))
+        check(manifest.isFile) { "暂存凭据丢失" }
+        db.raPlanADao.upsertEvent(RaIdentityEventEntity(op,book,"ASSET_COMMIT",source="SYSTEM"))
+        check(committed()) { "删除提交凭据丢失" }
     }
     suspend fun committed(): Boolean = db.raPlanADao.event(book, op)?.op == "ASSET_COMMIT"
-    fun rollback() {
-        moves.asReversed().forEach { (old,new) -> if (!old.exists() && new.exists()) check(new.renameTo(old)) { "暂存还原未完成" } }
-        if (manifest.exists()) check(manifest.delete()) { "暂存恢复凭据未清理" }
+    private fun restore(old: File, staged: File) {
+        check(old.exists() != staged.exists()) { "暂存还原未完成" }
+        if (staged.exists()) Files.move(staged.toPath(),old.toPath())
+    }
+    suspend fun rollback() = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+        if (manifest.isFile) {
+            if (committed()) return@withContext
+            moves.asReversed().forEach { (old,new) -> restore(old,new) }
+            check(manifest.delete()) { "暂存恢复凭据未清理" }
+        }
         dir.delete()
+        Unit
     }
     suspend fun recover(): Int {
         var remaining=0
@@ -291,12 +304,10 @@ internal class RemovalJournal(private val root: File, private val book: String, 
                     val pair=rows.getJSONArray(i)
                     val old=File(root,pair.getString(0));val new=File(root,pair.getString(1))
                     require(safe(old) && new.absoluteFile==new.canonicalFile && (new.parentFile==item || safe(new)))
-                    if (!new.exists()) {
-                        check(if (committed) new.parentFile == item else old.exists()) { "文件去向待核对" }
-                        continue
-                    }
-                    if (!committed) check(!old.exists() && new.renameTo(old))
-                    else if (new.parentFile==item) check(new.deleteRecursively())
+                    if (!committed) restore(old,new)
+                    else if (new.parentFile==item) {
+                        if (new.exists()) check(new.deleteRecursively())
+                    } else check(new.exists()) { "文件去向待核对" }
                 }
                 check(log.delete()); item.delete()
                 if (committed) db.raPlanADao.deleteEvent(book,item.name)

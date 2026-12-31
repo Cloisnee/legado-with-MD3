@@ -108,6 +108,7 @@ class RaBookMaintenanceRepository(
             if (current != preview) throw StaleDeletion(current)
         }
         generationGate.withConfirmedDeletion(book,validate={
+            check(journal.recover() == 0) { "状态待核对：仍有未完成的文件操作" }
             database.withTransaction { validateSnapshot(snapshot(book)) }
         }) {
             lateinit var removal: ActorRemoval
@@ -264,6 +265,7 @@ class RaBookMaintenanceRepository(
         designs.cancelBook(bookKey)
         require(BookMedia.validBook(bookKey))
         val journal=RemovalJournal(base,bookKey,database)
+        check(journal.recover() == 0) { "状态待核对：仍有未完成的文件操作" }
         imageTasks.revoke(bookKey)
         coordinator.stopBook(bookKey)
         soundscape.cancelBook(bookKey)

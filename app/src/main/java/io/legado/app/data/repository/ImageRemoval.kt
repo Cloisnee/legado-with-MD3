@@ -84,7 +84,10 @@ internal class ImageRemoval(private val db: AppDatabase, private val root: File,
     suspend fun confirm(p:ImageImpact):String = withContext(Dispatchers.IO) {
         val journal=RemovalJournal(root,p.book,db)
         suspend fun verified()=select(p.book,p.asset,p.actor,p.all).also { check(it.impact==p) { "图片已变化，请重新确认" } }
-        gate.withConfirmedDeletion(p.book,validate={ db.withTransaction { verified() } }) {
+        gate.withConfirmedDeletion(p.book,validate={
+            check(journal.recover() == 0) { "状态待核对：仍有未完成的文件操作" }
+            db.withTransaction { verified() }
+        }) {
             val batch=try {
                 db.withTransaction {
                     val batch=verified()
