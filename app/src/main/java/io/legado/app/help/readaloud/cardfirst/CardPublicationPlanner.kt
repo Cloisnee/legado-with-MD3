@@ -1,5 +1,7 @@
 package io.legado.app.help.readaloud.cardfirst
 
+import io.legado.app.domain.gateway.RoleWords
+
 import io.legado.app.domain.model.readaloud.cards.BaseUpdates
 import io.legado.app.domain.model.readaloud.cards.CardBase
 import io.legado.app.domain.model.readaloud.cards.CardDetails
@@ -19,7 +21,6 @@ import io.legado.app.domain.model.readaloud.cards.ExtractionDetails
 import io.legado.app.domain.model.readaloud.cards.ExtractionFact
 import io.legado.app.domain.model.readaloud.cards.MatchDecision
 import io.legado.app.domain.model.readaloud.cards.NewCard
-import io.legado.app.utils.ChapterLabels
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import io.legado.app.domain.model.readaloud.cards.ChapterPresence
@@ -99,6 +100,7 @@ class CardPublicationPlanner(
     private val contentHash: String,
     private val chapterLabel: String,
     private val owner: String = "",
+    private val words: RoleWords = RoleWords.empty,
 ) {
 
     private fun refs(ev: List<Int>): List<CardRef> = ev.map { number ->
@@ -123,8 +125,9 @@ class CardPublicationPlanner(
         previousMappings: Map<String, TempMapping> = emptyMap(),
     ): CardPublicationPlan {
         if (owner.isBlank()) return CardPublicationPlanner(bookKey, sourceKey, chapterIndex, contentHash, chapterLabel,
-            requestKey.also { require(it.isNotBlank()) }).plan(extraction, decisions, historyByOfficial, historyByInternal,
+            requestKey.also { require(it.isNotBlank()) }, words).plan(extraction, decisions, historyByOfficial, historyByInternal,
             nextCardNumber, requestKey, userConstraints, previousMappings)
+        val decisions = DisguiseGuard.resolve(extraction, decisions, historyByOfficial)
         val warnings = ArrayList<String>()
         val tempInternal = HashMap<String, String>()
         val tempCardId = HashMap<String, String>()
@@ -509,6 +512,7 @@ class CardPublicationPlanner(
         }
         extraction.revisions.forEach { register(resolveId(it.id), it.appearanceEv) }
         extraction.newCards.forEach { register(tempInternal[it.tempId], it.appearanceEv) }
+        val guards = userConstraints.associateBy { it.internalId }
         val finalized = filled.filterNot { it.internalId in mergedTo }.groupBy { it.internalId }.map { (id, group) ->
             val planned = group.last()
             val previous = historyByInternal[id]
@@ -516,7 +520,13 @@ class CardPublicationPlanner(
                 ChapterPresence(key.first, "S1", refs(hits.flatMap { it.slices }.distinct()), key.second)
             }
             val normalized = normalizeDocument(docs[id] ?: planned.document, ::resolveMerged)
-            val document = CardDesign.complete(normalized).copy(chapterPresence = evidence)
+            val witness = if (evidence.any { it.kind == "出场" && it.refs.isNotEmpty() })
+                io.legado.app.domain.gateway.AppearanceAnchor(chapterIndex, chapterLabel, "S1") else null
+            val classified = normalized.classified(words, guards[id]?.manualType(), witness)
+            val completed = CardDesign.complete(classified).copy(chapterPresence = evidence)
+            val old = previous?.document
+            val document = if (old != null && old.voiceDesign.isNotBlank() && completed.voiceDesign.isBlank())
+                completed.copy(voiceDesign = old.voiceDesign, voiceSource = old.voiceSource) else completed
             val changes = previous?.let { CardDesign.delta(it.document, document) }.orEmpty().toMutableList()
             val existingLinks = previous?.linkedCards.orEmpty().map { it.cardId }.toSet()
             fun peer(a: String, b: String) = when (id) { a -> b; b -> a; else -> null }
@@ -547,6 +557,7 @@ class CardPublicationPlanner(
                     else (evidence.flatMap { it.refs } + group.flatMap { it.changeRefs }).distinct())
         }
 
+        DisguiseGuard.verify(finalized.associate { it.internalId to it.document }, historyByInternal, links.values, removedLinks.values, guards)
         return CardPublicationPlan(
             cards = finalized,
             links = links.values.toList(),
@@ -594,13 +605,7 @@ class CardPublicationPlanner(
         voiceFromInternal: String?,
         resolve: (String?) -> String?,
     ): CardDocument {
-        val roleType = card.base.roleType.value
-        val rawName = labelOverride.trim().ifBlank { card.base.name.value }
-        val displayName = if (roleType == "路人") {
-            ChapterLabels.passerbyName(ChapterLabels.stripPasserbySuffix(rawName), chapterLabel)
-        } else {
-            ChapterLabels.stripPasserbySuffix(rawName)
-        }
+        val displayName = RoleWords.clean(labelOverride.ifBlank { card.base.name.value })
         val aliasFacts = card.base.alias?.let { alias ->
             listOf(fact(alias)).filter { it.value != displayName }
         }.orEmpty()
@@ -694,16 +699,7 @@ class CardPublicationPlanner(
                 else -> voiceFrom
             }
         }
-        val roleType = base.roleType.value
-        val displayName = if (roleType == "路人") {
-            ChapterLabels.passerbyName(ChapterLabels.stripPasserbySuffix(base.name.value), chapterLabel)
-        } else {
-            ChapterLabels.stripPasserbySuffix(base.name.value)
-        }
-        val aliases = if (roleType == "路人") emptyList() else base.aliases
-            .filterNot { it.value == displayName }
-            .distinctBy { it.value }
-        base = base.copy(name = base.name.copy(value = displayName), aliases = aliases)
+        base = base.copy(name = base.name.copy(value = RoleWords.clean(base.name.value)))
         return document.copy(
             base = base,
             details = details,

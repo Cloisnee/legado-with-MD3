@@ -62,8 +62,8 @@ class CardContractTest {
         }
         val s2Bytes = requireNotNull(javaClass.classLoader?.getResourceAsStream("cardfirst/prompts/2_S2历史人物卡比对.txt")).use { it.readBytes() }
         assertArrayEquals(s2Bytes, CardPrompts.DEFAULT_S2.toByteArray(Charsets.UTF_8))
-        assertEquals(25, CardPrompts.SCHEMA_VERSION)
-        assertEquals(25, io.legado.app.help.readaloud.analysis.AnalysisConfigStore.PROMPT_SCHEMA_VERSION)
+        assertEquals(26, CardPrompts.SCHEMA_VERSION)
+        assertEquals(26, io.legado.app.help.readaloud.analysis.AnalysisConfigStore.PROMPT_SCHEMA_VERSION)
         resources.forEach { (path, prompt) ->
             listOf("阶段1", "阶段2", "阶段3", "阶段一", "阶段二", "阶段三", "detailAdds", "detailRemoves", "\"resolve\"")
                 .forEach { forbidden -> assertFalse("$path contains forbidden token $forbidden", prompt.contains(forbidden)) }
@@ -497,7 +497,7 @@ class CardContractTest {
             summary = ExtractionText("summary", listOf(1)),
         )
         val classifier = object : io.legado.app.domain.gateway.GenericNameClassifier {
-            override suspend fun isGeneric(name: String) = CardTextUtils.isGeneric(name)
+            override suspend fun isGeneric(name: String) = testWords.banned(name)
         }
         assertTrue(CandidateRetriever.shouldSkip(candidate("侍卫", "路人", 1, 0), classifier))
         assertFalse(CandidateRetriever.shouldSkip(candidate("侍卫", "路人", 1, 1), classifier))
@@ -544,7 +544,8 @@ class CardContractTest {
     }
 
     @Test fun passerbyHostSuffixIsAddedOnceAndItsAliasesRemainEmpty() {
-        val temp = newCard().copy(base = newCard().base.copy(name = ExtractionFact("侍卫", "r", emptyList()),
+        val temp = newCard().copy(appearanceEv = listOf(AppearanceEvidence("出场", listOf(1), "侍卫到场")),
+            base = newCard().base.copy(name = ExtractionFact("侍卫", "r", emptyList()),
             roleType = ExtractionFact("路人", "r", emptyList()), alias = null))
         val plan = CardPublicationPlanner("book", "source", 2, "hash", "第3章")
             .plan(CardExtraction(newCards = listOf(temp)), emptyMap(), emptyMap(), emptyMap(), 1, "request")
@@ -694,8 +695,12 @@ class CardContractTest {
     @Test fun v25CanonicalDigestsAndAttributionRules() {
         fun digest(text: String) = java.security.MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray()).toHexString()
         val first = CardPrompts.DEFAULT_S1
+        assertEquals(25991, first.encodeToByteArray().size)
+        assertEquals(7850, CardPrompts.DEFAULT_S2.encodeToByteArray().size)
+        assertEquals("614cd8195ef1e3e6eb18a254843a777d5776687afe6054b142b67f644fab0939",digest(CardPrompts.DEFAULT_S2))
+        assertTrue("李四(伪装张三)" in first)
         val third = CardPrompts.DEFAULT_S3
-        assertEquals("4c31c4ef28a5828eb156b5fcbe235576073080e75022be184b30b6dedf85e96f", digest(first))
+        assertEquals("fa655a8c7a6190234ff67d66d7cf61f01d40611c915d52a8ae138f9d29c91efb", digest(first))
         assertEquals("50db55e4c978f617f9f32400bf11d432e7a9c205d526202a360a5cb87ed4366a", digest(third))
         assertTrue(first.encodeToByteArray().size * 10 <= 43242 * 7)
         assertTrue("网友热评" in first && "弹幕" in first && "网友A" in first)

@@ -1,5 +1,6 @@
 package io.legado.app.data.repository
 
+import io.legado.app.help.readaloud.cardfirst.withWitness
 import androidx.room.withTransaction
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.dao.readaloud.CharacterCardDao
@@ -268,8 +269,11 @@ class CharacterCardRepository(
                 val baseDoc = replay[card.internalId]
                     ?: card.takeIf { it.userEdited && it.currentChapter < chapterIndex }?.cardDocumentJson?.let(::decode)
                 if (baseDoc != null) {
+                    val index = card.firstAppearanceIndex
+                    val anchored = if (index != null && index < chapterIndex && card.firstAppearanceLabel.isNotBlank())
+                        baseDoc.withWitness(index, card.firstAppearanceLabel, "已发布") else baseDoc
                     documents[card.internalId] = applyUserOverrides(
-                        baseDoc,
+                        anchored,
                         snapshotCreatedAt = version?.createdAt ?: 0L,
                         overrides = overridesByCard[card.internalId].orEmpty(),
                     )

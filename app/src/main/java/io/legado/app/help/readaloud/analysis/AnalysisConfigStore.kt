@@ -24,7 +24,8 @@ import java.io.File
  */
 class AnalysisConfigStore(private val app: Application) {
     companion object {
-        const val PROMPT_SCHEMA_VERSION = 25
+        const val PROMPT_SCHEMA_VERSION = 26
+        private val lock = Any()
 
         private val _changes = MutableStateFlow(0L)
         internal val changes = _changes.asStateFlow()
@@ -53,14 +54,17 @@ class AnalysisConfigStore(private val app: Application) {
     internal fun diagnosticFile(): File = File(TtsDirProvider.baseDir(app), "_audition/character_pipeline_v1.jsonl")
 
     suspend fun load(): Config = withContext(Dispatchers.IO) {
-        runCatching {
+        synchronized(lock) { read() }
+    }
+
+    private fun read(): Config = runCatching {
             val f = file()
             if (!f.exists()) return@runCatching Config()
             val o = JSONObject(f.readText().removePrefix("\uFEFF"))
             val schema = o.optInt("promptSchemaVersion", 12)
-            val resetS1 = schema < PROMPT_SCHEMA_VERSION
+            val resetS1 = schema < 25
             val resetS2 = schema < 21
-            val resetS3 = schema < PROMPT_SCHEMA_VERSION
+            val resetS3 = schema < 25
             val resetDirector = schema < 20
             val cleaned = resetS1 || resetS2 || resetS3 || resetDirector
             val cfg = Config(
@@ -79,34 +83,41 @@ class AnalysisConfigStore(private val app: Application) {
                 backgroundAheadChapters = o.optInt("backgroundAheadChapters", 10).coerceIn(0, 200),
             )
             // 首次读到旧协议配置时立即回写，保证任何后续读取都不再看到旧提示词。
-            if (cleaned) {
+            if (cleaned || schema < PROMPT_SCHEMA_VERSION) {
                 o.put("promptSchemaVersion", PROMPT_SCHEMA_VERSION)
                 if (resetS1) o.put("stage1Prompt", "")
                 if (resetS2) o.put("stage2Prompt", "")
                 if (resetS3) o.put("stage3Prompt", "")
                 if (resetDirector) o.put("audioDirectorPrompt", "")
                 // Preserve unrelated extension keys when upgrading the prompt schema.
-                listOf("timeoutSec", "waitAnalysisSec", "fallbackDefaultVoice", "audioDirectorJoinTimeoutMs").forEach(o::remove)
-                f.writeText(o.toString())
+                if (cleaned) listOf("timeoutSec", "waitAnalysisSec", "fallbackDefaultVoice", "audioDirectorJoinTimeoutMs").forEach(o::remove)
+                replace(f, o.toString())
             }
             cfg
         }.getOrDefault(Config())
-    }
 
     suspend fun save(cfg: Config): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val before = load()
+        synchronized(lock) { runCatching {
+            val before = read()
             write(cfg.copy(promptSchemaVersion = PROMPT_SCHEMA_VERSION))
             if (cfg != before) _changes.update { it + 1 }
             true
-        }.getOrDefault(false)
+        }.getOrDefault(false) }
+    }
+
+    private fun replace(file: File, value: String) {
+        val temp = File.createTempFile("analysis-", ".tmp", requireNotNull(file.parentFile))
+        try {
+            temp.outputStream().use { it.write(value.encodeToByteArray()); it.fd.sync() }
+            check(temp.readText() == value && temp.renameTo(file)) { "分析设置写入失败" }
+        } finally { temp.delete() }
     }
 
     private fun write(cfg: Config) {
         val f = file()
         f.parentFile?.mkdirs()
-        f.writeText(
-            JSONObject().apply {
+        val old = if (f.exists()) JSONObject(f.readText().removePrefix("\uFEFF")) else JSONObject()
+        replace(f, old.apply {
                 put("stage1Prompt", cfg.stage1Prompt)
                 put("stage2Prompt", cfg.stage2Prompt)
                 put("stage3Prompt", cfg.stage3Prompt)

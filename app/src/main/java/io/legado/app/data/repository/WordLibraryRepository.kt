@@ -3,84 +3,68 @@ package io.legado.app.data.repository
 import android.app.Application
 import com.github.jing332.compat.fs.TtsDirProvider
 import io.legado.app.domain.gateway.GenericNameClassifier
-import io.legado.app.help.readaloud.cardfirst.CardTextUtils
+import io.legado.app.domain.gateway.RoleWords
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
+import kotlinx.serialization.json.*
 import java.io.File
-import java.text.Normalizer
 
-/**
- * 词库（裸属词 / 特殊词）：不属于朗读分析真源，只是分类辅助；仍使用数据目录下的
- * `bare_words.json` / `special_words.json`（用户可在角色页入库）。
- */
+/** One serialized reader/writer for both optional arrays. Only an absent file means no user entries. */
 class WordLibraryRepository(private val app: Application) : GenericNameClassifier {
-
     companion object {
         const val BARE_WORDS_FILE = "bare_words.json"
         const val SPECIAL_WORDS_FILE = "special_words.json"
-
-        /** 裸属词（脚本 BARE_CLASS_WORDS 原样迁入）。 */
-        private val BARE_WORDS = io.legado.app.domain.model.readaloud.v4.RaNameUtils.bareClassNames    }
-
-    private fun dataDir(): File = File(TtsDirProvider.baseDir(app), "data").apply { mkdirs() }
-
-    private fun loadExtra(fileName: String): Set<String> = runCatching {
-        val file = File(dataDir(), fileName)
-        if (!file.exists()) return@runCatching emptySet<String>()
-        val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
-        (0 until arr.length())
-            .map { arr.optString(it).trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-    }.getOrDefault(emptySet())
-
-    private data class CachedWords(val stamp: Long, val words: Set<String>)
-
-    @Volatile
-    private var bareCache: CachedWords? = null
-
-    private fun bareExtra(): Set<String> {
-        val fileName = BARE_WORDS_FILE
-        val file = File(dataDir(), fileName)
-        if (!file.exists()) return emptySet()
-        val stamp = file.lastModified()
-        bareCache?.takeIf { it.stamp == stamp }?.let { return it.words }
-        val words = loadExtra(fileName)
-        bareCache = CachedWords(stamp, words)
-        return words
+        private val lock = Mutex()
     }
-
-    override suspend fun isGeneric(name: String): Boolean = withContext(Dispatchers.IO) {
-        val normalized = normalizeWord(CardTextUtils.genericBaseName(name))
-        normalized.length > 1 && (normalized in BARE_WORDS || normalized in bareExtra())
+    private val builtin by lazy { RoleWords.builtin(app.assets.open("readaloud/role_words.v1.json").use {
+        it.readBytes().decodeToString(throwOnInvalidSequence = true)
+    }) }
+    private val dir get() = File(TtsDirProvider.baseDir(app),"data")
+    private data class ArrayFile(val target: File, val raw: ByteArray?, val words: List<String>) {
+        fun unchanged() = if (raw == null) !target.exists() else target.isFile && target.readBytes().contentEquals(raw)
     }
+    private fun read(file: File): ArrayFile {
+        if (!file.exists()) return ArrayFile(file,null,emptyList())
+        val raw = file.readBytes()
+        val array = try { Json.parseToJsonElement(raw.decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF")).jsonArray }
+            catch (e: Exception) { throw IllegalArgumentException("${file.name} 损坏，保留原文件",e) }
+        val result = linkedMapOf<String,String>()
+        for ((i, value) in array.withIndex()) {
+            require(value is JsonPrimitive && value.isString && RoleWords.key(value.content).isNotBlank()) { "${file.name} 第${i+1}项不是有效词" }
+            result.putIfAbsent(RoleWords.key(value.content),RoleWords.clean(value.content))
+        }
+        return ArrayFile(file,raw,result.values.toList())
+    }
+    private fun libraries() = listOf(BARE_WORDS_FILE,SPECIAL_WORDS_FILE).map { read(File(dir,it)) }
+    private fun rules(arrays: List<ArrayFile>) = builtin.withUsers(arrays[0].words,arrays[1].words)
+    override suspend fun snapshot() = withContext(Dispatchers.IO) { lock.withLock { rules(libraries()) } }
+    override suspend fun isGeneric(name: String) = snapshot().banned(name)
 
     suspend fun append(fileName: String, words: List<String>): Int = withContext(Dispatchers.IO) {
-        runCatching {
-            val file = File(dataDir(), fileName)
-            val lib = runCatching { JSONArray(file.readText().removePrefix("\uFEFF")) }
-                .getOrDefault(JSONArray())
-            val existing = LinkedHashSet<String>()
-            for (i in 0 until lib.length()) {
-                lib.optString(i).trim().takeIf { it.isNotEmpty() }?.let(existing::add)
+        lock.withLock {
+            val arrays = libraries()
+            val rules = rules(arrays)
+            val target = arrays.single { it.target.name == fileName }
+            val kind = if (fileName == BARE_WORDS_FILE) "bare" else "special"
+            val additions = words.map(RoleWords::clean).distinctBy(RoleWords::key).filter { word ->
+                val key = RoleWords.key(word)
+                require(key.isNotBlank() && !io.legado.app.utils.ChapterLabels.hasPasserbySuffix(word)) { "无效的词条或多重章标" }
+                require(arrays.filterNot { it == target }.none { a -> a.words.any { RoleWords.key(it) == key } }) { "两份外挂词库归属冲突，请先确认" }
+                rules.exact(key) != kind
             }
-            var added = 0
-            words.forEach { word ->
-                val value = word.trim()
-                if (value.isNotEmpty() && existing.add(value)) added++
-            }
-            if (added > 0) {
-                file.parentFile?.mkdirs()
-                file.writeText(JSONArray(existing.toList()).toString())
-                if (fileName == BARE_WORDS_FILE) bareCache = null
-            }
-            added
-        }.getOrDefault(0)
+            if (additions.isEmpty()) return@withLock 0
+            check(dir.isDirectory || dir.mkdirs()) { "无法创建词库目录" }
+            val expected = target.words + additions
+            val tmp = File.createTempFile(".role-", ".tmp", dir)
+            try {
+                val bytes = RaJsonCodec.encode(expected).encodeToByteArray()
+                tmp.outputStream().use { it.write(bytes); it.fd.sync() }
+                check(read(tmp).words == expected && arrays.all { it.unchanged() }) { "词库已被修改，请重新预览" }
+                check(tmp.renameTo(target.target)) { "词库写入失败，未替换原件" }
+                additions.size
+            } finally { tmp.delete() }
+        }
     }
-
-    private fun normalizeWord(raw: String): String =
-        Normalizer.normalize(raw.trim(), Normalizer.Form.NFKC)
-            .replace(Regex("\\s+"), "")
-            .lowercase()
 }

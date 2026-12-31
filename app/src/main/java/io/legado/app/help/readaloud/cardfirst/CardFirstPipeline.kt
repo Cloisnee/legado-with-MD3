@@ -1,5 +1,7 @@
 package io.legado.app.help.readaloud.cardfirst
 
+import io.legado.app.domain.gateway.RoleWords
+
 import io.legado.app.constant.AppLog
 import io.legado.app.data.repository.FrozenCards
 import io.legado.app.data.repository.PublicationFence
@@ -125,7 +127,13 @@ class CardFirstPipeline(
             if (stage1.isEmpty()) {
                 return@withContext CardsOutcome.WaitingForModel("阶段1·人物建卡与修订 未配置模型")
             }
-            val corpus = cards.historyCorpus(input.bookKey, input.chapterIndex, input.sourceKey)
+            val words = genericNameClassifier.snapshot()
+            val guards = frozen.constraints.associateBy { it.internalId }
+            val corpus = cards.historyCorpus(input.bookKey, input.chapterIndex, input.sourceKey).map { view ->
+                val doc = view.document.classified(words, guards[view.internalId]?.manualType(), null)
+                view.copy(document = doc, displayName = doc.base.name.value, roleType = doc.base.roleType.value,
+                    aliases = doc.base.aliases.map { it.value })
+            }
             val officialByInternal = corpus.associate { it.internalId to it.cardId }
             val internalByOfficial = corpus.associate { it.cardId to it.internalId }
             val selected = HistoryCardSelector.select(
@@ -177,7 +185,7 @@ class CardFirstPipeline(
             val historyIds = selected.all.map { it.cardId }
             val s1Fingerprint = sha256(
                 listOf(
-                    PROTOCOL, CardPrompts.SCHEMA_VERSION, ChapterSlicer.VERSION, input.contentHash, frozen.parent, input.bookKey, input.sourceKey, frozen.water,
+                    PROTOCOL, CardPrompts.SCHEMA_VERSION, ChapterSlicer.VERSION, input.contentHash, frozen.parent, input.bookKey, input.sourceKey, frozen.water, words.revision,
                     sha256(prev), sha256(next),
                     cfg.stage1Prompt.ifBlank { CardPrompts.DEFAULT_S1 },
                     cfg.coreHistoryChapters, cfg.coreHistoryMaxCards,
@@ -197,7 +205,7 @@ class CardFirstPipeline(
             val savedDraft = if (input.rebuildCards) null else chapterCards.checkpoint(
                 input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash,
                 STAGE_CARDS_DRAFT, input.generation,
-            )?.takeIf { it.inputFingerprint == s1Fingerprint }?.payloadJson?.let { decodeS1Draft(it, slices, selected.all) }
+            )?.takeIf { it.inputFingerprint == s1Fingerprint }?.payloadJson?.let { decodeS1Draft(it, slices, selected.all, words) }
 
             var draft = savedDraft
             if (draft == null) {
@@ -225,7 +233,7 @@ class CardFirstPipeline(
                         answers++
                         try {
                             ValidateOutcome(
-                                CardExtractionContract.decodeChapter(raw, slices, selected.all), "",
+                                CardExtractionContract.decodeChapter(raw, slices, selected.all, words), "",
                             )
                         } catch (e: CardContractException) {
                             ValidateOutcome(null, e.message.orEmpty().take(300))
@@ -266,7 +274,7 @@ class CardFirstPipeline(
             val links = cards.linksOfBook(input.bookKey).map { it.lowCardId to it.highCardId }
             val excludedBase = selected.all.mapTo(HashSet()) { it.internalId }
             extraction.newCards.forEach { card ->
-                if (CandidateRetriever.shouldSkip(card, genericNameClassifier)) {
+                if (CandidateRetriever.shouldSkip(card, words)) {
                     decisions[card.tempId] = localA(card, "纯泛称路人且细节不足、无疑点，本地跳过")
                     skipReasons.add("${card.tempId}:路人跳过")
                     return@forEach
@@ -278,7 +286,7 @@ class CardFirstPipeline(
                     links = links,
                     excludedIds = excludedBase + linkedExcluded,
                     limit = cfg.compareCandidateCount,
-                    genericNameClassifier = genericNameClassifier,
+                    genericNameClassifier = words,
                 )[card.tempId]
                 if (group == null || group.candidates.isEmpty()) {
                     decisions[card.tempId] = localA(
@@ -398,7 +406,7 @@ class CardFirstPipeline(
                 sourceKey = input.sourceKey,
                 chapterIndex = input.chapterIndex,
                 contentHash = input.contentHash,
-                chapterLabel = label,
+                chapterLabel = label, words = words,
             )
             val historyByOfficial = corpus.associateBy { it.cardId }
             val historyByInternal = corpus.associateBy { it.internalId }
@@ -411,7 +419,7 @@ class CardFirstPipeline(
                     nextCardNumber = frozen.water,
                     requestKey = requestKey,
                     userConstraints = userConstraints,
-                    previousMappings = samePeople(input, extraction, previousRow?.cardBuildId),
+                    previousMappings = samePeople(input, extraction, previousRow?.cardBuildId, words),
                 )
             } catch (e: CardContractException) {
                 return@withContext CardsOutcome.Failed("发布计划被拒：${e.message}")
@@ -807,13 +815,13 @@ class CardFirstPipeline(
     }
 
     /** A temporary ordinal has no identity value. Require a unique full name AND a shared original slice. */
-    private suspend fun samePeople(input: ChapterCardInput, extraction: CardExtraction, batch: String?): Map<String, TempMapping> {
+    private suspend fun samePeople(input: ChapterCardInput, extraction: CardExtraction, batch: String?, words: RoleWords): Map<String, TempMapping> {
         if (batch == null) return emptyMap()
         val old = cards.versionsForBuild(input.bookKey,batch).filter { v -> extraction.revisions.none { it.id == v.cardId } }
             .associateWith { cards.decode(it.cardDocumentJson) ?: error("旧批次档案损坏") }
         val candidates = extraction.newCards.mapNotNull { fresh ->
             val clean = ChapterLabels.stripPasserbySuffix(fresh.base.name.value)
-            if (genericNameClassifier.isGeneric(clean)) return@mapNotNull null
+            if (words.banned(clean)) return@mapNotNull null
             val evidence = fresh.appearanceEv.flatMap { it.slices }.toSet()
             val match = old.entries.singleOrNull { (_, doc) ->
                 val names = listOf(doc.base.name.value) + doc.base.aliases.map { it.value }
@@ -914,7 +922,7 @@ class CardFirstPipeline(
             put("blankFactsDropped", draft.blankFactsDropped)
         }.toString()
 
-    private fun decodeS1Draft(payload: String, slices: List<ChapterSlice>, history: List<CardHistoryView>): S1Draft? = runCatching {
+    private fun decodeS1Draft(payload: String, slices: List<ChapterSlice>, history: List<CardHistoryView>, words: RoleWords): S1Draft? = runCatching {
         val root = JSONObject(payload)
         val raw = root.optString("raw")
         val sliceCount = root.optInt("sliceCount", 1)
@@ -922,7 +930,7 @@ class CardFirstPipeline(
             buildList { for (i in 0 until array.length()) array.optString(i).takeIf { it.isNotBlank() }?.let(::add) }
         }.orEmpty()
         require(sliceCount == slices.size && historyIds == history.map { it.cardId })
-        val validated = CardExtractionContract.decodeChapter(raw, slices, history)
+        val validated = CardExtractionContract.decodeChapter(raw, slices, history, words)
         S1Draft(
             extraction = validated.extraction,
             raw = CardExtractionContract.encode(validated.extraction),

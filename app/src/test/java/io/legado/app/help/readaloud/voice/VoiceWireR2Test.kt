@@ -82,6 +82,15 @@ class VoiceWireR2Test {
             val official = native.provider.copy(baseUrl = "https://api.fish.audio/v1")
             assertNull(VoiceSynthPlatforms.resolve(official, fish.model.modelId))
             assertNull(VoiceSynthPlatforms.resolve(official, "s3-pro-fre"))
+            for (invalid in listOf(fish.model.modelId, "s3-pro-fre")) {
+                val offline = VoiceHttp.Offline()
+                val mismatch = withContext(offline) {
+                    runCatching { line(native.copy(provider=official,model=native.model.copy(modelId=invalid))) }.exceptionOrNull()
+                }
+                assertTrue(mismatch is VoiceFailure)
+                assertEquals("人声合成：协议或模型不匹配，请重新选择", mismatch?.message)
+                assertEquals(0, offline.calls.get())
+            }
             assertEquals("fish_vc", VoiceSynthPlatforms.resolve(native.provider, "fish-s3-pro")?.id)
             s.reply(frame); assertArrayEquals(frame,line(fish))
             val q = JSONObject(s.next("/compat/v1/audio/speech").body!!.utf8()); assertEquals(4,q.length()); assertEquals("mp3",q.getString("response_format"))

@@ -340,7 +340,7 @@ class BookManageViewModel : ViewModel() {
         chapter: Int,
     ): Pair<String, String>? {
         val state = _uiState.value
-        val finalName = if (roleType == "路人") ChapterLabels.passerbyName(name, chLabel(chapter)) else name
+        val finalName = io.legado.app.domain.gateway.RoleWords.clean(name)
         val created = characters.ensureCharacter(
             bookKey = state.currentBookKey,
             displayName = finalName,

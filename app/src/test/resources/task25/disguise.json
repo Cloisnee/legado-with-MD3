@@ -1,0 +1,770 @@
+{
+  "scope": "合成人物及回环响应，不是新协议。top/history 为 S1 顶层/宿主历史中的正式编号数字部分。既有李四有独立车队证据，既有副卡与他已双向关联。candidates 是 S2 本组在场的可用候选；无组则跳过。不要据此强制触发 S2。",
+  "labels": {
+    "1": "张三",
+    "2": "李四",
+    "3": "李四(伪装张三)"
+  },
+  "chapter": [
+    "青年李四在大厅亮明身份。",
+    "李四坦言，先前护送车队时，他曾假扮张三。"
+  ],
+  "before": {
+    "chapterIndex": 0,
+    "name": "张三",
+    "id": "正式编号_1",
+    "event": "张三随车队抵达北门。",
+    "text": "“在这里等我。”",
+    "voice": "已锁定的原声A"
+  },
+  "cases": [
+    {
+      "id": "new",
+      "top": [
+        1
+      ],
+      "history": [
+        1
+      ],
+      "s1": {
+        "revisions": [],
+        "newCards": [
+          {
+            "tempId": "临时编号_1",
+            "appearanceEv": [
+              {
+                "kind": "出场",
+                "slices": [
+                  1
+                ],
+                "reason": "李四在大厅表明身份并说明过去的伪装"
+              }
+            ],
+            "base": {
+              "name": {
+                "value": "李四",
+                "reason": "大厅中本人亮明姓名",
+                "ev": [
+                  1
+                ]
+              },
+              "roleType": {
+                "value": "核心",
+                "reason": "具名人物的常态",
+                "ev": [
+                  1
+                ]
+              },
+              "gender": {
+                "value": "男",
+                "reason": "依上下文推定",
+                "ev": []
+              },
+              "age": {
+                "value": "青年",
+                "reason": "正文给出年龄段",
+                "ev": [
+                  1
+                ]
+              },
+              "bodyForm": {
+                "value": "人形",
+                "reason": "以人类身份活动",
+                "ev": [
+                  1
+                ]
+              },
+              "alias": null
+            },
+            "details": {
+              "identity": [],
+              "faction": [],
+              "ability": [],
+              "appearance": [],
+              "personality": [],
+              "speech": [],
+              "behavior": []
+            },
+            "doubts": [],
+            "relations": [],
+            "summary": {
+              "text": "李四，青年男子，曾以张三的身份参与护送。",
+              "ev": [
+                2
+              ]
+            },
+            "portraitDesign": null,
+            "voiceFrom": null,
+            "voiceDesign": "青年男声，中音区清亮利落，咬字清晰，语速略快，换气轻浅，尾音收得干净。",
+            "event": {
+              "text": "李四承认曾冒用张三的身份护送车队。",
+              "ev": [
+                2
+              ]
+            },
+            "linkedCards": [
+              {
+                "id": "临时编号_2",
+                "label": "李四(伪装张三)",
+                "reason": "李四确认该身份是自己护送车队时的伪装",
+                "ev": [
+                  2
+                ]
+              }
+            ]
+          },
+          {
+            "tempId": "临时编号_2",
+            "appearanceEv": [
+              {
+                "kind": "提及",
+                "slices": [
+                  2
+                ],
+                "reason": "李四追述护送车队时冒用张三身份的经过"
+              }
+            ],
+            "base": {
+              "name": {
+                "value": "李四(伪装张三)",
+                "reason": "李四自述曾以张三身份护送车队",
+                "ev": [
+                  2
+                ]
+              },
+              "roleType": {
+                "value": "核心",
+                "reason": "具名人物的伪装身份",
+                "ev": [
+                  2
+                ]
+              },
+              "gender": {
+                "value": "男",
+                "reason": "依上下文推定",
+                "ev": []
+              },
+              "age": {
+                "value": "青年",
+                "reason": "依据先前行动时段推定",
+                "ev": []
+              },
+              "bodyForm": {
+                "value": "人形",
+                "reason": "以人类身份活动",
+                "ev": [
+                  2
+                ]
+              },
+              "alias": null
+            },
+            "details": {
+              "identity": [],
+              "faction": [],
+              "ability": [],
+              "appearance": [],
+              "personality": [],
+              "speech": [],
+              "behavior": []
+            },
+            "doubts": [],
+            "relations": [],
+            "summary": {
+              "text": "李四在护送车队时使用的张三身份。",
+              "ev": [
+                2
+              ]
+            },
+            "portraitDesign": null,
+            "voiceFrom": null,
+            "voiceDesign": "青年男声，音色略沉，吐字稳健，语速平缓，句末自然收束，气息从容而均匀。",
+            "event": {
+              "text": "李四说明护送车队时曾使用该身份。",
+              "ev": [
+                2
+              ]
+            },
+            "linkedCards": [
+              {
+                "id": "临时编号_1",
+                "label": "李四",
+                "reason": "李四确认该身份是自己护送车队时的伪装",
+                "ev": [
+                  2
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "candidates": {},
+      "s2": {
+        "results": []
+      },
+      "expectedNew": 2,
+      "existingLink": false
+    },
+    {
+      "id": "existing",
+      "top": [
+        1,
+        2
+      ],
+      "history": [
+        1,
+        2
+      ],
+      "s1": {
+        "revisions": [
+          {
+            "id": "正式编号_2",
+            "appearanceEv": [
+              {
+                "kind": "出场",
+                "slices": [
+                  1
+                ],
+                "reason": "李四在大厅表明身份并说明过去的伪装"
+              }
+            ],
+            "event": {
+              "text": "李四承认曾冒用张三的身份护送车队。",
+              "ev": [
+                2
+              ]
+            },
+            "linkedCardAdds": [
+              {
+                "id": "临时编号_1",
+                "label": "李四(伪装张三)",
+                "reason": "李四确认该身份是自己护送车队时的伪装",
+                "ev": [
+                  2
+                ]
+              }
+            ]
+          }
+        ],
+        "newCards": [
+          {
+            "tempId": "临时编号_1",
+            "appearanceEv": [
+              {
+                "kind": "提及",
+                "slices": [
+                  2
+                ],
+                "reason": "李四追述护送车队时冒用张三身份的经过"
+              }
+            ],
+            "base": {
+              "name": {
+                "value": "李四(伪装张三)",
+                "reason": "李四自述曾以张三身份护送车队",
+                "ev": [
+                  2
+                ]
+              },
+              "roleType": {
+                "value": "核心",
+                "reason": "具名人物的伪装身份",
+                "ev": [
+                  2
+                ]
+              },
+              "gender": {
+                "value": "男",
+                "reason": "依上下文推定",
+                "ev": []
+              },
+              "age": {
+                "value": "青年",
+                "reason": "依据先前行动时段推定",
+                "ev": []
+              },
+              "bodyForm": {
+                "value": "人形",
+                "reason": "以人类身份活动",
+                "ev": [
+                  2
+                ]
+              },
+              "alias": null
+            },
+            "details": {
+              "identity": [],
+              "faction": [],
+              "ability": [],
+              "appearance": [],
+              "personality": [],
+              "speech": [],
+              "behavior": []
+            },
+            "doubts": [],
+            "relations": [],
+            "summary": {
+              "text": "李四在护送车队时使用的张三身份。",
+              "ev": [
+                2
+              ]
+            },
+            "portraitDesign": null,
+            "voiceFrom": null,
+            "voiceDesign": "青年男声，音色略沉，吐字稳健，语速平缓，句末自然收束，气息从容而均匀。",
+            "event": {
+              "text": "李四说明护送车队时曾使用该身份。",
+              "ev": [
+                2
+              ]
+            },
+            "linkedCards": [
+              {
+                "id": "正式编号_2",
+                "label": "李四",
+                "reason": "李四确认该身份是自己护送车队时的伪装",
+                "ev": [
+                  2
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "candidates": {},
+      "s2": {
+        "results": []
+      },
+      "expectedNew": 1,
+      "existingLink": false
+    },
+    {
+      "id": "both",
+      "top": [
+        1,
+        2,
+        3
+      ],
+      "history": [
+        1,
+        2,
+        3
+      ],
+      "s1": {
+        "revisions": [
+          {
+            "id": "正式编号_2",
+            "appearanceEv": [
+              {
+                "kind": "出场",
+                "slices": [
+                  1
+                ],
+                "reason": "李四在大厅表明身份并说明过去的伪装"
+              }
+            ],
+            "event": {
+              "text": "李四承认曾冒用张三的身份护送车队。",
+              "ev": [
+                2
+              ]
+            }
+          },
+          {
+            "id": "正式编号_3",
+            "appearanceEv": [
+              {
+                "kind": "提及",
+                "slices": [
+                  2
+                ],
+                "reason": "李四追述护送车队时冒用张三身份的经过"
+              }
+            ],
+            "event": {
+              "text": "李四说明护送车队时曾使用该身份。",
+              "ev": [
+                2
+              ]
+            }
+          }
+        ],
+        "newCards": []
+      },
+      "candidates": {},
+      "s2": {
+        "results": []
+      },
+      "expectedNew": 0,
+      "existingLink": true
+    },
+    {
+      "id": "outside",
+      "top": [
+        1
+      ],
+      "history": [
+        1,
+        2
+      ],
+      "s1": {
+        "revisions": [],
+        "newCards": [
+          {
+            "tempId": "临时编号_1",
+            "appearanceEv": [
+              {
+                "kind": "出场",
+                "slices": [
+                  1
+                ],
+                "reason": "李四在大厅表明身份并说明过去的伪装"
+              }
+            ],
+            "base": {
+              "name": {
+                "value": "李四",
+                "reason": "大厅中本人亮明姓名",
+                "ev": [
+                  1
+                ]
+              },
+              "roleType": {
+                "value": "核心",
+                "reason": "具名人物的常态",
+                "ev": [
+                  1
+                ]
+              },
+              "gender": {
+                "value": "男",
+                "reason": "依上下文推定",
+                "ev": []
+              },
+              "age": {
+                "value": "青年",
+                "reason": "正文给出年龄段",
+                "ev": [
+                  1
+                ]
+              },
+              "bodyForm": {
+                "value": "人形",
+                "reason": "以人类身份活动",
+                "ev": [
+                  1
+                ]
+              },
+              "alias": null
+            },
+            "details": {
+              "identity": [],
+              "faction": [],
+              "ability": [],
+              "appearance": [],
+              "personality": [],
+              "speech": [],
+              "behavior": []
+            },
+            "doubts": [],
+            "relations": [],
+            "summary": {
+              "text": "李四，青年男子，曾以张三的身份参与护送。",
+              "ev": [
+                2
+              ]
+            },
+            "portraitDesign": null,
+            "voiceFrom": null,
+            "voiceDesign": "青年男声，中音区清亮利落，咬字清晰，语速略快，换气轻浅，尾音收得干净。",
+            "event": {
+              "text": "李四承认曾冒用张三的身份护送车队。",
+              "ev": [
+                2
+              ]
+            },
+            "linkedCards": [
+              {
+                "id": "临时编号_2",
+                "label": "李四(伪装张三)",
+                "reason": "李四确认该身份是自己护送车队时的伪装",
+                "ev": [
+                  2
+                ]
+              }
+            ]
+          },
+          {
+            "tempId": "临时编号_2",
+            "appearanceEv": [
+              {
+                "kind": "提及",
+                "slices": [
+                  2
+                ],
+                "reason": "李四追述护送车队时冒用张三身份的经过"
+              }
+            ],
+            "base": {
+              "name": {
+                "value": "李四(伪装张三)",
+                "reason": "李四自述曾以张三身份护送车队",
+                "ev": [
+                  2
+                ]
+              },
+              "roleType": {
+                "value": "核心",
+                "reason": "具名人物的伪装身份",
+                "ev": [
+                  2
+                ]
+              },
+              "gender": {
+                "value": "男",
+                "reason": "依上下文推定",
+                "ev": []
+              },
+              "age": {
+                "value": "青年",
+                "reason": "依据先前行动时段推定",
+                "ev": []
+              },
+              "bodyForm": {
+                "value": "人形",
+                "reason": "以人类身份活动",
+                "ev": [
+                  2
+                ]
+              },
+              "alias": null
+            },
+            "details": {
+              "identity": [],
+              "faction": [],
+              "ability": [],
+              "appearance": [],
+              "personality": [],
+              "speech": [],
+              "behavior": []
+            },
+            "doubts": [],
+            "relations": [],
+            "summary": {
+              "text": "李四在护送车队时使用的张三身份。",
+              "ev": [
+                2
+              ]
+            },
+            "portraitDesign": null,
+            "voiceFrom": null,
+            "voiceDesign": "青年男声，音色略沉，吐字稳健，语速平缓，句末自然收束，气息从容而均匀。",
+            "event": {
+              "text": "李四说明护送车队时曾使用该身份。",
+              "ev": [
+                2
+              ]
+            },
+            "linkedCards": [
+              {
+                "id": "临时编号_1",
+                "label": "李四",
+                "reason": "李四确认该身份是自己护送车队时的伪装",
+                "ev": [
+                  2
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "candidates": {
+        "临时编号_1": [
+          "正式编号_2"
+        ],
+        "临时编号_2": [
+          "正式编号_1"
+        ]
+      },
+      "s2": {
+        "results": [
+          {
+            "tempId": "临时编号_1",
+            "decision": "C",
+            "targetId": "正式编号_2",
+            "linkedLabel": "",
+            "reason": "本组候选与当事人的车队经历和身份均可独立印证"
+          },
+          {
+            "tempId": "临时编号_2",
+            "decision": "A",
+            "targetId": null,
+            "linkedLabel": "",
+            "reason": "只有被冒名的张三，不能当作李四的伪装副卡或本体"
+          }
+        ]
+      },
+      "expectedNew": 1,
+      "existingLink": false
+    },
+    {
+      "id": "maskOnly",
+      "top": [
+        1,
+        3
+      ],
+      "history": [
+        1,
+        2,
+        3
+      ],
+      "s1": {
+        "revisions": [
+          {
+            "id": "正式编号_3",
+            "appearanceEv": [
+              {
+                "kind": "提及",
+                "slices": [
+                  2
+                ],
+                "reason": "李四追述护送车队时冒用张三身份的经过"
+              }
+            ],
+            "event": {
+              "text": "李四说明护送车队时曾使用该身份。",
+              "ev": [
+                2
+              ]
+            },
+            "linkedCardAdds": [
+              {
+                "id": "临时编号_1",
+                "label": "李四",
+                "reason": "李四确认该身份是自己护送车队时的伪装",
+                "ev": [
+                  2
+                ]
+              }
+            ]
+          }
+        ],
+        "newCards": [
+          {
+            "tempId": "临时编号_1",
+            "appearanceEv": [
+              {
+                "kind": "出场",
+                "slices": [
+                  1
+                ],
+                "reason": "李四在大厅表明身份并说明过去的伪装"
+              }
+            ],
+            "base": {
+              "name": {
+                "value": "李四",
+                "reason": "大厅中本人亮明姓名",
+                "ev": [
+                  1
+                ]
+              },
+              "roleType": {
+                "value": "核心",
+                "reason": "具名人物的常态",
+                "ev": [
+                  1
+                ]
+              },
+              "gender": {
+                "value": "男",
+                "reason": "依上下文推定",
+                "ev": []
+              },
+              "age": {
+                "value": "青年",
+                "reason": "正文给出年龄段",
+                "ev": [
+                  1
+                ]
+              },
+              "bodyForm": {
+                "value": "人形",
+                "reason": "以人类身份活动",
+                "ev": [
+                  1
+                ]
+              },
+              "alias": null
+            },
+            "details": {
+              "identity": [],
+              "faction": [],
+              "ability": [],
+              "appearance": [],
+              "personality": [],
+              "speech": [],
+              "behavior": []
+            },
+            "doubts": [],
+            "relations": [],
+            "summary": {
+              "text": "李四，青年男子，曾以张三的身份参与护送。",
+              "ev": [
+                2
+              ]
+            },
+            "portraitDesign": null,
+            "voiceFrom": null,
+            "voiceDesign": "青年男声，中音区清亮利落，咬字清晰，语速略快，换气轻浅，尾音收得干净。",
+            "event": {
+              "text": "李四承认曾冒用张三的身份护送车队。",
+              "ev": [
+                2
+              ]
+            },
+            "linkedCards": [
+              {
+                "id": "正式编号_3",
+                "label": "李四(伪装张三)",
+                "reason": "李四确认该身份是自己护送车队时的伪装",
+                "ev": [
+                  2
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "candidates": {
+        "临时编号_1": [
+          "正式编号_2"
+        ]
+      },
+      "s2": {
+        "results": [
+          {
+            "tempId": "临时编号_1",
+            "decision": "C",
+            "targetId": "正式编号_2",
+            "linkedLabel": "",
+            "reason": "本组候选与当事人的车队经历和身份均可独立印证"
+          }
+        ]
+      },
+      "expectedNew": 0,
+      "existingLink": true
+    }
+  ],
+  "invariants": [
+    "历史张三本章无独立证据，不写入其修订或链接；旧卡、事件、句、声线及缓存不动。",
+    "李四出场，李四(伪装张三)仅提及，当前证据片2；两者最终恰有一条可双向读取的边。",
+    "有效旧编号能复用则复用；还原检查点、复析和两次发布不复制人物。"
+  ],
+  "counterexamples": [
+    "另有真张三本章确实出现，按独立证据登记，不能归到李四。",
+    "仅传闻、相似声音、后文提示不造副卡。",
+    "假扮和摘面具都在本章，副卡有实际出场。",
+    "揭示本名仍是同一人，旧卡正常修订。",
+    "同组错连历史张三、反向标签、临时映射互换、只见关联摘要的编号须阻止危险写入。"
+  ]
+}

@@ -89,7 +89,16 @@ internal object VoiceHttp {
             throw VoiceFailure("音频 MIME 与容器不匹配", invalid = true)
         return clip
     }
+    internal class Offline : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+        companion object Key : kotlin.coroutines.CoroutineContext.Key<Offline>
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+    }
+
     suspend fun fetch(req: Request.Builder, timeout: Long, download: Boolean = false, deleteId: String? = null, stepName: String = ""): Reply {
+        kotlin.coroutines.coroutineContext[Offline]?.let {
+            it.calls.incrementAndGet()
+            error("离线验证禁止发送请求")
+        }
         val builder = client.newBuilder().readTimeout(timeout, TimeUnit.MILLISECONDS)
             .connectTimeout(0, TimeUnit.MILLISECONDS).writeTimeout(0, TimeUnit.MILLISECONDS)
         if (download) builder.proxy(Proxy.NO_PROXY).connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).dns(object : Dns {

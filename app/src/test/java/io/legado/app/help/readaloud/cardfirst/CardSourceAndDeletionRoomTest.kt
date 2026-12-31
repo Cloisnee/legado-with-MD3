@@ -167,7 +167,7 @@ class CardSourceAndDeletionRoomTest {
             val parsed = CardExtractionContract.decode(passerby, 1, emptyList()).extraction.newCards.single()
             assertTrue(CandidateRetriever.shouldSkip(parsed, f.genericClassifier))
             val builtinOnly = object : io.legado.app.domain.gateway.GenericNameClassifier {
-                override suspend fun isGeneric(name: String) = CardTextUtils.isGeneric(name)
+                override suspend fun isGeneric(name: String) = testWords.banned(name)
             }
             assertFalse(CandidateRetriever.shouldSkip(parsed, builtinOnly))
 

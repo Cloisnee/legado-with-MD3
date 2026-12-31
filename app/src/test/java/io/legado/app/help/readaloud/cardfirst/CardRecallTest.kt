@@ -8,7 +8,7 @@ import org.junit.Test
 
 class CardRecallTest {
     private val genericClassifier = object : GenericNameClassifier {
-        override suspend fun isGeneric(name: String) = CardTextUtils.isGeneric(name)
+        override suspend fun isGeneric(name: String) = testWords.banned(name)
     }
     private fun retrieve(temp: List<NewCard>, corpus: List<CardHistoryView>, links: List<Pair<String, String>>, excluded: Set<String>, limit: Int) =
         runBlocking { CandidateRetriever.retrieve(temp, corpus, links, excluded, limit, genericClassifier) }
@@ -94,12 +94,12 @@ class CardRecallTest {
     }
     @Test fun indexedModernGenericNamesAndChapterSuffixAreRecognizedWithoutSingleCharacterFalsePositives() {
         listOf("路人A", "员工B", "保安C【第一章】", "服务员甲【第2章】").forEach {
-            assertTrue("$it must be generic", CardTextUtils.isGeneric(it))
-            assertTrue("$it must be bare", io.legado.app.domain.model.readaloud.v4.RaNameUtils.isBareClassName(it))
+            assertTrue("$it must be generic", testWords.banned(it))
+            assertTrue("$it must be bare", testWords.isBare(it))
         }
-        listOf("员工", "路人").forEach { assertTrue("$it must be generic", CardTextUtils.isGeneric(it)) }
-        listOf("林砚A", "小A").forEach { assertFalse("$it must stay a proper name", CardTextUtils.isGeneric(it)) }
-        assertFalse(io.legado.app.domain.model.readaloud.v4.RaNameUtils.isBareClassName("小A"))
+        listOf("员工", "路人").forEach { assertTrue("$it must be generic", testWords.banned(it)) }
+        listOf("林砚A", "小A").forEach { assertFalse("$it must stay a proper name", testWords.banned(it)) }
+        assertFalse(testWords.isBare("小A"))
     }
 
     @Test fun jsonShapeRejectsTruncationTrailingRootsAndUnicodeDuplicateKeys() {

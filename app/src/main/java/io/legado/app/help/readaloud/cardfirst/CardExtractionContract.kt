@@ -1,5 +1,7 @@
 package io.legado.app.help.readaloud.cardfirst
 
+import io.legado.app.domain.gateway.RoleWords
+
 import io.legado.app.domain.model.readaloud.cards.*
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonNull
@@ -58,9 +60,9 @@ object CardExtractionContract {
             (summary == null || summary.ev.isEmpty() && isAbsentChapterText(summary.text))
     }
 
-    fun decodeChapter(raw: String, slices: List<ChapterSlice>, history: List<CardHistoryView>): ValidatedExtraction {
-        val result = decode(raw, slices.size, history.map { it.cardId }, history.associate { it.cardId to it.displayName })
-        return ChapterEvidence.verify(result, slices, history)
+    fun decodeChapter(raw: String, slices: List<ChapterSlice>, history: List<CardHistoryView>, words: RoleWords = RoleWords.empty): ValidatedExtraction {
+        val result = decode(raw, slices.size, history.map { it.cardId }, history.associate { it.cardId to it.displayName }, words)
+        return ChapterEvidence.verify(result, slices, history, words)
     }
 
     fun decode(
@@ -68,6 +70,7 @@ object CardExtractionContract {
         sliceCount: Int,
         historyIds: Collection<String>,
         historyNames: Map<String, String> = emptyMap(),
+        words: RoleWords = RoleWords.empty,
     ): ValidatedExtraction {
         val json = CardContractJson.decodeStrict(raw)
         var dropped = 0
@@ -87,7 +90,7 @@ object CardExtractionContract {
             }
         }
         val history = historyIds.toSet()
-        val sanitizer = Sanitizer(sliceCount, history + tempIds)
+        val sanitizer = Sanitizer(sliceCount, history + tempIds, words)
         val newCards = parsed.newCards.mapIndexed(sanitizer::newCard)
         val revisionIds = HashSet<String>()
         var structurallyValid = newCards.size
@@ -122,7 +125,7 @@ object CardExtractionContract {
     fun encode(extraction: CardExtraction): String =
         CardJson.encodeToString(CardExtraction.serializer(), extraction)
 
-    private class Sanitizer(private val count: Int, private val allowed: Set<String>) {
+    private class Sanitizer(private val count: Int, private val allowed: Set<String>, private val words: RoleWords) {
         var aliasDropped = 0
         var blankFactsDropped = 0
 
@@ -198,11 +201,13 @@ object CardExtractionContract {
 
         fun newCard(index: Int, card: NewCard): NewCard {
             val base = card.base
-            val name = base.name.clean()
+            val name = base.name.clean(RoleWords.clean(base.name.value))
+            if (io.legado.app.utils.ChapterLabels.hasPasserbySuffix(name.value)) throw CardContractException("newCards[$index].base.name", "多重章标")
             if (!name.value.present() || name.value in setOf("他","她","它","我","你","待辨")) throw CardContractException("newCards[$index].base.name.value", "不能为空或无")
-            val role = base.roleType.role()
+            val model = base.roleType.role()
+            val role = model.copy(value = words.decide(name.value, model.value).type)
             val alias = base.alias?.clean()?.takeIf {
-                it.value.present() && role.value != "路人" && it.value != name.value && it.value != card.tempId
+                it.value.present() && !words.banned(it.value) && role.value != "路人" && it.value != name.value && it.value != card.tempId
             }
             if (base.alias != null && alias == null) aliasDropped++
             val details = with(card.details) {
@@ -224,7 +229,7 @@ object CardExtractionContract {
         fun revision(item: CardRevision, path: String, oldName: String?): CardRevision {
             val base = item.baseUpdates?.let { raw ->
                 val name = raw.name?.takeIf { it.value.present() }?.clean()
-                val aliases = facts(raw.addAliases).filterNot { it.value == item.id || it.value == (name?.value ?: oldName) }
+                val aliases = facts(raw.addAliases).filterNot { words.banned(it.value) || it.value == item.id || it.value == (name?.value ?: oldName) }
                 aliasDropped += raw.addAliases.size - aliases.size
                 BaseUpdates(name, raw.roleType.revisionEnum { role() }, raw.gender.revisionEnum { gender() },
                     raw.age.revisionEnum { age() }, aliases, facts(raw.removeAliases),

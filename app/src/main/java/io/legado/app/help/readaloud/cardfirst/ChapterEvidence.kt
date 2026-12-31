@@ -1,5 +1,7 @@
 package io.legado.app.help.readaloud.cardfirst
 
+import io.legado.app.domain.gateway.RoleWords
+
 import io.legado.app.data.entities.readaloud.RaSegmentEntity
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.cards.*
@@ -34,7 +36,7 @@ internal object ChapterEvidence {
     }
 
     /** The model owns attribution. We verify real row numbers, not literal proximity or synonyms. */
-    fun verify(input: ValidatedExtraction, slices: List<ChapterSlice>, history: List<CardHistoryView>): ValidatedExtraction {
+    fun verify(input: ValidatedExtraction, slices: List<ChapterSlice>, history: List<CardHistoryView>, words: RoleWords = RoleWords.empty): ValidatedExtraction {
         val rows = slices.filter { it.sliceNo in 1..slices.size && it.text.isNotBlank() }.associateBy { it.sliceNo }
         val old = history.associateBy { it.cardId }
         fun refs(ev: List<Int>) = ev.filter(rows::containsKey).distinct()
@@ -77,7 +79,7 @@ internal object ChapterEvidence {
         fun mentioned(person: CardHistoryView, details: DetailUpdates): List<AppearanceEvidence> {
             val candidates = details.fields().values.flatten().filterNot { it.action == "remove" }.flatMap { it.ev }.distinct()
             if (candidates.isEmpty()) return emptyList()
-            val names = knownNames(person).filter { it.isNotBlank() && !CardTextUtils.isGeneric(it) && nameCounts[it] == 1 }
+            val names = knownNames(person).filter { it.isNotBlank() && !words.banned(it) && nameCounts[it] == 1 }
             val cited = candidates.filter { no -> names.any(rows.getValue(no).text::contains) }
             if (cited.isEmpty()) return emptyList()
             return listOf(AppearanceEvidence("提及", cited, "本章人物细节所引原文点名${person.displayName}"))

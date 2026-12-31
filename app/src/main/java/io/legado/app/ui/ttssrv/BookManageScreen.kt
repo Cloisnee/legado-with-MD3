@@ -873,11 +873,7 @@ fun BookManageScreen(
                         context.toastOnUi("主名不能为空")
                         return@TinyClickableSettingItem
                     }
-                    val finalName = if (ncRole == "路人") {
-                        io.legado.app.utils.ChapterLabels.passerbyName(nm, chLabel(ch))
-                    } else {
-                        nm
-                    }
+                    val finalName = io.legado.app.domain.gateway.RoleWords.clean(nm)
                     val targets = (tagPanelFor ?: emptyList()).toList()
                     newCharDialog = false
                     vm.createCharacter(finalName, ncRole, ncGender, ncVoice, ch) { id, createdName ->

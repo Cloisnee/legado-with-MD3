@@ -1,5 +1,6 @@
 package io.legado.app.data.repository
 
+import io.legado.app.help.readaloud.cardfirst.withWitness
 import androidx.room.withTransaction
 import io.legado.app.domain.model.readaloud.spanOverrideKey
 import io.legado.app.domain.model.readaloud.SpeechIdentity
@@ -402,6 +403,9 @@ class ChapterCardRepository(
                             cardDocumentJson = characterCards.encode(document),
                             firstChapter = chapterIndex,
                             summaryText = document.summary.text,
+                            firstAppearanceIndex = document.firstAppearanceIndex,
+                            firstAppearanceLabel = document.firstAppearanceLabel,
+                            typeOrigin = document.classification,
                             lastChapter = chapterIndex,
                             currentChapter = chapterIndex,
                             appearanceCount = if (document.chapterPresence.isEmpty()) 0 else 1,
@@ -416,20 +420,14 @@ class ChapterCardRepository(
                     val currentChapter = if (chapterIndex >= head.currentChapter) chapterIndex else head.currentChapter
                     val appearanceCount = if (chapterIndex > head.lastChapter) head.appearanceCount + 1
                     else head.appearanceCount
-                    cardDao.updateHead(
-                        internalId = planned.internalId,
-                        displayName = document.base.name.value,
-                        roleType = document.base.roleType.value,
-                        gender = document.base.gender.value,
-                        ageBand = document.base.age.value,
-                        aliasesJson = aliasesJson,
-                        hasOpenDoubts = document.doubts.isNotEmpty(),
-                        documentJson = characterCards.encode(document),
-                        lastChapter = lastChapter,
-                        currentChapter = currentChapter,
-                        appearanceCount = appearanceCount,
-                        updatedAt = now,
-                    )
+                    cardDao.upsertCard(head.copy(displayName = document.base.name.value,
+                        roleType = document.base.roleType.value, gender = document.base.gender.value,
+                        ageBand = document.base.age.value, aliasesJson = aliasesJson,
+                        hasOpenDoubts = document.doubts.isNotEmpty(), cardDocumentJson = characterCards.encode(document),
+                        lastChapter = lastChapter, currentChapter = currentChapter, appearanceCount = appearanceCount,
+                        firstAppearanceIndex = document.firstAppearanceIndex, firstAppearanceLabel = document.firstAppearanceLabel,
+                        typeOrigin = document.classification, summaryText = document.summary.text,
+                        cardRevision = head.cardRevision + 1, updatedAt = now))
                 }
                 // 仅退休不再被其他来源使用的旧批次。
                 val versionId = stableId("$bookKey|${planned.internalId}|$chapterIndex|$requestKey")
@@ -708,6 +706,14 @@ class ChapterCardRepository(
         val ids = RaJsonCodec.decode<List<String>>(row.cardIdsJson)
         require(ids.containsAll(presence.keys)) { "发言身份不在指定名册" }
         buildDao.upsertAnalysis(current.copy(presenceJson = RaJsonCodec.encode(presence)))
+        val label = requireNotNull(chapterCardDao.original(row.bookKey, row.cardBuildId)).label
+        for (head in cardDao.cards(row.bookKey)) {
+            if (head.internalId !in presence || (head.firstAppearanceIndex ?: Int.MAX_VALUE) <= row.chapterIndex) continue
+            val doc = requireNotNull(characterCards.decode(head.cardDocumentJson)).withWitness(row.chapterIndex, label, "S3")
+            cardDao.upsertCard(head.copy(displayName = doc.base.name.value, firstAppearanceIndex = doc.firstAppearanceIndex,
+                firstAppearanceLabel = doc.firstAppearanceLabel, cardDocumentJson = characterCards.encode(doc),
+                cardRevision = head.cardRevision + 1))
+        }
         recountPresence(row.bookKey, ids)
     }
 

@@ -166,7 +166,7 @@ object CandidateRetriever {
         var best = 0
         tempNames.forEach { temp ->
             cardNames.forEach { history ->
-                val generic = CardTextUtils.isGeneric(temp) || CardTextUtils.isGeneric(history) || temp in genericNames || history in genericNames
+                val generic = temp in genericNames || history in genericNames
                 if (!generic && temp == history) {
                     best = maxOf(best, 100)
                 } else if (!generic && temp.length >= 2 && history.length >= 2 &&
