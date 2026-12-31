@@ -1,6 +1,12 @@
 package io.legado.app.data.repository
 
 import androidx.room.withTransaction
+import io.legado.app.data.entities.readaloud.RaCardPublicationEntity
+import io.legado.app.data.entities.readaloud.RaCardVoiceEntity
+import io.legado.app.help.readaloud.cardfirst.CardUserConstraint
+import io.legado.app.help.readaloud.cardfirst.CardVoiceCasting
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.dao.readaloud.CharacterCardDao
 import io.legado.app.data.dao.readaloud.ChapterCardDao
@@ -43,6 +49,25 @@ data class CardCheckpoint(
     val parentDigest: String = "",
 )
 
+internal data class FrozenCards(
+    val plan: CardPublicationPlan,
+    val row: RaChapterCardsEntity,
+    val checkpoint: CardCheckpoint?,
+    val slices: List<ChapterSlice>,
+    val modelId: String,
+    val label: String,
+    val prior: Map<String, CardDocument>,
+    val dependencies: Set<String>,
+) {
+    val warm get() = plan.cards.filter { c -> c.document.chapterPresence.any { it.kind == "出场" && it.refs.isNotEmpty() } }
+        .map { it.internalId }
+}
+
+internal data class PublicationFence(
+    val parent: String?, val water: Int, val prefix: Map<Int, String>,
+    val constraints: List<CardUserConstraint>,
+)
+
 data class ScriptPublication(
     val bookKey: String,
     val sourceKey: String,
@@ -82,7 +107,11 @@ class ChapterCardRepository(
         chapterIndex: Int,
         contentHash: String,
     ): RaChapterCardsEntity? = withContext(Dispatchers.IO) {
-        chapterCardDao.get(bookKey, sourceKey, chapterIndex, contentHash)?.takeIf { it.status == "CARDS_READY" }
+        val root = buildDao.getBuild(bookKey, sourceKey, chapterIndex)
+        if (root == null || root.state !in setOf("CARDS_READY", "SCRIPT_READY") || root.contentHash != contentHash) return@withContext null
+        chapterCardDao.get(bookKey, sourceKey, chapterIndex, contentHash)?.takeIf {
+            it.status == "CARDS_READY" && it.cardBuildId == root.cardBuildId
+        }
     }
 
     /** 同书、同章、同正文才跨源复用；保留原切片出处和固定 ID，不复制剧本行。 */
@@ -94,24 +123,29 @@ class ChapterCardRepository(
             database.withTransaction {
                 if (!generationGate.isCurrent(bookKey, generation) || !guard()) return@withTransaction false
                 if (chapterCardDao.get(bookKey, sourceKey, chapterIndex, contentHash) != null) return@withTransaction false
-                val original = chapterCardDao.atChapter(bookKey, chapterIndex).firstOrNull {
-                    it.sourceKey != sourceKey && it.contentHash == contentHash && it.status == "CARDS_READY"
-                } ?: return@withTransaction false
+                val candidates = chapterCardDao.atChapter(bookKey, chapterIndex).mapNotNull { c ->
+                    if (c.sourceKey == sourceKey || c.contentHash != contentHash || c.status != "CARDS_READY") return@mapNotNull null
+                    val b = buildDao.getBuild(bookKey, c.sourceKey, chapterIndex) ?: return@mapNotNull null
+                    val proof = chapterCardDao.original(bookKey, c.cardBuildId) ?: return@mapNotNull null
+                    if (b.cardBuildId != c.cardBuildId || b.contentHash != contentHash || b.state !in setOf("SCRIPT_READY", "CARDS_READY") ||
+                        proof.contentHash != contentHash || proof.chapterIndex != chapterIndex || proof.splitterVersion != ChapterSlicer.VERSION ||
+                        proof.cardIdsJson != c.cardIdsJson || buildDao.overrides(bookKey, chapterIndex).any { it.sourceKey == c.sourceKey || it.sourceKey == sourceKey }) return@mapNotNull null
+                    val originalSlices = PublicationProof.read(chapterCardDao.slices(bookKey, c.cardBuildId))
+                    if (proof.expectedN != originalSlices.size || proof.sliceDigest != PublicationProof.original(originalSlices)) return@mapNotNull null
+                    c to b
+                }
+                val key = candidates.map { (c,b) -> Triple(c.cardBuildId,b.analysisId,b.reviewReasons) }.toSet().singleOrNull() ?: return@withTransaction false
+                val (original, build) = candidates.minBy { it.first.sourceKey }
+                val analysis = key.second?.let { buildDao.getAnalysisById(it) }
+                if (build.state == "SCRIPT_READY" && (analysis == null || analysis.contentHash != contentHash || analysis.bookKey != bookKey ||
+                    analysis.chapterIndex != chapterIndex || analysis.cardBuildId != key.first || analysis.status != "RESOLVED" ||
+                    analysis.splitterVersion != ChapterSlicer.VERSION || analysis.resolverVersion != "cards_v1.0")) return@withTransaction false
                 val now = System.currentTimeMillis()
                 chapterCardDao.upsert(original.copy(
                     id = stableId("$bookKey|$sourceKey|$chapterIndex|$contentHash"),
                     sourceKey = sourceKey, createdAt = now, updatedAt = now,
                 ))
-                val build = buildDao.getBuild(bookKey, original.sourceKey, chapterIndex)
-                val analysis = build?.analysisId?.let { buildDao.getAnalysisById(it) }
-                val scriptReady = build?.state == "SCRIPT_READY" && build.contentHash == contentHash &&
-                    analysis?.contentHash == contentHash && analysis.resolverVersion == "cards_v1.0"
-                buildDao.upsertBuild(RaChapterBuildEntity(
-                    bookKey, sourceKey, chapterIndex, contentHash,
-                    state = if (scriptReady) "SCRIPT_READY" else "CARDS_READY",
-                    analysisId = if (scriptReady) build.analysisId else null,
-                    createdAt = now, updatedAt = now,
-                ))
+                buildDao.upsertBuild(build.copy(sourceKey = sourceKey, publicationId = UUID.randomUUID().toString(), createdAt = now, updatedAt = now))
                 true
             }
         } ?: false
@@ -210,7 +244,18 @@ class ChapterCardRepository(
         characterCards.nextCardNumber(bookKey)
     }
 
-    /** CARDS_READY 发布：临时号→正式号、卡/版本/关联/重定向/名册/断点同事务。 */
+    internal suspend fun fence(book: String, source: String, chapter: Int, constraints: List<CardUserConstraint>) =
+        PublicationFence(buildDao.getBuild(book, source, chapter)?.publicationId, characterCards.nextCardNumber(book),
+            buildDao.builds(book, source).filter { it.chapterIndex < chapter }.associate { it.chapterIndex to it.publicationId }, constraints)
+
+    internal fun candidate(plan: CardPublicationPlan, book: String, source: String, chapter: Int, hash: String,
+        owner: String, first: String, second: String, checkpoint: CardCheckpoint?, slices: List<ChapterSlice>,
+        model: String, label: String, prior: Map<String, CardDocument>, dependencies: Set<String>): FrozenCards {
+        val row = RaChapterCardsEntity(stableId("$book|$source|$chapter|$hash"), book, source, chapter, hash, owner,
+            JSONArray(plan.chapterInternalIds).toString(), tempMapJson(plan), first, second, "CARDS_READY")
+        return FrozenCards(plan, row, checkpoint, slices, model, label, prior, dependencies)
+    }
+
     suspend fun publishCards(
         plan: CardPublicationPlan,
         bookKey: String,
@@ -226,22 +271,25 @@ class ChapterCardRepository(
         generation: Long,
         replaceExisting: Boolean = false,
         guard: () -> Boolean = { true },
-    ): Boolean = withContext(Dispatchers.IO) {
-        generationGate.withPublication(bookKey, generation) {
-            database.withTransaction {
-                if (!generationGate.isCurrent(bookKey, generation) || !guard()) return@withTransaction false
-            val existing = chapterCardDao.get(bookKey, sourceKey, chapterIndex, contentHash)
-            if (existing?.status == "CARDS_READY" && !replaceExisting) return@withTransaction true
-            for (constraint in plan.userConstraints) {
-                val current = cardDao.cardByInternalId(constraint.internalId) ?: return@withTransaction false
+    ): Boolean {
+        val cards = candidate(plan,bookKey,sourceKey,chapterIndex,contentHash,requestKey,s1Fingerprint,s2Fingerprint,
+            checkpoint,slices,modelId,"",emptyMap(),emptySet())
+        return publish(cards, null, null, generation, replaceExisting, null, guard)
+    }
+
+    private suspend fun constraintsMatch(bookKey: String, constraints: List<CardUserConstraint>, heads: Map<String,RaCardEntity>,
+        voices: Map<String,RaCardVoiceEntity>): Boolean {
+        val overrides = planADao.overridesOfBook(bookKey).groupBy { it.subjectKey }
+            for (constraint in constraints) {
+                val current = heads[constraint.internalId] ?: return false
                 if (current.bookKey != bookKey || current.cardRevision != constraint.expectedCardRevision) {
-                    return@withTransaction false
+                    return false
                 }
-                val currentOverrides = planADao.overrides(bookKey, constraint.internalId).map {
+                val currentOverrides = overrides[constraint.internalId].orEmpty().map {
                     UserOverrideSnapshot(it.fieldKey, it.value, it.deleted, it.locked, it.revision)
                 }
-                if (currentOverrides != constraint.overrides) return@withTransaction false
-                val currentVoice = cardDao.voice(constraint.internalId)
+                if (currentOverrides != constraint.overrides) return false
+                val currentVoice = voices[constraint.internalId]
                 val currentVoiceLocked = currentVoice?.locked == true || currentOverrides.any {
                     it.fieldKey == "voice" && it.locked && !it.deleted
                 }
@@ -250,46 +298,83 @@ class ChapterCardRepository(
                     (constraint.voiceRevision ?: 0L) + 1 == currentVoice.voiceRevision
                 if (currentVoiceLocked != constraint.voiceLocked || (!completedDesign &&
                         (currentVoice?.voiceTag != constraint.voiceTag || currentVoice?.voiceRevision != constraint.voiceRevision))
-                ) return@withTransaction false
+                ) return false
             }
+        return true
+    }
+
+    private class Changed : RuntimeException()
+
+    /** Only this entry takes the non-reentrant publication gate. Every failure after a write rolls back. */
+    internal suspend fun publish(candidate: FrozenCards?, script: ScriptPublication?, bindings: CardVoiceCasting.BindingPlan?,
+        generation: Long, replace: Boolean, fence: PublicationFence?, guard: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
+        val row = candidate?.row
+        val book = row?.bookKey ?: requireNotNull(script).bookKey
+        val source = row?.sourceKey ?: requireNotNull(script).sourceKey
+        val chapter = row?.chapterIndex ?: requireNotNull(script).chapterIndex
+        if (script != null && row != null) require(script.bookKey == book && script.sourceKey == source && script.chapterIndex == chapter &&
+            script.contentHash == row.contentHash && script.expectedCardBuildId == row.cardBuildId && script.slices == requireNotNull(candidate).slices)
+        val checkedScript = script?.let { p -> PublicationProof.script(p.analysisId, p.slices, p.segments,
+            p.directionLines.map { it.copy(planId = "line_${p.analysisId}") }) }
+        try {
+            generationGate.withPublication(book, generation) {
+                database.withTransaction {
+                    if (!generationGate.isCurrent(book, generation) || !guard()) throw Changed()
+                    val old = buildDao.getBuild(book,source,chapter)
+                    if (fence != null && fence != this@ChapterCardRepository.fence(book,source,chapter,fence.constraints)) throw Changed()
+                    if (candidate != null && script == null && old?.state == "SCRIPT_READY") throw Changed()
+                    val heads = cardDao.allCards(book).associateBy { it.internalId }
+                    val voices = cardDao.voicesOfBook(book).associateBy { it.internalCardId }
+                    if (!constraintsMatch(book, fence?.constraints ?: candidate?.plan?.userConstraints.orEmpty(),heads,voices)) throw Changed()
+                    if (bindings != null && bindings.previous != voices) throw Changed()
+                    if (candidate != null && !writeCards(candidate, generation, replace, heads)) throw Changed()
+                    if (script != null && !writeScript(script,generation,requireNotNull(checkedScript))) throw Changed()
+                    bindings?.writes?.forEach { check(it.bookKey == book); cardDao.upsertVoice(it) }
+                    currentCoroutineContext().ensureActive()
+                    if (!generationGate.isCurrent(book, generation) || !guard()) throw Changed()
+                    true
+                }
+            } ?: false
+        } catch (_: Changed) { false }
+    }
+
+    private suspend fun writeCards(candidate: FrozenCards, generation: Long, replaceExisting: Boolean, heads: Map<String,RaCardEntity>): Boolean {
+        val (plan,row,checkpoint,slices,modelId) = candidate
+        val bookKey = row.bookKey
+        val sourceKey = row.sourceKey
+        val chapterIndex = row.chapterIndex
+        val contentHash = row.contentHash
+        val requestKey = row.cardBuildId
+        val s2Fingerprint = row.s2Fingerprint
+            val existing = chapterCardDao.get(bookKey, sourceKey, chapterIndex, contentHash)
+            if (existing?.status == "CARDS_READY" && !replaceExisting) return true
             val nextNumber = characterCards.nextCardNumber(bookKey)
-            val newNumbers = plan.cards.filter { cardDao.cardByInternalId(it.internalId) == null }
+            val newNumbers = plan.cards.filter { it.internalId !in heads }
                 .map { number(it.cardId) }
-            if (newNumbers.any { it < nextNumber } || newNumbers.distinct().size != newNumbers.size) return@withTransaction false
+            if (newNumbers.any { it < nextNumber } || newNumbers.distinct().size != newNumbers.size) return false
             plan.cards.maxOfOrNull { number(it.cardId) }?.let { characterCards.rememberCardNumber(bookKey, it) }
             val now = System.currentTimeMillis()
-            if (replaceExisting) {
-                val future = chapterCardDao.ofSource(bookKey, sourceKey).filter { it.chapterIndex > chapterIndex }
-                if (future.isNotEmpty()) cardDao.retireBuildVersions(bookKey, future.map { it.cardBuildId })
-                future.forEach { row ->
-                    chapterCardDao.upsert(row.copy(status = "STALE", updatedAt = now))
-                    buildDao.getBuild(bookKey, sourceKey, row.chapterIndex)?.let { build ->
-                        buildDao.upsertBuild(build.copy(state = "STALE", updatedAt = now))
-                    }
-                }
-                // The previous playable result remains intact until this replacement transaction succeeds.
-                buildDao.getBuild(bookKey, sourceKey, chapterIndex)?.analysisId?.let { analysis ->
-                    buildDao.deleteSegments(analysis)
-                    directionDao.deletePlansCompletely(directionDao.plansOfChapter(bookKey, chapterIndex)
-                        .filter { it.analysisId == analysis }.map { it.id })
-                }
-            }
+            val retired = chapterCardDao.atChapter(bookKey, chapterIndex).filter { it.sourceKey == sourceKey }
+            chapterCardDao.deleteChapter(bookKey, sourceKey, chapterIndex)
+            val shared = chapterCardDao.atChapter(bookKey, chapterIndex).map { it.cardBuildId }.toSet()
+            val exclusive = retired.map { it.cardBuildId }.filterNot { it in shared }
+            if (exclusive.isNotEmpty()) cardDao.retireBuildVersions(bookKey, exclusive)
+            val graph = JSONObject().put("links", JSONArray(plan.links.map { listOf(it.lowInternalId, it.highInternalId) }))
+                .put("removed", JSONArray(plan.removedLinkPairs.map { listOf(it.first,it.second) }))
+                .put("redirects", JSONArray(plan.redirects.map { listOf(it.fromInternalId,it.toInternalId) }))
+            chapterCardDao.insertOriginal(RaCardPublicationEntity(bookKey, requestKey, sourceKey, chapterIndex, contentHash,
+                ChapterSlicer.VERSION, slices.size, PublicationProof.original(slices), if (slices.isEmpty()) PublicationProof.EMPTY else "",
+                row.cardIdsJson, row.tempMapJson, JSONArray(candidate.dependencies.sorted()).toString(), graph.toString(), candidate.label))
             chapterCardDao.upsertSlices(slices.map { slice ->
                 RaChapterSliceEntity(analysisId = requestKey, bookKey = bookKey, chapterIndex = chapterIndex,
                     sliceNo = slice.sliceNo, paragraphIndex = slice.paragraphIndex, fragIndex = slice.fragIndex,
                     start = slice.start, end = slice.end, text = slice.text, splitterVersion = ChapterSlicer.VERSION,
                     contentHash = contentHash, createdAt = now)
             })
-            // 本章所有卡共用一个 current 快照：先统一退休旧快照，再逐卡写入本次全量集。
-            chapterCardDao.atChapter(bookKey, chapterIndex).filter { it.sourceKey == sourceKey }.forEach {
-                cardDao.retireChanges(bookKey, it.cardBuildId, chapterIndex)
-            }
-            cardDao.retireVersionsAt(bookKey, chapterIndex)
-
             plan.cards.forEach { planned ->
                 val document = planned.document
                 val aliasesJson = aliasArray(document)
-                val head = cardDao.cardByInternalId(planned.internalId)
+                val head = heads[planned.internalId]
                 if (head == null) {
                     cardDao.insertCard(
                         RaCardEntity(
@@ -305,6 +390,7 @@ class ChapterCardRepository(
                             hasOpenDoubts = document.doubts.isNotEmpty(),
                             cardDocumentJson = characterCards.encode(document),
                             firstChapter = chapterIndex,
+                            summaryText = document.summary.text,
                             lastChapter = chapterIndex,
                             currentChapter = chapterIndex,
                             appearanceCount = if (document.chapterPresence.isEmpty()) 0 else 1,
@@ -334,7 +420,7 @@ class ChapterCardRepository(
                         updatedAt = now,
                     )
                 }
-                // 本章所有卡的 current 标记已在循环前统一退休。
+                // 仅退休不再被其他来源使用的旧批次。
                 val versionId = stableId("$bookKey|${planned.internalId}|$chapterIndex|$requestKey")
                 cardDao.upsertVersion(
                     RaCardVersionEntity(
@@ -353,6 +439,7 @@ class ChapterCardRepository(
                         detailCount = document.details.effectiveCount,
                         cardDocumentJson = characterCards.encode(document),
                         inputRevisionHash = s2Fingerprint,
+                        priorDocumentJson = candidate.prior[planned.internalId]?.let(characterCards::encode).orEmpty(),
                         isCurrent = true,
                         createdAt = now,
                     ),
@@ -376,19 +463,6 @@ class ChapterCardRepository(
                 )
             }
 
-            if (replaceExisting) {
-                // A head from an invalidated future version cannot override the new effective chain.
-                cardDao.allCards(bookKey).forEach { head ->
-                    val latest = cardDao.latestVersion(bookKey, head.internalId) ?: return@forEach
-                    if (latest.chapterIndex < head.currentChapter) {
-                        val document = characterCards.decode(latest.cardDocumentJson) ?: return@forEach
-                        cardDao.updateHead(head.internalId, document.base.name.value, document.base.roleType.value,
-                            document.base.gender.value, document.base.age.value, aliasArray(document),
-                            document.doubts.isNotEmpty(), latest.cardDocumentJson, latest.chapterIndex,
-                            latest.chapterIndex, head.appearanceCount, now)
-                    }
-                }
-            }
             plan.removedLinkPairs.forEach { (low, high) ->
                 cardDao.deleteLink(bookKey, low, high)
             }
@@ -423,24 +497,8 @@ class ChapterCardRepository(
                 cardDao.updateStatus(redirect.fromInternalId, "MERGED", now)
             }
 
-            chapterCardDao.upsert(
-                RaChapterCardsEntity(
-                    id = stableId("$bookKey|$sourceKey|$chapterIndex|$contentHash"),
-                    bookKey = bookKey,
-                    sourceKey = sourceKey,
-                    chapterIndex = chapterIndex,
-                    contentHash = contentHash,
-                    cardBuildId = requestKey,
-                    cardIdsJson = JSONArray(plan.chapterInternalIds).toString(),
-                    tempMapJson = tempMapJson(plan),
-                    s1Fingerprint = s1Fingerprint,
-                    s2Fingerprint = s2Fingerprint,
-                    status = "CARDS_READY",
-                    createdAt = now,
-                    updatedAt = now,
-                ),
-            )
-            recountPresence(bookKey, plan.cards.map { it.internalId })
+            chapterCardDao.upsert(row)
+            if (retired.isNotEmpty()) markDependants(candidate, retired.map { it.cardBuildId })
             val currentBuild = buildDao.getBuild(bookKey, sourceKey, chapterIndex)
             buildDao.upsertBuild(
                 RaChapterBuildEntity(
@@ -449,6 +507,7 @@ class ChapterCardRepository(
                     chapterIndex = chapterIndex,
                     contentHash = contentHash,
                     state = "CARDS_READY",
+                    cardBuildId = requestKey,
                     analysisId = null,
                     failReason = "",
                     attempts = currentBuild?.attempts ?: 0,
@@ -456,10 +515,42 @@ class ChapterCardRepository(
                     updatedAt = now,
                 ),
             )
+            recountPresence(bookKey, plan.cards.map { it.internalId })
             checkpoint?.let { writeCheckpoint(bookKey, sourceKey, chapterIndex, contentHash, it, generation) }
-            true
+        return true
+    }
+
+    private suspend fun markDependants(candidate: FrozenCards, retired: List<String>) {
+        val (plan, row) = candidate
+        val book = row.bookKey
+        val downstream = buildDao.builds(book, row.sourceKey).filter {
+            it.chapterIndex > row.chapterIndex && it.state in setOf("CARDS_READY", "SCRIPT_READY")
+        }.sortedBy { it.chapterIndex }
+        if (downstream.isEmpty()) return
+        val owners = chapterCardDao.originals(book).associateBy { it.cardBuildId }
+        val versions = cardDao.versionsOfBook(book).groupBy { it.cardBuildId }
+        val before = retired.flatMap { versions[it].orEmpty() }.associate { it.internalCardId to PublicationDelta.semantic(it.cardDocumentJson) }
+        val after = plan.cards.associate { it.internalId to PublicationDelta.semantic(characterCards.encode(it.document)) }
+        val changed = (before.keys + after.keys).filterTo(linkedSetOf()) { before[it] != after[it] }
+        val newGraph = owners.getValue(row.cardBuildId).graphJson
+        for (id in retired) {
+            val oldGraph = owners.getValue(id).graphJson
+            changed += PublicationDelta.changedEnds(oldGraph, newGraph)
+        }
+        if (changed.isEmpty()) return
+        for (build in downstream) {
+            val original = owners.getValue(build.cardBuildId)
+            val hits = RaJsonCodec.decode<List<String>>(original.dependenciesJson).intersect(changed)
+            if (hits.isEmpty()) continue
+            val reasons = JSONArray(build.reviewReasons)
+            for (hit in hits.sorted()) {
+                val reason = JSONObject().put("chapter", row.chapterIndex).put("id", hit)
+                    .put("kind", if (before[hit] == after[hit]) "关联依赖" else "人物快照")
+                    .put("before", before[hit].orEmpty()).put("after", after[hit].orEmpty())
+                if ((0 until reasons.length()).none { reasons.getJSONObject(it).toString() == reason.toString() }) reasons.put(reason)
             }
-        } ?: false
+            buildDao.upsertBuild(build.copy(reviewReasons = reasons.toString()))
+        }
     }
 
     /** SCRIPT_READY 发布：切片/最终段/演绎/逐句声线一次性提交；CARDS_READY 不冒充可播。 */
@@ -468,13 +559,12 @@ class ChapterCardRepository(
         requestKey: String,
         generation: Long,
         guard: () -> Boolean = { true },
-    ): Boolean = withContext(Dispatchers.IO) {
-        generationGate.withPublication(publication.bookKey, generation) {
-            database.withTransaction {
-                if (!generationGate.isCurrent(publication.bookKey, generation) || !guard()) return@withTransaction false
+    ): Boolean = publish(null, publication, null, generation, publication.replaceExisting, null, guard)
+
+    private suspend fun writeScript(publication: ScriptPublication, generation: Long, digest: String): Boolean {
             val now = System.currentTimeMillis()
             val roster = chapterCardDao.get(publication.bookKey, publication.sourceKey, publication.chapterIndex, publication.contentHash)
-            if (roster?.status != "CARDS_READY" || (publication.expectedCardBuildId != null && roster.cardBuildId != publication.expectedCardBuildId)) return@withTransaction false
+            if (roster?.status != "CARDS_READY" || (publication.expectedCardBuildId != null && roster.cardBuildId != publication.expectedCardBuildId)) return false
             val currentBuild = buildDao.getBuild(
                 publication.bookKey, publication.sourceKey, publication.chapterIndex,
             )
@@ -482,11 +572,9 @@ class ChapterCardRepository(
                 currentBuild.contentHash == publication.contentHash &&
                 currentBuild.analysisId == publication.analysisId
             ) {
-                return@withTransaction true
+                return true
             }
-            buildDao.deleteSegments(publication.analysisId)
-            directionDao.deletePlansCompletely(directionDao.plansOfChapter(publication.bookKey, publication.chapterIndex)
-                .filter { it.analysisId == publication.analysisId }.map { it.id })
+            require(buildDao.getAnalysisById(publication.analysisId) == null) { "剧本原件 ID 冲突" }
             buildDao.upsertAnalysis(
                 RaChapterAnalysisEntity(
                     id = publication.analysisId,
@@ -497,7 +585,13 @@ class ChapterCardRepository(
                     resolverVersion = publication.resolverVersion,
                     status = "RESOLVED",
                     origin = publication.origin,
-                    batchId = null,
+                    batchId = roster.cardBuildId,
+                    cardBuildId = roster.cardBuildId,
+                    splitterVersion = ChapterSlicer.VERSION,
+                    expectedN = publication.slices.size,
+                    sliceDigest = PublicationProof.original(publication.slices),
+                    emptyReason = if (publication.slices.isEmpty()) PublicationProof.EMPTY else "",
+                    scriptDigest = digest,
                     modelId = publication.modelId,
                     createdAt = now,
                     updatedAt = now,
@@ -550,6 +644,8 @@ class ChapterCardRepository(
                     chapterIndex = publication.chapterIndex,
                     contentHash = publication.contentHash,
                     state = "SCRIPT_READY",
+                    cardBuildId = roster.cardBuildId,
+                    reviewReasons = currentBuild?.reviewReasons ?: "[]",
                     analysisId = publication.analysisId,
                     failReason = "",
                     attempts = currentBuild?.attempts ?: 0,
@@ -564,9 +660,7 @@ class ChapterCardRepository(
                     publication.contentHash, it, generation,
                 )
             }
-            true
-            }
-        } ?: false
+        return true
     }
 
     private suspend fun recountPresence(book: String, ids: Collection<String>) {

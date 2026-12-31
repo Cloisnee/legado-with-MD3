@@ -34,7 +34,6 @@ object CardVoiceMapping {
         if (gender !in setOf("男", "女")) return listOf(default)
         if (roleType == "特殊") return listOf(
             "特殊" to if (gender == "女") "特殊女" else "特殊男",
-            "核心" to tagPrefix("核心", gender, "青年"),
             default,
         )
         val ages = when (normalizeAge(age)) {
@@ -44,7 +43,7 @@ object CardVoiceMapping {
             "老年" -> listOf("老年", "中年", "青年")
             else -> listOf("青年")
         }
-        val pools = if (roleType == "路人") listOf("路人", "核心") else listOf("核心")
+        val pools = if (roleType == "路人") listOf("路人") else listOf("核心")
         return pools.flatMap { pool -> ages.map { pool to tagPrefix(pool, gender, it) } } + default
     }
 }

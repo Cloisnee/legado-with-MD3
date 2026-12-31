@@ -41,7 +41,7 @@ class VoiceDesignService(
             while (seen.add(next)) {
                 val card = cards.card(next)?.takeIf { it.bookKey == book && it.roleType == "核心" } ?: break
                 val old = cards.voice(next)
-                if (old?.locked == true || old.valid(book)) break
+                if (old?.locked == true || old?.source in setOf("user", "manual", "user-keep", "user-pool") || old.valid(book)) break
                 val doc = cards.document(card) ?: break
                 val from = doc.voiceFrom
                 if (preheat && (from != null || doc.base.bodyForm.value == "非人形")) break
@@ -89,7 +89,7 @@ class VoiceDesignService(
             val doc = cards.document(card)
             require(doc?.voiceFrom == null) { "借声角色请在源卡设计声线" }
             val old = cards.voice(id)
-            if (!manual && (old?.locked == true || old.valid(book))) return@schedule
+            if (!manual && (old?.locked == true || old?.source in setOf("user", "manual", "user-keep", "user-pool") || old.valid(book))) return@schedule
             val prompt = VoiceDesignPromptBuilder.build(card, doc)
             val ref = requireNotNull(route.design)
             check(routes.current()?.stamp == route.stamp) { "模型分配已改变，请重新选择" }
@@ -142,7 +142,7 @@ class VoiceDesignService(
                             if (clip != null) path = refs.save(book, id, clip)
                             db.withTransaction {
                                 val dao = db.characterCardDao
-                                check(dao.voice(id) == old && dao.cardByInternalId(id)?.bookKey == book && gate.isCurrent(book, generation)) { "声线已变更" }
+                                check(dao.voice(id) == old && dao.cardByInternalId(id)?.let { it.bookKey == book && it.cardRevision == card.cardRevision && it.roleType == "核心" && it.cardDocumentJson == card.cardDocumentJson } == true && gate.isCurrent(book, generation)) { "声线已变更" }
                                 check(routes.current()?.stamp == route.stamp) { "模型分配已改变，请重新选择" }
                                 val binding = (old ?: RaCardVoiceEntity(id, book)).copy(
                                     voiceMode = if (route.clone == null) "design_cloud" else "design_local",

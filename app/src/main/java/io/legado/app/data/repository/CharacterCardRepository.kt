@@ -604,7 +604,8 @@ class CharacterCardRepository(
             name == null -> "ALIAS_REMOVE" to "手动删除别名：$old"
             else -> "ALIAS_RENAME" to "别名「$old」修改为「$name」"
         }
-        recordChange(bookKey, id, card.lastChapter, op, reason, encodeAliases(document), encodeAliases(updated))
+        fun snapshot(doc: CardDocument) = RaJsonCodec.encode(mapOf("aliases" to doc.base.aliases.map { it.value }))
+        recordChange(bookKey, id, card.lastChapter, op, reason, snapshot(document), snapshot(updated))
     }
 
     /**

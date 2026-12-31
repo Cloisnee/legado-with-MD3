@@ -1,6 +1,11 @@
 package io.legado.app.help.readaloud.cardfirst
 
 import io.legado.app.constant.AppLog
+import io.legado.app.data.repository.FrozenCards
+import io.legado.app.data.repository.PublicationFence
+import io.legado.app.domain.model.readaloud.cards.CardExtraction
+import io.legado.app.utils.ChapterLabels
+import java.util.UUID
 import io.legado.app.data.entities.readaloud.RaCardVersionEntity
 import io.legado.app.data.entities.readaloud.RaDirectionLineEntity
 import io.legado.app.data.entities.readaloud.RaSegmentEntity
@@ -69,13 +74,22 @@ class CardFirstPipeline(
 
     suspend fun ensureCards(input: ChapterCardInput, priority: AiPriority): CardsOutcome =
         owners.cards(ownerKey(input), priority.foreground) { control ->
-            buildCards(input.copy(control = control), priority)
+            val frozen = freeze(input)
+            if (input.rebuildCards && chapterCards.build(input.bookKey, input.sourceKey, input.chapterIndex)?.state == "SCRIPT_READY") {
+                return@cards CardsOutcome.Failed("已有剧本，须完整重析")
+            }
+            prepareCards(input.copy(control = control), priority, frozen)
         }
 
-    private suspend fun buildCards(input: ChapterCardInput, priority: AiPriority): CardsOutcome =
+    private suspend fun freeze(input: ChapterCardInput): PublicationFence = chapterCards.fence(
+        input.bookKey, input.sourceKey, input.chapterIndex, buildUserConstraints(input.bookKey),
+    )
+
+    private suspend fun prepareCards(input: ChapterCardInput, priority: AiPriority, frozen: PublicationFence,
+        stage: ((FrozenCards) -> Unit)? = null): CardsOutcome =
         withContext(Dispatchers.IO) {
             if (!input.matchesContent()) return@withContext CardsOutcome.Stale
-            if (!input.rebuildCards) chapterCards.reusePublishedSource(
+            if (stage == null && !input.rebuildCards) chapterCards.reusePublishedSource(
                 input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash, input.generation,
             ) { input.matchesContent() }
             val existing = chapterCards.chapterCards(
@@ -88,30 +102,23 @@ class CardFirstPipeline(
             val slices = ChapterSlicer.slice(input.paragraphs)
             val label = runCatching { catalog.chapterShortLabel(input.bookUrl, input.chapterIndex) }
                 .getOrDefault(input.chapterLabel.ifBlank { "第${input.chapterIndex + 1}章" })
-            val requestKey = requestKey("cards", input)
-            if (slices.isEmpty()) {
-                val emptyPlan = CardPublicationPlan(
-                    cards = emptyList(), links = emptyList(), redirects = emptyList(),
-                    chapterInternalIds = emptyList(), tempMappings = emptyList(),
-                )
-                val ok = chapterCards.publishCards(
-                    plan = emptyPlan, bookKey = input.bookKey, sourceKey = input.sourceKey,
-                    chapterIndex = input.chapterIndex, contentHash = input.contentHash,
-                    requestKey = requestKey, s1Fingerprint = "empty", s2Fingerprint = "empty",
-                    checkpoint = null, generation = input.generation, replaceExisting = replacing, guard = {
-                        input.matchesContent() && raBuild.canUseGeneration(
-                            input.bookKey, input.chapterIndex, input.generation,
-                        )
-                    },
-                )
-                return@withContext if (ok) {
-                    val row = chapterCards.chapterCards(
-                        input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash,
-                    )
-                    if (row != null) CardsOutcome.Ready(row) else CardsOutcome.Failed("空章发布失败")
-                } else {
-                    CardsOutcome.Stale
+            val requestKey = "cards_${UUID.randomUUID()}"
+            suspend fun finish(candidate: FrozenCards): CardsOutcome {
+                if (stage != null) stage(candidate) else {
+                    val ok = chapterCards.publish(candidate, null, null, input.generation, replacing, frozen) {
+                        input.matchesContent() && raBuild.canUseGeneration(input.bookKey, input.chapterIndex, input.generation)
+                    }
+                    if (!ok) return CardsOutcome.Stale
+                    voiceCasting.preheat(input.bookKey, candidate.warm, input.generation)
                 }
+                return CardsOutcome.Ready(candidate.row)
+            }
+            if (slices.isEmpty()) {
+                if (input.paragraphs.isEmpty() || input.paragraphs.any { it.text.isNotBlank() }) return@withContext CardsOutcome.Failed("未确认正文为空")
+                val empty = CardPublicationPlan(emptyList(), emptyList(), redirects = emptyList(),
+                    chapterInternalIds = emptyList(), tempMappings = emptyList())
+                return@withContext finish(chapterCards.candidate(empty, input.bookKey, input.sourceKey, input.chapterIndex,
+                    input.contentHash, requestKey, "empty", "empty", null, slices, "", label, emptyMap(), emptySet()))
             }
 
             val stage1 = aiModels.queueRefs("stage1")
@@ -147,7 +154,7 @@ class CardFirstPipeline(
                     )
                 }
             }
-            val userConstraints = buildUserConstraints(input.bookKey)
+            val userConstraints = frozen.constraints
             val selectedIds = selected.all.mapTo(HashSet()) { it.internalId }
             val constraints = userConstraints.filter { it.internalId in selectedIds }.map { snapshot ->
                 CardPromptBuilder.Constraint(
@@ -170,7 +177,7 @@ class CardFirstPipeline(
             val historyIds = selected.all.map { it.cardId }
             val s1Fingerprint = sha256(
                 listOf(
-                    PROTOCOL, CardPrompts.SCHEMA_VERSION, ChapterSlicer.VERSION, input.contentHash,
+                    PROTOCOL, CardPrompts.SCHEMA_VERSION, ChapterSlicer.VERSION, input.contentHash, frozen.parent, input.bookKey, input.sourceKey, frozen.water,
                     sha256(prev), sha256(next),
                     cfg.stage1Prompt.ifBlank { CardPrompts.DEFAULT_S1 },
                     cfg.coreHistoryChapters, cfg.coreHistoryMaxCards,
@@ -401,52 +408,21 @@ class CardFirstPipeline(
                     decisions = decisions,
                     historyByOfficial = historyByOfficial,
                     historyByInternal = historyByInternal,
-                    nextCardNumber = chapterCards.nextCardNumber(input.bookKey),
+                    nextCardNumber = frozen.water,
                     requestKey = requestKey,
                     userConstraints = userConstraints,
-                    previousMappings = previousRow?.tempMapJson?.let { raw ->
-                        val map = JSONObject(raw)
-                        map.keys().asSequence().associateWith { tempId ->
-                            val value = map.getJSONObject(tempId)
-                            TempMapping(tempId, value.getString("internalId"), value.getString("cardId"), value.optString("decision", "A"))
-                        }
-                    }.orEmpty(),
+                    previousMappings = samePeople(input, extraction, previousRow?.cardBuildId),
                 )
             } catch (e: CardContractException) {
                 return@withContext CardsOutcome.Failed("发布计划被拒：${e.message}")
             }
-            val ok = chapterCards.publishCards(
-                plan = publication,
-                replaceExisting = replacing,
-                bookKey = input.bookKey,
-                sourceKey = input.sourceKey,
-                chapterIndex = input.chapterIndex,
-                contentHash = input.contentHash,
-                requestKey = requestKey,
-                s1Fingerprint = s1Fingerprint,
-                s2Fingerprint = s2Fingerprint,
-                slices = slices,
-                checkpoint = CardCheckpoint(
-                    stage = STAGE_CARDS_MATCHED,
-                    fingerprint = s2Fingerprint,
-                    payloadJson = encodeS2Draft(
-                        S2Draft(decisions, s2Fingerprint, s2ModelId, skipReasons.toSet()),
-                    ),
-                    modelId = s2ModelId,
-                ),
-                modelId = "S1:${draft.modelId};S2:$s2ModelId",
-                generation = input.generation,
-                guard = {
-                    input.matchesContent() && raBuild.canUseGeneration(
-                        input.bookKey, input.chapterIndex, input.generation,
-                    )
-                },
-            )
-            if (!ok) return@withContext CardsOutcome.Stale
-            voiceCasting.preheat(input.bookKey, publication.cards.filter { it.document.chapterPresence.isNotEmpty() }.map { it.internalId }, input.generation)
-            val row = chapterCards.chapterCards(
-                input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash,
-            ) ?: return@withContext CardsOutcome.Failed("CARDS_READY 读取失败")
+            val candidate = chapterCards.candidate(publication, input.bookKey, input.sourceKey, input.chapterIndex,
+                input.contentHash, requestKey, s1Fingerprint, s2Fingerprint, CardCheckpoint(
+                    STAGE_CARDS_MATCHED, s2Fingerprint, encodeS2Draft(S2Draft(decisions, s2Fingerprint, s2ModelId, skipReasons.toSet())), s2ModelId,
+                ), slices, "S1:${draft.modelId};S2:$s2ModelId", label, corpus.associate { it.internalId to it.document },
+                selectedIds + groupExpectations.flatMap { it.candidateIds }.mapNotNull(internalByOfficial::get))
+            val outcome = finish(candidate)
+            if (outcome !is CardsOutcome.Ready) return@withContext outcome
             if (extraction.newCards.isNotEmpty()) {
                 val requestedDecisions = groupExpectations.mapNotNull { decisions[it.tempId]?.decision }
                 val aCnt = requestedDecisions.count { it == "A" }
@@ -466,7 +442,7 @@ class CardFirstPipeline(
                 customPrompt = cfg.stage1Prompt.isNotBlank(),
                 cardIds = historyIds,
                 summary = "rev=${extraction.revisions.size},new=${extraction.newCards.size},skip=${skipReasons.size}",
-                outcome = "CARDS_READY",
+                outcome = if (stage == null) "CARDS_READY" else "CANDIDATE",
             )
             if (extraction.newCards.isNotEmpty()) {
                 recordDiagnostic(
@@ -479,10 +455,10 @@ class CardFirstPipeline(
                     customPrompt = cfg.stage2Prompt.isNotBlank(),
                     cardIds = groupExpectations.flatMap { it.candidateIds }.distinct(),
                     summary = "groups=${groups.size},skip=${skipReasons.size}",
-                    outcome = "CARDS_READY",
+                    outcome = if (stage == null) "CARDS_READY" else "CANDIDATE",
                 )
             }
-            CardsOutcome.Ready(row)
+            outcome
         }
 
     // ---------------- ensureScript ----------------
@@ -495,11 +471,19 @@ class CardFirstPipeline(
     private suspend fun buildScript(input: ChapterCardInput, priority: AiPriority): ScriptOutcome =
         withContext(Dispatchers.IO) {
             if (!input.matchesContent()) return@withContext ScriptOutcome.Stale
-            var cardsRow = chapterCards.chapterCards(
-                input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash,
-            )
+            if (!input.rebuildScript && !input.rebuildCards) chapterCards.reusePublishedSource(
+                input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash, input.generation, input.matchesContent)
+            var cardsRow = chapterCards.chapterCards(input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash)
+            val published = chapterCards.build(input.bookKey, input.sourceKey, input.chapterIndex)
+            val playable = published?.state == "SCRIPT_READY" && published.contentHash == input.contentHash && cardsRow != null
+            if (!input.rebuildCards && input.rebuildScript && !playable) return@withContext ScriptOutcome.Failed("仅剧本模式要求本源同正文的剧本与名册")
+            if (!input.rebuildCards && !input.rebuildScript && playable) {
+                return@withContext ScriptOutcome.Ready(chapterCards.scripts(requireNotNull(published?.analysisId)).size, fromCache = true)
+            }
+            val frozen = freeze(input)
+            var prepared: FrozenCards? = null
             if (cardsRow == null || input.rebuildCards) {
-                when (val outcome = ensureCards(input, priority)) {
+                when (val outcome = prepareCards(input, priority, frozen) { prepared = it }) {
                     is CardsOutcome.Ready -> cardsRow = outcome.chapterCards
                     is CardsOutcome.WaitingForModel -> return@withContext ScriptOutcome.WaitingForModel(outcome.reason)
                     is CardsOutcome.Failed -> return@withContext ScriptOutcome.Failed(outcome.reason)
@@ -507,20 +491,15 @@ class CardFirstPipeline(
                     CardsOutcome.Stale -> return@withContext ScriptOutcome.Stale
                 }
             }
-            val row = cardsRow
-            val published = chapterCards.build(input.bookKey, input.sourceKey, input.chapterIndex)
-            if (!input.rebuildScript && !input.rebuildCards && published?.state == "SCRIPT_READY" && published.contentHash == input.contentHash) {
-                return@withContext ScriptOutcome.Ready(chapterCards.scripts(published.analysisId.orEmpty()).size, fromCache = true)
-            }
+            val row = requireNotNull(cardsRow)
+            val candidate = prepared
             val cfg = config.load()
             val slices = ChapterSlicer.slice(input.paragraphs)
             val label = runCatching { catalog.chapterShortLabel(input.bookUrl, input.chapterIndex) }
                 .getOrDefault(input.chapterLabel)
-            val analysisId = SpeechIdentity.analysisId(
-                input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash, RESOLVER_VERSION,
-            )
-            val requestKey = requestKey("script", input)
-
+            val analysisId = "script_${UUID.randomUUID()}"
+            val requestKey = analysisId
+            fun current() = input.matchesContent() && raBuild.canUseGeneration(input.bookKey,input.chapterIndex,input.generation)
             if (slices.isEmpty()) {
                 val publication = ScriptPublication(
                     bookKey = input.bookKey,
@@ -537,46 +516,33 @@ class CardFirstPipeline(
                     replaceExisting = input.rebuildScript || input.rebuildCards,
                     expectedCardBuildId = row.cardBuildId,
                 )
-                val ok = chapterCards.publishScript(
-                    publication, requestKey, input.generation,
-                    guard = {
-                        input.matchesContent() && raBuild.canUseGeneration(
-                            input.bookKey, input.chapterIndex, input.generation,
-                        )
-                    },
-                )
+                if (input.paragraphs.isEmpty() || input.paragraphs.any { it.text.isNotBlank() }) return@withContext ScriptOutcome.Failed("未确认正文为空")
+                val ok = chapterCards.publish(candidate, publication, null, input.generation, input.rebuildCards, frozen, ::current)
                 return@withContext if (ok) ScriptOutcome.Ready(0) else ScriptOutcome.Stale
             }
 
-            val build = chapterCards.build(input.bookKey, input.sourceKey, input.chapterIndex)
-            if (!input.rebuildScript && !input.rebuildCards && build?.state == "SCRIPT_READY" && build.contentHash == input.contentHash) {
-                return@withContext ScriptOutcome.Ready(
-                    chapterCards.scripts(build.analysisId.orEmpty()).size, fromCache = true,
-                )
-            }
             val stage3 = aiModels.queueRefs("stage3")
             if (stage3.isEmpty()) {
                 return@withContext ScriptOutcome.WaitingForModel("阶段3·闭集话语归属 未配置模型")
             }
 
             val chapterIds = parseArray(row.cardIdsJson)
-            val versions = cards.versionsForBuild(input.bookKey, row.cardBuildId)
-                .filter { it.internalCardId in chapterIds }
-                .associateBy { it.internalCardId }
-            val cardViews = chapterIds.mapNotNull { internal ->
-                val card = cards.card(internal) ?: return@mapNotNull null
-                val version = versions[internal]
-                val document = version?.let { cards.decode(it.cardDocumentJson) }
-                    ?: cards.document(card)
-                    ?: return@mapNotNull null
+            val versions = (candidate?.plan?.cards?.map { pseudoVersion(it.cardId, it.internalId, it.document) }
+                ?: cards.versionsForBuild(input.bookKey, row.cardBuildId)).associateBy { it.internalCardId }
+            if (chapterIds.size != chapterIds.distinct().size) return@withContext ScriptOutcome.Failed("名册身份重复")
+            val documents = versions.mapValues { (_, v) -> cards.decode(v.cardDocumentJson)
+                ?: return@withContext ScriptOutcome.Failed("人物卡版本损坏：${v.cardId}") }
+            val cardViews = chapterIds.map { internal ->
+                val version = versions[internal] ?: return@withContext ScriptOutcome.Failed("名册缺少指定版本")
+                val document = documents.getValue(internal)
                 CardPromptProjector.scriptCard(
-                    cardId = card.cardId,
+                    cardId = version.cardId,
                     name = document.base.name.value,
                     roleType = document.base.roleType.value,
                     aliases = document.base.aliases.map { it.value },
                     gender = document.base.gender.value,
                     age = document.base.age.value,
-                ) to (internal to (version ?: pseudoVersion(card.cardId, internal, document)))
+                ) to (internal to version)
             }
             if (cardViews.isEmpty() && slices.any { it.dialogue } && chapterCards.overrides(input.bookKey, input.chapterIndex).isEmpty()) {
                 return@withContext ScriptOutcome.Failed("本章有对白，但没有可核实的发话人，请检查人物卡或重新建卡")
@@ -597,10 +563,10 @@ class CardFirstPipeline(
             }
             val fingerprint = sha256(
                 listOf(
-                    PROTOCOL, CardPrompts.SCHEMA_VERSION, ChapterSlicer.VERSION, input.contentHash,
+                    PROTOCOL, CardPrompts.SCHEMA_VERSION, ChapterSlicer.VERSION, input.contentHash, frozen.parent, input.bookKey, input.sourceKey, frozen.water,
                     sha256(prev), sha256(next),
                     cfg.stage3Prompt.ifBlank { CardPrompts.DEFAULT_S3 },
-                    versionsHash,
+                    versionsHash, row.s1Fingerprint, row.s2Fingerprint,
                     stage3.joinToString(",") { it.model.id },
                 ).joinToString("|"),
             )
@@ -662,9 +628,11 @@ class CardFirstPipeline(
             val emotionBySeq = HashMap<Int, String>()
             val instructionBySeq = HashMap<Int, String>()
             var seq = 0
+            if (finalScript.lines.map { it.sliceNo } != slices.map { it.sliceNo }) return@withContext ScriptOutcome.Failed("剧本原片覆盖错误")
+            val paragraphs = input.paragraphs.associateBy { it.index }
             finalScript.lines.forEach { line ->
-                val slice = slices.firstOrNull { it.sliceNo == line.sliceNo } ?: return@forEach
-                val paragraph = input.paragraphs.firstOrNull { it.index == slice.paragraphIndex } ?: return@forEach
+                val slice = slices[line.sliceNo - 1]
+                val paragraph = paragraphs[slice.paragraphIndex] ?: return@withContext ScriptOutcome.Failed("剧本段落缺失")
                 if (line.cardId == null) {
                     segments.add(
                         segment(
@@ -678,9 +646,8 @@ class CardFirstPipeline(
                     )
                 } else {
                     seq++
-                    val internal = officialToInternal[line.cardId] ?: return@forEach
-                    val document = versions[internal]?.cardDocumentJson?.let(cards::decode)
-                        ?: cards.card(internal)?.let { cards.document(it) }
+                    val internal = officialToInternal[line.cardId] ?: return@withContext ScriptOutcome.Failed("剧本人物越界")
+                    val document = documents.getValue(internal)
                     emotionBySeq[seq] = line.emotion
                     instructionBySeq[seq] = line.instruction
                     segments.add(
@@ -689,7 +656,7 @@ class CardFirstPipeline(
                             roleType = SpeechRoleType.Character,
                             characterId = internal,
                             seq = seq,
-                            surfaceName = document?.base?.name?.value.orEmpty(),
+                            surfaceName = document.base.name.value,
                             source = SpeechResolutionSource.Ai,
                         ),
                     )
@@ -698,19 +665,11 @@ class CardFirstPipeline(
             val overrides = chapterCards.overrides(input.bookKey, input.chapterIndex)
             val merged = CardSegmentMerger.merge(segments, emotionBySeq, instructionBySeq, overrides)
             val usedInternal = merged.mapNotNull { it.characterId }.distinct()
-            val usedCards = usedInternal.mapNotNull { internal ->
-                val card = cards.card(internal) ?: return@mapNotNull null
-                val document = versions[internal]?.cardDocumentJson?.let(cards::decode)
-                    ?: cards.document(card)
-                    ?: return@mapNotNull null
-                CardVoiceCasting.UsedCard(internal, document)
+            val usedCards = usedInternal.map { internal ->
+                CardVoiceCasting.UsedCard(internal, documents[internal] ?: return@withContext ScriptOutcome.Failed("人工目标不在当章名册"))
             }
-            val bindings = voiceCasting.ensureBindings(input.bookKey, usedCards, label, input.generation)
-                ?: return@withContext ScriptOutcome.Stale
-            val lines = merged.mapNotNull { segment ->
-                val cardId = segment.characterId ?: return@mapNotNull null
-                if (segment.roleType != SpeechRoleType.Character.storageValue) return@mapNotNull null
-                if (bindings[cardId] == null) return@mapNotNull null
+            val bindings = voiceCasting.planBindings(input.bookKey, usedCards, label, roster = documents)
+            val lines = merged.filter { it.roleType == SpeechRoleType.Character.storageValue && it.characterId != null }.map { segment ->
                 RaDirectionLineEntity(
                     planId = "",
                     segmentId = segment.id,
@@ -740,15 +699,9 @@ class CardFirstPipeline(
                 replaceExisting = input.rebuildScript || input.rebuildCards,
                 expectedCardBuildId = row.cardBuildId,
             )
-            val ok = chapterCards.publishScript(
-                publication, requestKey, input.generation,
-                guard = {
-                    input.matchesContent() && raBuild.canUseGeneration(
-                        input.bookKey, input.chapterIndex, input.generation,
-                    )
-                },
-            )
+            val ok = chapterCards.publish(candidate, publication, bindings, input.generation, input.rebuildCards, frozen, ::current)
             if (!ok) return@withContext ScriptOutcome.Stale
+            voiceCasting.afterCommit(input.bookKey, usedInternal, candidate?.warm.orEmpty(), input.generation)
             val charLines = merged.count { it.roleType == SpeechRoleType.Character.storageValue }
             AppLog.putAnalysis(
                 "【S3·$label】剧本完成：切片 ${slices.size}、人物台词 $charLines" +
@@ -809,9 +762,12 @@ class CardFirstPipeline(
 
     private suspend fun buildUserConstraints(
         bookKey: String,
-    ): List<CardUserConstraint> = cards.allCards(bookKey).map { view ->
-        val rows = planA.overrides(bookKey, view.internalId)
-        val voice = cards.voice(view.internalId)
+    ): List<CardUserConstraint> {
+        val overrides = planA.overridesOfBook(bookKey).groupBy { it.subjectKey }
+        val voices = cards.voicesOfBook(bookKey).associateBy { it.internalCardId }
+        return cards.allCards(bookKey).map { view ->
+        val rows = overrides[view.internalId].orEmpty()
+        val voice = voices[view.internalId]
         val lockedRows = rows.filter { it.locked && !it.deleted }
         val lockedValues = lockedRows.mapNotNull { row ->
             when (row.fieldKey) {
@@ -846,6 +802,27 @@ class CardFirstPipeline(
             lockedAliases = lockedAliases,
             deletedAliases = deletedAliases,
         )
+    }
+
+    }
+
+    /** A temporary ordinal has no identity value. Require a unique full name AND a shared original slice. */
+    private suspend fun samePeople(input: ChapterCardInput, extraction: CardExtraction, batch: String?): Map<String, TempMapping> {
+        if (batch == null) return emptyMap()
+        val old = cards.versionsForBuild(input.bookKey,batch).filter { v -> extraction.revisions.none { it.id == v.cardId } }
+            .associateWith { cards.decode(it.cardDocumentJson) ?: error("旧批次档案损坏") }
+        val candidates = extraction.newCards.mapNotNull { fresh ->
+            val clean = ChapterLabels.stripPasserbySuffix(fresh.base.name.value)
+            if (genericNameClassifier.isGeneric(clean)) return@mapNotNull null
+            val evidence = fresh.appearanceEv.flatMap { it.slices }.toSet()
+            val match = old.entries.singleOrNull { (_, doc) ->
+                val names = listOf(doc.base.name.value) + doc.base.aliases.map { it.value }
+                names.any { ChapterLabels.stripPasserbySuffix(it) == clean } &&
+                    doc.chapterPresence.any { e -> e.refs.any { it.ownerId == batch && it.sliceNo in evidence } }
+            }?.key ?: return@mapNotNull null
+            TempMapping(fresh.tempId, match.internalCardId, match.cardId, "A")
+        }
+        return candidates.groupBy { it.internalId }.values.mapNotNull { it.singleOrNull() }.associateBy { it.tempId }
     }
 
     private fun localA(card: NewCard, reason: String): MatchDecision = MatchDecision(
@@ -917,12 +894,10 @@ class CardFirstPipeline(
         return sha256(text).take(16).toULong(16).toLong()
     }
 
-    private fun ownerKey(input: ChapterCardInput) = CardBuildOwners.Key(
+    private suspend fun ownerKey(input: ChapterCardInput) = CardBuildOwners.Key(
         input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash, input.generation,
+        "${input.rebuildCards}:${input.rebuildScript}", chapterCards.build(input.bookKey,input.sourceKey,input.chapterIndex)?.publicationId,
     )
-
-    private fun requestKey(kind: String, input: ChapterCardInput): String =
-        "${kind}_${input.sourceKey.hashCode()}_${input.chapterIndex}_${input.contentHash.take(8)}_${input.generation}"
 
     private fun origin(priority: AiPriority): String =
         if (priority.level >= AiPriority.P3_BACKGROUND.level) "BACKGROUND_BATCH" else "FOREGROUND"

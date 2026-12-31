@@ -21,8 +21,12 @@ class FreshPublicationRoomTest {
         val name = "publication-test-${UUID.randomUUID()}.db"
         fun open() = Room.databaseBuilder(app, AppDatabase::class.java, name).allowMainThreadQueries().build()
         val row = RaChapterSliceEntity("cards_${UUID.randomUUID()}", "a", 0, 1, 0, 1, 0, 2, "好。")
+        suspend fun <T> withDb(block: suspend (AppDatabase) -> T): T {
+            val db = open()
+            return try { block(db) } finally { db.close() }
+        }
         try {
-            open().use { db ->
+            withDb { db ->
                 val sql = db.openHelper.writableDatabase
                 assertEquals(120, sql.version)
                 val pk = sortedMapOf<Int,String>()
@@ -42,7 +46,7 @@ class FreshPublicationRoomTest {
                 val collision = runCatching { db.chapterCardDao.insertSlices(listOf(row.copy(publishGen="unrelated"))) }
                 assertTrue(collision.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
             }
-            open().use { db ->
+            withDb { db ->
                 assertEquals(120,db.openHelper.writableDatabase.version)
                 assertEquals(listOf(row),db.chapterCardDao.slices("a", row.analysisId))
                 assertTrue(db.chapterCardDao.slices("b", row.analysisId).isEmpty())

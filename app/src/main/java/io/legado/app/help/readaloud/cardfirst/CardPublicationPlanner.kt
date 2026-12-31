@@ -98,6 +98,7 @@ class CardPublicationPlanner(
     private val chapterIndex: Int,
     private val contentHash: String,
     private val chapterLabel: String,
+    private val owner: String = "",
 ) {
 
     private fun refs(ev: List<Int>): List<CardRef> = ev.map { number ->
@@ -107,6 +108,7 @@ class CardPublicationPlanner(
             chapterIndex = chapterIndex,
             contentHash = contentHash,
             sliceNo = number,
+            ownerId = owner,
         )
     }
 
@@ -120,6 +122,9 @@ class CardPublicationPlanner(
         userConstraints: List<CardUserConstraint> = emptyList(),
         previousMappings: Map<String, TempMapping> = emptyMap(),
     ): CardPublicationPlan {
+        if (owner.isBlank()) return CardPublicationPlanner(bookKey, sourceKey, chapterIndex, contentHash, chapterLabel,
+            requestKey.also { require(it.isNotBlank()) }).plan(extraction, decisions, historyByOfficial, historyByInternal,
+            nextCardNumber, requestKey, userConstraints, previousMappings)
         val warnings = ArrayList<String>()
         val tempInternal = HashMap<String, String>()
         val tempCardId = HashMap<String, String>()

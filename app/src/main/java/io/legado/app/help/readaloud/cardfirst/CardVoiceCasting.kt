@@ -54,17 +54,49 @@ class CardVoiceCasting(
         if (usedCards.isEmpty()) return@withLock emptyMap()
         if (!generationGate.isCurrent(bookKey, generation)) return@withLock null
         designs?.ensureDesigned(bookKey, usedCards.map { it.internalId }, generation)
+        val planned = planBindings(bookKey, usedCards, chapterLabel, forceGenderRefresh)
+        if (planned.writes.isEmpty()) return@withLock planned.result
+        val saved = generationGate.withPublication(bookKey, generation) {
+            database.withTransaction {
+                if (!generationGate.isCurrent(bookKey, generation)) return@withTransaction false
+                if (planned.previous != cards.voicesOfBook(bookKey).associateBy { it.internalCardId }) return@withTransaction false
+                planned.writes.forEach { cards.bindVoice(it) }
+                true
+            }
+        } ?: false
+        if (!saved) null else planned.result
+    }
+
+    data class BindingPlan(
+        val previous: Map<String, RaCardVoiceEntity>,
+        val result: Map<String, RaCardVoiceEntity>,
+        val writes: List<RaCardVoiceEntity>,
+    )
+
+    suspend fun afterCommit(book: String, used: List<String>, warm: List<String>, generation: Long) {
+        designs?.ensureDesigned(book, used.distinct(), generation)
+        val remaining = warm.distinct() - used.toSet()
+        if (remaining.isNotEmpty()) preheat(book, remaining, generation)
+    }
+
+    /** No design, publication lock, DB write or cloud cleanup in the candidate phase. */
+    suspend fun planBindings(
+        bookKey: String,
+        usedCards: List<UsedCard>,
+        chapterLabel: String,
+        forceGenderRefresh: Boolean = true,
+        roster: Map<String, CardDocument> = usedCards.associate { it.internalId to it.document },
+    ): BindingPlan {
         val groups = runCatching { voicePool.loadActiveVoiceGroups() }.getOrDefault(emptyList())
         val tagEntries = runCatching { voicePool.loadActivePoolTagEntries() }.getOrDefault(emptyMap())
-        val existing = cards.voicesOfBook(bookKey).associateBy { it.internalCardId }.toMutableMap()
+        val previous = cards.voicesOfBook(bookKey).associateBy { it.internalCardId }
+        val existing = previous.toMutableMap()
         val dirty = LinkedHashSet<String>()
         val usage = existing.values.filter { it.voiceTag.isNotBlank() }
             .groupingBy { it.voiceTag }.eachCount().toMutableMap()
         val tagsByPool = groups.groupBy { it.effectiveRoleType() }
             .mapValues { (_, rows) -> rows.flatMap { it.tags }.distinct() }
         val now = System.currentTimeMillis()
-        var assigned = 0
-        var borrowed = 0
 
         fun pick(roleType: String, gender: String, age: String): String {
             CardVoiceMapping.fallbackPools(roleType, gender, age).forEach { (pool, prefix) ->
@@ -84,7 +116,6 @@ class CardVoiceCasting(
             val gender = document.base.gender.value
             val age = document.base.age.value
             val tag = pick(roleType, gender, age)
-            if (tag.isNotEmpty()) assigned++
             return RaCardVoiceEntity(
                 internalCardId = card.internalId,
                 bookKey = bookKey,
@@ -110,10 +141,10 @@ class CardVoiceCasting(
                 if (entity != null && entity.bookKey != bookKey) {
                     error("借声来源跨书：$internalId")
                 }
-                val document = entity?.let { cards.document(it) } ?: snapshot
+                val document = snapshot
                 val current = existing[internalId]
                 val gender = document.base.gender.value
-                if (current != null && current.locked) return current
+                if (current != null && (current.locked || current.source in setOf("user", "manual", "user-keep", "user-pool"))) return current
                 if (current != null && current.voiceMode != "pool") return current
                 if (current != null && current.voiceTag.isNotBlank()) {
                     // AI 修正真实性别：严格一卡一行原地换声；改名/类型变化不变声。
@@ -139,13 +170,12 @@ class CardVoiceCasting(
                         )
                         existing[internalId] = updated
                         dirty.add(internalId)
-                        if (tag.isNotEmpty()) assigned++
                         return updated
                     }
                     return current
                 }
                 val voiceFrom = document.voiceFrom
-                if (voiceFrom != null && voiceFrom != internalId) {
+                if (voiceFrom != null && voiceFrom != internalId && document.base.roleType.value == "核心") {
                     val sourceCard = usedCards.firstOrNull { it.internalId == voiceFrom }
                     val sourceBinding = if (sourceCard != null) {
                         bindingOf(sourceCard.internalId, sourceCard.document)
@@ -156,12 +186,11 @@ class CardVoiceCasting(
                             if (sourceEntity != null && sourceEntity.bookKey != bookKey) {
                                 error("借声来源跨书：$voiceFrom")
                             }
-                            val sourceDocument = sourceEntity?.let { cards.document(it) }
-                            if (sourceDocument == null) null else bindingOf(voiceFrom, sourceDocument)
+                            val sourceDocument = roster[voiceFrom] ?: sourceEntity?.let { cards.document(it) }
+                            if (sourceDocument?.base?.roleType?.value != "核心") null else bindingOf(voiceFrom, sourceDocument)
                         }
                     }
                     if (sourceBinding != null) {
-                        borrowed++
                         val copied = sourceBinding.copy(
                             internalCardId = internalId,
                             bookKey = bookKey,
@@ -191,20 +220,6 @@ class CardVoiceCasting(
         usedCards.forEach { card ->
             result[card.internalId] = bindingOf(card.internalId, card.document)
         }
-        if (dirty.isEmpty()) return@withLock result
-        val saved = generationGate.withPublication(bookKey, generation) {
-            database.withTransaction {
-                if (!generationGate.isCurrent(bookKey, generation)) return@withTransaction false
-                dirty.forEach { internalId ->
-                    val binding = existing[internalId] ?: return@forEach
-                    val current = cards.voice(internalId)
-                    val effective = if (current != null && (current.locked || current.voiceMode != "pool")) current else binding
-                    cards.bindVoice(effective)
-                    if (internalId in result) result[internalId] = effective
-                }
-                true
-            }
-        } ?: false
-        if (!saved) null else result
+        return BindingPlan(previous, result, dirty.map { existing.getValue(it) })
     }
 }

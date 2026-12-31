@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** 同章共用 owner；建卡逐书串行，S3 可在已冻结名册上独立完成。 */
 class CardBuildOwners {
-    data class Key(val bookKey: String, val sourceKey: String, val chapter: Int, val hash: String, val generation: Long)
+    data class Key(val bookKey: String, val sourceKey: String, val chapter: Int, val hash: String, val generation: Long, val intent: String = "auto", val parent: String? = null)
     private class Owner<T>(val control: AiRequestControl, val result: CompletableDeferred<T> = CompletableDeferred())
     private val lock = Any()
     private val cardOwners = HashMap<Key, Owner<CardsOutcome>>()
@@ -21,7 +21,7 @@ class CardBuildOwners {
         run(key, foreground, cardOwners) { control -> books.getOrPut(key.bookKey) { Mutex() }.withLock { block(control) } }
 
     suspend fun script(key: Key, foreground: Boolean, block: suspend (AiRequestControl) -> ScriptOutcome): ScriptOutcome =
-        run(key, foreground, scriptOwners, block)
+        run(key, foreground, scriptOwners) { control -> books.getOrPut(key.bookKey) { Mutex() }.withLock { block(control) } }
 
     private suspend fun <T> run(
         key: Key,
