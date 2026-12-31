@@ -64,6 +64,9 @@ data class RaChapterBuild(
     val attempts: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    val publicationId: String = "",
+    val cardBuildId: String = "",
+    val reviewReasons: String = "[]",
 )
 
 data class RaSegment(

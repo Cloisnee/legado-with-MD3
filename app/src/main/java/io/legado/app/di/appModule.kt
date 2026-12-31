@@ -40,6 +40,7 @@ import io.legado.app.data.repository.RaBookIdentityRepository
 import io.legado.app.data.repository.RaBuildGenerationGate
 import io.legado.app.data.repository.RaBookMaintenanceRepository
 import io.legado.app.data.repository.RaVisualRepository
+import io.legado.app.domain.model.readaloud.archive.ArchiveFilterStore
 import io.legado.app.help.readaloud.visual.VisualStyleStore
 import io.legado.app.help.readaloud.visual.ImageSynthClient
 import io.legado.app.data.repository.RaBuildRepository
@@ -432,6 +433,7 @@ val appModule = module {
     singleOf(::WordLibraryRepository)
     singleOf(::ReadAloudVoicePoolRepository)
     singleOf(::ReadAloudCatalogRepository)
+    singleOf(::ArchiveFilterStore)
     singleOf(::RaBookIdentityRepository)
     singleOf(::RaBuildGenerationGate)
     singleOf(::RaBuildRepository)

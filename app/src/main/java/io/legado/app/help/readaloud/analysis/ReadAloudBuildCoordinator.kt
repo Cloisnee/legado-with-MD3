@@ -351,37 +351,50 @@ class ReadAloudBuildCoordinator(
         soundscape.cancelDeferredAudio(s.bookKey, s.fence)
     }
 
-    fun reanalyzeChapters(bookUrl: String, chapters: Collection<Int>, rebuildCards: Boolean = false) {
-        val buildGeneration = raBuild.generation()
-        val selected = chapters.distinct().sorted()
-        scope.launch {
-            if (selected.isEmpty()) return@launch
-            val book = bookDao.getBook(bookUrl) ?: return@launch
-            val sourceKey = sourceKeyOf(book)
-            val bookKey = bookIdentity.keyOf(bookUrl, sourceKey, buildGeneration) ?: return@launch
-            if (!raBuild.canUseGeneration(bookKey, selected.first(), buildGeneration)) return@launch
-            stopBook(bookKey, "显式重新分析")
-            // 整批仅换代一次；删除书籍或新的重析批次仍可中止余下章节。
-            val generation = chapterCards.invalidateInFlight(bookKey)
-            for (chapterIndex in selected) try {
-                if (!raBuild.canUseGeneration(bookKey, chapterIndex, generation)) return@launch
-                val text = textProvider.load(book, chapterIndex, allowDownload = true) ?: continue
-                val label = catalog.chapterShortLabel(bookUrl, chapterIndex)
-                val input = ChapterCardInput(bookUrl, book.name, bookKey, sourceKey, chapterIndex, label,
-                    text.contentHash, text.paragraphs, text.prevText, text.nextText, generation,
-                    rebuildCards = rebuildCards, rebuildScript = true,
-                    matchesContent = { raBuild.canUseGeneration(bookKey, chapterIndex, generation) && text.matchesContent() })
-                when (val result = pipeline.ensureScript(input, AiPriority.P0_CURRENT)) {
-                    is ScriptOutcome.Ready -> _events.tryEmit(ReadyEvent(bookUrl, chapterIndex, true, ""))
-                    is ScriptOutcome.WaitingForModel -> AppLog.putAnalysis("【前台·$label】${result.reason}")
-                    is ScriptOutcome.Failed -> AppLog.putAnalysis("【前台·$label】${result.reason}")
-                    else -> Unit
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                AppLog.putAnalysis("【前台】重新分析失败：${error.localizedMessage}")
+    suspend fun reanalyzeChapters(plan: io.legado.app.domain.model.readaloud.v4.ChapterRerun,
+        onStep: (index: Int, completed: Int) -> Unit = { _, _ -> },
+    ) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val book = requireNotNull(bookDao.getBook(plan.url)) { "书籍已下架，无法读取正文" }
+        check(sourceKeyOf(book) == plan.source && bookIdentity.bookKeyOf(plan.url) == plan.book &&
+            bookIdentity.sourceKeyOf(plan.url) == plan.source) { "书源已变动，请重新预览" }
+        fun checkParent(current: io.legado.app.domain.model.readaloud.v4.RaChapterBuild?,
+            expected: io.legado.app.domain.model.readaloud.v4.RaChapterBuild) {
+            check(current?.publicationId == expected.publicationId && current.cardBuildId == expected.cardBuildId &&
+                current.analysisId == expected.analysisId && current.contentHash == expected.contentHash && current.state == expected.state) {
+                "第${expected.chapterIndex+1}章已换版，请重新预览"
             }
+        }
+        val now = raBuild.builds(plan.book,plan.source)
+        check(plan == io.legado.app.domain.model.readaloud.v4.ChapterRerun.preview(plan.url,plan.book,plan.source,
+            now,plan.selected,plan.full,plan.extend)) { "预览已变化，请重新确认" }
+        stopBook(plan.book, "显式重新分析").forEach { it.join() }
+        val generation = chapterCards.invalidateInFlight(plan.book)
+        for ((n,parent) in plan.parents.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            val ch = parent.chapterIndex
+            onStep(ch,n)
+            check(raBuild.canUseGeneration(plan.book,ch,generation)) { "重析已中止" }
+            val text = requireNotNull(textProvider.load(book,ch,allowDownload = false)) { "本章正文未缓存或读取失败" }
+            checkParent(raBuild.getBuild(plan.book,plan.source,ch),parent)
+            check(parent.contentHash == text.contentHash) { "正文已变化，请重新确认" }
+            requireNotNull(chapterCards.chapterCards(plan.book,plan.source,ch,text.contentHash)) { "名册已失效" }
+            val script = parent.state == io.legado.app.domain.model.readaloud.v4.RaChapterState.SCRIPT_READY
+            val input = ChapterCardInput(plan.url,book.name,plan.book,plan.source,ch,catalog.chapterShortLabel(plan.url,ch),
+                text.contentHash,text.paragraphs,text.prevText,text.nextText,generation,
+                rebuildCards = plan.full, rebuildScript = script, expectedParent = parent.publicationId,
+                matchesContent = { raBuild.canUseGeneration(plan.book,ch,generation) && text.matchesContent() })
+            if (script) when (val result = pipeline.ensureScript(input,AiPriority.P0_CURRENT)) {
+                is ScriptOutcome.Ready -> Unit
+                is ScriptOutcome.Failed -> error(result.reason)
+                is ScriptOutcome.WaitingForModel -> error(result.reason)
+                else -> error("剧本未提交：请求已取消或版本变化")
+            } else when (val result = pipeline.ensureCards(input,AiPriority.P0_CURRENT)) {
+                is CardsOutcome.Ready -> Unit
+                is CardsOutcome.Failed -> error(result.reason)
+                is CardsOutcome.WaitingForModel -> error(result.reason)
+                else -> error("名册未提交：请求已取消或版本变化")
+            }
+            _events.tryEmit(ReadyEvent(plan.url,ch,true,""))
         }
     }
 

@@ -477,25 +477,31 @@ class CardTemporalRoomTest {
             val voice = f.room.cards.voice(original.internalId)
             f.status = { if (it.getString("model") == "stage1") 401 else 200 }
             val firstGeneration = f.room.chapters.invalidateInFlight(f.bookKey)
-            assertTrue(f.pipeline.ensureCards(f.input(text = "林砚又称林砚重建，他说道：“你好。”").copy(generation = firstGeneration, rebuildCards = true), AiPriority.P0_CURRENT) is CardsOutcome.WaitingForModel)
+            assertTrue(f.pipeline.ensureScript(f.input(text = "林砚又称林砚重建，他说道：“你好。”").copy(generation = firstGeneration, rebuildCards = true), AiPriority.P0_CURRENT) is ScriptOutcome.WaitingForModel)
             assertEquals("SCRIPT_READY", f.room.chapters.build(f.bookKey, f.sourceKey, 0)?.state)
             assertEquals(segments, f.room.builds.segmentsOfChapter(f.bookKey, f.sourceKey, 0))
             assertEquals("CARDS_READY", f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1).contentHash)?.status)
             f.status = { 200 }
-            f.response = { request -> if (request.getString("model") == "stage1") f.newCardResponse("林砚重建") else f.defaultResponse(request) }
+            f.response = { request -> if (request.getString("model") == "stage1") response(person(f, "林砚重建").apply {
+                getJSONObject("base").put("alias", JSONObject().put("value","林砚").put("ev",JSONArray().put(1)).put("reason","本章点明林砚又称林砚重建"))
+            }) else f.defaultResponse(request) }
             val generation = f.room.chapters.invalidateInFlight(f.bookKey)
-            val result = f.pipeline.ensureCards(f.input(text = "林砚又称林砚重建，他说道：“你好。”").copy(generation = generation, rebuildCards = true), AiPriority.P0_CURRENT)
-            assertTrue(result.toString(), result is CardsOutcome.Ready)
+            val result = f.pipeline.ensureScript(f.input(text = "林砚又称林砚重建，他说道：“你好。”").copy(generation = generation, rebuildCards = true), AiPriority.P0_CURRENT)
+            assertTrue(result.toString(), result is ScriptOutcome.Ready)
             val replacement = f.room.cards.cards(f.bookKey).single()
             assertEquals(original.internalId, replacement.internalId)
             assertEquals(original.cardId, replacement.cardId)
-            assertEquals("林砚重建", replacement.displayName)
+            val updated = requireNotNull(f.room.chapters.build(f.bookKey, f.sourceKey, 0))
+            assertEquals("SCRIPT_READY",updated.state)
+            assertEquals("林砚重建", f.room.cards.versionsForBuild(f.bookKey, updated.cardBuildId).single().displayName)
             assertEquals(voice, f.room.cards.voice(original.internalId))
-            assertEquals("STALE", f.room.chapters.publishedRow(f.bookKey, f.sourceKey, 1, f.input(1).contentHash)?.status)
-            assertEquals("STALE", f.room.chapters.build(f.bookKey, f.sourceKey, 1)?.state)
-            assertNull(f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1).contentHash))
-            assertTrue(f.room.cards.currentVersionsAt(f.bookKey, 1).isEmpty())
-            assertEquals(0, replacement.currentChapter)
+            assertEquals("CARDS_READY", f.room.chapters.publishedRow(f.bookKey, f.sourceKey, 1, f.input(1).contentHash)?.status)
+            val later = requireNotNull(f.room.chapters.build(f.bookKey, f.sourceKey, 1))
+            assertEquals("CARDS_READY", later.state)
+            assertTrue(JSONArray(later.reviewReasons).getJSONObject(0).getString("id") == original.internalId)
+            assertEquals(later.cardBuildId, f.room.chapters.chapterCards(f.bookKey, f.sourceKey, 1, f.input(1).contentHash)?.cardBuildId)
+            assertEquals(original.internalId, f.room.cards.currentVersionsAt(f.bookKey, 1).single().internalCardId)
+            assertEquals(1, replacement.currentChapter)
         }
     }
 
@@ -513,13 +519,13 @@ class CardTemporalRoomTest {
                 } else f.defaultResponse(request)
             }
             val generation = f.room.chapters.invalidateInFlight(f.bookKey)
-            val owner = async(Dispatchers.IO) { f.pipeline.ensureCards(f.input().copy(generation = generation, rebuildCards = true), AiPriority.P0_CURRENT) }
+            val owner = async(Dispatchers.IO) { f.pipeline.ensureScript(f.input().copy(generation = generation, rebuildCards = true), AiPriority.P0_CURRENT) }
             assertTrue(withContext(Dispatchers.IO) { arrived.await(8, TimeUnit.SECONDS) })
             try {
                 f.planA.setOverride(f.bookKey, original.internalId, "name", "用户最新名", false, true)
                 f.room.cards.updateDisplayName(f.bookKey, original.internalId, "用户最新名")
             } finally { release.countDown() }
-            assertEquals(CardsOutcome.Stale, withTimeout(15_000) { owner.await() })
+            assertEquals(ScriptOutcome.Stale, withTimeout(15_000) { owner.await() })
             assertEquals("用户最新名", f.room.cards.card(original.internalId)?.displayName)
             assertEquals("SCRIPT_READY", f.room.chapters.build(f.bookKey, f.sourceKey, 0)?.state)
         }
@@ -528,10 +534,21 @@ class CardTemporalRoomTest {
     @Test fun manualBatchDeduplicatesAndRunsAscendingWithoutInvalidatingItsNextChapter() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             f.cacheChapters(0..2)
+            for (ch in 0..2) {
+                val text = requireNotNull(f.textProvider.load(f.book,ch,false))
+                val input = f.input(ch).copy(contentHash=text.contentHash,paragraphs=text.paragraphs)
+                assertTrue(f.pipeline.ensureScript(input,AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            }
+            val before = f.room.builds.builds(f.bookKey,f.sourceKey)
+            val plan = io.legado.app.domain.model.readaloud.v4.ChapterRerun.preview(f.book.bookUrl,f.bookKey,f.sourceKey,
+                before,listOf(2,0,2,1),true,false)
+            assertEquals(listOf(0,1,2),plan.parents.map { it.chapterIndex })
+            f.requests.clear()
             val events = async(start = CoroutineStart.UNDISPATCHED) {
                 withTimeout(30_000) { f.coordinator.events.take(3).toList() }
             }
-            f.coordinator.reanalyzeChapters(f.book.bookUrl, listOf(2, 0, 2, 1), rebuildCards = true)
+            f.coordinator.reanalyzeChapters(plan)
+            for (row in before) assertNotEquals(row.publicationId, f.room.chapters.build(f.bookKey,f.sourceKey,row.chapterIndex)?.publicationId)
             assertEquals(listOf(0, 1, 2), events.await().map { it.chapterIndex })
             assertEquals(3, f.requests.count { it.getString("model") == "stage3" })
             for (ch in 0..2) assertEquals("SCRIPT_READY", f.room.chapters.build(f.bookKey, f.sourceKey, ch)?.state)

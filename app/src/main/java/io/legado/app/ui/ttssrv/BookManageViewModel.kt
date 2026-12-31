@@ -1,5 +1,8 @@
 package io.legado.app.ui.ttssrv
 
+import io.legado.app.domain.model.readaloud.v4.ChapterRerun
+import io.legado.app.domain.model.readaloud.v4.RaChapterBuild
+import io.legado.app.domain.model.readaloud.v4.RaChapterState
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -44,6 +47,10 @@ data class BookManageUiState(
     val removalMessage: String? = null,
     val removalConfirm: Boolean = false,
     val removing: Boolean = false,
+    val roots: List<RaChapterBuild> = emptyList(),
+    val rerunMessage: String? = null,
+    val running: Boolean = false,
+    val failure: String = "",
 ) {
     val currentBookName: String
         get() = books.firstOrNull { it.bookKey == currentBookKey }?.name ?: "默认"
@@ -87,8 +94,14 @@ class BookManageViewModel : ViewModel() {
         this.initialChapter = initialChapter
     }
 
+    private var loadSeq = 0L
+    private var lineSeq = 0L
+    private var opening: kotlinx.coroutines.Job? = null
     fun load() {
-        viewModelScope.launch {
+        val seq = ++loadSeq
+        opening?.cancel()
+        opening = viewModelScope.launch {
+            try {
             _uiState.update { it.copy(loading = true) }
             val list = catalog.booksWithData()
             var key = if (externalBookUrl != null) {
@@ -104,10 +117,21 @@ class BookManageViewModel : ViewModel() {
             val summary = list.firstOrNull { it.bookKey == bookKey }
             val bookUrl = externalBookUrl ?: summary?.bookUrl.orEmpty()
             val sourceKey = if (embedded) catalog.sourceKeyByBookUrl(bookUrl).orEmpty() else summary?.sourceKey.orEmpty()
+            val roots = if (bookKey.isBlank() || sourceKey.isBlank()) emptyList() else raBuild.builds(bookKey,sourceKey)
+                .filter { it.state == RaChapterState.CARDS_READY || it.state == RaChapterState.SCRIPT_READY }
+            val failure = when {
+                bookKey.isBlank() -> "尚未选择有分析记录的书籍"
+                summary == null -> "书籍记录失效，请重新选择"
+                sourceKey.isBlank() -> "没有可用的书源，请重新选择"
+                roots.isEmpty() -> "当前来源还没有已发布章节"
+                else -> ""
+            }
             val records = if (bookKey.isBlank()) emptyList() else characters.characters(bookKey)
             val lineCounts = if (bookKey.isBlank()) emptyMap() else raBuild.lineCounts(bookKey, sourceKey)
             val chapters = if (embedded) listOfNotNull(initialChapter).filter { it in lineCounts } else lineCounts.keys.sorted()
-            val resolvedChapters = if (bookUrl.isBlank()) emptyMap() else catalog.resolvedChapters(bookUrl)
+            val resolvedChapters = if (bookKey.isBlank()) emptyMap() else catalog.resolvedChapters(bookUrl)
+                .ifEmpty { catalog.resolvedChaptersByBookKey(bookKey) }
+            if (seq != loadSeq) return@launch
             val previous = _uiState.value.selectedChapter
             val selected = when {
                 embedded -> initialChapter
@@ -116,7 +140,7 @@ class BookManageViewModel : ViewModel() {
             }
             _uiState.update {
                 it.copy(
-                    books = list,
+                    books = list, roots = roots, failure = failure,
                     currentBookKey = bookKey,
                     currentBookUrl = bookUrl,
                     currentSourceKey = sourceKey,
@@ -128,6 +152,8 @@ class BookManageViewModel : ViewModel() {
                 )
             }
             reloadLines()
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { if (seq == loadSeq) _uiState.update { it.copy(loading=false,failure="读取失败：${e.localizedMessage}") } }
         }
     }
 
@@ -163,6 +189,7 @@ class BookManageViewModel : ViewModel() {
     }
 
     private suspend fun reloadLines() {
+        val request = ++lineSeq
         val state = _uiState.value
         val ch = state.selectedChapter
         if (ch == null || state.currentBookKey.isBlank()) {
@@ -176,13 +203,9 @@ class BookManageViewModel : ViewModel() {
         val directionLines = analysisId?.let { id ->
             raDirection.plan(id, "LINE_PERFORMANCE")?.let { plan -> raDirection.lines(plan.id) }
         }.orEmpty().associateBy { it.segmentId }
-        val charactersRaw = characters.charactersRaw(state.currentBookKey).associateBy { it.id }
-        val finalIdCache = HashMap<String, String>()
-        suspend fun displayNameOf(characterId: String?): String {
-            if (characterId.isNullOrBlank()) return ""
-            val finalId = finalIdCache.getOrPut(characterId) { characters.finalCharacterId(characterId) }
-            return charactersRaw[finalId]?.displayName.orEmpty()
-        }
+        val names = state.records.associate { it.id to it.name }
+        val redirect = GlobalContext.get().get<io.legado.app.data.repository.CharacterCardRepository>().redirectIndex(state.currentBookKey)
+        fun displayNameOf(characterId: String?): String = names[redirect[characterId] ?: characterId].orEmpty()
         val rows = segments.mapIndexed { index, segment ->
             val displayName = if (segment.roleType == SpeechRoleType.Narrator) {
                 "旁白"
@@ -203,7 +226,7 @@ class BookManageViewModel : ViewModel() {
             )
         }
         _uiState.update {
-            if (it.currentBookKey == state.currentBookKey && it.selectedChapter == ch && it.currentSourceKey == state.currentSourceKey)
+            if (request == lineSeq && it.currentBookKey == state.currentBookKey && it.selectedChapter == ch && it.currentSourceKey == state.currentSourceKey)
                 it.copy(lines = rows, chapterCardIds = chapterCardIds) else it
         }
     }
@@ -300,20 +323,31 @@ class BookManageViewModel : ViewModel() {
         }
     }
 
-    fun reanalyze(chapters: Collection<Int>, rebuildCards: Boolean = false) {
-        viewModelScope.launch {
-            val url = externalBookUrl ?: _uiState.value.currentBookUrl
-            if (url.isBlank()) {
-                _effects.tryEmit("无法定位该书数据（先朗读一次以建立章节缓存）")
-                return@launch
+    private var batch: kotlinx.coroutines.Job? = null
+    fun dismissBatch() {
+        if (_uiState.value.running) batch?.cancel() else _uiState.update { it.copy(rerunMessage = null) }
+    }
+    fun reanalyze(plan: ChapterRerun) {
+        if (batch?.isActive == true) return
+        val state = _uiState.value
+        if (state.currentBookKey != plan.book || state.currentSourceKey != plan.source) return
+        batch = viewModelScope.launch {
+            var done = 0
+            var current = plan.parents.first().chapterIndex
+            val total = plan.parents.size
+            _uiState.update { it.copy(running = true,rerunMessage = "核对预览…") }
+            val message = try {
+                GlobalContext.get().get<ReadAloudBuildCoordinator>().reanalyzeChapters(plan) { chapter, completed ->
+                    current = chapter; done = completed
+                    _uiState.update { it.copy(rerunMessage = "已完成 $completed / $total · 正在重析 ${chLabel(chapter)}") }
+                }
+                "已完成 $total 章"
+            } catch (e: Exception) {
+                val why = if (e is kotlinx.coroutines.CancellationException) "已取消" else e.localizedMessage.orEmpty()
+                "已完成 $done 章，${chLabel(current)} 中止：$why。其余 ${total-done-1} 章未开始。"
             }
-            val ok = runCatching {
-                val scheduler: ReadAloudBuildCoordinator = GlobalContext.get().get()
-                scheduler.reanalyzeChapters(url, chapters, rebuildCards)
-            }.onFailure { AppLog.put("重析入队失败: ${it.localizedMessage}", it) }.isSuccess
-            _effects.tryEmit(
-                if (ok) "已提交重新分析（${chapters.size} 章）" else "重析提交失败，请查看日志",
-            )
+            _uiState.update { it.copy(running = false,rerunMessage = message) }
+            load()
         }
     }
 

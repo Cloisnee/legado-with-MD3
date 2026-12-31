@@ -36,6 +36,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import io.legado.app.data.repository.CardArchiveRow
 import io.legado.app.data.repository.CharacterCardRepository
+import io.legado.app.data.repository.ReadAloudCatalogRepository
+import io.legado.app.domain.model.readaloud.archive.ArchiveFilter
+import io.legado.app.domain.model.readaloud.archive.ArchiveFilterState
+import io.legado.app.domain.model.readaloud.archive.ArchiveFilterStore
+import io.legado.app.domain.model.readaloud.archive.ArchiveRoster
+import io.legado.app.domain.model.readaloud.archive.ArchiveScope
 import io.legado.app.ui.theme.adaptiveHorizontalPadding
 import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.ui.widget.components.SearchBar
@@ -45,8 +51,11 @@ import io.legado.app.ui.widget.components.topbar.GlassMediumFlexibleTopAppBar
 import io.legado.app.ui.widget.components.topbar.TopBarActionButton
 import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -55,6 +64,9 @@ import org.koin.androidx.compose.koinViewModel
 @androidx.compose.runtime.Stable
 data class BookCharacterArchiveUiState(
     val rows: ImmutableList<CardArchiveRow> = persistentListOf(),
+    val roster: ArchiveRoster? = null,
+    val chapters: ImmutableMap<Int, String> = persistentMapOf(),
+    val filter: ArchiveFilterState = ArchiveFilterState(),
     val loading: Boolean = true,
     val error: String = "",
 )
@@ -66,30 +78,49 @@ sealed interface BookCharacterArchiveIntent {
 class BookCharacterArchiveViewModel(
     private val cards: CharacterCardRepository,
     private val visual: io.legado.app.data.repository.RaVisualRepository,
+    private val catalog: ReadAloudCatalogRepository,
+    private val filters: ArchiveFilterStore,
 ) : ViewModel() {
     private val _state = MutableStateFlow(BookCharacterArchiveUiState())
     val state = _state.asStateFlow()
 
+    private var request = 0L
+    private var loading: kotlinx.coroutines.Job? = null
     fun onIntent(intent: BookCharacterArchiveIntent) {
+        val token = ++request
+        loading?.cancel()
         when (intent) {
-            is BookCharacterArchiveIntent.Load -> viewModelScope.launch {
-                _state.value = BookCharacterArchiveUiState(loading = true)
+            is BookCharacterArchiveIntent.Load -> loading = viewModelScope.launch {
+                _state.value = _state.value.takeIf { it.roster?.scope?.bookKey == intent.bookKey }?.copy(loading=true,error="") ?: BookCharacterArchiveUiState()
                 try {
+                    val summary = catalog.booksWithData().firstOrNull { it.bookKey == intent.bookKey }
+                    val roster = cards.archiveRoster(intent.bookKey, summary?.sourceKey.orEmpty())
+                    val labels = visual.archiveLabels(intent.bookKey)
                     val rows = cards.archiveRows(intent.bookKey)
-                    val gallery = runCatching { visual.gallery(intent.bookKey).portraits.associate { it.id to it.path } }
-                        .getOrDefault(emptyMap())
+                    val gallery = visual.archiveCovers(intent.bookKey)
+                    if (request != token) return@launch
                     _state.value = BookCharacterArchiveUiState(
                         rows.map { it.copy(portraitPath = gallery[it.internalId].orEmpty().ifBlank { it.portraitPath }) }
                             .toImmutableList(),
+                        roster = roster,
+                        chapters = labels.toImmutableMap(),
+                        filter = filters.get(roster.scope),
                         loading = false,
                     )
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
                     throw cancel
                 } catch (error: Exception) {
-                    _state.value = BookCharacterArchiveUiState(loading = false, error = error.localizedMessage.orEmpty())
+                    if (request == token) _state.value = _state.value.copy(loading = false, error = error.localizedMessage ?: "读取失败")
                 }
             }
         }
+    }
+
+    /** 只有确认才进这里；两个页面共用同一作用域的已提交条件。 */
+    fun commit(scope: ArchiveScope, value: ArchiveFilterState) {
+        if (scope != _state.value.roster?.scope) return
+        filters.put(scope, value)
+        _state.value = _state.value.copy(filter = value)
     }
 }
 
@@ -104,10 +135,15 @@ fun BookCharacterArchiveRouteScreen(
     LaunchedEffect(bookKey) { vm.onIntent(BookCharacterArchiveIntent.Load(bookKey)) }
     var query by rememberSaveable(bookKey) { mutableStateOf("") }
     var search by rememberSaveable(bookKey) { mutableStateOf(false) }
-    val filtered = state.rows.filter { row ->
+    var filtering by rememberSaveable(bookKey) { mutableStateOf(false) }
+    val roster = state.roster
+    val chapterLabel: (Int) -> String = { index -> state.chapters[index] ?: "第 ${index + 1} 章" }
+    val matched = roster?.let { ArchiveFilter.apply(it, state.filter) }?.toHashSet()
+    val matches = state.rows.filter { row ->
         query.isBlank() || listOf(row.displayName, row.officialId, row.roleType, row.gender, row.ageBand,
             row.voiceLabel, row.aliases.joinToString(" "), row.summary).any { it.contains(query, ignoreCase = true) }
-    }
+    }.mapTo(hashSetOf()) { it.internalId }
+    val filtered = state.rows.filter { it.internalId in matches && (matched == null || it.internalId in matched) }
     AppScaffold(
         topBar = {
             GlassMediumFlexibleTopAppBar(
@@ -120,6 +156,7 @@ fun BookCharacterArchiveRouteScreen(
                         imageVector = Icons.Default.Search,
                         contentDescription = "搜索",
                     )
+                    if (roster != null) ArchiveFilterAction(state.filter, onClick = { filtering = true })
                 },
             )
         },
@@ -131,13 +168,28 @@ fun BookCharacterArchiveRouteScreen(
                 onQueryChange = { query = it },
                 placeholder = "搜索人物/编号/别名/声线",
             )
+            ArchiveAppliedChips(state.filter, chapterLabel, onOpen = { filtering = true },
+                onChapter = { roster?.let { vm.commit(it.scope, state.filter.withChapter(null)) } }, onType = { type ->
+                    roster?.let { vm.commit(it.scope, state.filter.withoutType(type)) }
+                })
+            if (roster != null && ArchiveFilter.chapterLost(roster, state.filter)) {
+                AppText("已选章节已不在当前来源名册里，请重新选择章节或看全部。",
+                    Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = LegadoTheme.colorScheme.error)
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (state.loading) item { AppText("正在读取人物卡…", Modifier.padding(12.dp)) }
-                else if (state.error.isNotBlank()) item { AppText("读取失败：${state.error}", Modifier.padding(12.dp)) }
-                else if (filtered.isEmpty()) item { AppText(if (state.rows.isEmpty()) "暂无人物档案" else "没有匹配的人物档案", Modifier.padding(12.dp)) }
+                else if (state.error.isNotBlank()) item { AppText("读取失败：${state.error} · 重试", Modifier.clickable { vm.onIntent(BookCharacterArchiveIntent.Load(bookKey)) }.padding(12.dp)) }
+                else if (filtered.isEmpty()) item {
+                    val reason = when {
+                        state.rows.isEmpty() -> "暂无人物档案"
+                        roster != null && ArchiveFilter.chapterLost(roster, state.filter) -> "已选章节已移除，没有可显示的人"
+                        else -> "没有符合筛选的人物档案"
+                    }
+                    AppText(reason, Modifier.padding(12.dp))
+                }
                 items(filtered, key = { it.internalId }) { row ->
                     GlassCard(Modifier.fillMaxWidth().clickable { onOpenCharacter(row.internalId) }) {
                         Row(
@@ -178,6 +230,12 @@ fun BookCharacterArchiveRouteScreen(
                     }
                 }
             }
+        }
+    }
+    if (filtering) roster?.let { active ->
+        ArchiveFilterSheet(active, chapterLabel, state.filter, onDismiss = { filtering = false }, visible = matches::contains) {
+            vm.commit(active.scope, it)
+            filtering = false
         }
     }
 }

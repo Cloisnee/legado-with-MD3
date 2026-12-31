@@ -16,6 +16,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import io.legado.app.domain.model.readaloud.v4.ChapterRerun
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.platform.testTag
@@ -176,11 +177,14 @@ fun BookManageScreen(
 
     var showReanalysis by remember(state.currentBookKey, hostTab, embedded) { mutableStateOf(false) }
     if (showReanalysis) ChapterRerunSheet(hostTab == 2, state.chapters, state.selectedChapter, ::chFullTitle,
-        dismiss = { showReanalysis = false }) { selected, rebuild ->
+        dismiss = { showReanalysis = false }, snapshot = state.takeIf { hostTab == 1 },
+        execute = { showReanalysis = false; vm.reanalyze(it) }) { selected, _ ->
         showReanalysis = false
-        if (hostTab == 1) vm.reanalyze(selected, rebuild)
-        else plan.onIntent(io.legado.app.feature.audiovisual.PlanIntent.Rerun(selected))
+        if (hostTab == 2) plan.onIntent(io.legado.app.feature.audiovisual.PlanIntent.Rerun(selected))
     }
+    AppAlertDialog(show = state.rerunMessage != null, onDismissRequest = { if (!state.running) vm.dismissBatch() },
+        title = "章节重析", text = state.rerunMessage.orEmpty(), confirmText = if (state.running) "停止重析" else "知道了",
+        onConfirm = vm::dismissBatch, dismissText = "", onDismiss = { if (!state.running) vm.dismissBatch() })
 
     LaunchedEffect(Unit) {
         vm.configure(externalBookUrl, embedded, initialChapter)
@@ -410,10 +414,13 @@ fun BookManageScreen(
                         AudioVisualRoute(state.currentBookKey, state.currentBookUrl, state.currentSourceKey,
                             state.selectedChapter, plan)
                     }
+                } else if (state.failure.isNotBlank() || state.loading && state.lines.isEmpty()) {
+                    item(key = "load-result") { TinyClickableSettingItem(title = state.failure.ifBlank { "正在读取章节…" },
+                        description = if (state.loading) "" else "点击重新读取", onClick = { if (!state.loading) vm.load() }) }
                 } else if (state.chapters.isEmpty()) {
                     item(key = "empty") {
                         TinyClickableSettingItem(
-                            title = "暂无剧本",
+                            title = if (state.roots.isEmpty()) "暂无剧本" else "仅有人物名册，尚未生成剧本",
                             description = "朗读分析产出后自动出现（当前书：${state.currentBookName}）",
                             onClick = {},
                         )
@@ -427,7 +434,8 @@ fun BookManageScreen(
                         )
                     }
                 } else {
-                    items(shown, key = { "ln_${it.absIndex}" }) { row ->
+                    if (shown.isEmpty()) item { AppText(if (query.isNotBlank()) "没有匹配的台词" else "本章没有正文片段") }
+                    items(shown, key = { "ln_${it.segmentId}" }) { row ->
                         val displayedSpeaker = pending[row.absIndex] ?: row.speaker
                         val selActive = selLines.isNotEmpty()
                         Column(
@@ -979,21 +987,41 @@ internal fun CinemaActions(embedded: Boolean, tab: Int, onSearch: () -> Unit, on
 
 @Composable
 internal fun ChapterRerunSheet(visual: Boolean, chapters: List<Int>, current: Int?, label: (Int) -> String,
-    dismiss: () -> Unit, submit: (Set<Int>, Boolean) -> Unit) {
-    val ordered = remember(chapters) { chapters.distinct().sorted() }
-    var selected by remember(ordered, current) { mutableStateOf(setOfNotNull(current?.takeIf { it in ordered })) }
+    dismiss: () -> Unit, snapshot: BookManageUiState? = null, execute: ((ChapterRerun) -> Unit)? = null,
+    submit: (Set<Int>, Boolean) -> Unit) {
+    val frozen = remember(snapshot?.currentBookKey,snapshot?.currentSourceKey) { snapshot }
     var rebuild by remember { mutableStateOf(false) }
+    var extend by remember { mutableStateOf(false) }
+    val ordered = remember(chapters,rebuild,frozen) {
+        (if (rebuild && frozen != null) frozen.roots.map { it.chapterIndex } else chapters).distinct().sorted()
+    }
+    var selected by remember(current) { mutableStateOf(setOfNotNull(current?.takeIf { it in ordered })) }
+    val preview = remember(selected,rebuild,extend,frozen) { frozen?.let {
+        runCatching { ChapterRerun.preview(it.currentBookUrl,it.currentBookKey,it.currentSourceKey,it.roots,selected,rebuild,extend) }.getOrNull()
+    } }
+    var detail by remember { mutableStateOf("") }
     AppModalBottomSheet(show = true, onDismissRequest = dismiss, modifier = Modifier.testTag("chapter-rerun"),
         title = if (visual) "自选章节更新视听规划" else "自选章节重析") {
         if (!visual) {
             listOf("仅重做剧本", "重做人物卡与剧本（完整流程）").forEachIndexed { index, title ->
-                Row(Modifier.fillMaxWidth().clickable { rebuild = index == 1 }.padding(vertical = 8.dp),
+                Row(Modifier.fillMaxWidth().clickable {
+                    rebuild = index == 1
+                    if (!rebuild) { extend = false; selected = selected.intersect(chapters.toSet()) }
+                }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     androidx.compose.material3.RadioButton(selected = (index == 1) == rebuild, onClick = null)
                     AppText(title, Modifier.padding(start = 10.dp))
                 }
             }
         }
+        if (rebuild && !visual) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { extend = !extend },verticalAlignment = Alignment.CenterVertically) {
+                AppCheckbox(extend,onCheckedChange = null)
+                AppText(stringResource(io.legado.app.R.string.rerun_more))
+            }
+        }
+        if (preview != null) AppText(stringResource(io.legado.app.R.string.rerun_cost, preview.added.size,
+            preview.added.size - preview.addedScripts, preview.addedScripts))
         val all = ordered.isNotEmpty() && selected.size == ordered.size
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             AppText("已选 ${selected.size} / ${ordered.size} 章", Modifier.weight(1f))
@@ -1007,12 +1035,27 @@ internal fun ChapterRerunSheet(visual: Boolean, chapters: List<Int>, current: In
                     selected = if (checked) selected - chapter else selected + chapter
                 }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     AppCheckbox(checked, onCheckedChange = null)
-                    AppText(label(chapter), Modifier.padding(start = 10.dp), maxLines = 2)
+                    AppText(label(chapter), Modifier.weight(1f).padding(start = 10.dp), maxLines = 2)
+                    val root = frozen?.roots?.firstOrNull { it.chapterIndex == chapter }
+                    if (root != null && root.analysisId == null) AppText("仅卡")
+                    if (root != null && root.reviewReasons != "[]") androidx.compose.material3.TextButton(onClick = {
+                        detail = runCatching {
+                            val rows = org.json.JSONArray(root.reviewReasons)
+                            (0 until rows.length()).joinToString("\n") { n ->
+                                val why = rows.getJSONObject(n)
+                                val person = frozen?.records?.firstOrNull { it.id == why.optString("id") }?.name.orEmpty()
+                                "${label(why.getInt("chapter"))} · $person · ${why.getString("kind")}"
+                            }
+                        }.getOrDefault("依赖记录读取失败")
+                    }) { AppText("待复核") }
                 }
             }
         }
-        androidx.compose.material3.FilledTonalButton(modifier = Modifier.fillMaxWidth(), enabled = selected.isNotEmpty(),
-            onClick = { submit(selected.toSortedSet(), rebuild) }) {
+        AppAlertDialog(show = detail.isNotEmpty(), onDismissRequest = { detail = "" }, title = "待复核 · 仍可播放",
+            text = detail, confirmText = "知道了", onConfirm = { detail = "" }, dismissText = "", onDismiss = { detail = "" })
+        androidx.compose.material3.FilledTonalButton(modifier = Modifier.fillMaxWidth(),
+            enabled = selected.isNotEmpty() && (snapshot == null || preview != null && !snapshot.running),
+            onClick = { if (execute != null && preview != null) execute(preview) else submit(selected.toSortedSet(), rebuild) }) {
             AppText(if (visual) "更新视听规划" else "确认重析")
         }
     }

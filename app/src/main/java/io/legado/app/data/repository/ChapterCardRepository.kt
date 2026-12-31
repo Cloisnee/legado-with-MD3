@@ -63,7 +63,8 @@ internal data class FrozenCards(
     val prior: Map<String, CardDocument>,
     val dependencies: Set<String>,
 ) {
-    val warm get() = plan.cards.filter { c -> c.document.chapterPresence.any { it.kind == "出场" && it.refs.isNotEmpty() } }
+    val warm get() = plan.cards.filter { c -> c.document.base.roleType.value == "核心" && c.document.base.bodyForm.value == "人形" &&
+        c.document.voiceFrom == null && c.document.chapterPresence.any { it.kind == "出场" } }
         .map { it.internalId }
 }
 
@@ -962,6 +963,8 @@ class ChapterCardRepository(
             cardDao.upsertCard(card.copy(displayName=doc.base.name.value,roleType=doc.base.roleType.value,gender=doc.base.gender.value,
                 ageBand=doc.base.age.value,aliasesJson=aliasArray(doc),hasOpenDoubts=doc.doubts.isNotEmpty(),
                 cardDocumentJson=characterCards.encode(doc),currentChapter=latest?.chapterIndex ?: -1,
+                summaryText=doc.summary.text,firstAppearanceIndex=doc.firstAppearanceIndex,
+                firstAppearanceLabel=doc.firstAppearanceLabel,typeOrigin=doc.classification,
                 firstChapter=if (latest==null) -1 else card.firstChapter,
                 status=if (cardDao.redirect(id)==null) "ACTIVE" else "MERGED",updatedAt=now))
         }

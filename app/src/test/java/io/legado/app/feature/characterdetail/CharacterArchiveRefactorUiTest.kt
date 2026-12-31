@@ -40,7 +40,7 @@ class CharacterArchiveRefactorUiTest {
         related = f.room.cards.createCard(f.bookKey, "秦音", "核心", "女", "青年", 0, emptyList()).internalId
         f.room.cards.addLink(f.bookKey, id, related, "共同调查")
         val source = requireNotNull(f.room.cards.card(id))
-        val ref = CardRef(f.bookKey, f.sourceKey, 0, "hash-0", 2)
+        val ref = CardRef(f.bookKey, f.sourceKey, 0, "hash-0", 2, "archive-analysis", "script")
         val document = requireNotNull(f.room.cards.decode(source.cardDocumentJson)).copy(
             summary = CardText("雨夜里，林砚终于说出了真相。", listOf(ref)),
             details = CardDetails(identity = listOf(CardFact("临时调查员", "工作证", listOf(ref)))),

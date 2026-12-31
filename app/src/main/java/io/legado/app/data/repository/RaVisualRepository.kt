@@ -294,17 +294,24 @@ class RaVisualRepository(
 
     data class Gallery(val portraits: List<Portrait>, val assets: List<RaVisualAssetEntity>)
 
+    internal suspend fun archiveLabels(book: String) = catalog.resolvedChaptersByBookKey(book).mapValues { (_,value) ->
+        if (value.shortLabel in value.fullTitle) value.fullTitle else "${value.shortLabel} · ${value.fullTitle}"
+    }
+
+    suspend fun archiveCovers(book: String) = dao.covers(book).groupBy { it.internalCardId }.mapValues { (_, bases) ->
+        displayImagePath((bases.firstOrNull { it.source == "user" } ?: bases.maxBy { it.appearanceVersion }).filePath)
+    }
+
     suspend fun gallery(book: String): Gallery {
         // 同一帧的头像、图集和演进信号共用一次快照，避免生图完成时混入两次查询的结果。
         val (rows, cards) = database.withTransaction {
-            assetsOfBook(book) to database.characterCardDao.activeCards(book)
+            assetsOfBook(book) to database.characterCardDao.actorIndex(book)
         }
         val assets = rows.map { it.copy(filePath = displayImagePath(it.filePath)) }
+        val byPerson = assets.filter { it.kind == "portrait_base" && it.status == "READY" && it.filePath.isNotBlank() }
+            .groupBy { it.internalCardId }
         val portraits = cards.map { card ->
-            val bases = assets.filter {
-                it.internalCardId == card.internalId && it.kind == "portrait_base" &&
-                    it.status == "READY" && it.filePath.isNotBlank()
-            }
+            val bases = byPerson[card.internalId].orEmpty()
             val base = bases.firstOrNull { it.source == "user" } ?: bases.maxByOrNull { it.appearanceVersion }
             val hasAiBase = bases.any { it.source != "user" }
             val path = base?.filePath

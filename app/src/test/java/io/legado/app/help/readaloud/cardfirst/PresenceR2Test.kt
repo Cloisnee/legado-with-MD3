@@ -374,7 +374,7 @@ class PresenceR2Test {
         val evidence = result.revisions.single().appearanceEv.single()
         assertEquals("提及", evidence.kind)
         assertEquals(listOf(2), evidence.slices)
-        assertEquals(listOf(CardRef("book", "source", 1, "hash", 2)), plan(result, listOf(old)).cards.single().document.chapterPresence.single().refs)
+        assertEquals(listOf(CardRef("book", "source", 1, "hash", 2, "b")), plan(result, listOf(old)).cards.single().document.chapterPresence.single().refs)
         assertEquals(result, CardExtractionContract.decodeChapter(CardExtractionContract.encode(result), slices, listOf(old)).extraction)
         for (bad in listOf(change.copy(ev = listOf(1)), change.copy(ev = listOf(99)), change.copy(reason = "根据上下文"),
             change.copy(reason = "常识推断"), change.copy(action = "remove", target = "医生", value = ""))) {

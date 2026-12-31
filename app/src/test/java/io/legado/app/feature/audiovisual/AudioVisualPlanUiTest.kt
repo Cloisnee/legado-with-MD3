@@ -50,7 +50,7 @@ class AudioVisualPlanUiTest {
             val route = mutableStateOf(false)
             val viewModels = ViewModelStore()
             val noBookVm = AudioVisualPlanViewModel(f.visual, f.styles, f.soundscape, f.models,
-                f.imageScheduler, f.portraitVisual, f.storyboardVisual)
+                f.imageScheduler, f.portraitVisual, f.storyboardVisual, f.room.cards, io.legado.app.domain.model.readaloud.archive.ArchiveFilterStore())
             viewModels.put("no-book", noBookVm)
             compose.setContent { AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
                 if (route.value) AudioVisualRoute("", "", "", null, noBookVm)

@@ -142,6 +142,7 @@ class RaBuildRepository(
         chapterIndex = chapterIndex,
         contentHash = contentHash,
         state = RaChapterState.fromStorage(state),
+        publicationId = publicationId, cardBuildId = cardBuildId, reviewReasons = reviewReasons,
         analysisId = analysisId,
         failReason = failReason,
         attempts = attempts,

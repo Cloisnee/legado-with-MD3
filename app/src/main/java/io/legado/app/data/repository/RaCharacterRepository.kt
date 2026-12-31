@@ -21,18 +21,16 @@ class RaCharacterRepository(
 ) : RaCharacterGateway {
 
     override suspend fun characters(bookKey: String): List<RaCharacterView> = withContext(Dispatchers.IO) {
-        val voices = cards.voicesOfBook(bookKey).associateBy { it.internalCardId }
-        cards.cards(bookKey).mapNotNull { card ->
-            val document = cards.document(card) ?: return@mapNotNull null
+        cards.actorIndex(bookKey).map { card ->
             RaCharacterView(
                 id = card.internalId,
                 name = card.displayName,
-                aliases = CardAliasProjection.visible(document.base.name.value, document.base.aliases.map { it.value }).joinToString("|"),
+                aliases = CardAliasProjection.visible(card.displayName, RaJsonCodec.decode<List<String>>(card.aliasesJson)).joinToString("|"),
                 roletype = card.roleType,
                 gender = card.gender,
                 age = card.gender + card.ageBand,
-                voice = voices[card.internalId]?.voiceTag.orEmpty(),
-                voiceMode = voices[card.internalId]?.voiceMode ?: "pool",
+                voice = card.voiceTag.orEmpty(),
+                voiceMode = card.voiceMode ?: "pool",
                 lastAppearanceChapter = card.lastChapter,
                 appearanceCount = card.appearanceCount,
                 appearanceChapters = emptyList(),

@@ -77,6 +77,7 @@ class CardFirstPipeline(
     suspend fun ensureCards(input: ChapterCardInput, priority: AiPriority): CardsOutcome =
         owners.cards(ownerKey(input), priority.foreground) { control ->
             val frozen = freeze(input)
+            if (input.expectedParent != null && frozen.parent != input.expectedParent) return@cards CardsOutcome.Stale
             if (input.rebuildCards && chapterCards.build(input.bookKey, input.sourceKey, input.chapterIndex)?.state == "SCRIPT_READY") {
                 return@cards CardsOutcome.Failed("已有剧本，须完整重析")
             }
@@ -489,6 +490,7 @@ class CardFirstPipeline(
                 return@withContext ScriptOutcome.Ready(chapterCards.scripts(requireNotNull(published?.analysisId)).size, fromCache = true)
             }
             val frozen = freeze(input)
+            if (input.expectedParent != null && frozen.parent != input.expectedParent) return@withContext ScriptOutcome.Stale
             var prepared: FrozenCards? = null
             if (cardsRow == null || input.rebuildCards) {
                 when (val outcome = prepareCards(input, priority, frozen) { prepared = it }) {
@@ -825,7 +827,12 @@ class CardFirstPipeline(
             val evidence = fresh.appearanceEv.flatMap { it.slices }.toSet()
             val match = old.entries.singleOrNull { (_, doc) ->
                 val names = listOf(doc.base.name.value) + doc.base.aliases.map { it.value }
-                names.any { ChapterLabels.stripPasserbySuffix(it) == clean } &&
+                val former = fresh.base.alias?.takeIf { a -> a.ev.any(evidence::contains) }?.value
+                names.any { oldName ->
+                    val name = RoleWords.clean(oldName)
+                    name == clean || (name == former && !words.banned(name) &&
+                        listOf(name, clean).none { '(' in it || '（' in it })
+                } &&
                     doc.chapterPresence.any { e -> e.refs.any { it.ownerId == batch && it.sliceNo in evidence } }
             }?.key ?: return@mapNotNull null
             TempMapping(fresh.tempId, match.internalCardId, match.cardId, "A")

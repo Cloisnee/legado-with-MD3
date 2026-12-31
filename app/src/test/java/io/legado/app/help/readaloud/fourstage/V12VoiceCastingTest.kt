@@ -74,13 +74,15 @@ class V12VoiceCastingTest {
     }
     @Test fun V24_passerbyTriesOwnNeighbourBeforeCoreThenDefault() {
         assertEquals("路人少女01", allocator(pool("路人" to listOf("路人少女01"), "核心" to listOf("女童01")), emptyList()).pick("路人", "女", "幼年"))
-        assertEquals("女童01", allocator(pool("核心" to listOf("女童01")), emptyList()).pick("路人", "女", "幼年"))
+        assertEquals("", allocator(pool("核心" to listOf("女童01")), emptyList()).pick("路人", "女", "幼年"))
+        assertEquals("duihuaB09", allocator(pool("默认对话" to listOf("duihuaB09"), "核心" to listOf("女童01")), emptyList()).pick("路人", "女", "幼年"))
         assertEquals("duihuaB01", allocator(pool("默认对话" to listOf("duihuaB01")), emptyList()).pick("路人", "女", "幼年"))
         assertEquals("", allocator(emptyList(), emptyList()).pick("核心", "女", "幼年"))
     }
     @Test fun V24_specialFallsBackCoreYoungThenDefault() {
         assertEquals("特殊女01", allocator(pool("特殊" to listOf("特殊女01"), "核心" to listOf("女青年01")), emptyList()).pick("特殊", "女", "老年"))
-        assertEquals("女青年01", allocator(pool("核心" to listOf("女青年01")), emptyList()).pick("特殊", "女", "幼年"))
+        assertEquals("", allocator(pool("核心" to listOf("女青年01")), emptyList()).pick("特殊", "女", "幼年"))
+        assertEquals("duihuaB09", allocator(pool("默认对话" to listOf("duihuaB09"), "核心" to listOf("女青年01")), emptyList()).pick("特殊", "女", "幼年"))
         assertEquals("duihuaA01", allocator(pool("默认对话" to listOf("duihuaA01")), emptyList()).pick("特殊", "男", "青年"))
     }
 }

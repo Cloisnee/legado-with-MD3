@@ -46,6 +46,9 @@ interface RaVisualDao {
     @Query("SELECT * FROM ra_visual_asset WHERE bookKey=:book ORDER BY effectiveChapter, appearanceVersion")
     suspend fun assetsOfBook(book: String): List<RaVisualAssetEntity>
 
+    @Query("SELECT * FROM ra_visual_asset WHERE bookKey=:book AND kind='portrait_base' AND status='READY' AND filePath!='' ORDER BY effectiveChapter, appearanceVersion")
+    suspend fun covers(book: String): List<RaVisualAssetEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveStyle(row: RaBookVisualStyleEntity)
 

@@ -50,13 +50,16 @@ internal data class AudioVisualUiState(
     val visualShots: ImmutableList<RaStoryboardShotEntity> = persistentListOf(),
     val hasImageModels:Boolean = false,
     val imageTasks:ImmutableList<String> = persistentListOf(),
+    val roster: io.legado.app.domain.model.readaloud.archive.ArchiveRoster? = null,
+    val filter: io.legado.app.domain.model.readaloud.archive.ArchiveFilterState =
+        io.legado.app.domain.model.readaloud.archive.ArchiveFilterState(),
     val error: String? = null,
     val previewVersion: Long = 0,
     val deletion: io.legado.app.data.repository.ImageImpact? = null,
 )
 
 internal sealed interface PlanIntent {
-    data class Album(val book: String, val index: Int?) : PlanIntent
+    data class Album(val book: String, val index: Int?, val shots: Boolean = true) : PlanIntent
     data class Open(val key: ChapterKey) : PlanIntent
     data class Lock(val id: String?) : PlanIntent
     data class Aspect(val value: String) : PlanIntent
@@ -89,6 +92,8 @@ internal class AudioVisualPlanViewModel(
     private val imageScheduler:ImageSynthScheduler,
     private val portraitsService:PortraitVisualService,
     private val storyboardService:StoryboardVisualService,
+    private val cards: io.legado.app.data.repository.CharacterCardRepository,
+    private val filters: io.legado.app.domain.model.readaloud.archive.ArchiveFilterStore,
 ) : ViewModel() {
     private val state = MutableStateFlow(AudioVisualUiState())
     val uiState = state.asStateFlow()
@@ -102,6 +107,8 @@ internal class AudioVisualPlanViewModel(
     private var reading: Job? = null
     private var albumName = ""
     private var album = false
+    private var portraitsOnly = false
+    private var readSequence = 0L
     private var opening: Job? = null
 
     init {
@@ -120,11 +127,13 @@ internal class AudioVisualPlanViewModel(
     fun onIntent(intent: PlanIntent) {
         if (intent is PlanIntent.Album) {
             album = true
+            portraitsOnly = !intent.shots
+            reading?.cancel()
             opening?.cancel()
             opening = viewModelScope.launch {
                 val key = visual.albumKey(intent.book)
                 albumName = key?.name.orEmpty()
-                val selected = intent.index ?: visual.albumChapters(intent.book).keys.firstOrNull()
+                val selected = if (!intent.shots) null else intent.index ?: visual.albumChapters(intent.book).keys.firstOrNull()
                 val chapter = ChapterKey(intent.book, key?.bookUrl.orEmpty(), key?.sourceKey.orEmpty(), selected)
                 selection = chapter
                 state.value = AudioVisualUiState(key = chapter)
@@ -133,6 +142,9 @@ internal class AudioVisualPlanViewModel(
             return
         }
         if (intent is PlanIntent.Open) {
+            opening?.cancel()
+            album = false
+            portraitsOnly = false
             selection = intent.key
             reload(intent.key)
             return
@@ -230,13 +242,15 @@ internal class AudioVisualPlanViewModel(
         storyboardService.scheduleChapterShots(key.book,key.source,chapter,context.characters,context.emotions,priority,redraw)
     }
     private fun reload(key: ChapterKey) {
+        val request = ++readSequence
         reading?.cancel()
         reading = viewModelScope.launch {
             try {
                 val next=withContext(Dispatchers.IO) { read(key) }
-                state.value=next.copy(deletion=state.value.deletion.takeIf { state.value.key==key })
+                if (selection != key || request != readSequence) return@launch
+                state.value=next.copy(filter=next.roster?.let { filters.get(it.scope) } ?: next.filter,deletion=state.value.deletion.takeIf { state.value.key==key })
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { state.value = AudioVisualUiState(key, error = e.localizedMessage ?: "读取失败") }
+            catch (e: Exception) { if (selection == key && request == readSequence) state.value = (state.value.takeIf { it.key == key } ?: AudioVisualUiState(key)).copy(error = e.localizedMessage ?: "读取失败") }
         }
     }
 
@@ -244,13 +258,15 @@ internal class AudioVisualPlanViewModel(
         val cfg = styles.load()
         val chapter = key.index ?: 0
         val style = visual.effectiveStyleForChapter(key.book, chapter, cfg)
-        val chapters = if (album) visual.albumChapters(key.book) else emptyMap()
+        val chapters = when { portraitsOnly -> visual.archiveLabels(key.book); album -> visual.albumChapters(key.book); else -> emptyMap() }
         val (portraits, assets) = visual.gallery(key.book)
+        val roster = if (portraitsOnly) cards.archiveRoster(key.book, key.source) else null
+        val filter = roster?.let { filters.get(it.scope) } ?: io.legado.app.domain.model.readaloud.archive.ArchiveFilterState()
         val hasImageModels=models.queueRefs("synthPortrait").isNotEmpty()||models.queueRefs("synthStoryboard").isNotEmpty()
         val tasks=imageScheduler.taskCount(key.book).let{if(it>0) persistentListOf("$it 张图片正在排队或生成") else persistentListOf()}
         val names = portraits.associate { it.id to it.name }
         val cues = visual.chapterCues(key.book, key.source, chapter)
-        val frames = if (album) visual.shotsOfChapter(key.book, chapter) else cues.shots
+        val frames = when { portraitsOnly -> emptyList(); album -> visual.shotsOfChapter(key.book, chapter); else -> cues.shots }
         val sounds = cues.audio.map { item ->
             val lane = when (item.type) { AudioTagCodec.TYPE_AMB -> "环境声"; AudioTagCodec.TYPE_BGM -> "BGM"; else -> "音效" }
             PlanRow("$lane · 第 ${item.para} 行 · ${item.displayName} · ${visual.availability(item)}", item.desc)
@@ -278,6 +294,14 @@ internal class AudioVisualPlanViewModel(
         return AudioVisualUiState(key, style.card.id, if (album) albumName else "", style.bookAspect,
             style.locked, chapters.toImmutableMap(), cfg.cards.toImmutableList(), sounds.toImmutableList(),
             shots.toImmutableList(), updates.toImmutableList(), portraits.toImmutableList(), assets.toImmutableList(),
-            frames.map { it.copy(imagePath=visual.displayImagePath(it.imagePath)) }.toImmutableList(),hasImageModels,tasks, previewVersion = revision)
+            frames.map { it.copy(imagePath=visual.displayImagePath(it.imagePath)) }.toImmutableList(),hasImageModels,tasks,
+            previewVersion = revision, roster = roster, filter = filter)
+    }
+
+    /** 立绘页只提交章节×类型；文本查询只作用于档案页。 */
+    fun commitFilter(value: io.legado.app.domain.model.readaloud.archive.ArchiveFilterState) {
+        val scope = state.value.roster?.scope ?: return
+        filters.put(scope, value)
+        state.value = state.value.copy(filter = value)
     }
 }

@@ -28,7 +28,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import io.legado.app.data.entities.readaloud.RaVisualAssetEntity
 import io.legado.app.data.repository.typeLabel
+import io.legado.app.domain.model.readaloud.archive.ArchiveFilter
+import io.legado.app.domain.model.readaloud.archive.ArchiveFilterState
+import io.legado.app.feature.characterdetail.ArchiveAppliedChips
+import io.legado.app.feature.characterdetail.ArchiveFilterAction
+import io.legado.app.feature.characterdetail.ArchiveFilterSheet
 import io.legado.app.feature.audiovisual.*
+import kotlinx.collections.immutable.toImmutableList
 import io.legado.app.ui.widget.components.*
 import io.legado.app.ui.widget.components.card.GlassCard
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
@@ -43,32 +49,54 @@ internal fun AlbumRoute(book: String, shots: Boolean, back: () -> Unit, open: (S
     val state by vm.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var chapter by rememberSaveable(book) { mutableStateOf<Int?>(null) }
-    LaunchedEffect(book, chapter) { vm.onIntent(PlanIntent.Album(book, chapter)) }
+    LaunchedEffect(book, chapter, shots) { vm.onIntent(PlanIntent.Album(book, chapter, shots)) }
     LaunchedEffect(vm) { vm.effects.collect { context.toastOnUi(it) } }
-    AlbumScreen(state, shots, back, open, { chapter = it }, vm::onIntent)
+    AlbumScreen(state, shots, back, open, { chapter = it }, vm::onIntent, vm::commitFilter)
 }
 
 @Composable
 internal fun AlbumScreen(state: AudioVisualUiState, shots: Boolean, back: () -> Unit, open: (String) -> Unit,
-    switch: (Int) -> Unit, send: (PlanIntent) -> Unit) {
+    switch: (Int) -> Unit, send: (PlanIntent) -> Unit, commit: (ArchiveFilterState) -> Unit = {}) {
     var choosing by rememberSaveable { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
+    var filtering by rememberSaveable { mutableStateOf(false) }
     BackHandler(expanded) { expanded = false }
     val index = state.key?.index
     val label = index?.let { state.chapters[it] }
+    val roster = state.roster
+    val chapterLabel: (Int) -> String = { number -> state.chapters[number] ?: "第 ${number + 1} 章" }
+    val allowed = roster?.let { ArchiveFilter.apply(it, state.filter) }?.toHashSet()
+    val shown = if (allowed == null) state.portraits else state.portraits.filter { it.id in allowed }.toImmutableList()
     AppScaffold(topBar = {
         GlassMediumFlexibleTopAppBar(title = if (shots) "章节分镜" else "人物立绘",
             subtitle = if (shots && label != null) "${state.bookName} · $label" else state.bookName,
             navigationIcon = { TopBarNavigationButton(onClick = back) },
-            actions = { if (shots) FilledTonalButton(onClick = { choosing = true }) { Text("切换章节") } })
+            actions = { if (shots) FilledTonalButton(onClick = { choosing = true }) { Text("切换章节") }
+                else if (roster != null) ArchiveFilterAction(state.filter) { filtering = true } })
     }) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            key(index) { AlbumContent(state, shots, open, send) }
-            if (shots && state.visualShots.isNotEmpty()) AppFloatingActionButtonMenu(expanded, { expanded = it }, listOf(
-                FabMenuItem(Icons.Default.AutoAwesome, "补齐本章缺图") { send(PlanIntent.FillShots) },
-                FabMenuItem(Icons.Default.Refresh, "重绘本章分镜") { send(PlanIntent.RedrawShots) },
-            ), Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("shot-fab"))
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (!shots && roster != null) ArchiveAppliedChips(state.filter, chapterLabel, onOpen = { filtering = true },
+                onChapter = { commit(state.filter.withChapter(null)) }, onType = { commit(state.filter.withoutType(it)) })
+            if (!shots && roster != null && ArchiveFilter.chapterLost(roster,state.filter)) {
+                Text(androidx.compose.ui.res.stringResource(io.legado.app.R.string.roster_missing),
+                    Modifier.fillMaxWidth().clickable { filtering = true }.padding(12.dp))
+            } else if (!shots && roster != null && shown.isEmpty() && state.filter.active) {
+                Text(androidx.compose.ui.res.stringResource(io.legado.app.R.string.roster_empty),
+                    Modifier.fillMaxWidth().clickable { commit(state.filter.cleared()) }.padding(12.dp))
+            }
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                key(index) { AlbumContent(state, shots, open, send, shown) }
+                if (shots && state.visualShots.isNotEmpty()) AppFloatingActionButtonMenu(expanded, { expanded = it }, listOf(
+                    FabMenuItem(Icons.Default.AutoAwesome, "补齐本章缺图") { send(PlanIntent.FillShots) },
+                    FabMenuItem(Icons.Default.Refresh, "重绘本章分镜") { send(PlanIntent.RedrawShots) },
+                ), Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("shot-fab"))
+            }
         }
+    }
+    if (!shots && roster != null && filtering) ArchiveFilterSheet(roster, chapterLabel, state.filter,
+        onDismiss = { filtering = false }) {
+        commit(it)
+        filtering = false
     }
     if (choosing) AppModalBottomSheet(show = true, title = "切换章节", onDismissRequest = { choosing = false }) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
@@ -96,7 +124,8 @@ private fun statusText(status: String, reason: String) = when (status) {
 }
 
 @Composable
-private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (String) -> Unit, send: (PlanIntent) -> Unit) {
+private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (String) -> Unit, send: (PlanIntent) -> Unit,
+    people: kotlinx.collections.immutable.ImmutableList<io.legado.app.data.repository.RaVisualRepository.Portrait>) {
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var evolve by rememberSaveable { mutableStateOf<String?>(null) }
     var redraw by rememberSaveable { mutableStateOf<String?>(null) }
@@ -118,8 +147,8 @@ private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (Strin
         if (!state.hasImageModels) item { Text("未配置图像合成模型，可在人物档案或大图预览中换图", style = MaterialTheme.typography.bodySmall) }
         items(state.imageTasks) { Text(it) }
         if (!shots) {
-            if (state.portraits.isEmpty()) item { Text("暂无人物档案") }
-            items(state.portraits, key = { it.id }) { person ->
+            if (people.isEmpty()) item { Text(if (state.portraits.isEmpty()) "暂无人物档案" else "没有符合筛选的人物") }
+            items(people, key = { it.id }) { person ->
                 val rows = versions[person.id].orEmpty()
                 val base = rows.firstOrNull { it.kind == "portrait_base" }
                 val hasActiveBase = rows.any { it.kind == "portrait_base" && it.status in setOf("READY", "GENERATING") }

@@ -1,0 +1,15 @@
+<resources>
+    <string name="rerun_more">顺带重算后续已分析章节</string>
+    <string name="rerun_cost">追加 %1$d 章（仅卡 %2$d，含剧本 %3$d） · 可能调用模型，逐章提交，失败即停</string>
+    <string name="roster_filter">筛选人物</string>
+    <string name="roster_any">全部章节</string>
+    <string name="roster_missing">原选章节已移除，请重新选章</string>
+    <string name="roster_pick">选择章节</string>
+    <string name="roster_hint">搜索章号、短标或标题</string>
+    <string name="roster_count">查看 %1$d 人</string>
+    <string name="roster_reset">重置</string>
+    <string name="roster_back">返回筛选</string>
+    <string name="roster_empty">没有匹配人物，点此清除筛选</string>
+    <string name="roster_type">角色类型 · 可多选</string>
+    <string name="roster_cancel">取消</string>
+</resources>

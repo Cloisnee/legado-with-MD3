@@ -123,7 +123,7 @@ class VisualGenerationPipelineRoomTest {
 
     private suspend fun change(f: CardFirstIntegrationFixture, id: String, chapter: Int, text: String, doc: CardDocument? = null) {
         val card = requireNotNull(f.room.cards.card(id))
-        val ref = CardRef(f.bookKey,f.sourceKey,chapter,"hash",1)
+        val ref = CardRef(f.bookKey,f.sourceKey,chapter,"hash",1,"change-$chapter")
         val build = "change-$chapter"
         f.db.chapterCardDao.upsert(RaChapterCardsEntity(build,f.bookKey,f.sourceKey,chapter,"hash",build,status="CARDS_READY"))
         f.db.chapterCardDao.upsertSlices(listOf(RaChapterSliceEntity(build,f.bookKey,chapter,1,0,0,0,text.length,text,contentHash="hash")))
@@ -827,7 +827,7 @@ class VisualGenerationPipelineRoomTest {
             CardFirstIntegrationFixture(ImageFixtureClient()).use { f ->
                 configure(f);f.styles.load()
                 val id=characterWithAppearance(f,"跨章角色")
-                val vm=AudioVisualPlanViewModel(f.visual,f.styles,f.soundscape,f.models,f.imageScheduler,f.portraitVisual,f.storyboardVisual)
+                val vm=AudioVisualPlanViewModel(f.visual,f.styles,f.soundscape,f.models,f.imageScheduler,f.portraitVisual,f.storyboardVisual, f.room.cards, io.legado.app.domain.model.readaloud.archive.ArchiveFilterStore())
                 store.put("visual",vm)
                 val key=ChapterKey(f.bookKey,f.book.bookUrl,f.sourceKey,2)
                 vm.onIntent(PlanIntent.Open(key))
@@ -855,7 +855,7 @@ class VisualGenerationPipelineRoomTest {
             CardFirstIntegrationFixture(ImageFixtureClient()).use { f ->
                 configure(f);f.styles.load()
                 val id=characterWithAppearance(f,"空章角色")
-                val vm=AudioVisualPlanViewModel(f.visual,f.styles,f.soundscape,f.models,f.imageScheduler,f.portraitVisual,f.storyboardVisual)
+                val vm=AudioVisualPlanViewModel(f.visual,f.styles,f.soundscape,f.models,f.imageScheduler,f.portraitVisual,f.storyboardVisual, f.room.cards, io.legado.app.domain.model.readaloud.archive.ArchiveFilterStore())
                 store.put("visual",vm)
                 val key=ChapterKey(f.bookKey,f.book.bookUrl,f.sourceKey,null)
                 vm.onIntent(PlanIntent.Open(key))

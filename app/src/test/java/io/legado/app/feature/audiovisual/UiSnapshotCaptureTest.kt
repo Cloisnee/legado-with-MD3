@@ -489,7 +489,7 @@ class UiSnapshotCaptureTest {
         val card = runBlocking { f.room.cards.createCard(f.bookKey, "林砚", "核心", "男", "青年", 0, listOf("阿砚")) }
         val related = runBlocking { f.room.cards.createCard(f.bookKey, "秦音", "核心", "女", "青年", 0, emptyList()) }
         fixtureCard = card.internalId
-        val ref = CardRef(f.bookKey, f.sourceKey, 0, "hash-0", 2)
+        val ref = CardRef(f.bookKey, f.sourceKey, 0, "hash-0", 2, "snapshot-analysis", "script")
         val document = requireNotNull(f.room.cards.decode(card.cardDocumentJson)).copy(
             summary = CardText("雨夜里，林砚说出了真相。", listOf(ref)),
             details = CardDetails(identity = listOf(CardFact("临时调查员", "工作证", listOf(ref)))),

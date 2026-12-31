@@ -112,6 +112,7 @@ data class ChapterCardInput(
     val generation: Long,
     val rebuildCards: Boolean = false,
     val rebuildScript: Boolean = false,
+    val expectedParent: String? = null,
     val control: io.legado.app.help.readaloud.analysis.AiRequestControl? = null,
     val fence: io.legado.app.help.readaloud.analysis.AnalysisDispatchFence? = null,
     val canDispatch: () -> Boolean = { true },

@@ -11,9 +11,23 @@ import io.legado.app.data.entities.readaloud.RaCardRedirectEntity
 import io.legado.app.data.entities.readaloud.RaCardVersionEntity
 import io.legado.app.data.entities.readaloud.RaCardVoiceEntity
 
+/** No document, design prompt, voice credentials or image history on the list path. */
+data class ActorIndexRow(
+    val internalId: String, val cardId: String, val displayName: String, val aliasesJson: String,
+    val roleType: String, val gender: String, val ageBand: String, val summaryText: String,
+    val portraitPath: String, val userEdited: Boolean, val lastChapter: Int, val appearanceCount: Int,
+    val status: String, val voiceTag: String?, val voiceMode: String?,
+)
+
 /** Room116 · 人物卡与版本/关联/重定向/声线/变更。所有写操作由仓库事务包裹。 */
 @Dao
 interface CharacterCardDao {
+
+    @Query("""SELECT c.internalId,c.cardId,c.displayName,c.aliasesJson,c.roleType,c.gender,c.ageBand,
+        c.summaryText,c.portraitPath,c.userEdited,c.lastChapter,c.appearanceCount,c.status,v.voiceTag,v.voiceMode
+        FROM ra_card c LEFT JOIN ra_card_voice v ON v.bookKey=c.bookKey AND v.internalCardId=c.internalId
+        WHERE c.bookKey=:book AND c.status='ACTIVE' ORDER BY c.cardNumber""")
+    suspend fun actorIndex(book: String): List<ActorIndexRow>
 
     // ---------------- 卡（head） ----------------
 

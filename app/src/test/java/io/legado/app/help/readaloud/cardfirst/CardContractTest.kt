@@ -382,7 +382,7 @@ class CardContractTest {
 
     @Test fun cMergeMergesOnlyValidReferencesAndDeduplicatesEvidence() {
         val older = CardRef("book", "source", 0, "before", 1)
-        val newer = CardRef("book", "source", 1, "hash", 1)
+        val newer = CardRef("book", "source", 1, "hash", 1, "r")
         fun merge(old: String, fresh: String): CardText {
             val original = history(doc = document().copy(summary = CardText(old, listOf(older))))
             val card = newCard().copy(summary = ExtractionText(fresh, listOf(1, 1)))

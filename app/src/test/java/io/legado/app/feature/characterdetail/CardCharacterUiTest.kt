@@ -308,7 +308,7 @@ internal fun installArchiveViews(f: CardFirstIntegrationFixture) {
         single<Context> { f.app };single { f.app };single { f.catalog };single<RaCharacterGateway> { RaCharacterRepository(f.room.cards) }
         single { ReadAloudVoicePoolRepository(f.app) };single { RaVoiceAuditionRepository(f.app, get(), f.room.cards, f.aiVoice) }
         single { CharacterManageViewModel(f.room.builds, f.catalog, get(), get(), f.designs, get(), f.maintenance) }
-        single { BookCharacterArchiveViewModel(f.room.cards, f.visual) }
+        single { BookCharacterArchiveViewModel(f.room.cards, f.visual, f.catalog, io.legado.app.domain.model.readaloud.archive.ArchiveFilterStore()) }
         single { CharacterDetailViewModel(RaCharacterRepository(f.room.cards),f.catalog,f.identities,f.planA,
             f.room.chapters,f.room.cards,ReadAloudVoicePoolRepository(f.app),RaPortraitRepository(f.app),f.visual,
             get(), WordLibraryRepository(f.app), f.portraitVisual, f.imageScheduler, f.designs) }

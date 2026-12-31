@@ -12,6 +12,8 @@ import io.legado.app.data.entities.readaloud.RaCardChangeEntity
 import io.legado.app.domain.model.readaloud.cards.CardDocument
 import io.legado.app.domain.model.readaloud.cards.CardAliasProjection
 import io.legado.app.domain.model.readaloud.cards.CardFact
+import io.legado.app.domain.model.readaloud.archive.ArchiveRoster
+import io.legado.app.domain.model.readaloud.archive.ArchiveScope
 import io.legado.app.help.readaloud.cardfirst.CardDesign
 import io.legado.app.help.readaloud.cardfirst.CardHistoryView
 import io.legado.app.help.readaloud.cardfirst.CardTextUtils
@@ -53,22 +55,58 @@ class CharacterCardRepository(
         cardDao.cards(bookKey)
     }
 
+    internal suspend fun redirectIndex(book: String): Map<String,String> {
+        val edges = cardDao.redirectsOfBook(book).associate { it.fromCardId to it.toCardId }
+        val result = hashMapOf<String,String>()
+        for (id in edges.keys) {
+            var root = id
+            val seen = linkedSetOf<String>()
+            while (root in edges && root !in result) {
+                check(seen.add(root)) { "人物卡合并环" }
+                root = edges.getValue(root)
+            }
+            val target = result[root] ?: root
+            for (node in seen) result[node] = target
+        }
+        return result
+    }
+
+    internal suspend fun actorIndex(book: String) = cardDao.actorIndex(book)
+
+    /**
+     * 档案/立绘共用的名册：一次轻列投影＋一次章节名册查询，按当章有效重定向归并。
+     * 只读本源当前 build 认可的章节；纯提及、零台词和仅建卡的章也在。
+     */
+    suspend fun archiveRoster(bookKey: String, sourceKey: String): ArchiveRoster = database.withTransaction {
+        val rows = cardDao.actorIndex(bookKey)
+        val byId = rows.associateBy { it.internalId }
+        val links = redirectIndex(bookKey)
+        fun resolve(id: String): String = (links[id] ?: id).also { check(it in byId) { "名册中有未解析的人物" } }
+        val chapters = sortedMapOf<Int, List<String>>()
+        if (sourceKey.isNotBlank()) chapterCardDao.active(bookKey, sourceKey).forEach { row ->
+            chapters[row.chapterIndex] = RaJsonCodec.decode<List<String>>(row.cardIdsJson)
+                .mapNotNull(::resolve).distinct()
+        }
+        ArchiveRoster(
+            scope = ArchiveScope(bookKey, sourceKey),
+            people = rows.map { it.internalId },
+            typeOf = rows.associate { it.internalId to it.roleType },
+            chapterIds = chapters,
+        )
+    }
+
     suspend fun archiveRows(bookKey: String): List<CardArchiveRow> = withContext(Dispatchers.IO) {
-        val voices = cardDao.voicesOfBook(bookKey).associateBy { it.internalCardId }
-        cardDao.cards(bookKey).mapNotNull { card ->
-            val document = decode(card.cardDocumentJson) ?: return@mapNotNull null
+        actorIndex(bookKey).map { card ->
             CardArchiveRow(
                 internalId = card.internalId,
                 officialId = card.cardId,
                 displayName = card.displayName,
-                aliases = CardAliasProjection.visible(document.base.name.value, document.base.aliases.map { it.value }).toImmutableList(),
+                aliases = CardAliasProjection.visible(card.displayName, RaJsonCodec.decode<List<String>>(card.aliasesJson)).toImmutableList(),
                 roleType = card.roleType,
                 gender = card.gender,
                 ageBand = card.ageBand,
-                summary = document.summary.text,
-                voiceLabel = voices[card.internalId]?.let {
-                    if (it.voiceMode == "pool") it.voiceTag else "专属声线"
-                }.orEmpty(),
+                summary = card.summaryText,
+                voiceLabel = if (card.voiceMode == null || card.voiceMode == "pool") card.voiceTag.orEmpty() else "专属声线",
                 portraitPath = card.portraitPath,
             )
         }
@@ -159,10 +197,11 @@ class CharacterCardRepository(
         internalId: String,
         documents: Map<String, CardDocument>,
         redirects: Map<String, String>,
+        families: Map<String, List<CardDocument>>? = null,
     ): CardDocument? {
         val survivor = resolveRedirect(internalId, redirects)
         val document = documents[survivor] ?: return null
-        val relations = documents.filterKeys { resolveRedirect(it, redirects) == survivor }.values
+        val relations = (families?.get(survivor) ?: documents.filterKeys { resolveRedirect(it, redirects) == survivor }.values)
             .flatMap { it.relations }.map { relation ->
                 val target = relation.targetId?.let { resolveRedirect(it, redirects) }
                 relation.copy(targetId = target, targetName = documents[target]?.base?.name?.value ?: relation.targetName)
@@ -285,8 +324,9 @@ class CharacterCardRepository(
                 linksByCard.getOrPut(link.lowCardId) { ArrayList() }.add(link.highCardId to link.reason)
                 linksByCard.getOrPut(link.highCardId) { ArrayList() }.add(link.lowCardId to link.reason)
             }
+            val families = documents.entries.groupBy({ resolveRedirect(it.key, redirects) }, { it.value })
             cards.mapNotNull { card ->
-                val document = projectDocument(card.internalId, documents, redirects) ?: return@mapNotNull null
+                val document = projectDocument(card.internalId, documents, redirects, families) ?: return@mapNotNull null
                 if (card.firstChapter >= chapterIndex) return@mapNotNull null
                 val appearance = seen[card.internalId].orEmpty()
                 val displayName = document.base.name.value
