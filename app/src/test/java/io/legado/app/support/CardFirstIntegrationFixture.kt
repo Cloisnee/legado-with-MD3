@@ -48,14 +48,14 @@ import java.util.concurrent.Executors
 
 /** Real Room + actual loopback HTTP. Only remote model responses and ordinary settings are fixtures. */
 class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.help.readaloud.visual.ImageSynthClient?=null,
-    private val fileName: String? = null) : AutoCloseable {
+    private val fileName: String? = null, queries: ((String) -> Unit)? = null) : AutoCloseable {
     val app: Application = ApplicationProvider.getApplicationContext()
     val base: File = TtsDirProvider.baseDir(app)
     private val storeNames = listOf("clone_voice_cache.json", "pending_cloud_voice_deletes.json", "visual_styles.json", "ai_models.json", "analysis_config.json", "readaloud_ext.json", "voices.json", "plugins.json")
     private val saved = storeNames.associateWith { File(base,"_store/$it").takeIf(File::isFile)?.readBytes() }
     private val savedSpecialWords = File(base, "data/${WordLibraryRepository.SPECIAL_WORDS_FILE}").takeIf(File::isFile)?.readBytes()
     private val savedBareWords = File(base, "data/${WordLibraryRepository.BARE_WORDS_FILE}").takeIf(File::isFile)?.readBytes()
-    private val memory = InMemoryAppDatabaseFixture(app,fileName)
+    private val memory = InMemoryAppDatabaseFixture(app,fileName,queries)
     val db = memory.database
     val wordLibrary = WordLibraryRepository(app,db)
     val room = CardFirstRoomFixture(db,wordLibrary)

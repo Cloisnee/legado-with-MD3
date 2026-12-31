@@ -5,9 +5,14 @@ import androidx.room.Room
 import io.legado.app.data.AppDatabase
 
 /** Installs a real Room database without the production asset-import callback. */
-class InMemoryAppDatabaseFixture(context: Context, fileName: String? = null) : AutoCloseable {
+class InMemoryAppDatabaseFixture(context: Context, fileName: String? = null,
+    queries: ((String) -> Unit)? = null) : AutoCloseable {
     val database = (if (fileName == null) Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
         else Room.databaseBuilder(context, AppDatabase::class.java, fileName))
+        .apply {
+            if (queries != null) setQueryCallback(kotlinx.coroutines.Dispatchers.Unconfined,
+                androidx.room.RoomDatabase.QueryCallback { sql, _ -> queries(sql) })
+        }
         .allowMainThreadQueries()
         .build()
 
@@ -16,7 +21,7 @@ class InMemoryAppDatabaseFixture(context: Context, fileName: String? = null) : A
     private val delegate = Class.forName("io.legado.app.data.AppDatabaseKt")
         .getDeclaredField("appDb\$delegate")
         .apply { isAccessible = true }
-        .get(null)
+        .get(null)!!
     private val valueField = delegate.javaClass.getDeclaredField("_value")
         .apply { isAccessible = true }
     private val previousValue = synchronized(delegate) {
