@@ -134,4 +134,47 @@ class RoleEditRoomTest {
             assertTrue(f.requests.isEmpty())
         }
     }
+
+    @Test fun numberedWordOnlyUpdatesTheSelectedHeadAndFutureCardsWithoutReinsertingAnything() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val book = f.bookKey
+            val cards = f.room.cards
+            val edits = f.edits()
+            val name = "引星使B"
+            suspend fun create(key: String = book, manual: Boolean = false) =
+                cards.createCard(key,"$name【第5章】","核心","男","青年",9,emptyList(),manualType=manual)
+            val first = create()
+            val untouched = create()
+            val remote = create("remote")
+            val id = first.internalId
+            assertEquals(name,first.displayName)
+            assertNull(first.firstAppearanceIndex)
+            val plan = edits.preview(book,id,"路人",false,"$name【第5章】")
+            assertEquals(name,plan.word)
+            assertEquals(setOf(id,untouched.internalId),plan.rows.map { it.id }.toSet())
+            val sql = f.db.openHelper.writableDatabase
+            sql.execSQL("CREATE TRIGGER forbid_reinsert BEFORE INSERT ON ra_card BEGIN SELECT RAISE(ABORT,'head_must_update'); END")
+            try {
+                assertEquals(1,edits.apply(plan,setOf(id),emptySet()))
+                assertEquals("路人",cards.card(id)?.roleType)
+                assertEquals(name,cards.card(id)?.displayName)
+                val revision = f.wordLibrary.snapshot().revision
+                for (role in listOf("核心","特殊","路人")) {
+                    assertEquals(0,edits.apply(edits.preview(book,id,role,false),setOf(id),emptySet()))
+                    val saved = requireNotNull(cards.card(id))
+                    assertEquals(role,saved.roleType)
+                    assertEquals(name,saved.displayName)
+                    assertEquals(first.cardNumber,saved.cardNumber)
+                    assertEquals(revision,f.wordLibrary.snapshot().revision)
+                }
+            } finally { sql.execSQL("DROP TRIGGER forbid_reinsert") }
+            assertEquals(untouched,cards.card(untouched.internalId))
+            assertEquals(remote,cards.card(remote.internalId))
+            assertEquals("路人",create().roleType)
+            assertEquals("核心",create(manual=true).roleType)
+            assertEquals("核心",f.wordLibrary.snapshot().decide("引星使A","核心").type)
+            assertEquals("核心",f.wordLibrary.snapshot().decide("引星使","核心").type)
+            assertTrue(f.requests.isEmpty())
+        }
+    }
 }

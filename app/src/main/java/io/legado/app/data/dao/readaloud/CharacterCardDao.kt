@@ -71,8 +71,16 @@ interface CharacterCardDao {
     suspend fun insertCards(entities: List<RaCardEntity>)
 
     @androidx.annotation.VisibleForTesting
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @androidx.room.Upsert
     suspend fun upsertCard(entity: RaCardEntity)
+
+    // Production writes must not delete/reinsert a head or resurrect a deleted identity.
+    @androidx.room.Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateExistingCard(entity: RaCardEntity): Int
+
+    suspend fun saveExistingCard(entity: RaCardEntity) {
+        check(updateExistingCard(entity) == 1) { "待更新的人物卡不存在" }
+    }
 
     @Query(
         "update ra_card set displayName = :displayName, roleType = :roleType, gender = :gender, " +

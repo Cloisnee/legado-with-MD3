@@ -251,4 +251,94 @@ class PublicationIsolationTest {
             assertEquals(state,f.maintenance.snapshot(f.bookKey))
         }
     }
+
+    @Test fun concurrentBooksKeepSeparateOriginalsScriptsAndIndependentArchives() = runBlocking {
+        val saved = linkedMapOf<String,Pair<io.legado.app.data.repository.BookLedger,ByteArray>>()
+        CardFirstIntegrationFixture().use { f ->
+            val a = f.many(201)
+            val url = "https://parallel.test/another"
+            val key = requireNotNull(f.identities.keyOf(url,a.sourceKey,a.generation))
+            val b = a.copy(bookUrl=url,bookKey=key)
+            assertNotEquals(a.bookKey,b.bookKey)
+            val start = CompletableDeferred<Unit>()
+            val tasks = listOf(a,b).map { input -> async(Dispatchers.IO) {
+                start.await()
+                f.pipeline.ensureCards(input,back)
+            } }
+            start.complete(Unit)
+            tasks.awaitAll().forEach { assertTrue(it.toString(),it is CardsOutcome.Ready) }
+            val groups = listOf(a,b).map { input ->
+                val cuts = f.db.chapterCardDao.slicesOfBook(input.bookKey).sortedBy { it.sliceNo }
+                assertEquals((1..201).toList(),cuts.map { it.sliceNo })
+                assertTrue(cuts.all { it.bookKey == input.bookKey && it.contentHash == input.contentHash })
+                assertEquals(input.paragraphs.map { it.text },cuts.map { it.text })
+                cuts.map { it.analysisId }.distinct().single()
+            }
+            assertNotEquals(groups.first(),groups.last())
+            for (input in listOf(a,b)) {
+                assertTrue(f.pipeline.ensureScript(input,front) is ScriptOutcome.Ready)
+                val before = f.maintenance.snapshot(input.bookKey)
+                before.checkRuntime()
+                val ledger = before.ledger()
+                assertEquals(201,ledger.chapters.single().expectedN)
+                assertEquals(201,ledger.chapters.single().segments)
+                val out = ByteArrayOutputStream()
+                assertEquals(1,f.maintenance.exportBooksZip(listOf(input.bookKey),out))
+                saved[input.bookKey] = ledger to out.toByteArray()
+            }
+            assertEquals(4,f.requests.size)
+            assertTrue(f.maintenance.deleteBook(b.bookKey,"另一书"))
+            assertTrue(f.db.chapterCardDao.slicesOfBook(b.bookKey).isEmpty())
+            saved.getValue(a.bookKey).first.requireMatches(f.maintenance.snapshot(a.bookKey).ledger())
+            assertEquals(1,f.maintenance.exportBooksZip(listOf(a.bookKey),ByteArrayOutputStream()))
+        }
+        for ((key,pair) in saved) CardFirstIntegrationFixture().use { fresh ->
+            // The integration harness seeds one empty shell book; remove its URL binding before importing.
+            assertTrue(fresh.maintenance.deleteBook(fresh.bookKey,"夹具"))
+            val preview = fresh.maintenance.previewBooksZip(pair.second.inputStream())
+            val (ok,reason) = fresh.maintenance.confirmImportBooksZip(preview.token)
+            assertTrue(reason,ok)
+            val copy = fresh.maintenance.snapshot(key)
+            copy.checkRuntime()
+            pair.first.requireMatches(copy.ledger())
+            assertEquals(201,copy.segments.size)
+            assertEquals(402,copy.slices.size)
+            assertTrue(copy.slices.all { it.bookKey == key })
+            assertTrue(fresh.requests.isEmpty())
+        }
+    }
+
+    @Test fun failedForkAndRemovalOfOriginLeaveTheOtherSourcePlayableAndPortable() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            assertTrue(f.pipeline.ensureScript(f.input(),front) is ScriptOutcome.Ready)
+            val branch = f.share(0)
+            val before = f.maintenance.snapshot(f.bookKey)
+            f.status = { if (it.getString("model") == "stage3") 401 else 200 }
+            val failure = f.pipeline.ensureScript(branch.copy(rebuildScript=true),front)
+            assertTrue(failure.toString(),failure is ScriptOutcome.WaitingForModel)
+            before.ledger().requireMatches(f.maintenance.snapshot(f.bookKey).ledger())
+            f.maintenance.deleteChapters(f.bookKey,f.sourceKey,listOf(0))
+            val after = f.maintenance.snapshot(f.bookKey)
+            assertEquals("CARDS_READY",after.builds.single { it.sourceKey==f.sourceKey }.state)
+            assertEquals(before.builds.single { it.sourceKey==branch.sourceKey },after.builds.single { it.sourceKey==branch.sourceKey })
+            assertEquals(before.analyses,after.analyses)
+            assertEquals(before.originals,after.originals)
+            assertEquals(before.segments,after.segments)
+            assertEquals(before.directionPlans,after.directionPlans)
+            assertEquals(before.directionLines,after.directionLines)
+            assertEquals(before.slices.toSet(),after.slices.toSet())
+            assertEquals(before.cardVersions,after.cardVersions)
+            after.checkRuntime()
+            val zip = ByteArrayOutputStream()
+            assertEquals(1,f.maintenance.exportBooksZip(listOf(f.bookKey),zip))
+            val preview = f.maintenance.previewBooksZip(zip.toByteArray().inputStream())
+            val restored = f.maintenance.confirmImportBooksZip(preview.token)
+            assertTrue(restored.second,restored.first)
+            after.ledger().requireMatches(f.maintenance.snapshot(f.bookKey).ledger())
+            val count = f.requests.size
+            val replay = f.pipeline.ensureScript(branch.copy(generation=f.room.gate.generation()),front)
+            assertTrue(replay is ScriptOutcome.Ready && replay.fromCache)
+            assertEquals(count,f.requests.size)
+        }
+    }
 }

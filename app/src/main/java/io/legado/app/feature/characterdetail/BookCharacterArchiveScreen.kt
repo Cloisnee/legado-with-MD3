@@ -133,9 +133,23 @@ fun BookCharacterArchiveRouteScreen(
     val vm: BookCharacterArchiveViewModel = koinViewModel(key = "book-archive/$bookKey")
     val state by vm.state.collectAsStateWithLifecycle()
     LaunchedEffect(bookKey) { vm.onIntent(BookCharacterArchiveIntent.Load(bookKey)) }
-    var query by rememberSaveable(bookKey) { mutableStateOf("") }
-    var search by rememberSaveable(bookKey) { mutableStateOf(false) }
-    var filtering by rememberSaveable(bookKey) { mutableStateOf(false) }
+    BookCharacterArchiveScreen(bookKey,state,onBackClick,onOpenCharacter,
+        retry = { vm.onIntent(BookCharacterArchiveIntent.Load(bookKey)) }, commit = vm::commit)
+}
+
+@Composable
+internal fun BookCharacterArchiveScreen(
+    bookKey: String,
+    state: BookCharacterArchiveUiState,
+    onBackClick: () -> Unit,
+    onOpenCharacter: (String) -> Unit,
+    retry: () -> Unit,
+    commit: (ArchiveScope, ArchiveFilterState) -> Unit,
+) {
+    val scope = state.roster?.scope?.key ?: bookKey
+    var query by rememberSaveable(scope) { mutableStateOf("") }
+    var search by rememberSaveable(scope) { mutableStateOf(false) }
+    var filtering by rememberSaveable(scope) { mutableStateOf(false) }
     val roster = state.roster
     val chapterLabel: (Int) -> String = { index -> state.chapters[index] ?: "第 ${index + 1} 章" }
     val matched = roster?.let { ArchiveFilter.apply(it, state.filter) }?.toHashSet()
@@ -169,19 +183,19 @@ fun BookCharacterArchiveRouteScreen(
                 placeholder = "搜索人物/编号/别名/声线",
             )
             ArchiveAppliedChips(state.filter, chapterLabel, onOpen = { filtering = true },
-                onChapter = { roster?.let { vm.commit(it.scope, state.filter.withChapter(null)) } }, onType = { type ->
-                    roster?.let { vm.commit(it.scope, state.filter.withoutType(type)) }
+                onChapter = { roster?.let { commit(it.scope, state.filter.withChapter(null)) } }, onType = { type ->
+                    roster?.let { commit(it.scope, state.filter.withoutType(type)) }
                 })
             if (roster != null && ArchiveFilter.chapterLost(roster, state.filter)) {
                 AppText("已选章节已不在当前来源名册里，请重新选择章节或看全部。",
                     Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = LegadoTheme.colorScheme.error)
             }
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().testTag("archive-list"),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (state.loading) item { AppText("正在读取人物卡…", Modifier.padding(12.dp)) }
-                else if (state.error.isNotBlank()) item { AppText("读取失败：${state.error} · 重试", Modifier.clickable { vm.onIntent(BookCharacterArchiveIntent.Load(bookKey)) }.padding(12.dp)) }
+                else if (state.error.isNotBlank()) item { AppText("读取失败：${state.error} · 重试", Modifier.clickable(onClick = retry).padding(12.dp)) }
                 else if (filtered.isEmpty()) item {
                     val reason = when {
                         state.rows.isEmpty() -> "暂无人物档案"
@@ -234,7 +248,7 @@ fun BookCharacterArchiveRouteScreen(
     }
     if (filtering) roster?.let { active ->
         ArchiveFilterSheet(active, chapterLabel, state.filter, onDismiss = { filtering = false }, visible = matches::contains) {
-            vm.commit(active.scope, it)
+            commit(active.scope, it)
             filtering = false
         }
     }

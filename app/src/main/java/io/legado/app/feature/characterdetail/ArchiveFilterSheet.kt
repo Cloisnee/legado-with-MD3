@@ -90,7 +90,7 @@ internal fun ArchiveFilterSheet(
     visible: (String) -> Boolean = { true },
     onConfirm: (ArchiveFilterState) -> Unit,
 ) {
-    var draft by remember(initial) { mutableStateOf(initial) }
+    var draft by remember(roster.scope, initial) { mutableStateOf(initial) }
     var picking by remember { mutableStateOf(false) }
     AppModalBottomSheet(show = true, onDismissRequest = onDismiss, modifier = Modifier.testTag("archive-filter"),
         title = stringResource(R.string.roster_filter)) {
@@ -118,7 +118,7 @@ internal fun ArchiveFilterSheet(
         }
         val count = ArchiveFilter.count(roster, draft, visible)
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onDismiss) { AppText(stringResource(R.string.roster_cancel)) }
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("filter-cancel")) { AppText(stringResource(R.string.roster_cancel)) }
             TextButton(onClick = { draft = draft.cleared() }, modifier = Modifier.testTag("filter-reset")) { AppText(stringResource(R.string.roster_reset)) }
             FilledTonalButton(modifier = Modifier.weight(1f).testTag("filter-confirm"), onClick = { onConfirm(draft) }) {
                 AppText(stringResource(R.string.roster_count, count))
@@ -142,8 +142,8 @@ private fun ChapterPickSheet(
     pick: (Int?) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    val labels = remember(chapters) { chapters.associateWith(chapterLabel) }
-    val hits = remember(chapters, query) {
+    val labels = remember(chapters, chapterLabel) { chapters.associateWith(chapterLabel) }
+    val hits = remember(labels, query) {
         chapters.filter { chapter ->
             query.isBlank() || "${chapter + 1}".contains(query.trim()) ||
                 labels.getValue(chapter).contains(query.trim(), ignoreCase = true)
@@ -151,7 +151,7 @@ private fun ChapterPickSheet(
     }
     AppModalBottomSheet(show = true, onDismissRequest = dismiss, modifier = Modifier.testTag("chapter-pick"), title = stringResource(R.string.roster_pick)) {
         SearchBar(Modifier.fillMaxWidth(), query = query, onQueryChange = { query = it }, placeholder = stringResource(R.string.roster_hint))
-        Row(Modifier.fillMaxWidth().clickable { pick(null) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { pick(null) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             AppText(if (selected == null) "● 全部章节" else "○ 全部章节")
         }
         if (hits.isEmpty()) AppText("没有匹配的章节", Modifier.padding(12.dp))
@@ -161,7 +161,7 @@ private fun ChapterPickSheet(
         }
         FastScrollLazyColumn(Modifier.fillMaxWidth().weight(1f,fill=false).heightIn(max = 420.dp), state = scroll) {
             items(hits, key = { it }) { chapter ->
-                Row(Modifier.fillMaxWidth().testTag("chapter-$chapter").clickable { pick(chapter) }
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("chapter-$chapter").clickable { pick(chapter) }
                     .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     AppText("${if (chapter == selected) "●" else "○"} ${chapter + 1} · ${labels.getValue(chapter)}", maxLines = 2)
                 }

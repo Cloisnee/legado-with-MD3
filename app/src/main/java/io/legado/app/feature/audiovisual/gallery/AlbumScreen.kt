@@ -59,11 +59,11 @@ internal fun AlbumScreen(state: AudioVisualUiState, shots: Boolean, back: () -> 
     switch: (Int) -> Unit, send: (PlanIntent) -> Unit, commit: (ArchiveFilterState) -> Unit = {}) {
     var choosing by rememberSaveable { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
-    var filtering by rememberSaveable { mutableStateOf(false) }
+    var filtering by rememberSaveable(state.roster?.scope?.key, shots) { mutableStateOf(false) }
     BackHandler(expanded) { expanded = false }
     val index = state.key?.index
     val label = index?.let { state.chapters[it] }
-    val roster = state.roster
+    val roster = state.roster.takeUnless { shots }
     val chapterLabel: (Int) -> String = { number -> state.chapters[number] ?: "第 ${number + 1} 章" }
     val allowed = roster?.let { ArchiveFilter.apply(it, state.filter) }?.toHashSet()
     val shown = if (allowed == null) state.portraits else state.portraits.filter { it.id in allowed }.toImmutableList()
@@ -85,7 +85,7 @@ internal fun AlbumScreen(state: AudioVisualUiState, shots: Boolean, back: () -> 
                     Modifier.fillMaxWidth().clickable { commit(state.filter.cleared()) }.padding(12.dp))
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                key(index) { AlbumContent(state, shots, open, send, shown) }
+                key(index, shots, roster?.scope) { AlbumContent(state, shots, open, send, shown) }
                 if (shots && state.visualShots.isNotEmpty()) AppFloatingActionButtonMenu(expanded, { expanded = it }, listOf(
                     FabMenuItem(Icons.Default.AutoAwesome, "补齐本章缺图") { send(PlanIntent.FillShots) },
                     FabMenuItem(Icons.Default.Refresh, "重绘本章分镜") { send(PlanIntent.RedrawShots) },
@@ -144,7 +144,7 @@ private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (Strin
     val versions = remember(state.assets) { state.assets.filter { it.kind.startsWith("portrait_") }
         .sortedWith(compareBy<RaVisualAssetEntity> { when (it.kind) { "portrait_base" -> 0; "portrait_appearance" -> 1; else -> 2 } }
             .thenBy { it.appearanceVersion }.thenBy { it.emotionBucket }).groupBy { it.internalCardId } }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 110.dp),
+    LazyColumn(Modifier.fillMaxSize().testTag(if (shots) "shots-list" else "portraits-list"), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (state.error != null) item { Text(state.error) }
         if (!state.hasImageModels) item { Text("未配置图像合成模型，可在人物档案或大图预览中换图", style = MaterialTheme.typography.bodySmall) }

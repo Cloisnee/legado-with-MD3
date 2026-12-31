@@ -582,4 +582,62 @@ class CardFirstPipelineRoomTest {
 
     @Test fun schema24ResetsOnlyS1AndS3AndKeepsNewOverrides() = checkV21Upgrade(24)
 
+    @Test fun missingS2ResumesOnlyTheUnfinishedStagesWithoutChangingTheOldPublication() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val front = AiPriority.P0_CURRENT
+            for (i in 0..1) assertTrue(f.pipeline.ensureScript(f.input(i),front) is ScriptOutcome.Ready)
+            val before = f.maintenance.snapshot(f.bookKey)
+            f.config.save(f.config.load().copy(coreHistoryChapters = 0))
+            f.response = { if (it.getString("model") == "stage1") f.newCardResponse("另一称呼",true) else f.defaultResponse(it) }
+            f.configureModels(s2 = false)
+            f.requests.clear()
+            val rerun = f.input(1).copy(rebuildCards = true, rebuildScript = true)
+            assertEquals(ScriptOutcome.WaitingForModel("阶段2·历史人物卡比对 未配置模型"),f.pipeline.ensureScript(rerun,front))
+            assertEquals(listOf("stage1"),f.requests.map { it.getString("model") })
+            before.ledger().requireMatches(f.maintenance.snapshot(f.bookKey).ledger())
+            assertNotNull(f.room.chapters.checkpoint(f.bookKey,f.sourceKey,1,rerun.contentHash,
+                CardFirstPipeline.STAGE_CARDS_DRAFT,rerun.generation))
+            f.configureModels()
+            val result = f.newPipeline().ensureScript(rerun,front)
+            assertTrue(result.toString(),result is ScriptOutcome.Ready)
+            assertEquals(listOf("stage1","stage2","stage3"),f.requests.map { it.getString("model") })
+            val now = f.maintenance.snapshot(f.bookKey)
+            now.checkRuntime()
+            assertEquals(before.builds.single { it.chapterIndex == 0 },now.builds.single { it.chapterIndex == 0 })
+            assertNotEquals(before.builds.single { it.chapterIndex == 1 }.publicationId,now.builds.single { it.chapterIndex == 1 }.publicationId)
+        }
+    }
+
+    @Test fun blankUnitsRequireLoadedCanonicalInputAndMustNotReplaceNonblankText() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val front = AiPriority.P0_CURRENT
+            val blank = f.input(0,"　 ")
+            val bad = blank.copy(contentHash = f.input().contentHash)
+            val missing = f.input(1).copy(paragraphs = emptyList(),
+                contentHash = io.legado.app.domain.model.readaloud.SpeechIdentity.chapterContentHash(emptyList()))
+            for ((input,why) in listOf(bad to "正文与输入指纹不符", missing to "未确认正文为空")) {
+                assertEquals(CardsOutcome.Failed(why),f.pipeline.ensureCards(input,front))
+                assertEquals(ScriptOutcome.Failed(why),f.pipeline.ensureScript(input,front))
+                assertNull(f.room.chapters.build(f.bookKey,f.sourceKey,input.chapterIndex))
+            }
+            assertTrue(f.pipeline.ensureCards(blank,front) is CardsOutcome.Ready)
+            assertEquals(ScriptOutcome.Ready(0),f.pipeline.ensureScript(blank,front))
+            val state = f.maintenance.snapshot(f.bookKey)
+            state.checkRuntime()
+            assertEquals("loaded-no-readable-units",state.originals.single().emptyReason)
+            assertEquals("loaded-no-readable-units",state.analyses.single().emptyReason)
+            assertEquals(0,state.ledger().chapters.single().expectedN)
+            assertTrue(state.slices.isEmpty() && state.segments.isEmpty() && f.requests.isEmpty())
+            val swapped = f.input().copy(contentHash = blank.contentHash)
+            assertEquals(ScriptOutcome.Failed("正文与输入指纹不符"),f.pipeline.ensureScript(swapped,front))
+            state.ledger().requireMatches(f.maintenance.snapshot(f.bookKey).ledger())
+            val out = java.io.ByteArrayOutputStream()
+            assertEquals(1,f.maintenance.exportBooksZip(listOf(f.bookKey),out))
+            val preview = f.maintenance.previewBooksZip(out.toByteArray().inputStream())
+            val (ok,message) = f.maintenance.confirmImportBooksZip(preview.token)
+            assertTrue(message,ok)
+            state.ledger().requireMatches(f.maintenance.snapshot(f.bookKey).ledger())
+            assertTrue(f.requests.isEmpty())
+        }
+    }
 }

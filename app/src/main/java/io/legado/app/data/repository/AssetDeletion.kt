@@ -213,7 +213,7 @@ internal class ActorRemoval(private val db: AppDatabase, val data: ExportBookV8,
         }
         data.cards.filterNot { it.internalId in ids }.forEach { row ->
             val next=document(row.internalId,row.cardDocumentJson)
-            if(next!=row.cardDocumentJson) cards.upsertCard(row.copy(cardDocumentJson=next,cardRevision=row.cardRevision+1))
+            if(next!=row.cardDocumentJson) cards.saveExistingCard(row.copy(cardDocumentJson=next,cardRevision=row.cardRevision+1))
         }
         data.cardVersions.filterNot { it.internalCardId in ids }.forEach { row ->
             val next=document(row.internalCardId,row.cardDocumentJson)

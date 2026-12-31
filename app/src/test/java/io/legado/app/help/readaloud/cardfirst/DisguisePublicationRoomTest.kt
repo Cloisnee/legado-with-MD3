@@ -43,7 +43,7 @@ class DisguisePublicationRoomTest {
                         .put("reason",if (main) "本人的车队经历一致" else "其余候选并非同一人")
                 })).toString()
             }
-            else -> """{"lines":{"1":["旁白"],"2":["正式编号_2","平静","如实回忆"]}}"""
+            else -> """{"lines":{"1":["旁白"],"2":["旁白"],"3":["正式编号_2","平静","如实回忆"],"4":["正式编号_2","平静","如实回忆"]}}"""
         } }
     }
     private suspend fun exercise(index: Int) {
@@ -78,6 +78,7 @@ class DisguisePublicationRoomTest {
             f.respond(case.getJSONObject("s1").toString(),outside)
             val result = f.pipeline.ensureScript(f.scene(5),front)
             assertTrue("$kind $result",result is ScriptOutcome.Ready)
+            assertEquals(4,f.user(f.requests.last()).getInt("sliceCount"))
             val top = case.getJSONArray("top")
             val sent = f.user(f.requests.first()).getJSONArray("historyCards")
             assertEquals(kind,List(top.length()) { "正式编号_${top.getInt(it)}" }.toSet(),
@@ -97,6 +98,11 @@ class DisguisePublicationRoomTest {
             assertEquals(before.segments,after.segments.filter { it.chapterIndex==0 })
             assertEquals(before.builds.single { it.chapterIndex==0 },after.builds.single { it.chapterIndex==0 })
             assertEquals(pair["李四"],after.segments.single { it.chapterIndex==5 && it.characterId!=null }.characterId)
+            val actual = after.segments.filter { it.chapterIndex == 5 }.sortedBy { it.sliceNoStart }
+            assertEquals(listOf(listOf(1),listOf(2),listOf(3,4)),actual.map(CardSegmentMerger::sliceNos))
+            assertEquals(listOf(null,null,pair.getValue("李四")),actual.map { it.characterId })
+            assertEquals(lines.getString(0)+lines.getString(1),actual.joinToString("") { it.text })
+            assertEquals("先前护送车队时，他曾假扮张三。",actual.last().text)
             val scripts = f.user(f.requests.last()).getJSONArray("cards")
             assertEquals(setOf("正式编号_2","正式编号_3"),List(scripts.length()) { scripts.getJSONObject(it).getString("id") }.toSet())
             val zip = ByteArrayOutputStream()

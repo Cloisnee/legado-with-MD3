@@ -75,7 +75,8 @@ class CardFirstPipeline(
     // ---------------- ensureCards ----------------
 
     suspend fun ensureCards(input: ChapterCardInput, priority: AiPriority): CardsOutcome =
-        owners.cards(ownerKey(input), priority.foreground) { control ->
+        if (input.contentHash != SpeechIdentity.chapterContentHash(input.paragraphs)) CardsOutcome.Failed("正文与输入指纹不符")
+        else owners.cards(ownerKey(input), priority.foreground) { control ->
             val frozen = freeze(input)
             if (input.expectedParent != null && frozen.parent != input.expectedParent) return@cards CardsOutcome.Stale
             if (input.rebuildCards && chapterCards.build(input.bookKey, input.sourceKey, input.chapterIndex)?.state == "SCRIPT_READY") {
@@ -206,10 +207,13 @@ class CardFirstPipeline(
                 ).joinToString("|"),
             )
 
-            val savedDraft = if (input.rebuildCards) null else chapterCards.checkpoint(
+            // A new rerun ignores previously completed work. A paused S2 queue can resume the
+            // same S1 request only while its generation, parent and complete input still match.
+            val savedDraft = chapterCards.checkpoint(
                 input.bookKey, input.sourceKey, input.chapterIndex, input.contentHash,
                 STAGE_CARDS_DRAFT, input.generation,
-            )?.takeIf { it.inputFingerprint == s1Fingerprint }?.payloadJson?.let { decodeS1Draft(it, slices, selected.all, words) }
+            )?.takeIf { it.inputFingerprint == s1Fingerprint && (!input.rebuildCards || it.parentDigest == "waiting-s2:$s1Fingerprint") }
+                ?.payloadJson?.let { decodeS1Draft(it, slices, selected.all, words) }?.takeIf { it.fingerprint == s1Fingerprint }
 
             var draft = savedDraft
             if (draft == null) {
@@ -323,6 +327,10 @@ class CardFirstPipeline(
             if (groups.isNotEmpty()) {
                 val stage2 = aiModels.queueRefs("stage2")
                 if (stage2.isEmpty()) {
+                    if (input.rebuildCards) chapterCards.saveCheckpoint(input.bookKey, input.sourceKey,
+                        input.chapterIndex, input.contentHash, CardCheckpoint(stage = STAGE_CARDS_DRAFT,
+                            fingerprint = s1Fingerprint, payloadJson = encodeS1Draft(draft, slices.size, historyIds),
+                            modelId = draft.modelId, parentDigest = "waiting-s2:$s1Fingerprint"), input.generation)
                     return@withContext CardsOutcome.WaitingForModel("阶段2·历史人物卡比对 未配置模型")
                 }
                 s2Fingerprint = sha256(
@@ -476,7 +484,8 @@ class CardFirstPipeline(
     // ---------------- ensureScript ----------------
 
     suspend fun ensureScript(input: ChapterCardInput, priority: AiPriority): ScriptOutcome =
-        owners.script(ownerKey(input), priority.foreground) { control ->
+        if (input.contentHash != SpeechIdentity.chapterContentHash(input.paragraphs)) ScriptOutcome.Failed("正文与输入指纹不符")
+        else owners.script(ownerKey(input), priority.foreground) { control ->
             buildScript(input.copy(control = control), priority)
         }
 

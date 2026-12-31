@@ -1,12 +1,12 @@
 <resources>
     <string name="rerun_more">Recalculate later analyzed chapters</string>
-    <string name="rerun_cost">Add %1$d chapters (%2$d cards only, %3$d with scripts) · Models may be called. Stop at the first failure.</string>
+    <string name="rerun_cost">Additional chapters: %1$d (cards only: %2$d; with scripts: %3$d) · Models may be called. Stop at the first failure.</string>
     <string name="roster_filter">Filter characters</string>
     <string name="roster_any">All chapters</string>
     <string name="roster_missing">Selected chapter removed. Select another.</string>
     <string name="roster_pick">Choose a chapter</string>
     <string name="roster_hint">Search by chapter number, label or title</string>
-    <string name="roster_count">Show %1$d people</string>
+    <string name="roster_count">Show results (%1$d)</string>
     <string name="roster_reset">Reset</string>
     <string name="roster_back">Back to filters</string>
     <string name="roster_empty">No matches. Tap to clear filters.</string>
