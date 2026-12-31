@@ -1,6 +1,7 @@
 package io.legado.app.domain.model.readaloud.v4
 
 /** A preview is a snapshot of concrete published parents, never a range to query again later. */
+@ConsistentCopyVisibility
 data class ChapterRerun private constructor(
     val url: String, val book: String, val source: String, val full: Boolean, val extend: Boolean,
     val selected: Set<Int>, val parents: List<RaChapterBuild>,

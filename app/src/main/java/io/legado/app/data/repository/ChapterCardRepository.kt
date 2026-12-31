@@ -177,13 +177,19 @@ class ChapterCardRepository(
                 val build = buildDao.getBuild(bookKey, sourceKey, chapter) ?: return@forEach
                 val analysisId = build.analysisId ?: return@forEach
                 val row = chapterCardDao.get(bookKey, sourceKey, chapter, build.contentHash) ?: return@forEach
-                val ids = runCatching { val array = JSONArray(row.cardIdsJson); (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }.toMutableSet() }.getOrDefault(LinkedHashSet())
-                ids.add(internalCardId)
-                chapterCardDao.upsert(row.copy(cardIdsJson = JSONArray(ids.toList()).toString(), updatedAt = now))
+                check(build.cardBuildId == row.cardBuildId && build.state == "SCRIPT_READY") { "名册已换版" }
+                val ids = RaJsonCodec.decode<List<String>>(row.cardIdsJson)
+                check(ids.distinct() == ids && ids.none(String::isBlank)) { "名册身份非法" }
                 val previous = cardDao.versionsForBuild(bookKey, row.cardBuildId).singleOrNull { it.internalCardId == internalCardId }
+                if (internalCardId in ids) {
+                    check(previous != null) { "本章人物版本缺失" }
+                    return@forEach
+                }
+                chapterCardDao.upsert(row.copy(cardIdsJson = RaJsonCodec.encode(ids + internalCardId), updatedAt = now))
+                if (previous != null) return@forEach
                 cardDao.upsertVersion(
                     RaCardVersionEntity(
-                        id = previous?.id ?: stableId("$bookKey|$internalCardId|$chapter|${row.cardBuildId}|manual"),
+                        id = stableId("$bookKey|$internalCardId|$chapter|${row.cardBuildId}|manual"),
                         bookKey = bookKey,
                         internalCardId = internalCardId,
                         cardId = card.cardId,
@@ -196,10 +202,10 @@ class ChapterCardRepository(
                         aliasesJson = card.aliasesJson,
                         hasOpenDoubts = card.hasOpenDoubts,
                         detailCount = document.details.effectiveCount,
-                        cardDocumentJson = previous?.cardDocumentJson ?: characterCards.encode(document.copy(chapterPresence = emptyList())),
+                        cardDocumentJson = characterCards.encode(document.copy(chapterPresence = emptyList())),
                         inputRevisionHash = "manual-split:$analysisId",
                         isCurrent = true,
-                        createdAt = previous?.createdAt ?: now,
+                        createdAt = now,
                     ),
                 )
             }

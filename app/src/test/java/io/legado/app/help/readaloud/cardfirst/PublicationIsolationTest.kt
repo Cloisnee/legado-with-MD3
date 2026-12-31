@@ -2,6 +2,9 @@ package io.legado.app.help.readaloud.cardfirst
 
 import android.app.Application
 import io.legado.app.data.repository.BookZipExportOptions
+import io.legado.app.data.repository.RaJsonCodec
+import org.json.JSONObject
+import org.json.JSONArray
 import io.legado.app.data.repository.ledger
 import io.legado.app.data.repository.requireMatches
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
@@ -168,6 +171,70 @@ class PublicationIsolationTest {
             assertEquals(509,damaged.slices.count { it.analysisId == good.analyses.single().id })
             assertNotNull("509 → 418 passed preflight",damaged.validateForImport())
             assertEquals(good,f.maintenance.snapshot(f.bookKey))
+            val sql = f.db.openHelper.writableDatabase
+            sql.execSQL("DELETE FROM ra_direction_line WHERE segmentId IN (SELECT id FROM ra_segment WHERE sliceNoStart > 418)")
+            sql.execSQL("DELETE FROM ra_segment WHERE sliceNoStart > 418")
+            val partial = f.maintenance.snapshot(f.bookKey)
+            assertEquals(418,partial.segments.size)
+            val output = ByteArrayOutputStream()
+            val failure = runCatching { f.maintenance.exportBooksZip(listOf(f.bookKey),output) }.exceptionOrNull()
+            assertTrue(failure.toString(),failure?.message.orEmpty().contains("418/509"))
+            assertEquals(0,output.size())
+            assertEquals(partial,f.maintenance.snapshot(f.bookKey))
+        }
+    }
+
+    @Test fun equalCountsDoNotProveSpeechCoverageOrPermitWrongAliasShapes() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            assertTrue(f.pipeline.ensureScript(f.many(3),front) is ScriptOutcome.Ready)
+            val book = f.bookKey
+            val actor = f.room.cards.cards(book).single().internalId
+            val extra = f.room.cards.createCard(book,"陈初","核心","男","青年",0,emptyList())
+            f.room.cards.editAlias(book,actor,null,"小砚")
+            val good = f.maintenance.snapshot(book)
+            good.checkRuntime()
+            val aliased = good.cardChanges.single { it.op=="ALIAS_ADD" }
+            val array = JSONObject(aliased.afterJson).getJSONArray("aliases")
+            assertEquals(listOf("小砚"),RaJsonCodec.decode<List<String>>(array.toString()))
+            assertEquals(array.toString(),JSONObject().put("aliases",JSONArray(array.toString())).getJSONArray("aliases").toString())
+            for (bad in listOf(array.toString(),"null","3","true","{\"aliases\":[false]}")) {
+                val change = aliased.copy(afterJson=bad)
+                val error = good.copy(cardChanges=good.cardChanges.map { if (it.id == change.id) change else it }).validateForImport()
+                assertTrue(error,error?.let { "快照" in it || "格式非法" in it } == true)
+            }
+            val row = good.segments.first()
+            val edits = listOf(row.copy(text="替换原文"),row.copy(characterId=extra.internalId),row.copy(sliceNosJson="[2]"),row.copy(sliceNoStart=2))
+            for (edit in edits) {
+                val bad = good.copy(segments=listOf(edit)+good.segments.drop(1))
+                assertEquals(good.segments.size,bad.segments.size)
+                val why = bad.validateForImport()
+                assertTrue(why,why != null && listOf("正文","归属","片号").any { it in why })
+            }
+            val line = good.directionLines.first().copy(instruction="被修改的台词指导")
+            assertTrue(good.copy(directionLines=listOf(line)+good.directionLines.drop(1)).validateForImport().orEmpty().contains("演绎"))
+            assertTrue(good.copy(analyses=listOf(good.analyses.single().copy(emptyReason="empty"))).validateForImport().orEmpty().contains("空因"))
+            assertTrue(good.copy(builds=emptyList()).validateForImport().orEmpty().contains("名册"))
+            good.ledger().requireMatches(f.maintenance.snapshot(book).ledger())
+        }
+    }
+
+    @Test fun explicitSharedEditDoesNotRewriteTheOriginalCardSnapshot() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            assertTrue(f.pipeline.ensureScript(f.input(),front) is ScriptOutcome.Ready)
+            val b = f.share(0)
+            val book = f.bookKey
+            val before = f.maintenance.snapshot(book)
+            val old = before.segments.first()
+            f.room.builds.assignSegments(book,0,listOf(old.id),old.characterId,old.surfaceName,b.sourceKey)
+            val changed = f.maintenance.snapshot(book)
+            assertEquals(before.cardVersions,changed.cardVersions)
+            assertEquals(before.chapterCards,changed.chapterCards)
+            val home = before.builds.single { it.sourceKey == f.sourceKey }
+            assertEquals(home,changed.builds.single { it.sourceKey == f.sourceKey })
+            assertNotEquals(home.analysisId,changed.builds.single { it.sourceKey == b.sourceKey }.analysisId)
+            assertEquals(before.segments,changed.segments.filter { it.analysisId==home.analysisId })
+            assertTrue(changed.segmentOverrides.isNotEmpty() && changed.segmentOverrides.all { it.sourceKey==b.sourceKey })
+            changed.checkRuntime()
         }
     }
 

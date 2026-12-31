@@ -1043,7 +1043,7 @@ internal fun ChapterRerunSheet(visual: Boolean, chapters: List<Int>, current: In
                             val rows = org.json.JSONArray(root.reviewReasons)
                             (0 until rows.length()).joinToString("\n") { n ->
                                 val why = rows.getJSONObject(n)
-                                val person = frozen?.records?.firstOrNull { it.id == why.optString("id") }?.name.orEmpty()
+                                val person = frozen.records.firstOrNull { it.id == why.optString("id") }?.name.orEmpty()
                                 "${label(why.getInt("chapter"))} · $person · ${why.getString("kind")}"
                             }
                         }.getOrDefault("依赖记录读取失败")

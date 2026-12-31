@@ -226,6 +226,32 @@ class CardAssetMaintenanceTest {
             assertEquals("PENDING", lean.visualAssets.single().status); assertEquals("", lean.visualAssets.single().filePath)
             assertEquals("PENDING", lean.storyboardShots.single().status); assertEquals("", lean.storyboardShots.single().imagePath)
             assertEquals(silentFrames.size.toLong(), f.maintenance.estimateExportSizeBytes(listOf(k), options).chapterAudio)
+            val intact = f.maintenance.snapshot(k)
+            for (mask in 0..15) {
+                fun enabled(n: Int) = mask and (1 shl n) != 0
+                val opts = BookZipExportOptions(enabled(0),enabled(1),enabled(2),enabled(3))
+                val target = ByteArrayOutputStream()
+                assertEquals(1,f.maintenance.exportBooksZip(listOf(k),target,opts))
+                val allowed = buildSet {
+                    if (enabled(0)) add("voices/$id.mp3")
+                    if (enabled(1)) { add("portraits/visual/base.webp"); add("portraits/legacy/${cloud.internalId}.webp") }
+                    if (enabled(2)) add("shots/scene.webp")
+                    if (enabled(3)) add("audio_cache/1/0001_demo.mp3")
+                }
+                val manifest = target.manifest()
+                val projected = manifest.books.single()
+                assertEquals(8,manifest.schemaVersion)
+                assertEquals(allowed,projected.mediaBytes.keys)
+                assertEquals(allowed,projected.mediaSha256.keys)
+                assertEquals(allowed.map { "books/$k/$it" }.toSet()+"manifest.json",target.entries().keys)
+                assertFalse(RaJsonCodec.encode(manifest).contains("never-export"))
+                assertEquals(intact.segments,projected.segments)
+                assertEquals(intact.directionLines,projected.directionLines)
+                assertEquals(intact.cardVersions,projected.cardVersions)
+                assertEquals(intact.originals,projected.originals)
+                assertEquals(intact.builds,projected.builds)
+                intact.ledger().requireMatches(f.maintenance.snapshot(k).ledger())
+            }
             val original = f.room.cards.card(id)
             val bytes = out.toByteArray()
             val bad = listOf(pack(entries + ("../evil.txt" to byteArrayOf(1))), pack(entries + ("/evil" to byteArrayOf(1))),

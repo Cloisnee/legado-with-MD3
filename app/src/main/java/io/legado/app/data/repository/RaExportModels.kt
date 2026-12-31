@@ -220,7 +220,7 @@ data class ExportBookV8(
                 val row = chapterRow ?: return@all false
                 if (p.source == "S3") return@all false
                 if (p.source == "S1" && p.refs.isEmpty()) {
-                    if (!ChapterEvidence.specific(p.reason) || version == null) return@all false
+                    if (!ChapterEvidence.specific(p.reason)) return@all false
                     // The head may lack a later S3 confirmation, but may not invent an S1 registration.
                     if (ownerVersion == null && p !in RaJsonCodec.decode<CardDocument>(version.cardDocumentJson).chapterPresence)
                         return@all false

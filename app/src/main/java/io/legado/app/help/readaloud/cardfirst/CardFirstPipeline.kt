@@ -490,7 +490,7 @@ class CardFirstPipeline(
             val playable = published?.state == "SCRIPT_READY" && published.contentHash == input.contentHash && cardsRow != null
             if (!input.rebuildCards && input.rebuildScript && !playable) return@withContext ScriptOutcome.Failed("仅剧本模式要求本源同正文的剧本与名册")
             if (!input.rebuildCards && !input.rebuildScript && playable) {
-                return@withContext ScriptOutcome.Ready(chapterCards.scripts(requireNotNull(published?.analysisId)).size, fromCache = true)
+                return@withContext ScriptOutcome.Ready(chapterCards.scripts(requireNotNull(published.analysisId)).size, fromCache = true)
             }
             val frozen = freeze(input)
             if (input.expectedParent != null && frozen.parent != input.expectedParent) return@withContext ScriptOutcome.Stale
