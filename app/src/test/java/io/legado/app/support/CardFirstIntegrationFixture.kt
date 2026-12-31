@@ -47,14 +47,15 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
 /** Real Room + actual loopback HTTP. Only remote model responses and ordinary settings are fixtures. */
-class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.help.readaloud.visual.ImageSynthClient?=null) : AutoCloseable {
+class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.help.readaloud.visual.ImageSynthClient?=null,
+    private val fileName: String? = null) : AutoCloseable {
     val app: Application = ApplicationProvider.getApplicationContext()
     val base: File = TtsDirProvider.baseDir(app)
     private val storeNames = listOf("clone_voice_cache.json", "pending_cloud_voice_deletes.json", "visual_styles.json", "ai_models.json", "analysis_config.json", "readaloud_ext.json", "voices.json", "plugins.json")
     private val saved = storeNames.associateWith { File(base,"_store/$it").takeIf(File::isFile)?.readBytes() }
     private val savedSpecialWords = File(base, "data/${WordLibraryRepository.SPECIAL_WORDS_FILE}").takeIf(File::isFile)?.readBytes()
     private val savedBareWords = File(base, "data/${WordLibraryRepository.BARE_WORDS_FILE}").takeIf(File::isFile)?.readBytes()
-    private val memory = InMemoryAppDatabaseFixture(app)
+    private val memory = InMemoryAppDatabaseFixture(app,fileName)
     val db = memory.database
     val wordLibrary = WordLibraryRepository(app,db)
     val room = CardFirstRoomFixture(db,wordLibrary)
@@ -109,7 +110,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
         io.legado.app.help.config.ReadBookConfig.initialize(
             ReadStyleConfigStore(ReadStyleRepository(HighlightRuleRepository(db.highlightRuleDao, app))), reading,
         )
-        BookHelp.getChapterContentFile(book, BookChapter(bookUrl = book.bookUrl, url = "chapter-0", index = 0, title = "第1章")).parentFile?.parentFile?.deleteRecursively()
+        if (fileName == null) BookHelp.getChapterContentFile(book, BookChapter(bookUrl = book.bookUrl, url = "chapter-0", index = 0, title = "第1章")).parentFile?.parentFile?.deleteRecursively()
         storeNames.forEach { File(base,"_store/$it").delete() }
         server.executor=executor
         server.createContext("/") { exchange ->
@@ -129,8 +130,8 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
         }
         server.start()
         bookKey = runBlocking {
-            db.bookDao.insert(book)
-            val key=requireNotNull(identities.keyOf(book.bookUrl,sourceKey,room.gate.generation()))
+            if (db.bookDao.getBook(book.bookUrl) == null) db.bookDao.insert(book)
+            val key=identities.bookKeyOf(book.bookUrl) ?: requireNotNull(identities.keyOf(book.bookUrl,sourceKey,room.gate.generation()))
             config.save(AnalysisConfigStore.Config())
             configureModels()
             key
@@ -246,6 +247,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
         saved.forEach { (name,bytes) -> File(base,"_store/$name").let { file ->
             if(bytes==null) file.delete() else { file.parentFile?.mkdirs();file.writeBytes(bytes) }
         } }
+        if (fileName != null) return
         File(base, "data/${WordLibraryRepository.SPECIAL_WORDS_FILE}").let { file ->
             if (savedSpecialWords == null) file.delete() else { file.parentFile?.mkdirs(); file.writeBytes(savedSpecialWords) }
         }

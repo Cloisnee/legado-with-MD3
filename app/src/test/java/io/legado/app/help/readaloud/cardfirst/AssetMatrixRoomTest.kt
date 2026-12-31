@@ -200,36 +200,6 @@ internal class AnonymousBook(private val shape: JSONObject) {
 @RunWith(RobolectricTestRunner::class)
 @Config(application=Application::class,sdk=[35])
 class AssetMatrixRoomTest {
-    private suspend fun replay(f: CardFirstIntegrationFixture, b: ExportBookV8) {
-        val source=object: SpeechVoiceSource {
-            fun voice(id:String)=ReadAloudVoice(id,"fixture",id,id,id)
-            override suspend fun byTag(tag:String) = voice(tag)
-            override suspend fun narrator() = voice("narration")
-            override suspend fun defaultDialog(gender:String,seed:Int) = voice("dialog:$gender")
-        }
-        for (lines in b.segments.groupBy { it.analysisId }.values) {
-            val plan=BuildSpeechPlanUseCase(f.room.cards,source)(b.bookKey,lines.map { it.toDomain() })
-            assertEquals(lines.size,plan.size)
-            lines.zip(plan).forEach { (line,item) ->
-                val cue=ReadAloudPlaybackCue(line.text,line.chapterPosition,line.chapterPosition+line.text.length,line.paragraphIndex,
-                    item.voice,item.fallbackVoices,item.segment.roleType,item.segment.characterId)
-                val routed=SpeechVoiceRouter.route(cue,setOf("fixture"),SpeechEngineRoute("fixture","wrong"))
-                assertFalse(routed.usedFallback)
-                when {
-                    line.roleType=="narrator" -> assertEquals("narration",routed.voice?.id)
-                    line.characterId==null -> {
-                        assertEquals("dialog:",routed.voice?.id);assertEquals("未指定角色",item.characterDisplayName)
-                        assertTrue(item.fallbackVoices.isEmpty());assertEquals(SpeechRoleType.Character,cue.roleType)
-                    }
-                    else -> {
-                        val binding=b.cardVoices.single { it.internalCardId==line.characterId }
-                        assertEquals(binding.voiceTag.ifBlank { "dialog:男" },routed.voice?.id)
-                        assertEquals(b.cards.single { it.internalId==line.characterId }.displayName,item.characterDisplayName)
-                    }
-                }
-            }
-        }
-    }
     private suspend fun apply(f: CardFirstIntegrationFixture, book: AnonymousBook, case:String, op:String, ch:Int): ExportBookV8 {
         val m=f.maintenance
         val k=book.key
@@ -318,7 +288,7 @@ class AssetMatrixRoomTest {
                     val b=f.maintenance.snapshot(k)
                     b.checkRuntime();assertEquals(initialExport.cardVoices,b.cardVoices);assertEquals(initialExport.segmentOverrides,b.segmentOverrides)
                     for (name in initialExport.mediaSha256.keys) assertTrue(File(f.base,BookMedia.path(k,name)).length()>0)
-                    replay(f,b)
+                    verifyReplay(f,b)
                     val again=AnonymousBook.export(f,listOf(k),opts).manifest().books.single()
                     assertEquals(initialExport,again)
                     println("MATRIX $case $media PASS $op index=$ch cards=${b.cards.size} versions=${b.cardVersions.size} lines=${b.segments.size} files=${again.mediaSha256.size}")
@@ -346,4 +316,35 @@ internal fun ExportBookV8.fixtureEvidence(): ExportBookV8 {
             presenceJson=RaJsonCodec.encode(SpokenPresence.derive(a,lines)))
     }
     return copy(originals=originals,analyses=checked)
+}
+
+internal suspend fun verifyReplay(f: CardFirstIntegrationFixture, b: ExportBookV8) {
+    val source=object: SpeechVoiceSource {
+        fun voice(id:String)=ReadAloudVoice(id,"fixture",id,id,id)
+        override suspend fun byTag(tag:String) = voice(tag)
+        override suspend fun narrator() = voice("narration")
+        override suspend fun defaultDialog(gender:String,seed:Int) = voice("dialog:$gender")
+    }
+    for (lines in b.segments.groupBy { it.analysisId }.values) {
+        val plan=BuildSpeechPlanUseCase(f.room.cards,source)(b.bookKey,lines.map { it.toDomain() })
+        assertEquals(lines.size,plan.size)
+        lines.zip(plan).forEach { (line,item) ->
+            val cue=ReadAloudPlaybackCue(line.text,line.chapterPosition,line.chapterPosition+line.text.length,line.paragraphIndex,
+                item.voice,item.fallbackVoices,item.segment.roleType,item.segment.characterId)
+            val routed=SpeechVoiceRouter.route(cue,setOf("fixture"),SpeechEngineRoute("fixture","wrong"))
+            assertFalse(routed.usedFallback)
+            when {
+                line.roleType=="narrator" -> assertEquals("narration",routed.voice?.id)
+                line.characterId==null -> {
+                    assertEquals("dialog:",routed.voice?.id);assertEquals("未指定角色",item.characterDisplayName)
+                    assertTrue(item.fallbackVoices.isEmpty());assertEquals(SpeechRoleType.Character,cue.roleType)
+                }
+                else -> {
+                    val binding=b.cardVoices.single { it.internalCardId==line.characterId }
+                    assertEquals(binding.voiceTag.ifBlank { "dialog:男" },routed.voice?.id)
+                    assertEquals(b.cards.single { it.internalId==line.characterId }.displayName,item.characterDisplayName)
+                }
+            }
+        }
+    }
 }

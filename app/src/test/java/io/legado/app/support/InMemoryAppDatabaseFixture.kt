@@ -5,8 +5,9 @@ import androidx.room.Room
 import io.legado.app.data.AppDatabase
 
 /** Installs a real Room database without the production asset-import callback. */
-class InMemoryAppDatabaseFixture(context: Context) : AutoCloseable {
-    val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+class InMemoryAppDatabaseFixture(context: Context, fileName: String? = null) : AutoCloseable {
+    val database = (if (fileName == null) Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+        else Room.databaseBuilder(context, AppDatabase::class.java, fileName))
         .allowMainThreadQueries()
         .build()
 
