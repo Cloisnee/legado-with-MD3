@@ -532,7 +532,9 @@ class CharacterCardRepository(
 
     internal suspend fun saveProjection(card: RaCardEntity, doc: CardDocument) {
         cardDao.upsertCard(card.copy(displayName = doc.base.name.value, roleType = doc.base.roleType.value,
-            typeOrigin = doc.classification,cardDocumentJson = encode(doc),aliasesJson = encodeAliases(doc),
+            typeOrigin = doc.classification, cardDocumentJson = encode(doc), aliasesJson = encodeAliases(doc),
+            summaryText = doc.summary.text, firstAppearanceIndex = doc.firstAppearanceIndex,
+            firstAppearanceLabel = doc.firstAppearanceLabel,
             cardRevision = card.cardRevision + 1,userEdited = true,updatedAt = System.currentTimeMillis()))
     }
 

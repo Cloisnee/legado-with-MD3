@@ -328,6 +328,11 @@ class UiSnapshotCaptureTest {
             val locked = hasText("已锁") and hasAnyAncestor(hasTestTag("base-$field"))
             compose.onAllNodes(locked, useUnmergedTree = true).assertCountEquals(0)
             compose.onNodeWithText("保存").performClick()
+            if (field == "roleType") {
+                compose.waitUntil(20_000) { compose.onAllNodesWithTag("role-impact").fetchSemanticsNodes().size == 1 }
+                compose.onAllNodes(locked, useUnmergedTree = true).assertCountEquals(0)
+                compose.onNodeWithText("确认应用（1 张卡）").performScrollTo().assertHasClickAction().performClick()
+            }
             compose.waitUntil(20_000) {
                 compose.onAllNodes(locked, useUnmergedTree = true).fetchSemanticsNodes().size == 1
             }

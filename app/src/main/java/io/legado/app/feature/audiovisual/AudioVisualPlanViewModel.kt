@@ -140,7 +140,7 @@ internal class AudioVisualPlanViewModel(
         merging = viewModelScope.launch {
             try {
                 while (pending.isNotEmpty() && ticket == owner) {
-                    delay(64)
+                    withContext(Dispatchers.Default) { delay(64) }
                     reading?.join()
                     if (ticket != owner) return@launch
                     val batch = pending.toMutableSet()

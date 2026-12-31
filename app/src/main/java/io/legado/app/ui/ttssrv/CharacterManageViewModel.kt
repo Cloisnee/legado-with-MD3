@@ -100,7 +100,7 @@ class CharacterManageViewModel(
             try {
                 val list = catalog.booksWithData()
                 val key = if (chapter != null) catalog.bookKeyByBookUrl(chapter.first).orEmpty()
-                    else catalog.currentBookKey()?.takeIf(String::isNotBlank) ?: list.singleOrNull()?.bookKey.orEmpty()
+                    else catalog.currentBookKey().takeIf(String::isNotBlank) ?: list.singleOrNull()?.bookKey.orEmpty()
                 check(key.isNotBlank() || list.isEmpty()) { "请选择有分析记录的书籍" }
                 check(key.isBlank() || list.any { it.bookKey == key }) { "书籍记录失效，请重新选择" }
                 val bookUrl = chapter?.first ?: list.firstOrNull { it.bookKey == key }?.bookUrl.orEmpty()

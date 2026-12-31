@@ -133,6 +133,20 @@ class CardVoiceCasting(
             )
         }
 
+        fun stage(next: RaCardVoiceEntity): RaCardVoiceEntity {
+            val old = previous[next.internalCardId]
+            val stable = if (old == null) next else {
+                val retained = next.copy(createdAt = old.createdAt, updatedAt = old.updatedAt, voiceRevision = old.voiceRevision)
+                if (retained == old) return old
+                val changed = retained.voiceTag != old.voiceTag || retained.voiceEntryId != old.voiceEntryId ||
+                    retained.voiceFromCardId != old.voiceFromCardId || retained.voiceMode != old.voiceMode
+                retained.copy(updatedAt = now, voiceRevision = old.voiceRevision + if (changed) 1 else 0)
+            }
+            existing[next.internalCardId] = stable
+            dirty.add(next.internalCardId)
+            return stable
+        }
+
         val resolving = HashSet<String>()
         suspend fun bindingOf(internalId: String, snapshot: CardDocument): RaCardVoiceEntity {
             check(resolving.add(internalId)) { "voiceFrom 复制环：$internalId" }
@@ -168,9 +182,7 @@ class CardVoiceCasting(
                             source = if (genderChanged) "auto-gender-fix" else "auto-age-fix",
                             updatedAt = now,
                         )
-                        existing[internalId] = updated
-                        dirty.add(internalId)
-                        return updated
+                        return stage(updated)
                     }
                     return current
                 }
@@ -201,16 +213,12 @@ class CardVoiceCasting(
                             createdAt = now,
                             updatedAt = now,
                         )
-                        existing[internalId] = copied
-                        dirty.add(internalId)
-                        return copied
+                        return stage(copied)
                     }
                     AppLog.putAnalysis("【S3·$chapterLabel】voiceFrom 源卡不可用，按本卡基础降级选音")
                 }
                 val created = create(UsedCard(internalId, document), null)
-                existing[internalId] = created
-                dirty.add(internalId)
-                return created
+                return stage(created)
             } finally {
                 resolving.remove(internalId)
             }

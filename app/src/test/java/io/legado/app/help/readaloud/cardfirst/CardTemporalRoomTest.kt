@@ -590,7 +590,7 @@ class CardTemporalRoomTest {
         try {
             CardFirstIntegrationFixture().use { f ->
                 org.koin.core.context.loadKoinModules(org.koin.dsl.module {
-                    single { f.catalog }; single { f.visual }
+                    single { f.catalog }; single { f.visual }; single { f.room.cards }
                     single<io.legado.app.domain.gateway.RaCharacterGateway> { io.legado.app.data.repository.RaCharacterRepository(f.room.cards) }
                     single<io.legado.app.domain.gateway.RaBuildGateway> { f.room.builds }
                     single<io.legado.app.domain.gateway.RaDirectionGateway> { io.legado.app.data.repository.RaDirectionRepository(f.db.raDirectionDao) }

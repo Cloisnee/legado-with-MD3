@@ -149,7 +149,10 @@ class VoiceLifecycleR2Test {
     @Test fun fishWavAuditionCloningRetrySkipAndReplacementRoundTrip() = local { f,s ->
         f.bind(s,fish=true)
         val key = f.bookKey
-        val id = f.room.cards.createCard(key,"演员","核心","女","青年",0, emptyList()).internalId
+        val actor = f.room.cards.createCard(key,"演员","核心","女","青年",0, emptyList(), manualType=true)
+        assertEquals("核心",actor.roleType)
+        assertEquals("路人",f.wordLibrary.snapshot().decide("演员","核心").type)
+        val id = actor.internalId
         s.answer("""{"candidates":[{"audio_base64":"$b64","transcript":"$SAMPLE"}]}""")
         f.designs.redesign(key,id).getOrThrow()
         assertEquals(SAMPLE,JSONObject(s.wire("/relay/v1/voice-design").body!!.utf8()).getString("reference_text"))

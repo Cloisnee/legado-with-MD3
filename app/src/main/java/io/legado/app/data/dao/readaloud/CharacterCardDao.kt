@@ -77,7 +77,7 @@ interface CharacterCardDao {
     @Query(
         "update ra_card set displayName = :displayName, roleType = :roleType, gender = :gender, " +
             "ageBand = :ageBand, aliasesJson = :aliasesJson, hasOpenDoubts = :hasOpenDoubts, " +
-            "cardDocumentJson = :documentJson, lastChapter = :lastChapter, currentChapter = :currentChapter, " +
+            "cardDocumentJson = :documentJson, summaryText = :summary, lastChapter = :lastChapter, currentChapter = :currentChapter, " +
             "appearanceCount = :appearanceCount, cardRevision = cardRevision + 1, updatedAt = :updatedAt " +
             "where internalId = :internalId",
     )
@@ -94,6 +94,7 @@ interface CharacterCardDao {
         currentChapter: Int,
         appearanceCount: Int,
         updatedAt: Long,
+        summary: String = io.legado.app.data.repository.RaJsonCodec.decode<io.legado.app.domain.model.readaloud.cards.CardDocument>(documentJson).summary.text,
     )
 
     @Query("update ra_card set status = :status, updatedAt = :updatedAt where internalId = :internalId")
