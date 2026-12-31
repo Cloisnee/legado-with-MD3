@@ -167,10 +167,17 @@ class ChapterCardRepository(
     }
 
     suspend fun sliceContext(ref: CardRef): List<RaChapterSliceEntity> = withContext(Dispatchers.IO) {
-        val analysisId = buildDao.getAnalysis(ref.bookKey, ref.sourceKey, ref.chapterIndex, ref.contentHash, "cards_v1.0")?.id
-            ?: chapterCardDao.get(ref.bookKey, ref.sourceKey, ref.chapterIndex, ref.contentHash)?.cardBuildId
-            ?: return@withContext emptyList()
-        val all = chapterCardDao.slices(analysisId)
+        val valid = when (ref.ownerKind) {
+            "cards" -> chapterCardDao.original(ref.bookKey, ref.ownerId)?.let {
+                it.sourceKey == ref.sourceKey && it.contentHash == ref.contentHash && it.chapterIndex == ref.chapterIndex
+            }
+            "script" -> buildDao.getAnalysisById(ref.ownerId)?.let {
+                it.bookKey == ref.bookKey && it.sourceKey == ref.sourceKey && it.contentHash == ref.contentHash && it.chapterIndex == ref.chapterIndex
+            }
+            else -> false
+        }
+        if (valid != true) return@withContext emptyList()
+        val all = chapterCardDao.slices(ref.bookKey, ref.ownerId)
         val index = all.indexOfFirst { it.sliceNo == ref.sliceNo }
         if (index < 0) emptyList() else all.subList(maxOf(0, index - 1), minOf(all.size, index + 2))
     }
@@ -498,7 +505,6 @@ class ChapterCardRepository(
                 ),
             )
             buildDao.upsertSegments(publication.segments)
-            chapterCardDao.deleteSlicesOfAnalysis(publication.analysisId)
             chapterCardDao.upsertSlices(
                 publication.slices.map { slice ->
                     RaChapterSliceEntity(
@@ -605,7 +611,7 @@ class ChapterCardRepository(
             it.state == "SCRIPT_READY" && it.analysisId == analysisRow?.id && it.contentHash == row.contentHash
         }
         val activeAnalysis = analysisRow?.id?.takeIf { build != null }
-        val slices = activeAnalysis?.let { chapterCardDao.slices(it) }.orEmpty().filter {
+        val slices = activeAnalysis?.let { chapterCardDao.slices(book, it) }.orEmpty().filter {
             it.bookKey == book && it.chapterIndex == row.chapterIndex && it.contentHash == row.contentHash &&
                 it.text.isNotBlank() && it.start >= 0 && it.end > it.start
         }.associate { it.sliceNo to ChapterSlice(it.sliceNo, it.paragraphIndex, it.fragIndex, it.start, it.end, it.text) }
@@ -760,7 +766,7 @@ class ChapterCardRepository(
             if (rollbackFrom != null) chapterCardDao.deleteSlicesOfChapters(bookKey, chapters)
             else {
                 val owners=chapterCardDao.ofBook(bookKey).map { it.cardBuildId }.toSet()
-                analysisIds.filterNot { it in owners }.forEach { chapterCardDao.deleteSlicesOfAnalysis(it) }
+                analysisIds.filterNot { it in owners }.forEach { chapterCardDao.deleteSlicesOfAnalysis(bookKey, it) }
             }
             buildDao.deleteOverridesOfChapters(bookKey, chapters)
             directionDao.deletePlansCompletely(directionDao.plansOfChapters(bookKey, chapters).map { it.id })
@@ -771,6 +777,7 @@ class ChapterCardRepository(
                 cardDao.deleteLinksFrom(bookKey, rollbackFrom)
                 cardDao.deleteRedirectsFrom(bookKey, rollbackFrom)
                 chapterCardDao.deleteFrom(bookKey, rollbackFrom)
+                chapterCardDao.deleteOriginals(bookKey, rollbackFrom)
             }
             val builds = buildDao.allBuildsOf(bookKey).filter { it.chapterIndex in chapters }
             builds.forEach { build ->
@@ -839,6 +846,7 @@ class ChapterCardRepository(
             cardDao.deleteVoicesOfBook(bookKey)
             cardDao.deleteVersionsOfBook(bookKey)
             cardDao.deleteCardsOfBook(bookKey)
+            chapterCardDao.deleteOriginals(bookKey)
             chapterCardDao.deleteOfBook(bookKey)
             chapterCardDao.deleteSlicesOfBook(bookKey)
             planADao.deleteBookCheckpoints(bookKey)

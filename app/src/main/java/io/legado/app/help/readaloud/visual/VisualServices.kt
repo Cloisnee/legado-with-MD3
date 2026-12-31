@@ -479,7 +479,7 @@ class PortraitVisualService(
         val proof = refs.distinct().firstOrNull { ref ->
             val batch = database.chapterCardDao.get(ref.bookKey,ref.sourceKey,ref.chapterIndex,ref.contentHash)
             ref.bookKey == t.book && ref.chapterIndex in (anchor.effectiveChapter + 1)..t.chapter && batch?.status == "CARDS_READY" &&
-                database.chapterCardDao.slice(batch.cardBuildId, ref.sliceNo)?.let { row ->
+                database.chapterCardDao.slice(ref.bookKey, ref.ownerId, ref.sliceNo)?.let { row ->
                     row.contentHash == ref.contentHash && row.bookKey == t.book && row.chapterIndex == ref.chapterIndex &&
                         (added + removed).any { (text, _) -> text.filter { it in row.text }.toSet().size >= 2 }
                 } == true

@@ -92,7 +92,7 @@ class PresenceFlowRoomTest {
                         assertEquals(if (s3Confirmed) "S3" else "S1",proof.source)
                         val ref = proof.refs.single()
                         assertEquals(if (s3Confirmed) 4 else if (change.op=="MENTION") 2 else 1,ref.sliceNo)
-                        assertEquals(lines.getString(ref.sliceNo-1),f.db.chapterCardDao.slice(v.cardBuildId,ref.sliceNo)?.text)
+                        assertEquals(lines.getString(ref.sliceNo-1),f.db.chapterCardDao.slice(f.bookKey, v.cardBuildId,ref.sliceNo)?.text)
                     } else {
                         val reasonOnly = frozen.chapterPresence.single()
                         assertEquals("S1",reasonOnly.source)
@@ -181,7 +181,7 @@ class PresenceFlowRoomTest {
                 assertEquals(1,presence.size); assertEquals(1,presence.single().refs.size)
                 presence.flatMap { it.refs }.forEach { ref ->
                     assertEquals(input.contentHash,ref.contentHash)
-                    assertEquals(rows.getJSONArray(ref.sliceNo-1).getString(1),f.db.chapterCardDao.slice(version.cardBuildId,ref.sliceNo)?.text)
+                    assertEquals(rows.getJSONArray(ref.sliceNo-1).getString(1),f.db.chapterCardDao.slice(f.bookKey, version.cardBuildId,ref.sliceNo)?.text)
                 }
             }
             assertTrue(f.room.cards.voicesOfBook(f.bookKey).isEmpty())

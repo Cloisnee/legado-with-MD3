@@ -52,6 +52,9 @@ data class RaChapterBuildEntity(
     @SerialName("attempts") val attempts: Int = 0,
     @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
     @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("cardBuildId") val cardBuildId: String = "",
+    @SerialName("publicationId") val publicationId: String = java.util.UUID.randomUUID().toString(),
+    @SerialName("reviewReasons") val reviewReasons: String = "[]",
 )
 
 @Entity(
@@ -83,6 +86,13 @@ data class RaChapterAnalysisEntity(
     @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
     @ColumnInfo(defaultValue = "")
     @SerialName("observationJson") val observationJson: String = "",
+    @SerialName("cardBuildId") val cardBuildId: String = "",
+    @SerialName("splitterVersion") val splitterVersion: String = "",
+    @SerialName("expectedN") val expectedN: Int = -1,
+    @SerialName("sliceDigest") val sliceDigest: String = "",
+    @SerialName("emptyReason") val emptyReason: String = "",
+    @SerialName("scriptDigest") val scriptDigest: String = "",
+    @SerialName("presenceJson") val presenceJson: String = "[]",
 )
 
 @Entity(
@@ -128,7 +138,7 @@ data class RaSegmentEntity(
 
 @Entity(
     tableName = "ra_segment_override",
-    primaryKeys = ["bookKey", "chapterIndex", "paragraphIndex", "textHash"],
+    primaryKeys = ["bookKey", "sourceKey", "chapterIndex", "contentHash", "analysisId", "paragraphIndex", "start", "end", "textHash"],
     indices = [Index(value = ["characterId"])],
 )
 @Serializable
@@ -142,4 +152,9 @@ data class RaSegmentOverrideEntity(
     @SerialName("narrator") val narrator: Boolean = false,
     @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
     @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("sourceKey") val sourceKey: String = "",
+    @SerialName("contentHash") val contentHash: String = "",
+    @SerialName("analysisId") val analysisId: String = "",
+    @SerialName("start") val start: Int = -1,
+    @SerialName("end") val end: Int = -1,
 )

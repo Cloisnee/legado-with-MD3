@@ -12,9 +12,10 @@ import kotlinx.serialization.Serializable
  */
 @Entity(
     tableName = "ra_chapter_slice",
-    primaryKeys = ["analysisId", "sliceNo"],
+    primaryKeys = ["bookKey", "publishGen", "analysisId", "sliceNo"],
     indices = [
         Index(value = ["bookKey", "chapterIndex"]),
+        Index(value = ["bookKey", "analysisId", "sliceNo"], unique = true),
     ],
 )
 @Serializable
@@ -33,4 +34,29 @@ data class RaChapterSliceEntity(
     @ColumnInfo(defaultValue = "")
     @SerialName("contentHash") val contentHash: String = "",
     @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("publishGen") val publishGen: String = analysisId.substringAfter('_'),
+)
+
+/** Original publication identity. Active source pointers may share it, but never rewrite its provenance. */
+@Entity(
+    tableName = "ra_card_publication",
+    primaryKeys = ["bookKey", "cardBuildId"],
+    indices = [Index(value = ["cardBuildId"], unique = true), Index(value = ["bookKey", "chapterIndex"])],
+)
+@Serializable
+data class RaCardPublicationEntity(
+    @SerialName("bookKey") val bookKey: String,
+    @SerialName("cardBuildId") val cardBuildId: String,
+    @SerialName("sourceKey") val sourceKey: String,
+    @SerialName("chapterIndex") val chapterIndex: Int,
+    @SerialName("contentHash") val contentHash: String,
+    @SerialName("splitterVersion") val splitterVersion: String,
+    @SerialName("expectedN") val expectedN: Int,
+    @SerialName("sliceDigest") val sliceDigest: String,
+    @SerialName("emptyReason") val emptyReason: String,
+    @SerialName("cardIdsJson") val cardIdsJson: String,
+    @SerialName("tempMapJson") val tempMapJson: String,
+    @SerialName("dependenciesJson") val dependenciesJson: String,
+    @SerialName("graphJson") val graphJson: String,
+    @SerialName("label") val label: String,
 )

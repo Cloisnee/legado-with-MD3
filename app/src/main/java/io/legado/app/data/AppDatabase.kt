@@ -115,7 +115,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 119,
+    version = 120,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -138,6 +138,7 @@ val appDb by lazy {
         RaDirectionAudioEntity::class,
         RaStageCheckpointEntity::class, RaUserOverrideEntity::class, RaIdentityEventEntity::class,
         RaChapterSliceEntity::class,
+        io.legado.app.data.entities.readaloud.RaCardPublicationEntity::class,
         // ROOM116 · 先人后话三阶段人物卡
         RaCardEntity::class, RaCardVersionEntity::class, RaChapterCardsEntity::class,
         RaCardLinkEntity::class, RaCardRedirectEntity::class, RaCardVoiceEntity::class,

@@ -559,7 +559,7 @@ class CardTemporalRoomTest {
             val face = requireNotNull(f.room.cards.decode(version.cardDocumentJson)).details.appearance.single { it.value == "面色苍白" }
             assertEquals(2, face.refs.single().chapterIndex)
             assertEquals(1, face.refs.single().sliceNo)
-            assertEquals("林砚面色苍白。", f.db.chapterCardDao.slice(version.cardBuildId, 1)?.text)
+            assertEquals("林砚面色苍白。", f.db.chapterCardDao.slice(f.bookKey, version.cardBuildId, 1)?.text)
             assertTrue(f.portraitVisual.generateBasePortraitNow(f.bookKey,card.internalId,2,f.sourceKey).isFailure)
             assertEquals(listOf(anchor), f.visual.assetsOfBook(f.bookKey))
             assertEquals(0, f.imageScheduler.taskCount(f.bookKey))

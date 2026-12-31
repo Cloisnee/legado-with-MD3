@@ -60,6 +60,10 @@ data class RaCardEntity(
     @SerialName("status") val status: String = "ACTIVE",
     @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
     @SerialName("updatedAt") val updatedAt: Long = System.currentTimeMillis(),
+    @SerialName("summaryText") val summaryText: String = "",
+    @SerialName("firstAppearanceIndex") val firstAppearanceIndex: Int? = null,
+    @SerialName("firstAppearanceLabel") val firstAppearanceLabel: String = "",
+    @SerialName("typeOrigin") val typeOrigin: String = "",
 )
 
 /** 当章完整卡快照：AI 提示词与 asOf 读取只认这里，不回读未来 head。 */
@@ -95,6 +99,7 @@ data class RaCardVersionEntity(
     @ColumnInfo(defaultValue = "1")
     @SerialName("isCurrent") val isCurrent: Boolean = true,
     @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("priorDocumentJson") val priorDocumentJson: String = "",
 )
 
 /** 每章建卡发布行：CARDS_READY 的唯一凭据。cardIds 只含本章出场/被提及。 */

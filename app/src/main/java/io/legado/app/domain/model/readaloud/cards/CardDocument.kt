@@ -11,6 +11,8 @@ data class CardRef(
     @SerialName("chapterIndex") val chapterIndex: Int,
     @SerialName("contentHash") val contentHash: String,
     @SerialName("sliceNo") val sliceNo: Int,
+    @SerialName("ownerId") val ownerId: String = "",
+    @SerialName("ownerKind") val ownerKind: String = "cards",
 )
 
 @Serializable
@@ -97,6 +99,10 @@ data class CardDocument(
     @SerialName("portraitSource") val portraitSource: String = "",
     @SerialName("voiceSource") val voiceSource: String = "",
     @SerialName("chapterPresence") val chapterPresence: List<ChapterPresence> = emptyList(),
+    @SerialName("firstAppearanceIndex") val firstAppearanceIndex: Int? = null,
+    @SerialName("firstAppearanceLabel") val firstAppearanceLabel: String = "",
+    @SerialName("firstAppearanceProof") val firstAppearanceProof: String = "",
+    @SerialName("classification") val classification: String = "",
 )
 
 object CardIds {
