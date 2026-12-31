@@ -216,6 +216,15 @@ class DisguisePublicationRoomTest {
             assertEquals(mapOf(actor to 3,mask to 1,victim to 5),presence)
             suspend fun rows() = f.room.builds.segmentsOfChapter(book,f.sourceKey,1).filter { it.text==words[1] }.sortedBy { it.paragraphIndex }
             assertEquals(listOf(mask,actor),rows().map { it.characterId })
+            val swapped = initial.copy(segments = initial.segments.map { segment ->
+                if (segment.chapterIndex != 1 || segment.text != words[1]) segment else
+                    segment.copy(characterId = if (segment.characterId == mask) actor else mask)
+            })
+            assertEquals(initial.segments.map { it.text }, swapped.segments.map { it.text })
+            assertEquals(initial.segments.groupingBy { it.characterId }.eachCount(),
+                swapped.segments.groupingBy { it.characterId }.eachCount())
+            assertTrue(swapped.validateForImport().orEmpty().contains("第2章：台词归属或演绎不符"))
+            initial.ledger().requireMatches(f.maintenance.snapshot(book).ledger())
             f.room.builds.assignSegments(book,1,listOf(rows().first().id),null,"",f.sourceKey)
             assertEquals(listOf(null,actor),rows().map { it.characterId })
             assertTrue(f.pipeline.ensureScript(input.copy(rebuildScript=true),front) is ScriptOutcome.Ready)

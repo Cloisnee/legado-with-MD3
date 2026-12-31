@@ -1,5 +1,9 @@
 package io.legado.app.help.readaloud.cardfirst
 
+import io.legado.app.feature.audiovisual.gallery.AssetsIntent
+import io.legado.app.feature.audiovisual.gallery.BookVisualAssetsViewModel
+import io.legado.app.feature.audiovisual.gallery.EstimateRow
+import io.legado.app.help.readaloud.analysis.AiPriority
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import io.legado.app.data.entities.readaloud.*
@@ -151,6 +155,48 @@ class ArchiveCostRoomTest {
                 assertEquals(34,voices.uiState.value.records.size)
                 println("G49 voice=100 portrait=100 ignoredForeign=200 selects=${sql.size} fullReload=0")
                 store.clear()
+            }
+        } finally { store.clear(); Dispatchers.resetMain(); main.close() }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun oneDamagedBookCannotTurnIntoAZeroEstimateOrOfferAPartialFolderExport() = runBlocking {
+        val main = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        try {
+            CardFirstIntegrationFixture().use { f ->
+                val url = "https://example.test/other"
+                val book = requireNotNull(f.identities.keyOf(url, f.sourceKey, f.room.gate.generation()))
+                val key = f.bookKey
+                val other = f.input().copy(bookUrl = url, bookKey = book)
+                for (input in listOf(f.input(), other)) {
+                    assertTrue(f.pipeline.ensureScript(input, AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+                }
+                val good = f.maintenance.snapshot(key)
+                val bad = f.maintenance.snapshot(book)
+                f.db.chapterCardDao.deleteSlicesOfAnalysis(book, bad.analyses.single().id)
+                val options = BookZipExportOptions()
+                val keys = listOf(book, key)
+                val vm = withContext(main) {
+                    BookVisualAssetsViewModel(f.app, f.catalog, f.visual, f.imageScheduler, f.maintenance).also {
+                        store.put("assets", it)
+                        it.onIntent(AssetsIntent.Estimate(keys, options))
+                    }
+                }
+                val rows = withTimeout(15_000) { vm.uiState.first { s ->
+                    s.estimates.size == 2 && s.estimates.values.none { it is EstimateRow.Loading }
+                } }.estimates
+                assertTrue((rows.getValue(key) as EstimateRow.Known).bytes.core > 0)
+                assertTrue((rows.getValue(book) as EstimateRow.Failed).reason.contains("原片"))
+                withContext(main) { vm.onIntent(AssetsIntent.Pack(keys, options)) }
+                val failed = withTimeout(10_000) { vm.uiState.first { it.transferError != null && !it.transferring } }
+                assertNull(failed.selectFolder)
+                assertEquals("预检资产包失败" to "计算未完成或有失败书籍，请检查后重试", failed.transferError)
+                assertNull(failed.completed)
+                good.ledger().requireMatches(f.maintenance.snapshot(key).ledger())
+                assertEquals(bad.segments, f.maintenance.snapshot(book).segments)
+                withContext(main) { store.clear() }
             }
         } finally { store.clear(); Dispatchers.resetMain(); main.close() }
     }

@@ -199,4 +199,127 @@ class RoleEditRoomTest {
             assertEquals("请先解决人工覆盖冲突",runCatching { edits.apply(typeOnly,emptySet(),emptySet()) }.exceptionOrNull()?.message)
         }
     }
+
+    @Test fun sameMediaSpellingKeepsModelTypeAndS2SeesClassificationBeforeNamedSurvivorIsRechecked() = runBlocking {
+        val front = io.legado.app.help.readaloud.analysis.AiPriority.P0_CURRENT
+        for (model in listOf("路人", "特殊", "核心")) CardFirstIntegrationFixture().use { f ->
+            val names = listOf("员工", "顾客A", "星网AI", "车站广播", "撒因", "江颜")
+            val items = org.json.JSONArray(names.mapIndexed { index, name ->
+                val card = org.json.JSONObject(f.newCardResponse(name)).getJSONArray("newCards").getJSONObject(0)
+                val base = card.getJSONObject("base")
+                val type = when (name) { "车站广播" -> model; "撒因" -> "特殊"; else -> "核心" }
+                base.getJSONObject("roleType").put("value", type)
+                base.put("alias", org.json.JSONObject(base.getJSONObject("name").toString()).put("value", "殿下"))
+                card.put("tempId", "临时编号_${index+1}")
+            })
+            f.response = { org.json.JSONObject().put("newCards", items).toString() }
+            val request = f.input(0, "员工和顾客A打开星网AI，车站广播响起，撒因与江颜通过广播联系殿下。")
+            assertTrue(f.pipeline.ensureCards(request, front) is CardsOutcome.Ready)
+            val rows = f.room.cards.cards(f.bookKey).associateBy { io.legado.app.domain.gateway.RoleWords.clean(it.displayName) }
+            assertEquals(names.toSet(), rows.keys)
+            assertEquals(listOf("路人", "路人", "特殊", model, "特殊", "核心"), names.map { rows.getValue(it).roleType })
+            assertTrue(rows.values.all { it.aliasesJson == "[]" })
+            assertEquals("顾客A【第1章】", rows.getValue("顾客A").displayName)
+            assertEquals(listOf("stage1"), f.requests.map { it.getString("model") })
+            assertTrue(f.room.cards.voicesOfBook(f.bookKey).isEmpty())
+        }
+        CardFirstIntegrationFixture().use { f ->
+            assertTrue(f.pipeline.ensureScript(f.input(0), front) is ScriptOutcome.Ready)
+            val actor = f.room.cards.cards(f.bookKey).single()
+            f.config.save(f.config.load().copy(coreHistoryChapters = 0))
+            f.response = { req -> if (req.getString("model") == "stage1") f.newCardResponse("员工", true) else f.defaultResponse(req) }
+            val request = f.input(1, "员工原来就是可能改名的林砚。")
+            assertTrue(f.pipeline.ensureCards(request, front) is CardsOutcome.Ready)
+            val sent = f.user(f.requests.single { it.getString("model") == "stage2" })
+                .getJSONArray("groups").getJSONObject(0).getJSONObject("tempCard").getJSONObject("base")
+            assertEquals("员工", sent.getString("name"))
+            assertEquals("路人", sent.getString("roleType"))
+            val survivor = f.room.cards.cards(f.bookKey).single()
+            assertEquals(actor.internalId, survivor.internalId)
+            assertEquals("林砚", survivor.displayName)
+            assertEquals("核心", survivor.roleType)
+            val manual = f.room.cards.createCard(f.bookKey, "院长", "核心", "男", "青年", 1, emptyList(), manualType = true)
+            assertEquals("核心", manual.roleType)
+            assertEquals("核心", f.planA.override(f.bookKey, manual.internalId, "roleType")?.value)
+            f.maintenance.snapshot(f.bookKey).checkRuntime()
+        }
+    }
+
+    @Test fun redrawRequiresConsentAndKeepsBorrowedAndUnrelatedVoiceRevisions() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val book = f.bookKey
+            val cards = f.room.cards
+            val edits = f.edits()
+            File(f.base, "_store/readaloud_ext.json").writeText("""{"activeVoiceBanks":["核心","路人"]}""")
+            com.github.jing332.tts.store.TtsConfigStore.voicesFile(f.app).writeText("""[
+                {"group":{"id":"c","name":"核心","roleType":"核心"},"list":[{"id":"c0","config":{"speechRule":{"tag":"男青年01"}}}]},
+                {"group":{"id":"p","name":"路人","roleType":"路人"},"list":[{"id":"p0","config":{"speechRule":{"tag":"路人男青年01"}}}]}
+            ]""")
+            val ids = listOf("邱枫", "秦俊", "季霖").map { cards.createCard(book, it, "核心", "男", "青年", 0, emptyList()).internalId }
+            val old = ids.mapIndexed { index, id -> RaCardVoiceEntity(id,book,voiceTag="男青年01",voiceEntryId="c0",
+                voiceRevision=8,source="auto",voiceFromCardId=if (index == 2) ids[1] else null) }
+            old.forEach { cards.bindVoice(it) }
+            val plan = edits.preview(book, ids[0], "路人", false)
+            assertEquals(listOf("路人男青年01" to "p0"), plan.current.choices)
+            for (id in ids.drop(1)) {
+                val protected = edits.preview(book, id, "路人", false)
+                assertFalse(protected.current.canRedraw)
+                val failure = runCatching { edits.apply(protected, setOf(id), setOf(id)) }.exceptionOrNull()
+                assertEquals("声线不可重抽", failure?.message)
+            }
+            assertEquals(old, ids.map { cards.voice(it) })
+            assertEquals(0, edits.apply(plan, setOf(ids[0]), setOf(ids[0])))
+            val changed = requireNotNull(cards.voice(ids[0]))
+            assertEquals("路人男青年01", changed.voiceTag)
+            assertEquals("p0", changed.voiceEntryId)
+            assertEquals(9L, changed.voiceRevision)
+            assertEquals(old.drop(1), ids.drop(1).map { cards.voice(it) })
+            assertEquals(plan.revision, f.wordLibrary.snapshot().revision)
+            assertTrue(f.requests.isEmpty())
+        }
+    }
+
+    @Test fun interruptedWordReplacementIsRecoveredFromTheDiskReceiptNotFromTheFileTimestamp() = runBlocking {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        val dbName = "words-${java.util.UUID.randomUUID()}.db"
+        val root = com.github.jing332.compat.fs.TtsDirProvider.baseDir(app)
+        val target = File(root, "data/$BARE_WORDS_FILE")
+        val journal = File(app.filesDir, "role-words.pending")
+        val backup = target.takeIf { it.exists() }?.readBytes()
+        val before = """["灯市引路官"]""".encodeToByteArray()
+        val after = """["灯市引路官","灯市领道官"]""".encodeToByteArray()
+        try {
+            target.parentFile!!.mkdirs()
+            for (committed in listOf(false, true)) {
+                val op = "words_${java.util.UUID.randomUUID()}"
+                CardFirstIntegrationFixture(fileName = dbName).use { f ->
+                    target.writeBytes(before)
+                    f.wordLibrary.onPhase = { if (it == "staged") throw IOException("ENOSPC") }
+                    val error = runCatching { f.wordLibrary.append(BARE_WORDS_FILE, listOf("灯市领道官")) }.exceptionOrNull()
+                    assertEquals("ENOSPC", error?.message)
+                    assertArrayEquals(before, target.readBytes())
+                    assertFalse(journal.exists())
+                    fun encode(bytes: ByteArray) = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                    journal.writeText(org.json.JSONObject().put("file", BARE_WORDS_FILE).put("id", op)
+                        .put("old", encode(before)).put("next", encode(after)).toString())
+                    target.writeBytes(if (committed) before else after)
+                    if (committed) f.db.raPlanADao.upsertEvent(io.legado.app.data.entities.readaloud.RaIdentityEventEntity(
+                        op, "@local/word-library", "WORD_COMMIT"))
+                }
+                CardFirstIntegrationFixture(fileName = dbName).use { f ->
+                    val actual = f.wordLibrary.snapshot()
+                    assertEquals("bare", actual.exact("灯市引路官"))
+                    assertEquals(if (committed) "bare" else null, actual.exact("灯市领道官"))
+                    assertArrayEquals(if (committed) after else before, target.readBytes())
+                    assertFalse(journal.exists())
+                    assertNull(f.db.raPlanADao.event("@local/word-library", op))
+                    assertTrue(f.requests.isEmpty())
+                }
+            }
+        } finally {
+            journal.delete()
+            app.deleteDatabase(dbName)
+            if (backup == null) target.delete() else target.writeBytes(backup)
+        }
+    }
 }

@@ -134,4 +134,32 @@ class DisguiseContractTest {
         assertEquals("张晓梅",rename.cards.single().document.base.name.value)
         assertTrue(rename.links.isEmpty());assertTrue(rename.redirects.isEmpty())
     }
+
+    @Test fun unrelatedExtensionsAndRumoursCannotAuthorizeAnotherLinkOrARevision() {
+        val sample = cases.first().getValue("s1").jsonObject
+        val extra = JsonObject(sample + ("untrustedExtension" to buildJsonObject {
+            put("targetId", "正式编号_1"); put("merge", true)
+        }))
+        val clean = CardExtractionContract.decodeChapter(sample.toString(), cuts, emptyList(), testWords).extraction
+        val enriched = CardExtractionContract.decodeChapter(extra.toString(), cuts, emptyList(), testWords).extraction
+        assertEquals(clean, enriched)
+        val encoded = CardExtractionContract.encode(enriched)
+        assertEquals(setOf("newCards", "revisions"), Json.parseToJsonElement(encoded).jsonObject.keys)
+        assertEquals(clean, CardExtractionContract.decodeChapter(encoded, cuts, emptyList(), testWords).extraction)
+        val person = clean.newCards.first()
+        val invalid = enriched.copy(newCards = listOf(person.copy(tempId = "正式编号_1")))
+        val idError = assertThrows(CardContractException::class.java) {
+            CardExtractionContract.decodeChapter(CardExtractionContract.encode(invalid), cuts, emptyList(), testWords)
+        }
+        assertEquals("newCards[0].tempId", idError.path)
+        val rumour = runCase(cases.first(), { input ->
+            val old = input.newCards.first()
+            val doubt = old.base.name.copy(value = "传闻他假扮张三，只有声线相似")
+            input.copy(newCards = listOf(old.copy(linkedCards = emptyList(), doubts = listOf(doubt))), revisions = emptyList())
+        })
+        assertEquals("李四", rumour.cards.single().document.base.name.value)
+        assertEquals(1, rumour.chapterInternalIds.size)
+        assertTrue(rumour.links.isEmpty())
+        assertTrue(rumour.redirects.isEmpty())
+    }
 }

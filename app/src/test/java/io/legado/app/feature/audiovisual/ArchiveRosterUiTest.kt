@@ -1,5 +1,10 @@
 package io.legado.app.feature.audiovisual
 
+import io.legado.app.domain.model.readaloud.v4.ChapterRerun
+import io.legado.app.domain.model.readaloud.v4.RaChapterBuild
+import io.legado.app.domain.model.readaloud.v4.RaChapterState
+import io.legado.app.ui.ttssrv.BookManageUiState
+import io.legado.app.ui.ttssrv.ChapterRerunSheet
 import android.app.Application
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -167,6 +172,50 @@ class ArchiveRosterUiTest {
         compose.onNodeWithTag("chapter-5").performClick()
         compose.runOnIdle {
             assertEquals(listOf(PlanIntent.GeneratePortrait("0",5)),events.filterNot { it == PlanIntent.Expand(null) })
+        }
+    }
+
+    @Test fun chapterRerunExtensionIsOptInAndCannotLeakAcrossModeChangeOrDismissal() {
+        val roots = listOf(0, 1, 3, 4, 6).map { ch ->
+            val script = ch <= 3
+            RaChapterBuild("b", "s", ch, state = if (script) RaChapterState.SCRIPT_READY else RaChapterState.CARDS_READY,
+                analysisId = if (script) "script-$ch" else null, cardBuildId = "cards-$ch", publicationId = "pub-$ch")
+        }
+        val state = BookManageUiState(currentBookKey = "b", currentSourceKey = "s", currentBookUrl = "url", roots = roots)
+        val open = mutableStateOf(true)
+        val results = mutableListOf<ChapterRerun>()
+        compose.setContent {
+            AppTheme(AppUiConfiguration(appShell = AppShellSettings(composeEngine = "md3", themeMode = "1"))) {
+                if (open.value) ChapterRerunSheet(false, listOf(0,1,3), 1, { "第${it + 1}章" },
+                    { open.value = false }, state, { results += it; open.value = false }) { _, _ -> fail("不得跳过预览") }
+            }
+        }
+        val more = "顺带重算后续已分析章节"
+        val full = "重做人物卡与剧本（完整流程）"
+        val confirm = "确认重析"
+        compose.onNodeWithText(more).assertDoesNotExist()
+        compose.onNodeWithText(full).performClick()
+        compose.onNodeWithTag("rerun-4").performClick()
+        compose.onNodeWithText("追加 0 章", substring = true).assertExists()
+        compose.onNodeWithText(more).performClick()
+        compose.onNodeWithText("追加 2 章（仅卡 1，含剧本 1）", substring = true).assertExists()
+        compose.onNodeWithText("仅重做剧本").performClick()
+        compose.onNodeWithText(more).assertDoesNotExist()
+        compose.onNodeWithText("已选 1 / 3 章").assertExists()
+        compose.onNodeWithText(full).performClick()
+        compose.onNodeWithText("追加 0 章", substring = true).assertExists()
+        compose.onNodeWithText(more).performClick()
+        compose.runOnIdle { open.value = false; assertTrue(results.isEmpty()) }
+        compose.onNodeWithText(confirm).assertDoesNotExist()
+        compose.runOnIdle { open.value = true }
+        compose.onNodeWithText(full).performClick()
+        compose.onNodeWithTag("rerun-4").performClick()
+        compose.onNodeWithText(confirm).performClick()
+        compose.runOnIdle {
+            val result = results.single()
+            assertTrue(result.full)
+            assertFalse(result.extend)
+            assertEquals(listOf(1,4), result.parents.map { it.chapterIndex })
         }
     }
 }

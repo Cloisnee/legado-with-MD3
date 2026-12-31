@@ -479,4 +479,50 @@ class CardAssetMaintenanceTest {
             "情绪与演进子图：将写入 1 张（其中覆盖 1 张），将移除 1 张", "分镜图：将写入 1 张（其中覆盖 0 张），将移除 1 张",
             "章节音频：将写入 1 条（其中覆盖 1 条），将移除 1 条")) assertTrue(summary, expected in summary.lines())
     }
+
+    @Test fun missingRequiredLedgerAndChangedMediaAreRejectedEvenBeforeTheFirstSwap() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            assertTrue(f.pipeline.ensureScript(f.input(), AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            val key = f.bookKey
+            val prefix = "books/$key/"
+            val clip = requireNotNull(javaClass.getResourceAsStream("/r3/quiet.mp3")).use { it.readBytes() }
+            val audio = File(f.base, "data/audio/$key/1/0001_ready.mp3")
+            audio.parentFile!!.mkdirs()
+            try {
+                audio.writeBytes(clip)
+                val before = f.maintenance.snapshot(key)
+                val out = ByteArrayOutputStream()
+                assertEquals(1, f.maintenance.exportBooksZip(listOf(key), out, BookZipExportOptions(includeChapterAudio = true)))
+                val files = out.entries()
+                val item = "audio_cache/1/0001_ready.mp3"
+                val packed = out.manifest().books.single()
+                val saved = files.getValue("manifest.json").decodeToString()
+                val noLedger = org.json.JSONObject(saved).apply { remove("ledger") }.toString().encodeToByteArray()
+                val noOrigins = org.json.JSONObject(saved).apply { getJSONArray("books").getJSONObject(0).remove("originals") }
+                    .toString().encodeToByteArray()
+                val wrongIndex = out.manifest().copy(ledger = listOf(packed.ledger().copy(chapters = emptyList())))
+                val cases = listOf(
+                    (files - (prefix + item)) to "媒体长度变化",
+                    (files + (prefix + "portraits/legacy/unlisted.webp" to byteArrayOf(1))) to "存在未登记的媒体文件",
+                    (files + (prefix + "audio_cache/1/" to byteArrayOf(1))) to "非法媒体路径",
+                    (files + (prefix + "audio_cache/1/0001_READY.mp3" to clip)) to "路径非法或重复",
+                    (files + ("manifest.json" to noLedger)) to "ledger",
+                    (files + ("manifest.json" to noOrigins)) to "originals",
+                    (files + ("manifest.json" to RaJsonCodec.encode(wrongIndex).encodeToByteArray())) to "发布章数不符"
+                )
+                for ((tampered, marker) in cases) {
+                    val (ok, why) = f.maintenance.importBooksZip(pack(tampered))
+                    assertFalse(ok)
+                    assertTrue("$marker: $why", why.contains(marker))
+                    before.ledger().requireMatches(f.maintenance.snapshot(key).ledger())
+                    assertArrayEquals(clip, audio.readBytes())
+                }
+                val frozen = BookZipSnapshot(packed, mapOf(item to audio))
+                audio.writeBytes(clip.copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() })
+                val reason = runCatching { listOf(frozen).writeZip(ByteArrayOutputStream()) }.exceptionOrNull()
+                assertEquals("打包时媒体内容变化", reason?.message)
+                before.ledger().requireMatches(f.maintenance.snapshot(key).ledger())
+            } finally { audio.delete() }
+        }
+    }
 }

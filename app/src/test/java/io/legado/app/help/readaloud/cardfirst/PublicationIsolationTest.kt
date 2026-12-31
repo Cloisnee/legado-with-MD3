@@ -402,4 +402,129 @@ class PublicationIsolationTest {
             assertEquals(2,f.requests.size)
         }
     }
+
+    @Test fun tenPublishedRostersAndSharedOpeningHaveIdenticalPortableLedgersInAFreshDatabase() = runBlocking {
+        val bytes = ByteArrayOutputStream()
+        lateinit var original: io.legado.app.data.repository.ExportBookV8
+        CardFirstIntegrationFixture().use { f ->
+            f.tenChapters()
+            f.share(2)
+            val id = f.room.cards.cards(f.bookKey).single().internalId
+            io.legado.app.data.repository.RaCharacterRepository(f.room.cards).setDefaultVoice(id, "手选锁定", "voice-locked")
+            f.room.cards.editAlias(f.bookKey, id, null, "砚先生")
+            original = f.maintenance.snapshot(f.bookKey)
+            val keys = listOf(f.bookKey)
+            assertTrue(f.maintenance.estimateExportSizeBytes(keys, BookZipExportOptions()).core > 0)
+            assertEquals(1, f.maintenance.exportBooksZip(keys, bytes))
+            val ledger = bytes.manifest().ledger.single()
+            assertEquals(11, ledger.chapters.size)
+            assertEquals(6, ledger.chapters.count { it.script != null })
+            original.ledger().requireMatches(ledger)
+            original.ledger().requireMatches(f.maintenance.snapshot(f.bookKey).ledger())
+        }
+        CardFirstIntegrationFixture().use { fresh ->
+            fresh.db.raBuildDao.deleteIdentity(fresh.book.bookUrl)
+            assertTrue(fresh.db.characterCardDao.allCards(original.bookKey).isEmpty())
+            val preview = fresh.maintenance.previewBooksZip(bytes.toByteArray().inputStream())
+            val (ok, why) = fresh.maintenance.confirmImportBooksZip(preview.token)
+            assertTrue(why, ok)
+            val restored = fresh.maintenance.snapshot(original.bookKey)
+            original.ledger().requireMatches(restored.ledger())
+            restored.builds.filter { it.analysisId != null }.forEach {
+                assertTrue(fresh.room.chapters.verifyPublishedScript(it).segments.isNotEmpty())
+            }
+            verifyReplay(fresh, restored)
+            assertTrue(fresh.requests.isEmpty())
+        }
+    }
+
+    @Test fun nonAdjacentLightDeleteUsesOnePreviewAndReportsPostCommitCleanupFailure() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val book = f.bookKey
+            val m = f.maintenance
+            for (index in 0..2) assertTrue(f.pipeline.ensureScript(f.input(index), front) is ScriptOutcome.Ready)
+            val before = m.snapshot(book)
+            val chapters = listOf(2, 0)
+            val plan = m.previewChapters(book, f.sourceKey, chapters, null)
+            assertEquals(listOf(0, 2), plan.exclusive)
+            assertEquals(2, plan.affected)
+            val dao = f.db.readAloudAudioDownloadDao
+            for (n in 0..2) dao.upsert(io.legado.app.data.entities.ReadAloudAudioDownload(f.book.bookUrl, n, files = "test-$n"))
+            val db = f.db.openHelper.writableDatabase
+            db.execSQL("CREATE TRIGGER stop_cleanup BEFORE DELETE ON read_aloud_audio_downloads WHEN OLD.chapterIndex=2 BEGIN SELECT RAISE(ABORT,'cleanup'); END")
+            val result = try { m.deleteChapters(book, f.sourceKey, chapters, preview = plan) }
+                finally { db.execSQL("DROP TRIGGER stop_cleanup") }
+            assertEquals("已删除 2 章，仍有资源待清理", result)
+            val after = m.snapshot(book)
+            after.checkRuntime()
+            assertEquals(before.builds.single { it.chapterIndex == 1 }, after.builds.single { it.chapterIndex == 1 })
+            assertEquals(before.segments.filter { it.chapterIndex == 1 }, after.segments)
+            assertEquals(before.cardVersions.toSet(), after.cardVersions.toSet())
+            for (ch in chapters) {
+                val root = after.builds.single { it.chapterIndex == ch }
+                assertEquals("CARDS_READY", root.state)
+                assertNull(root.analysisId)
+            }
+            assertEquals(setOf(1,2), dao.getForBook(f.book.bookUrl).map { it.chapterIndex }.toSet())
+            val generation = f.room.gate.generation()
+            val replay = runCatching { m.deleteChapters(book, f.sourceKey, chapters, preview = plan) }.exceptionOrNull()
+            assertEquals("章节已变化，请重新确认", replay?.message)
+            assertEquals(generation, f.room.gate.generation())
+            assertEquals("仅有名册或无有效剧本，未删除", m.deleteChapters(book, f.sourceKey, chapters))
+            after.ledger().requireMatches(m.snapshot(book).ledger())
+            assertEquals(1, m.exportBooksZip(listOf(book), ByteArrayOutputStream()))
+        }
+    }
+
+    @Test fun mentionOnlyOriginAndSpeakingForkRemainSeparateThroughRemovalAndFreshImport() = runBlocking {
+        val bytes = ByteArrayOutputStream()
+        lateinit var image: io.legado.app.data.repository.ExportBookV8
+        CardFirstIntegrationFixture().use { f ->
+            val reply = JSONObject(f.newCardResponse())
+            reply.getJSONArray("newCards").getJSONObject(0).getJSONArray("appearanceEv").getJSONObject(0)
+                .put("kind", "提及").put("reason", "门外人提起了林砚")
+            f.response = { req ->
+                if (req.getString("model") == "stage1") reply.toString() else {
+                    val total = f.user(req).getInt("sliceCount")
+                    JSONObject().put("lines", JSONObject().apply {
+                        for (n in 1..total) put(n.toString(), JSONArray().put("旁白"))
+                    }).toString()
+                }
+            }
+            assertTrue(f.pipeline.ensureScript(f.input(), front) is ScriptOutcome.Ready)
+            val b = f.share(0)
+            val before = f.maintenance.snapshot(f.bookKey)
+            val original = before.analyses.single()
+            assertTrue(before.segments.all { it.characterId == null })
+            assertEquals("提及", requireNotNull(f.room.cards.decode(before.cardVersions.single().cardDocumentJson)).chapterPresence.single().kind)
+            f.response = f::defaultResponse
+            f.requests.clear()
+            assertTrue(f.pipeline.ensureScript(b.copy(rebuildScript = true), front) is ScriptOutcome.Ready)
+            assertEquals(listOf("stage3"), f.requests.map { it.getString("model") })
+            val forked = f.maintenance.snapshot(f.bookKey)
+            val fork = forked.builds.single { it.sourceKey == b.sourceKey }
+            assertEquals(original.cardBuildId, fork.cardBuildId)
+            assertNotEquals(original.id, fork.analysisId)
+            assertEquals(original, forked.analyses.single { it.id == original.id })
+            assertEquals(before.cardVersions, forked.cardVersions)
+            assertEquals(before.segments, forked.segments.filter { it.analysisId == original.id })
+            assertEquals(setOf(before.cards.single().internalId), forked.segments.filter { it.analysisId == fork.analysisId }.map { it.characterId }.toSet())
+            f.maintenance.deleteChapters(f.bookKey, f.sourceKey, listOf(0))
+            image = f.maintenance.snapshot(f.bookKey)
+            assertEquals(fork, image.builds.single { it.sourceKey == b.sourceKey })
+            assertEquals(before.cardVersions, image.cardVersions)
+            assertEquals(fork.analysisId, image.analyses.single().id)
+            assertEquals(1, f.maintenance.exportBooksZip(listOf(f.bookKey), bytes))
+        }
+        CardFirstIntegrationFixture().use { f ->
+            f.db.raBuildDao.deleteIdentity(f.book.bookUrl)
+            val preview = f.maintenance.previewBooksZip(bytes.toByteArray().inputStream())
+            val (ok, why) = f.maintenance.confirmImportBooksZip(preview.token)
+            assertTrue(why, ok)
+            val restored = f.maintenance.snapshot(image.bookKey)
+            image.ledger().requireMatches(restored.ledger())
+            verifyReplay(f, restored)
+            assertTrue(f.requests.isEmpty())
+        }
+    }
 }

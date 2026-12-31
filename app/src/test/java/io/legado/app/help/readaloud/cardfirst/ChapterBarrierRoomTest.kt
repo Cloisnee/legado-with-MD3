@@ -267,4 +267,118 @@ class ChapterBarrierRoomTest {
             now.checkRuntime()
         }
     }
+
+    @Test fun eachStageRejectsCancelsAndTimesOutWithoutAChargeBeyondTheFailingRequest() = runBlocking {
+        val dbName = "stage-faults-${java.util.UUID.randomUUID()}.db"
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        val stages = listOf("stage1", "stage2", "stage3")
+        lateinit var previous: ExportBookV8
+        try {
+            CardFirstIntegrationFixture(fileName = dbName).use { f ->
+                for (index in 0..2) assertTrue(f.pipeline.ensureScript(f.input(index), front) is ScriptOutcome.Ready)
+                previous = f.maintenance.snapshot(f.bookKey)
+            }
+            for (stage in stages) for (fault in listOf("refused", "cancelled", "timeout")) {
+                CardFirstIntegrationFixture(fileName = dbName).use { f ->
+                    val key = f.bookKey
+                    previous.ledger().requireMatches(f.maintenance.snapshot(key).ledger())
+                    assertTrue(f.requests.isEmpty())
+                    val configs = f.models.load()
+                    assertTrue(f.models.save(configs.copy(models = configs.models.map { it.copy(timeoutMs = 5000L) })))
+                    f.config.save(f.config.load().copy(coreHistoryChapters = 0))
+                    f.response = { req -> if (req.getString("model") == "stage1") f.newCardResponse("另一称呼", true) else f.defaultResponse(req) }
+                    val arrived = CountDownLatch(1)
+                    val release = CountDownLatch(1)
+                    val notifications = java.util.concurrent.atomic.AtomicInteger()
+                    f.pipeline.deliverVoices = { _, _, _, _ -> notifications.incrementAndGet() }
+                    f.status = { req ->
+                        if (req.getString("model") != stage) 200 else {
+                            arrived.countDown()
+                            if (fault == "refused") 401 else { release.await(20, TimeUnit.SECONDS); 200 }
+                        }
+                    }
+                    val input = f.input(1).copy(rebuildCards = true, rebuildScript = true)
+                    val task = async(Dispatchers.IO) { f.pipeline.ensureScript(input, front) }
+                    try {
+                        assertTrue("$stage $fault", arrived.await(12, TimeUnit.SECONDS))
+                        if (fault == "cancelled") {
+                            previous.ledger().requireMatches(f.maintenance.snapshot(key).ledger())
+                            task.cancel()
+                            release.countDown()
+                            withTimeout(10_000) { task.join() }
+                            assertTrue(task.isCancelled)
+                        } else {
+                            val failed = withTimeout(15_000) { task.await() }
+                            val expected = when (stage) {
+                                "stage1" -> "阶段1请求失败（模型队列耗尽或校验未通过）"
+                                "stage2" -> "阶段2请求失败（S1草稿已保留）"
+                                else -> "阶段3请求失败，未换版"
+                            }
+                            assertEquals(ScriptOutcome.WaitingForModel(expected), failed)
+                            if (fault == "timeout") {
+                                val prefix = "【S${stages.indexOf(stage)+1}·"
+                                val log = io.legado.app.constant.AppLog.logsFlow.value.last { it.message.startsWith(prefix) }.message
+                                assertTrue(log, log.contains("模型连接或读写超时"))
+                            }
+                        }
+                    } finally { release.countDown() }
+                    assertEquals(0, notifications.get())
+                    val state = f.maintenance.snapshot(key)
+                    previous.ledger().requireMatches(state.ledger())
+                    verifyReplay(f, state)
+                    val bytes = ByteArrayOutputStream()
+                    assertEquals(1, f.maintenance.exportBooksZip(listOf(key), bytes))
+                    previous.ledger().requireMatches(bytes.manifest().ledger.single())
+                    assertEquals(stages.take(stages.indexOf(stage) + 1), f.requests.map { it.getString("model") })
+                    println("G02/G03 $stage $fault: requests=${f.requests.size} deliveries=0 unchanged=true")
+                }
+            }
+            CardFirstIntegrationFixture(fileName = dbName).use { f ->
+                val state = f.maintenance.snapshot(f.bookKey)
+                previous.ledger().requireMatches(state.ledger())
+                verifyReplay(f, state)
+                assertTrue(f.requests.isEmpty())
+            }
+        } finally { app.deleteDatabase(dbName) }
+    }
+
+    @Test fun restartedGenerationCannotReuseOrCommitAgainstAnOldParent() = runBlocking {
+        val name = "repeated-${java.util.UUID.randomUUID()}.db"
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        val tickets = hashSetOf<String>()
+        var generation: Long? = null
+        var retired: String? = null
+        try {
+            repeat(3) { round ->
+                CardFirstIntegrationFixture(fileName = name).use { f ->
+                    val input = f.input(0)
+                    if (round == 0) generation = input.generation
+                    assertEquals(generation, input.generation)
+                    val request = input.copy(rebuildCards = true, rebuildScript = true)
+                    val old = f.room.chapters.build(f.bookKey, f.sourceKey, 0)
+                    if (retired != null) {
+                        assertEquals(ScriptOutcome.Stale, f.pipeline.ensureScript(request.copy(expectedParent = retired), front))
+                        assertEquals(old, f.room.chapters.build(f.bookKey, f.sourceKey, 0))
+                        assertTrue(f.requests.isEmpty())
+                    }
+                    assertTrue(f.pipeline.ensureScript(request.copy(expectedParent = old?.publicationId), front) is ScriptOutcome.Ready)
+                    val now = requireNotNull(f.room.chapters.build(f.bookKey, f.sourceKey, 0))
+                    for (id in listOf(now.publicationId, now.cardBuildId, requireNotNull(now.analysisId))) {
+                        assertTrue(id, id.isNotBlank() && tickets.add(id))
+                    }
+                    if (old != null) {
+                        retired = old.publicationId
+                        assertEquals(ScriptOutcome.Stale, f.pipeline.ensureScript(request.copy(expectedParent = retired), front))
+                        assertEquals(now, f.room.chapters.build(f.bookKey, f.sourceKey, 0))
+                    }
+                    assertEquals(listOf("stage1", "stage3"), f.requests.map { it.getString("model") })
+                    val image = f.maintenance.snapshot(f.bookKey)
+                    image.checkRuntime()
+                    assertTrue(image.originals.map { it.cardBuildId }.containsAll(tickets.filter { it.startsWith("cards_") }))
+                    assertTrue(f.room.chapters.verifyPublishedScript(now).segments.isNotEmpty())
+                }
+            }
+            assertEquals(9, tickets.size)
+        } finally { app.deleteDatabase(name) }
+    }
 }
