@@ -35,11 +35,12 @@ data class CardHistoryView(
     fun promptCard(): PromptCard = PromptCard(cardId, document, linkedCards)
 }
 
+@kotlinx.serialization.Serializable
 data class HistoryWindowSettings(
-    val coreChapters: Int = 3,
-    val coreMaxCards: Int = 15,
-    val passerbyChapters: Int = 1,
-    val passerbyMaxCards: Int = 5,
+    @kotlinx.serialization.SerialName("coreChapters") val coreChapters: Int = 3,
+    @kotlinx.serialization.SerialName("coreMaxCards") val coreMaxCards: Int = 15,
+    @kotlinx.serialization.SerialName("passerbyChapters") val passerbyChapters: Int = 1,
+    @kotlinx.serialization.SerialName("passerbyMaxCards") val passerbyMaxCards: Int = 5,
 )
 
 data class SelectedHistory(
@@ -113,6 +114,7 @@ data class ChapterCardInput(
     val rebuildCards: Boolean = false,
     val rebuildScript: Boolean = false,
     val expectedParent: String? = null,
+    val publicationTicket: String? = null,
     val control: io.legado.app.help.readaloud.analysis.AiRequestControl? = null,
     val fence: io.legado.app.help.readaloud.analysis.AnalysisDispatchFence? = null,
     val canDispatch: () -> Boolean = { true },

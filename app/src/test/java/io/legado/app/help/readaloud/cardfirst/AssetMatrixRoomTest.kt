@@ -305,7 +305,7 @@ internal fun ExportBookV8.fixtureEvidence(): ExportBookV8 {
     val originals = chapterCards.map { c ->
         val raw = PublicationProof.read(slices.filter { it.analysisId == c.cardBuildId })
         RaCardPublicationEntity(bookKey,c.cardBuildId,c.sourceKey,c.chapterIndex,c.contentHash,ChapterSlicer.VERSION,
-            raw.size,PublicationProof.original(raw),if(raw.isEmpty()) PublicationProof.EMPTY else "",c.cardIdsJson,c.tempMapJson,"[]","{}","")
+            raw.size,PublicationProof.original(raw),if(raw.isEmpty()) PublicationProof.EMPTY else "",c.cardIdsJson,c.tempMapJson,RaJsonCodec.encode(PublicationInputs.empty),"{}","")
     }
     val checked = analyses.map { a ->
         val raw = PublicationProof.read(slices.filter { it.analysisId == a.id })

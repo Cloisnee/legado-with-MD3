@@ -61,9 +61,14 @@ internal data class FrozenCards(
     val modelId: String,
     val label: String,
     val prior: Map<String, CardDocument>,
-    val dependencies: Set<String>,
+    val dependencies: PublicationInputs,
     val wordRevision: String? = null,
 ) {
+    val graph = RaJsonCodec.encode(mapOf(
+        "links" to plan.links.map { listOf(it.lowInternalId, it.highInternalId) },
+        "removed" to plan.removedLinkPairs.map { listOf(it.first, it.second) },
+        "redirects" to plan.redirects.map { listOf(it.fromInternalId, it.toInternalId) },
+    ))
     val warm get() = plan.cards.filter { c -> c.document.base.roleType.value == "核心" && c.document.base.bodyForm.value == "人形" &&
         c.document.voiceFrom == null && c.document.chapterPresence.isNotEmpty() }
         .map { it.internalId }
@@ -277,7 +282,7 @@ class ChapterCardRepository(
 
     internal fun candidate(plan: CardPublicationPlan, book: String, source: String, chapter: Int, hash: String,
         owner: String, first: String, second: String, checkpoint: CardCheckpoint?, slices: List<ChapterSlice>,
-        model: String, label: String, prior: Map<String, CardDocument>, dependencies: Set<String>): FrozenCards {
+        model: String, label: String, prior: Map<String, CardDocument>, dependencies: PublicationInputs): FrozenCards {
         val row = RaChapterCardsEntity(stableId("$book|$source|$chapter|$hash"), book, source, chapter, hash, owner,
             JSONArray(plan.chapterInternalIds).toString(), tempMapJson(plan), first, second, "CARDS_READY")
         return FrozenCards(plan, row, checkpoint, slices, model, label, prior, dependencies)
@@ -300,8 +305,8 @@ class ChapterCardRepository(
         guard: () -> Boolean = { true },
     ): Boolean {
         val cards = candidate(plan,bookKey,sourceKey,chapterIndex,contentHash,requestKey,s1Fingerprint,s2Fingerprint,
-            checkpoint,slices,modelId,"",emptyMap(),emptySet())
-        return publish(cards, null, null, generation, replaceExisting, null, guard)
+            checkpoint,slices,modelId,"",emptyMap(),PublicationInputs.empty)
+        return publish(cards, null, null, generation, replaceExisting, null, guard = guard)
     }
 
     private suspend fun constraintsMatch(bookKey: String, constraints: List<CardUserConstraint>, heads: Map<String,RaCardEntity>,
@@ -334,7 +339,8 @@ class ChapterCardRepository(
 
     /** Only this entry takes the non-reentrant publication gate. Every failure after a write rolls back. */
     internal suspend fun publish(candidate: FrozenCards?, script: ScriptPublication?, bindings: CardVoiceCasting.BindingPlan?,
-        generation: Long, replace: Boolean, fence: PublicationFence?, guard: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
+        generation: Long, replace: Boolean, fence: PublicationFence?, ticket: String? = null, guard: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
+        val publicationId = ticket ?: UUID.randomUUID().toString()
         val row = candidate?.row
         val book = row?.bookKey ?: requireNotNull(script).bookKey
         val source = row?.sourceKey ?: requireNotNull(script).sourceKey
@@ -343,10 +349,15 @@ class ChapterCardRepository(
             script.contentHash == row.contentHash && script.expectedCardBuildId == row.cardBuildId && script.slices == requireNotNull(candidate).slices)
         val checkedScript = script?.let { p -> PublicationProof.script(p.analysisId, p.slices, p.segments,
             p.directionLines.map { it.copy(planId = "line_${p.analysisId}") }) }
+        val roots = buildDao.builds(book, source)
+        val review = if (roots.any { it.chapterIndex > chapter }) {
+            PublicationReview.calculate(database, book, chapter, roots, candidate, script)
+        } else emptyList()
         try {
             generationGate.withPublication(book, generation) {
                 database.withTransaction {
                     if (!generationGate.isCurrent(book, generation) || !guard()) throw Changed()
+                    if (roots != buildDao.builds(book, source)) throw Changed()
                     val old = buildDao.getBuild(book,source,chapter)
                     if (fence != null && fence != this@ChapterCardRepository.fence(book,source,chapter,fence.constraints)) throw Changed()
                     if (candidate != null && script == null && old?.state == "SCRIPT_READY") throw Changed()
@@ -357,8 +368,9 @@ class ChapterCardRepository(
                     val carry = if (script != null && old?.contentHash == script.contentHash) buildDao.overrides(book,chapter).filter {
                         it.sourceKey == source && it.contentHash == old.contentHash && it.analysisId == (old.analysisId ?: old.cardBuildId)
                     } else emptyList()
-                    if (candidate != null && !writeCards(candidate, generation, replace, heads)) throw Changed()
-                    if (script != null && !writeScript(script,generation,requireNotNull(checkedScript))) throw Changed()
+                    if (candidate != null && !writeCards(candidate, generation, replace, heads, publicationId)) throw Changed()
+                    if (script != null && !writeScript(script, generation, requireNotNull(checkedScript), publicationId)) throw Changed()
+                    review.forEach { buildDao.upsertBuild(it) }
                     if (script != null) carry.forEach { buildDao.upsertOverride(it.copy(analysisId=script.analysisId)) }
                     bindings?.writes?.forEach { check(it.bookKey == book); cardDao.upsertVoice(it) }
                     currentCoroutineContext().ensureActive()
@@ -369,7 +381,8 @@ class ChapterCardRepository(
         } catch (_: Changed) { false }
     }
 
-    private suspend fun writeCards(candidate: FrozenCards, generation: Long, replaceExisting: Boolean, heads: Map<String,RaCardEntity>): Boolean {
+    private suspend fun writeCards(candidate: FrozenCards, generation: Long, replaceExisting: Boolean,
+        heads: Map<String,RaCardEntity>, publicationId: String): Boolean {
         val (plan,row,checkpoint,slices,modelId) = candidate
         val bookKey = row.bookKey
         val sourceKey = row.sourceKey
@@ -390,12 +403,9 @@ class ChapterCardRepository(
             val shared = chapterCardDao.atChapter(bookKey, chapterIndex).map { it.cardBuildId }.toSet()
             val exclusive = retired.map { it.cardBuildId }.filterNot { it in shared }
             if (exclusive.isNotEmpty()) cardDao.retireBuildVersions(bookKey, exclusive)
-            val graph = JSONObject().put("links", JSONArray(plan.links.map { listOf(it.lowInternalId, it.highInternalId) }))
-                .put("removed", JSONArray(plan.removedLinkPairs.map { listOf(it.first,it.second) }))
-                .put("redirects", JSONArray(plan.redirects.map { listOf(it.fromInternalId,it.toInternalId) }))
             chapterCardDao.insertOriginal(RaCardPublicationEntity(bookKey, requestKey, sourceKey, chapterIndex, contentHash,
                 ChapterSlicer.VERSION, slices.size, PublicationProof.original(slices), if (slices.isEmpty()) PublicationProof.EMPTY else "",
-                row.cardIdsJson, row.tempMapJson, JSONArray(candidate.dependencies.sorted()).toString(), graph.toString(), candidate.label))
+                row.cardIdsJson, row.tempMapJson, RaJsonCodec.encode(candidate.dependencies), candidate.graph, candidate.label))
             chapterCardDao.upsertSlices(slices.map { slice ->
                 RaChapterSliceEntity(analysisId = requestKey, bookKey = bookKey, chapterIndex = chapterIndex,
                     sliceNo = slice.sliceNo, paragraphIndex = slice.paragraphIndex, fragIndex = slice.fragIndex,
@@ -526,7 +536,6 @@ class ChapterCardRepository(
             }
 
             chapterCardDao.upsert(row)
-            if (retired.isNotEmpty()) markDependants(candidate, retired.map { it.cardBuildId })
             val currentBuild = buildDao.getBuild(bookKey, sourceKey, chapterIndex)
             buildDao.upsertBuild(
                 RaChapterBuildEntity(
@@ -535,6 +544,7 @@ class ChapterCardRepository(
                     chapterIndex = chapterIndex,
                     contentHash = contentHash,
                     state = "CARDS_READY",
+                    publicationId = publicationId,
                     cardBuildId = requestKey,
                     analysisId = null,
                     failReason = "",
@@ -548,48 +558,15 @@ class ChapterCardRepository(
         return true
     }
 
-    private suspend fun markDependants(candidate: FrozenCards, retired: List<String>) {
-        val (plan, row) = candidate
-        val book = row.bookKey
-        val downstream = buildDao.builds(book, row.sourceKey).filter {
-            it.chapterIndex > row.chapterIndex && it.state in setOf("CARDS_READY", "SCRIPT_READY")
-        }.sortedBy { it.chapterIndex }
-        if (downstream.isEmpty()) return
-        val owners = chapterCardDao.originals(book).associateBy { it.cardBuildId }
-        val versions = cardDao.versionsOfBook(book).groupBy { it.cardBuildId }
-        val before = retired.flatMap { versions[it].orEmpty() }.associate { it.internalCardId to PublicationDelta.semantic(it.cardDocumentJson) }
-        val after = plan.cards.associate { it.internalId to PublicationDelta.semantic(characterCards.encode(it.document)) }
-        val changed = (before.keys + after.keys).filterTo(linkedSetOf()) { before[it] != after[it] }
-        val newGraph = owners.getValue(row.cardBuildId).graphJson
-        for (id in retired) {
-            val oldGraph = owners.getValue(id).graphJson
-            changed += PublicationDelta.changedEnds(oldGraph, newGraph)
-        }
-        if (changed.isEmpty()) return
-        for (build in downstream) {
-            val original = owners.getValue(build.cardBuildId)
-            val hits = RaJsonCodec.decode<List<String>>(original.dependenciesJson).intersect(changed)
-            if (hits.isEmpty()) continue
-            val reasons = JSONArray(build.reviewReasons)
-            for (hit in hits.sorted()) {
-                val reason = JSONObject().put("chapter", row.chapterIndex).put("id", hit)
-                    .put("kind", if (before[hit] == after[hit]) "关联依赖" else "人物快照")
-                    .put("before", before[hit].orEmpty()).put("after", after[hit].orEmpty())
-                if ((0 until reasons.length()).none { reasons.getJSONObject(it).toString() == reason.toString() }) reasons.put(reason)
-            }
-            buildDao.upsertBuild(build.copy(reviewReasons = reasons.toString()))
-        }
-    }
-
     /** SCRIPT_READY 发布：切片/最终段/演绎/逐句声线一次性提交；CARDS_READY 不冒充可播。 */
     suspend fun publishScript(
         publication: ScriptPublication,
         requestKey: String,
         generation: Long,
         guard: () -> Boolean = { true },
-    ): Boolean = publish(null, publication, null, generation, publication.replaceExisting, null, guard)
+    ): Boolean = publish(null, publication, null, generation, publication.replaceExisting, null, guard = guard)
 
-    private suspend fun writeScript(publication: ScriptPublication, generation: Long, digest: String): Boolean {
+    private suspend fun writeScript(publication: ScriptPublication, generation: Long, digest: String, publicationId: String): Boolean {
             val now = System.currentTimeMillis()
             val roster = chapterCardDao.get(publication.bookKey, publication.sourceKey, publication.chapterIndex, publication.contentHash)
             if (roster?.status != "CARDS_READY" || (publication.expectedCardBuildId != null && roster.cardBuildId != publication.expectedCardBuildId)) return false
@@ -672,6 +649,7 @@ class ChapterCardRepository(
                     chapterIndex = publication.chapterIndex,
                     contentHash = publication.contentHash,
                     state = "SCRIPT_READY",
+                    publicationId = publicationId,
                     cardBuildId = roster.cardBuildId,
                     reviewReasons = currentBuild?.reviewReasons ?: "[]",
                     analysisId = publication.analysisId,
@@ -790,7 +768,7 @@ class ChapterCardRepository(
                 if (clone) {
                     require(writeScript(ScriptPublication(book,root.sourceKey,chapter,root.contentHash,"",id,input,result,performance,
                         modelId=original.modelId,replaceExisting=true,expectedCardBuildId=root.cardBuildId),generation,
-                        PublicationProof.script(id,input,result,performance)))
+                        PublicationProof.script(id,input,result,performance), UUID.randomUUID().toString()))
                 } else {
                     buildDao.upsertSegments(result)
                     directionDao.purgeLines(listOf("line_$id"))

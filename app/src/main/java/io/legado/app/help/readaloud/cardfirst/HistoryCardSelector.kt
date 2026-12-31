@@ -1,6 +1,20 @@
 package io.legado.app.help.readaloud.cardfirst
 
 import kotlin.random.Random
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
+
+/** The only part of an unselected card that affects S1. No second copy of the book or its names. */
+@Serializable
+internal data class HistoryRank(
+    @SerialName("id") val id: String,
+    @SerialName("passerby") val passerby: Boolean,
+    @SerialName("last") val last: Int,
+    @SerialName("hit") val hit: Boolean,
+    @SerialName("doubt") val doubt: Boolean,
+    @SerialName("detail") val detail: Int,
+    @SerialName("number") val number: Int,
+)
 
 /**
  * 双窗排序（02 §2）：
@@ -21,66 +35,45 @@ object HistoryCardSelector {
         settings: HistoryWindowSettings,
         seed: Long,
     ): SelectedHistory {
-        val normalizedBody = CardTextUtils.normalize(chapterBody)
-        val coreWindow = settings.coreChapters
-        val passerbyWindow = settings.passerbyChapters
-        val core = cards.asSequence()
-            .filter { it.roleType != "路人" }
-            .filter { inWindow(it, chapterIndex, coreWindow) }
-            .toList()
-            .let { rank(it, normalizedBody, seed) }
-            .take(settings.coreMaxCards)
-        val passerby = cards.asSequence()
-            .filter { it.roleType == "路人" }
-            .filter { inWindow(it, chapterIndex, passerbyWindow) }
-            .toList()
-            .let { rank(it, normalizedBody, seed) }
-            .take(settings.passerbyMaxCards)
-        return SelectedHistory(core, passerby)
+        val index = cards.associateBy { it.internalId }
+        val ranked = ranks(cards, chapterBody, chapterIndex, settings)
+        val selected = choose(ranked, settings, seed).map { index.getValue(it) }
+        return SelectedHistory(selected.filter { it.roleType != "路人" }, selected.filter { it.roleType == "路人" })
     }
 
-    private fun inWindow(card: CardHistoryView, chapterIndex: Int, chapters: Int): Boolean {
-        if (chapters <= 0 || card.lastAppearanceChapter < 0) return false
-        return card.lastAppearanceChapter in (chapterIndex - chapters) until chapterIndex
-    }
-
-    private fun rank(
-        cards: List<CardHistoryView>,
-        normalizedBody: String,
-        seed: Long,
-    ): List<CardHistoryView> {
-        val sorted = cards.sortedWith(
-            compareByDescending<CardHistoryView> { bodyHit(it, normalizedBody) }
-                .thenByDescending { it.lastAppearanceChapter }
-                .thenByDescending { it.hasOpenDoubts }
-                .thenByDescending { it.detailCount },
-        )
-        if (sorted.size < 2) return sorted
-        val random = Random(seed)
-        val out = ArrayList<CardHistoryView>(sorted.size)
-        var index = 0
-        while (index < sorted.size) {
-            var end = index + 1
-            while (end < sorted.size &&
-                sameRankBucket(sorted[index], sorted[end], normalizedBody)
-            ) end++
-            val bucket = sorted.subList(index, end).toMutableList()
-            if (bucket.size > 1) bucket.shuffle(random)
-            out.addAll(bucket)
-            index = end
+    internal fun ranks(cards: List<CardHistoryView>, body: String, chapter: Int, settings: HistoryWindowSettings): List<HistoryRank> {
+        val normalized = CardTextUtils.normalize(body)
+        return cards.mapNotNull { card ->
+            val passerby = card.roleType == "路人"
+            val span = if (passerby) settings.passerbyChapters else settings.coreChapters
+            if (card.lastAppearanceChapter < 0 || card.lastAppearanceChapter !in (chapter - span) until chapter) return@mapNotNull null
+            HistoryRank(card.internalId, passerby, card.lastAppearanceChapter, bodyHit(card, normalized),
+                card.hasOpenDoubts, card.detailCount, card.cardId.substringAfterLast('_').toIntOrNull() ?: 0)
         }
-        return out
     }
 
-    private fun sameRankBucket(
-        left: CardHistoryView,
-        right: CardHistoryView,
-        normalizedBody: String,
-    ): Boolean =
-        bodyHit(left, normalizedBody) == bodyHit(right, normalizedBody) &&
-            left.lastAppearanceChapter == right.lastAppearanceChapter &&
-            left.hasOpenDoubts == right.hasOpenDoubts &&
-            left.detailCount == right.detailCount
+    private val ordering = compareByDescending<HistoryRank> { it.hit }.thenByDescending { it.last }
+        .thenByDescending { it.doubt }.thenByDescending { it.detail }
+
+    /** Room supplies card-number order. Replaying a changed prefix must restore that order before seeded shuffling. */
+    internal fun choose(ranks: List<HistoryRank>, settings: HistoryWindowSettings, seed: Long): List<String> {
+        fun draw(passerby: Boolean, limit: Int): List<String> {
+            val sorted = ranks.filter { it.passerby == passerby }.sortedWith(ordering.thenBy { it.number })
+            val random = Random(seed)
+            val out = ArrayList<String>()
+            var index = 0
+            while (index < sorted.size && out.size < limit) {
+                var end = index + 1
+                while (end < sorted.size && ordering.compare(sorted[index], sorted[end]) == 0) end++
+                val bucket = sorted.subList(index, end).mapTo(arrayListOf()) { it.id }
+                if (bucket.size > 1) bucket.shuffle(random)
+                out.addAll(bucket.take(limit - out.size))
+                index = end
+            }
+            return out
+        }
+        return draw(false, settings.coreMaxCards) + draw(true, settings.passerbyMaxCards)
+    }
 
     private fun bodyHit(card: CardHistoryView, normalizedBody: String): Boolean {
         if (normalizedBody.isEmpty()) return false

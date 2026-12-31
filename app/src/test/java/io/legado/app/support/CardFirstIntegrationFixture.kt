@@ -216,7 +216,7 @@ class CardFirstIntegrationFixture(private val imageClientOverride:io.legado.app.
         val cut = RaChapterSliceEntity(batch,bookKey,chapter,1,0,0,0,text.length,text,contentHash=hash,splitterVersion=ChapterSlicer.VERSION)
         db.chapterCardDao.upsertSlices(listOf(cut))
         db.chapterCardDao.insertOriginal(RaCardPublicationEntity(bookKey,batch,sourceKey,chapter,hash,ChapterSlicer.VERSION,1,
-            PublicationProof.original(PublicationProof.read(listOf(cut))),"",JSONArray(people.map { it.internalId }).toString(),"{}","[]","{}",""))
+            PublicationProof.original(PublicationProof.read(listOf(cut))),"",JSONArray(people.map { it.internalId }).toString(),"{}",RaJsonCodec.encode(PublicationInputs.empty),"{}",""))
         db.raBuildDao.upsertBuild(RaChapterBuildEntity(bookKey,sourceKey,chapter,hash,"CARDS_READY",cardBuildId=batch))
         for (person in people) {
             val head = requireNotNull(room.cards.card(person.internalId))

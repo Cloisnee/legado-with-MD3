@@ -29,10 +29,6 @@ class CardVoiceCasting(
     private val designs: VoiceDesignService? = null,
 ) {
 
-    fun preheat(book: String, ids: List<String>, generation: Long) {
-        designs?.preheat(book, ids, generation)
-    }
-
     data class UsedCard(
         val internalId: String,
         val document: CardDocument,
@@ -74,9 +70,9 @@ class CardVoiceCasting(
     )
 
     suspend fun afterCommit(book: String, used: List<String>, warm: List<String>, generation: Long) {
-        designs?.ensureDesigned(book, used.distinct(), generation)
+        if (used.isNotEmpty()) designs?.ensureDesigned(book, used.distinct(), generation)
         val remaining = warm.distinct() - used.toSet()
-        if (remaining.isNotEmpty()) preheat(book, remaining, generation)
+        if (remaining.isNotEmpty()) designs?.preheat(book, remaining, generation)
     }
 
     /** No design, publication lock, DB write or cloud cleanup in the candidate phase. */

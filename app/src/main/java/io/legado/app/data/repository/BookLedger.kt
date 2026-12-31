@@ -51,7 +51,7 @@ internal fun ExportBookV8.ledger(): BookLedger {
         val script = scripts[root.analysisId]
         val proof = PublicationProof("chapter")
         proof.add(bookKey,root.sourceKey,root.chapterIndex,root.contentHash,root.publicationId,root.reviewReasons,root.state,
-            root.cardBuildId,root.analysisId,cards?.cardIdsJson,cards?.tempMapJson,cards?.expectedN,cards?.sliceDigest,
+            root.cardBuildId,root.analysisId,cards?.cardIdsJson,cards?.tempMapJson,cards?.expectedN,cards?.sliceDigest,cards?.dependenciesJson,cards?.graphJson,
             script?.sliceDigest,script?.scriptDigest,script?.presenceJson)
         ChapterLedger(root.sourceKey,root.chapterIndex,root.publicationId,root.cardBuildId,root.analysisId,
             cards?.expectedN ?: -1,rows[root.analysisId] ?: 0,proof.finish())
@@ -92,6 +92,12 @@ internal fun ExportBookV8.checkCoverage() {
     for (o in originals) {
         require(o.bookKey == bookKey && o.cardBuildId.startsWith("cards_") && o.sourceKey.isNotBlank()) { "建卡来源无效" }
         original(o.cardBuildId,o.chapterIndex,o.contentHash,o.expectedN,o.splitterVersion,o.sliceDigest,o.emptyReason)
+        val dependencies = RaJsonCodec.decode<PublicationInputs>(o.dependenciesJson)
+        require(dependencies.valid(cardIds, o.chapterIndex)) { "第${o.chapterIndex+1}章：历史窗凭据无效" }
+        val graph = RaJsonCodec.decode<Map<String, List<List<String>>>>(o.graphJson)
+        require(graph.all { (kind, edges) -> kind in setOf("links", "removed", "redirects") && edges.all { pair ->
+            pair.size == 2 && pair[0] != pair[1] && pair.all(cardIds::contains)
+        } }) { "第${o.chapterIndex+1}章：原件关系边非法" }
         val roster = RaJsonCodec.decode<List<String>>(o.cardIdsJson)
         val keys = versions[o.cardBuildId].orEmpty().mapTo(hashSetOf()) { it.internalCardId }
         require(roster.distinct() == roster && roster.all { it in cardIds && it in keys }) { "第${o.chapterIndex+1}章：原始名册缺版本" }
@@ -109,6 +115,9 @@ internal fun ExportBookV8.checkCoverage() {
         require(a.scriptDigest == digest && SpokenPresence.overlay(a) == SpokenPresence.derive(a,script)) { "第${a.chapterIndex+1}章：台词归属或演绎不符" }
     }
     for (b in builds) {
+        require(RaJsonCodec.decode<List<ReviewReason>>(b.reviewReasons).all { reason ->
+            reason.chapter in 0 until b.chapterIndex && reason.id in cardIds && reason.kind in setOf("人物快照", "关联依赖", "候选窗口")
+        }) { "第${b.chapterIndex+1}章：待复核原因无效" }
         val c = requireNotNull(byChapter[b.sourceKey to b.chapterIndex]) { "第${b.chapterIndex+1}章缺名册" }
         val o = requireNotNull(owners[b.cardBuildId]) { "第${b.chapterIndex+1}章缺卡原件" }
         require(b.publicationId.isNotBlank() && b.cardBuildId == c.cardBuildId && b.chapterIndex == o.chapterIndex &&

@@ -272,10 +272,7 @@ class CharacterCardRepository(
     suspend fun historyCorpus(bookKey: String, chapterIndex: Int, sourceKey: String? = null): List<CardHistoryView> =
         withContext(Dispatchers.IO) {
             val allCards = cardDao.allCards(bookKey)
-            val redirects = cardDao.redirectsOfBook(bookKey).filter { it.createdChapter < chapterIndex }
-                .associate { it.fromCardId to it.toCardId }
-            val cards = allCards.filter { it.internalId !in redirects }
-            if (cards.isEmpty()) return@withContext emptyList()
+            if (allCards.isEmpty()) return@withContext emptyList()
             val internalToOfficial = allCards.associate { it.internalId to it.cardId }
             val roots = database.raBuildDao.allBuildsOf(bookKey).filter {
                 it.chapterIndex < chapterIndex && (sourceKey == null || sourceKey == it.sourceKey) &&
@@ -283,6 +280,27 @@ class CharacterCardRepository(
             }
             val active = roots.mapTo(hashSetOf()) { it.cardBuildId }
             val owners = chapterCardDao.originals(bookKey).associateBy { it.cardBuildId }
+            // The head graph may already contain a reveal in a different source or a future chapter.
+            val persistedRedirects = cardDao.redirectsOfBook(bookKey).filter { it.createdChapter < chapterIndex }
+            val persistedLinks = cardDao.linksOfBook(bookKey).filter { it.sourceChapter < chapterIndex }
+            val redirects = persistedRedirects.filter { sourceKey == null || it.source != "ai" }
+                .associateTo(linkedMapOf()) { it.fromCardId to it.toCardId }
+            val visibleLinks = linkedMapOf<Pair<String, String>, RaCardLinkEntity>()
+            if (sourceKey != null) {
+                val liveRedirects = persistedRedirects.associateBy { it.fromCardId }
+                for (root in roots.sortedBy { it.chapterIndex }) {
+                    val graph = RaJsonCodec.decode<Map<String, List<List<String>>>>(owners.getValue(root.cardBuildId).graphJson)
+                    for ((a, b) in graph["removed"].orEmpty()) visibleLinks.remove(a to b)
+                    for ((a, b) in graph["links"].orEmpty()) visibleLinks[a to b] =
+                        RaCardLinkEntity(root.cardBuildId, bookKey, a, b, sourceChapter = root.chapterIndex)
+                    for ((from, to) in graph["redirects"].orEmpty()) {
+                        // An explicitly undone merge must not return from a historical batch.
+                        if (liveRedirects[from]?.source == "ai") redirects[from] = to
+                    }
+                }
+            }
+            persistedLinks.filter { sourceKey == null || it.source != "ai" }.forEach { visibleLinks[it.lowCardId to it.highCardId] = it }
+            val cards = allCards.filter { it.internalId !in redirects }
             val scriptIds = roots.mapNotNullTo(hashSetOf()) { it.analysisId }
             val seen = hashMapOf<String, MutableSet<Int>>()
             val snapshots = cardDao.versionsOfBook(bookKey).filter { it.isCurrent && it.cardBuildId in active && it.chapterIndex < chapterIndex }
@@ -323,7 +341,7 @@ class CharacterCardRepository(
                     )
                 }
             }
-            val links = projectLinks(cardDao.linksOfBook(bookKey).filter { it.sourceChapter < chapterIndex }, redirects)
+            val links = projectLinks(visibleLinks.values.toList(), redirects)
             val linksByCard = HashMap<String, MutableList<Pair<String, String>>>()
             links.forEach { link ->
                 linksByCard.getOrPut(link.lowCardId) { ArrayList() }.add(link.highCardId to link.reason)

@@ -229,7 +229,12 @@ internal class ActorRemoval(private val db: AppDatabase, val data: ExportBookV8,
             }
             check(db.chapterCardDao.redactOriginal(c.copy(cardIdsJson=RaJsonCodec.encode(c.cardIdsJson.ids().filterNot(ids::contains)),
                 tempMapJson=mapping.toString(),graphJson=RaJsonCodec.encode(graph),
-                dependenciesJson=RaJsonCodec.encode(c.dependenciesJson.ids().filterNot(ids::contains)))) == 1)
+                dependenciesJson=RaJsonCodec.encode(RaJsonCodec.decode<PublicationInputs>(c.dependenciesJson).without(ids)))) == 1)
+        }
+        for (root in data.builds) {
+            val prior = RaJsonCodec.decode<List<ReviewReason>>(root.reviewReasons)
+            val kept = prior.filterNot { it.id in ids }
+            if (prior != kept) builds.upsertBuild(root.copy(reviewReasons = RaJsonCodec.encode(kept)))
         }
         for (c in invalidRows) {
             val mapping=JSONObject(c.tempMapJson)

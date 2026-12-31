@@ -332,18 +332,20 @@ class BookManageViewModel : ViewModel() {
         if (state.currentBookKey != plan.book || state.currentSourceKey != plan.source) return
         batch = viewModelScope.launch {
             var done = 0
+            var started = 0
             var current = plan.parents.first().chapterIndex
             val total = plan.parents.size
             _uiState.update { it.copy(running = true,rerunMessage = "核对预览…") }
             val message = try {
-                GlobalContext.get().get<ReadAloudBuildCoordinator>().reanalyzeChapters(plan) { chapter, completed ->
-                    current = chapter; done = completed
+                GlobalContext.get().get<ReadAloudBuildCoordinator>().reanalyzeChapters(plan, onCommitted = { done = it }) { chapter, completed ->
+                    current = chapter; started = completed + 1
                     _uiState.update { it.copy(rerunMessage = "已完成 $completed / $total · 正在重析 ${chLabel(chapter)}") }
                 }
                 "已完成 $total 章"
             } catch (e: Exception) {
                 val why = if (e is kotlinx.coroutines.CancellationException) "已取消" else e.localizedMessage.orEmpty()
-                "已完成 $done 章，${chLabel(current)} 中止：$why。其余 ${total-done-1} 章未开始。"
+                val stop = if (started > done) "${chLabel(current)} 未提交" else "批次停止"
+                "已完成 $done 章，$stop：$why。其余 ${total-started} 章未开始。"
             }
             _uiState.update { it.copy(running = false,rerunMessage = message) }
             load()

@@ -352,6 +352,7 @@ class ReadAloudBuildCoordinator(
     }
 
     suspend fun reanalyzeChapters(plan: io.legado.app.domain.model.readaloud.v4.ChapterRerun,
+        onCommitted: (completed: Int) -> Unit = {},
         onStep: (index: Int, completed: Int) -> Unit = { _, _ -> },
     ) = kotlinx.coroutines.withContext(Dispatchers.IO) {
         val book = requireNotNull(bookDao.getBook(plan.url)) { "书籍已下架，无法读取正文" }
@@ -379,22 +380,33 @@ class ReadAloudBuildCoordinator(
             check(parent.contentHash == text.contentHash) { "正文已变化，请重新确认" }
             requireNotNull(chapterCards.chapterCards(plan.book,plan.source,ch,text.contentHash)) { "名册已失效" }
             val script = parent.state == io.legado.app.domain.model.readaloud.v4.RaChapterState.SCRIPT_READY
+            val ticket = java.util.UUID.randomUUID().toString()
             val input = ChapterCardInput(plan.url,book.name,plan.book,plan.source,ch,catalog.chapterShortLabel(plan.url,ch),
                 text.contentHash,text.paragraphs,text.prevText,text.nextText,generation,
-                rebuildCards = plan.full, rebuildScript = script, expectedParent = parent.publicationId,
+                rebuildCards = plan.full, rebuildScript = script, expectedParent = parent.publicationId, publicationTicket = ticket,
                 matchesContent = { raBuild.canUseGeneration(plan.book,ch,generation) && text.matchesContent() })
-            if (script) when (val result = pipeline.ensureScript(input,AiPriority.P0_CURRENT)) {
-                is ScriptOutcome.Ready -> Unit
-                is ScriptOutcome.Failed -> error(result.reason)
-                is ScriptOutcome.WaitingForModel -> error(result.reason)
-                else -> error("剧本未提交：请求已取消或版本变化")
-            } else when (val result = pipeline.ensureCards(input,AiPriority.P0_CURRENT)) {
-                is CardsOutcome.Ready -> Unit
-                is CardsOutcome.Failed -> error(result.reason)
-                is CardsOutcome.WaitingForModel -> error(result.reason)
-                else -> error("名册未提交：请求已取消或版本变化")
+            try {
+                if (script) when (val result = pipeline.ensureScript(input,AiPriority.P0_CURRENT)) {
+                    is ScriptOutcome.Ready -> Unit
+                    is ScriptOutcome.Failed -> error(result.reason)
+                    is ScriptOutcome.WaitingForModel -> error(result.reason)
+                    else -> error("剧本未提交：请求已取消或版本变化")
+                } else when (val result = pipeline.ensureCards(input,AiPriority.P0_CURRENT)) {
+                    is CardsOutcome.Ready -> Unit
+                    is CardsOutcome.Failed -> error(result.reason)
+                    is CardsOutcome.WaitingForModel -> error(result.reason)
+                    else -> error("名册未提交：请求已取消或版本变化")
+                }
+            } finally {
+                // Also settle cancellation racing with Room's return dispatch. Never credit another writer's ticket.
+                val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    chapterCards.build(plan.book, plan.source, ch)?.publicationId == ticket
+                }
+                if (saved) {
+                    _events.tryEmit(ReadyEvent(plan.url, ch, true, ""))
+                    onCommitted(n + 1)
+                }
             }
-            _events.tryEmit(ReadyEvent(plan.url,ch,true,""))
         }
     }
 

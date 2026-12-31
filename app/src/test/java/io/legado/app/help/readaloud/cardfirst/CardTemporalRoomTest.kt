@@ -505,6 +505,33 @@ class CardTemporalRoomTest {
         }
     }
 
+    @Test fun rebuildingThePrefixRetainsIndependentAppearanceWithoutRenamingTheOldScript() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val original = f.input(0, "林砚也叫沈青，他推开门。")
+            assertTrue(f.pipeline.ensureScript(original, AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            val detail = fact("黑发").put("action", "add").put("ev", JSONArray().put(1))
+            val rev = seen("正式编号_1", "林砚").put("detailUpdates", JSONObject().put("appearance", JSONArray().put(detail)))
+            f.response = { if (it.getString("model") == "stage1") revisions(rev) else f.defaultResponse(it) }
+            assertTrue(f.pipeline.ensureScript(f.input(1, "林砚一头黑发。"), AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
+            val later = requireNotNull(f.room.chapters.build(f.bookKey, f.sourceKey, 1))
+            val frozen = f.room.chapters.verifyPublishedScript(later)
+            val changed = person(f, "沈青").apply { getJSONObject("base").put("alias", fact("林砚").put("ev", JSONArray().put(1))) }
+            f.response = { if (it.getString("model") == "stage1") response(changed) else f.defaultResponse(it) }
+            val result = f.pipeline.ensureScript(original.copy(rebuildCards = true, rebuildScript = true), AiPriority.P0_CURRENT)
+            assertTrue(result.toString(), result is ScriptOutcome.Ready)
+            val current = requireNotNull(f.room.chapters.build(f.bookKey, f.sourceKey, 1))
+            assertEquals(later, current.copy(reviewReasons = "[]"))
+            assertTrue(JSONArray(current.reviewReasons).length() > 0)
+            assertEquals(frozen, f.room.chapters.verifyPublishedScript(current))
+            assertEquals(setOf("林砚"), frozen.segments.map { it.surfaceName }.toSet())
+            val projected = f.room.cards.historyCorpus(f.bookKey, 2, f.sourceKey).single()
+            assertEquals("沈青", projected.displayName)
+            assertEquals(listOf("黑发"), projected.document.details.appearance.map { it.value })
+            assertEquals(2, projected.appearanceCount)
+            f.maintenance.snapshot(f.bookKey).checkRuntime()
+        }
+    }
+
     @Test fun inFlightCardRebuildCannotOverwriteUserEditOnItsOwnFirstChapter() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             assertTrue(f.pipeline.ensureScript(f.input(), AiPriority.P0_CURRENT) is ScriptOutcome.Ready)
