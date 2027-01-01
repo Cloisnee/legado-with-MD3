@@ -99,6 +99,7 @@ import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.widget.components.ActionItem
 import io.legado.app.ui.widget.components.AppRadioButton
 import io.legado.app.ui.widget.components.SearchBar
+import io.legado.app.ui.widget.components.AppFloatingActionButton
 import io.legado.app.ui.widget.components.AppTextField
 import io.legado.app.ui.widget.components.DraggableSelectionHandler
 import io.legado.app.ui.widget.components.SectionTitle
@@ -2357,44 +2358,52 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         }
     }
 
-    AppAlertDialog(
-        show = renameGroupTarget != null,
-        onDismissRequest = { renameGroupTarget = null },
-        title = "重命名分组：${tree.categories[renameGroupTarget] ?: tree.pools[renameGroupTarget]?.name.orEmpty()}",
-        content = {
+    renameGroupTarget?.let { target ->
+        val group = tree.pools[target]
+        val category = tree.categories[target]
+        val poolId = group?.groupId ?: tree.parent[target]?.pool
+        val original = category ?: group?.name
+        AppModalBottomSheet(
+            show = true,
+            animateContentSize = false,
+            onDismissRequest = { renameGroupTarget = null },
+            title = "重命名分组：${original.orEmpty()}",
+        ) {
             AppTextField(
                 value = renameGroupText,
                 onValueChange = { renameGroupText = it },
                 modifier = Modifier.fillMaxWidth(),
                 label = "新分组名",
+                singleLine = true,
             )
-        },
-        confirmText = "保存",
-        onConfirm = {
-            val old = renameGroupTarget ?: return@AppAlertDialog
-            renameGroupTarget = null
-            val group = tree.pools[old]
-            val cat = tree.categories[old]
-            val gid = group?.groupId ?: tree.parent[old]?.pool ?: return@AppAlertDialog
-            val next = renameGroupText.trim()
-            scope.launch {
-                val ok = repo.renameVoiceGroup(gid, cat ?: group?.name.orEmpty(), next, cat != null)
-                if (ok) {
-                    picked = VoiceSelection()
-                    if (group != null) {
-                        val refreshed = repo.loadGroups()
-                        val active = repo.getActiveVoiceBanks().toSet()
-                        groups = refreshed
-                        activeBanks = active
+            AppFloatingActionButton(
+                modifier = Modifier.align(Alignment.End).padding(vertical = 12.dp),
+                onClick = {
+                    val next = renameGroupText.trim()
+                    if (poolId == null || original == null || next.isBlank()) {
+                        context.toastOnUi("名称为空或配置已变化")
+                    } else {
+                        renameGroupTarget = null
+                        scope.launch {
+                            val ok = repo.renameVoiceGroup(poolId, original, next, category != null)
+                            if (ok) {
+                                picked = VoiceSelection()
+                                if (group != null) {
+                                    // 同帧切换列表和启用池，不能让旧名称被自动清理。
+                                    val updated = repo.loadGroups()
+                                    val active = repo.getActiveVoiceBanks().toSet()
+                                    groups = updated
+                                    activeBanks = active
+                                }
+                            }
+                            context.toastOnUi(if (ok) "已重命名" else "名称已占用或配置已变化")
+                            reload()
+                        }
                     }
-                }
-                context.toastOnUi(if (ok) "已重命名" else "名称为空、已占用或配置已变化")
-                reload()
-            }
-        },
-        dismissText = "取消",
-        onDismiss = { renameGroupTarget = null },
-    )
+                },
+            ) { AppText("保存") }
+        }
+    }
 
     // ---------------- 详情/结果 ----------------
     LogDetailSheet(

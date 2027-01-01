@@ -27,7 +27,6 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,27 +77,6 @@ fun SelectionBottomBar(
     directSecondaryActions: List<ActionItem> = emptyList(),
 ) {
     var showMenu by remember { mutableStateOf(false) }
-    var pendingSecondaryAction by remember { mutableStateOf<ActionItem?>(null) }
-    var secondaryActionReady by remember { mutableStateOf(false) }
-    // First composition: unmount the Popup. Second composition: only then mount the action's Dialog/Sheet.
-    if (!showMenu) {
-        pendingSecondaryAction?.let { action ->
-            SideEffect {
-                if (!secondaryActionReady) {
-                    secondaryActionReady = true
-                } else {
-                    pendingSecondaryAction = null
-                    secondaryActionReady = false
-                    action.onClick()
-                }
-            }
-        }
-    }
-    fun deferSecondaryAction(action: ActionItem) {
-        showMenu = false
-        secondaryActionReady = false
-        pendingSecondaryAction = action
-    }
     val isMiuix = ThemeResolver.isMiuixEngine(LegadoTheme.composeEngine)
     val selectAllDescription = stringResource(R.string.select_all)
     val invertSelectionDescription = stringResource(R.string.invert_selection)
@@ -182,7 +160,10 @@ fun SelectionBottomBar(
                             secondaryActions.forEach { action ->
                                 RoundDropdownMenuItem(
                                     text = action.text,
-                                    onClick = { deferSecondaryAction(action) }
+                                    onClick = {
+                                        showMenu = false
+                                        action.onClick()
+                                    }
                                 )
                             }
                         }
@@ -263,7 +244,10 @@ fun SelectionBottomBar(
                             secondaryActions.forEach { action ->
                                 RoundDropdownMenuItem(
                                     text = action.text,
-                                    onClick = { deferSecondaryAction(action) }
+                                    onClick = {
+                                        showMenu = false
+                                        action.onClick()
+                                    }
                                 )
                             }
                         }

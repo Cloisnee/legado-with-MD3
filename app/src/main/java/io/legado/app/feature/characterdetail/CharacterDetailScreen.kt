@@ -119,7 +119,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.koin.androidx.compose.koinViewModel
 
@@ -203,7 +205,7 @@ class CharacterDetailViewModel(
     private val edits = RoleEdits(cards,planA,words,voicePool,chapterCards.generationGate)
     private val _preview = MutableStateFlow<RolePreview?>(null)
     internal val preview = _preview.asStateFlow()
-    private var previewSequence = 0L
+    @Volatile private var previewSequence = 0L
     private val _baseSaves = MutableStateFlow(0L)
     internal val baseSaves = _baseSaves.asStateFlow()
     private val _state = MutableStateFlow(CharacterDetailUiState())
@@ -429,21 +431,29 @@ class CharacterDetailViewModel(
         val state = _state.value
         val actor = state.actor ?: return
         val request = ++previewSequence
-        viewModelScope.launch {
+        fun current() = request == previewSequence && _state.value.actor?.id == actor.id &&
+            _state.value.bookKey == state.bookKey
+        // 不需要用户确认时，预览和提交在同一后台任务完成，不经 UI 消息队列中转。
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 val plan = edits.preview(state.bookKey, actor.id, type, locked, word, alias, edit)
-                if (request != previewSequence || _state.value.actor?.id != actor.id || _state.value.bookKey != state.bookKey) return@launch
+                if (!current()) return@launch
                 val impact = plan.current
-                val bodyFormOnly = edit != null && word == null && edit.changed.isNotEmpty() &&
-                    edit.changed.all { it == "bodyForm" }
-                if (edit != null) println("ROLE_SAVE_DIAG changed=${edit.changed} word=$word bodyFormOnly=$bodyFormOnly conflict=${impact.conflict} hidden=${impact.hidden.size} redraw=${impact.canRedraw}")
-                if (edit != null && word == null &&
-                    (bodyFormOnly || ("roleType" !in edit.changed && impact.role == impact.card.roleType)) &&
-                    impact.conflict == null && impact.hidden.isEmpty() && !impact.canRedraw) {
+                val direct = edit != null && word == null && "roleType" !in edit.changed &&
+                    impact.role == impact.card.roleType && impact.conflict == null &&
+                    impact.hidden.isEmpty() && !impact.canRedraw
+                if (direct) {
                     edits.apply(plan, setOf(actor.id), emptySet())
-                    _baseSaves.value++
-                    load(state.bookKey, actor.id)
-                } else _preview.value = plan
+                    println("ROLE_SAVE_DIAG committed=${edit?.changed} form=${impact.document.base.bodyForm.value}")
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    if (direct) {
+                        if (_state.value.actor?.id == actor.id && _state.value.bookKey == state.bookKey) {
+                            _baseSaves.value++
+                            load(state.bookKey, actor.id)
+                        }
+                    } else if (current()) _preview.value = plan
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (edit != null) println("ROLE_SAVE_DIAG failure=${e::class.simpleName}:${e.message}")

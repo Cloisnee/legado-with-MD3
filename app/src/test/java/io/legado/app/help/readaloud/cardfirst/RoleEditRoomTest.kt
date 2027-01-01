@@ -102,6 +102,50 @@ class RoleEditRoomTest {
         }
     }
 
+    @Test fun formOnlyEditChecksWordRevisionAndRollsBackItsLockWithTheHead() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val cards = f.room.cards
+            val book = f.bookKey
+            val card = cards.createCard(book, "林砚", "核心", "男", "青年", 0, listOf("阿砚"))
+            val id = card.internalId
+            val base = requireNotNull(cards.document(card)).base
+            val draft = BaseEdit(card.cardRevision, base, emptySet(),
+                BaseEdit.valuesOf(base) + ("bodyForm" to "非人形"), setOf("bodyForm"))
+            val edits = f.edits()
+            suspend fun preview() = edits.preview(book, id, "核心", false, edit = draft)
+            val stale = preview()
+            assertEquals(1, f.wordLibrary.append(BARE_WORDS_FILE, listOf("星港路引官")))
+            val file = f.file(BARE_WORDS_FILE)
+            val bytes = file.readBytes()
+            assertEquals("档案、词库或音色池已变化，请重新预览", runCatching {
+                edits.apply(stale, setOf(id), emptySet())
+            }.exceptionOrNull()?.message)
+            val plan = preview()
+            assertNull(plan.word)
+            assertEquals(setOf("bodyForm"), draft.changed)
+            val sql = f.db.openHelper.writableDatabase
+            sql.execSQL("CREATE TRIGGER fail_form_write BEFORE UPDATE ON ra_card BEGIN SELECT RAISE(ABORT,'fail_form_write'); END")
+            try {
+                val failure = runCatching { edits.apply(plan, setOf(id), emptySet()) }.exceptionOrNull()
+                assertTrue(failure?.message.orEmpty().contains("fail_form_write"))
+            } finally { sql.execSQL("DROP TRIGGER fail_form_write") }
+            assertEquals(card, cards.card(id))
+            assertTrue(f.planA.overrides(book, id).isEmpty())
+            assertEquals(0, edits.apply(plan, setOf(id), emptySet()))
+            val saved = requireNotNull(cards.card(id))
+            assertEquals(card.cardRevision + 1, saved.cardRevision)
+            assertEquals(base.copy(bodyForm = base.bodyForm.copy(value = "非人形", reason = "用户手动修改")),
+                requireNotNull(cards.document(saved)).base)
+            val field = f.planA.overrides(book, id).single()
+            assertEquals("bodyForm", field.fieldKey)
+            assertEquals("非人形", field.value)
+            assertTrue(field.locked && !field.deleted)
+            assertArrayEquals(bytes, file.readBytes())
+            assertEquals(plan.revision, f.wordLibrary.snapshot().revision)
+            assertTrue(f.requests.isEmpty())
+        }
+    }
+
     @Test fun typeChangeNeverWritesWordsOrReassignsProtectedVoices() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val cards = f.room.cards
