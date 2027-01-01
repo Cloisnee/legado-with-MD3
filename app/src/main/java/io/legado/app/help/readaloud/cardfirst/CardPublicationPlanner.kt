@@ -15,7 +15,6 @@ import io.legado.app.domain.model.readaloud.cards.CardRef
 import io.legado.app.domain.model.readaloud.cards.CardRelation
 import io.legado.app.domain.model.readaloud.cards.CardRevision
 import io.legado.app.domain.model.readaloud.cards.CardText
-import io.legado.app.domain.model.readaloud.cards.DetailUpdates
 import io.legado.app.domain.model.readaloud.cards.FactUpdate
 import io.legado.app.domain.model.readaloud.cards.ExtractionDetails
 import io.legado.app.domain.model.readaloud.cards.ExtractionFact

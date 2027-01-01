@@ -3,7 +3,6 @@ package io.legado.app.data.repository
 import android.app.Application
 import com.github.jing332.compat.fs.TtsDirProvider
 import com.github.jing332.tts.store.TtsConfigStore
-import io.legado.app.domain.model.readaloud.VoiceBankRoleType
 import io.legado.app.domain.model.readaloud.VoiceGroupInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

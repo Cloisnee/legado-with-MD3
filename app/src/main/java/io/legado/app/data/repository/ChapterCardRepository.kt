@@ -615,14 +615,6 @@ class ChapterCardRepository(
         return true
     }
 
-    /** SCRIPT_READY 发布：切片/最终段/演绎/逐句声线一次性提交；CARDS_READY 不冒充可播。 */
-    suspend fun publishScript(
-        publication: ScriptPublication,
-        requestKey: String,
-        generation: Long,
-        guard: () -> Boolean = { true },
-    ): Boolean = publish(null, publication, null, generation, publication.replaceExisting, null, guard = guard)
-
     private suspend fun writeScript(publication: ScriptPublication, generation: Long, digest: String, publicationId: String): Boolean {
             val now = System.currentTimeMillis()
             val roster = chapterCardDao.get(publication.bookKey, publication.sourceKey, publication.chapterIndex, publication.contentHash)

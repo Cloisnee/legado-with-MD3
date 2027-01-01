@@ -5,9 +5,7 @@ import io.legado.app.help.readaloud.analysis.AiSpeechClient.ModelRef
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
 /** 设计和合成各持一个限流器。不同服务商互不占用许可。 */

@@ -28,8 +28,9 @@ internal fun SheetSaveRow(hint: String = "", tag: String = "save", confirm: Bool
     Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         AppText(hint, Modifier.weight(1f).padding(end = 12.dp), style = LegadoTheme.typography.bodySmall,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
+        // tooltipText 会把 modifier 留给外层 Box（无点击语义）；这里用 content 直接承载语义与 testTag。
         AppFloatingActionButton(onClick = onSave, modifier = Modifier.testTag(tag),
-            icon = if (confirm) Icons.Default.Check else Icons.Default.Save, tooltipText = if (confirm) "确认" else "保存")
+            content = { Icon(if (confirm) Icons.Default.Check else Icons.Default.Save, if (confirm) "确认" else "保存") })
     }
 }
 

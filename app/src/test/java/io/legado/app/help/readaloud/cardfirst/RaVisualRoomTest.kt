@@ -35,7 +35,7 @@ class RaVisualRoomTest {
             AppLog.put("general")
             val entries = AppLog.logsFlow.value
             assertEquals(3, TtsCacheTab.entries.size)
-            assertEquals(listOf("analysis", "visual", "audio"), TtsCacheTab.entries.map { tab ->
+            assertEquals(listOf("analysis", "audio", "visual"), TtsCacheTab.entries.map { tab ->
                 entries.single { it.category == tab.category }.message
             })
             for ((folder, value) in listOf("values" to "Audio-visual", "values-zh-rCN" to "视听规划")) {

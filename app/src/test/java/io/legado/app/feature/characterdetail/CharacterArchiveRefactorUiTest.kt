@@ -128,7 +128,7 @@ class CharacterArchiveRefactorUiTest {
         compose.onNodeWithTag("base-sheet").assertExists()
         compose.onNodeWithTag("word-settings").performClick()
         compose.onNodeWithText("加入裸属类词库").assertIsDisplayed()
-        compose.onNodeWithText("加入特殊词库").assertIsDisplayed()
+        compose.onNodeWithText("加入特殊类词库").assertIsDisplayed()
         compose.onNodeWithTag("word-路人").performClick().assertIsSelected()
         compose.onNodeWithTag("word-特殊").performClick().assertIsSelected()
         compose.onNodeWithTag("word-路人").assertIsNotSelected()

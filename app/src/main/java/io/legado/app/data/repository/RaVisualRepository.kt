@@ -1,8 +1,6 @@
 package io.legado.app.data.repository
 
 import android.app.Application
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
 import androidx.room.withTransaction
 import com.github.jing332.compat.fs.TtsDirProvider
 import io.legado.app.data.AppDatabase

@@ -3,7 +3,6 @@ package io.legado.app.help.readaloud.cardfirst
 import io.legado.app.domain.model.readaloud.cards.CardDocument
 import io.legado.app.domain.model.readaloud.cards.CardExtraction
 import io.legado.app.domain.model.readaloud.cards.ClosedScriptLine
-import io.legado.app.domain.model.readaloud.cards.NewCard
 
 /**
  * 历史窗/召回使用的卡视图：document 已按 asOf(N-1) 取本章以前有效快照；

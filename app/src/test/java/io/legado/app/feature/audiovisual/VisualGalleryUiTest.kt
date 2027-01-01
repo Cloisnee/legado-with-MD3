@@ -95,6 +95,7 @@ class VisualGalleryUiTest {
         visiblePositiveWidth("生图").assertHasClickAction().performClick()
         assertTrue(intents.isEmpty())
         compose.onNodeWithTag("chapter-0").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("chapters-commit").assertIsDisplayed().performClick()
         assertEquals(PlanIntent.GeneratePortrait(cardId,0),intents.single())
         visiblePositiveWidth("详情").performClick()
         assertEquals(listOf(cardId),opened)
@@ -143,6 +144,7 @@ class VisualGalleryUiTest {
             visiblePositiveWidth("生图").assertHasClickAction().performClick()
             assertTrue(intents.isEmpty())
             compose.onNodeWithTag("chapter-0").assertIsDisplayed().performClick()
+            compose.onNodeWithTag("chapters-commit").assertIsDisplayed().performClick()
             expected += PlanIntent.GeneratePortrait(cardId,0)
         } else {
             compose.onNodeWithText("生图").assertDoesNotExist()

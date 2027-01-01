@@ -2,10 +2,7 @@ package io.legado.app.help.readaloud.cardfirst
 
 import io.legado.app.domain.gateway.RoleWords
 
-import io.legado.app.data.entities.readaloud.RaSegmentEntity
-import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.cards.*
-import org.json.JSONArray
 
 /** Resolve the two independent proofs: attributed S1 presence and a published, fully mapped utterance. */
 internal object ChapterEvidence {
@@ -154,18 +151,5 @@ internal object ChapterEvidence {
         if (text.isBlank() || CardExtractionContract.isAbsentChapterText(text)) return false
         val prose = names.filter { it.length > 1 }.fold(text) { rest, name -> rest.replace(name, "") }
         return listOf("本章", "本回", "这一章", "本节", "这章", "本段").none(prose::contains)
-    }
-
-    fun utterance(segment: RaSegmentEntity, slices: Map<Int, ChapterSlice>): List<Int> {
-        if (segment.roleType != SpeechRoleType.Character.storageValue || segment.characterId.isNullOrBlank() ||
-            segment.text.isBlank() || segment.surfaceName == "未指定角色") return emptyList()
-        val raw = runCatching { JSONArray(segment.sliceNosJson) }.getOrNull() ?: return emptyList()
-        if (raw.length() !in 1..slices.size) return emptyList()
-        val ids = List(raw.length()) { raw.opt(it) as? Int ?: return emptyList() }
-        if (ids.first() != segment.sliceNoStart || ids.last() != segment.sliceNoEnd || ids.zipWithNext().any { it.second != it.first + 1 }) return emptyList()
-        val parts = ids.map { slices[it] ?: return emptyList() }
-        if (parts.any { it.paragraphIndex != segment.paragraphIndex } || parts.first().start != segment.start ||
-            parts.last().end != segment.end || parts.joinToString("") { it.text } != segment.text) return emptyList()
-        return ids
     }
 }
