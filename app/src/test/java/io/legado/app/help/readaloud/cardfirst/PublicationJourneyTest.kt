@@ -68,6 +68,72 @@ class PublicationJourneyTest {
         assertEquals(mapOf("李四" to "出场","李四(伪装张三)" to "提及"),views)
     }
 
+    @Test fun earlierManualCastingCannotPublishFutureEvidenceOrBlockTailRollback() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val book = f.bookKey
+            assertTrue(f.pipeline.ensureScript(f.input(0), front) is ScriptOutcome.Ready)
+            f.reply(f.newCardResponse("云舟"))
+            assertTrue(f.pipeline.ensureScript(f.input(2), front) is ScriptOutcome.Ready)
+            val initial = f.scene()
+            val later = initial.cards.single { it.displayName == "云舟" }
+            val line = initial.segments.first { it.chapterIndex == 0 }
+            val actual = requireNotNull(f.room.cards.decode(later.cardDocumentJson))
+            assertTrue(actual.base.name.refs.any { it.chapterIndex == 2 })
+            f.room.chapters.assign(book, 0, listOf(line.id), later.internalId, later.displayName, f.sourceKey)
+            val mixed = f.scene()
+            val early = mixed.cardVersions.single { it.chapterIndex == 0 && it.internalCardId == later.internalId }
+            val cut = requireNotNull(f.room.cards.decode(early.cardDocumentJson))
+            assertTrue(cut.base.name.refs.isEmpty() && cut.chapterPresence.isEmpty() && cut.events.isEmpty())
+            assertTrue(cut.summary.text.isEmpty() && cut.firstAppearanceIndex == null)
+            assertEquals(actual, f.room.cards.decode(mixed.cards.single { it.internalId == later.internalId }.cardDocumentJson))
+            f.maintenance.deleteChapters(book, f.sourceKey, listOf(2), rollbackFrom = 2)
+            val after = f.scene()
+            assertEquals(later.internalId, after.segments.single { it.id == line.id }.characterId)
+            val kept = after.cards.single { it.internalId == later.internalId }
+            assertEquals(0, kept.currentChapter)
+            assertTrue(requireNotNull(f.room.cards.decode(kept.cardDocumentJson)).base.name.refs.isEmpty())
+            assertEquals(1, f.maintenance.exportBooksZip(listOf(book), ByteArrayOutputStream()))
+        }
+    }
+
+    @Test fun wholeBaseEditsValidateOnceAndRejectStaleRoleAndWordReceipts() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val key = f.bookKey
+            assertTrue(f.pipeline.ensureScript(f.input(), front) is ScriptOutcome.Ready)
+            val original = f.scene().cards.single()
+            val id = original.internalId
+            val edits = RoleEdits(f.room.cards, f.planA, f.wordLibrary, ReadAloudVoicePoolRepository(f.app), f.room.gate)
+            fun form(card: io.legado.app.data.entities.readaloud.RaCardEntity): BaseEdit {
+                val base = requireNotNull(f.room.cards.decode(card.cardDocumentJson)).base
+                return BaseEdit(card.cardRevision, base, emptySet(), mapOf("name" to "鸣潮客", "roleType" to "特殊",
+                    "age" to "老年", "gender" to "女", "bodyForm" to "非人形"), setOf("name", "bodyForm"))
+            }
+            val draft = form(original)
+            val bad = draft.copy(values = draft.values + ("gender" to "其他"))
+            assertTrue(runCatching { edits.preview(key,id,"特殊",false,"鸣潮客",edit=bad) }.isFailure)
+            assertTrue(runCatching { f.room.cards.updateBase(key,id,gender="其他") }.isFailure)
+            assertTrue(runCatching { f.room.cards.createCard(key,"不可写入","特殊","其他","青年",0,emptyList()) }.isFailure)
+            val stale = edits.preview(key,id,"特殊",false,"鸣潮客",edit=draft)
+            assertEquals(original, f.scene().cards.single())
+            f.room.cards.editAlias(key,id,null,"晚潮")
+            val changed = f.scene().cards.single()
+            assertTrue(runCatching { edits.apply(stale,setOf(id),emptySet()) }.isFailure)
+            assertEquals(changed, f.scene().cards.single())
+            assertNull(f.wordLibrary.snapshot().exact("鸣潮客"))
+            val valid = edits.preview(key,id,"特殊",false,"鸣潮客",edit=form(changed))
+            assertEquals(1, edits.apply(valid,setOf(id),emptySet()))
+            val saved = f.scene().cards.single()
+            val doc = requireNotNull(f.room.cards.decode(saved.cardDocumentJson))
+            assertEquals(listOf("鸣潮客","特殊","女","老年","非人形"),
+                listOf(saved.displayName,saved.roleType,saved.gender,saved.ageBand,doc.base.bodyForm.value))
+            assertTrue(doc.base.aliases.any { it.value == "晚潮" })
+            assertEquals(setOf("name","bodyForm"),f.planA.overrides(key,id).filter { it.fieldKey in BaseEdit.keys && it.locked }.map { it.fieldKey }.toSet())
+            assertEquals("special", f.wordLibrary.snapshot().exact("鸣潮客"))
+            assertTrue(runCatching { edits.apply(valid,setOf(id),emptySet()) }.isFailure)
+            assertEquals(saved, f.scene().cards.single())
+        }
+    }
+
     @Test fun editedLaterChapterAndRetiredWitnessDoNotBlockExportOrRemoval() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val key = f.bookKey

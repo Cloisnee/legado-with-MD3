@@ -1,5 +1,9 @@
 package io.legado.app.data.repository
 
+import io.legado.app.domain.gateway.RoleWords
+import io.legado.app.domain.model.readaloud.cards.CardFact
+import io.legado.app.domain.model.readaloud.cards.CardText
+import io.legado.app.help.readaloud.cardfirst.CardDesign
 import io.legado.app.help.readaloud.cardfirst.withWitness
 import androidx.room.withTransaction
 import io.legado.app.domain.model.readaloud.spanOverrideKey
@@ -173,6 +177,19 @@ class ChapterCardRepository(
         chapterCardDao.ofBook(bookKey)
     }
 
+    /** 身份与用户设置可保留。无同时点版本时绝不拷贝未来章的证据、章标、画像、关系或综述。 */
+    private fun identityOnly(existing: CardDocument): CardDocument {
+        fun minimal(f: CardFact) = CardFact(f.value, "未证实")
+        val base = existing.base
+        return CardDocument(base.copy(name = CardFact(RoleWords.clean(base.name.value), "未证实"),
+            roleType = minimal(base.roleType), gender = minimal(base.gender), age = minimal(base.age),
+            bodyForm = CardFact("人形", "默认人形"), aliases = emptyList()), summary = CardText(""),
+            voiceDesign = existing.voiceDesign.takeIf { existing.voiceSource == "手动" }.orEmpty(),
+            portraitDesign = existing.portraitDesign.takeIf { existing.portraitSource == "手动" }.orEmpty(),
+            voiceSource = existing.voiceSource.takeIf { it == "手动" }.orEmpty(),
+            portraitSource = existing.portraitSource.takeIf { it == "手动" }.orEmpty())
+    }
+
     suspend fun attachManualCardToChapters(
         bookKey: String,
         sourceKey: String,
@@ -183,7 +200,8 @@ class ChapterCardRepository(
         database.withTransaction {
             val card = cardDao.cardByInternalId(internalCardId) ?: return@withTransaction
             if (card.bookKey != bookKey) return@withTransaction
-            val document = characterCards.document(card) ?: return@withTransaction
+            val head = requireNotNull(characterCards.decode(card.cardDocumentJson))
+            val edits = planADao.overrides(bookKey, internalCardId)
             val now = System.currentTimeMillis()
             chapterIndexes.sorted().forEach { chapter ->
                 val build = buildDao.getBuild(bookKey, sourceKey, chapter) ?: return@forEach
@@ -199,6 +217,14 @@ class ChapterCardRepository(
                 }
                 chapterCardDao.upsert(row.copy(cardIdsJson = RaJsonCodec.encode(ids + internalCardId), updatedAt = now))
                 if (previous != null) return@forEach
+                val prior = cardDao.latestVersionBefore(bookKey, internalCardId, chapter)
+                val raw = when {
+                    prior != null -> requireNotNull(characterCards.decode(prior.cardDocumentJson))
+                    card.currentChapter < chapter || card.currentChapter == chapter && head.base.name.reason == "用户手动添加" -> head
+                    else -> identityOnly(head)
+                }
+                val document = CardDesign.complete(characterCards.applyUserOverrides(raw, prior?.createdAt ?: 0L, edits))
+                    .copy(chapterPresence = emptyList())
                 cardDao.upsertVersion(
                     RaCardVersionEntity(
                         id = stableId("$bookKey|$internalCardId|$chapter|${row.cardBuildId}|manual"),
@@ -207,14 +233,14 @@ class ChapterCardRepository(
                         cardId = card.cardId,
                         chapterIndex = chapter,
                         cardBuildId = row.cardBuildId,
-                        displayName = card.displayName,
-                        roleType = card.roleType,
-                        gender = card.gender,
-                        ageBand = card.ageBand,
-                        aliasesJson = card.aliasesJson,
-                        hasOpenDoubts = card.hasOpenDoubts,
+                        displayName = document.base.name.value,
+                        roleType = document.base.roleType.value,
+                        gender = document.base.gender.value,
+                        ageBand = document.base.age.value,
+                        aliasesJson = aliasArray(document),
+                        hasOpenDoubts = document.doubts.isNotEmpty(),
                         detailCount = document.details.effectiveCount,
-                        cardDocumentJson = characterCards.encode(document.copy(chapterPresence = emptyList())),
+                        cardDocumentJson = characterCards.encode(document),
                         inputRevisionHash = "manual-split:$analysisId",
                         isCurrent = true,
                         createdAt = now,
@@ -1009,24 +1035,15 @@ class ChapterCardRepository(
                 cardDao.deleteLinksOfCard(bookKey,id); cardDao.deleteVoice(id); cardDao.deleteCard(id)
                 continue
             }
-            val raw = if (latest!=null) latest.cardDocumentJson.cardDoc() else {
-                fun minimal(f: io.legado.app.domain.model.readaloud.cards.CardFact) = f.copy(reason="未证实",refs=emptyList())
-                val base=existing.base
-                CardDocument(base.copy(name=minimal(base.name),roleType=minimal(base.roleType),gender=minimal(base.gender),age=minimal(base.age),
-                    bodyForm=io.legado.app.domain.model.readaloud.cards.CardFact("人形","默认人形"),aliases=emptyList()),
-                    summary=io.legado.app.domain.model.readaloud.cards.CardText(""),
-                    voiceDesign=existing.voiceDesign.takeIf { existing.voiceSource=="手动" }.orEmpty(),
-                    portraitDesign=existing.portraitDesign.takeIf { existing.portraitSource=="手动" }.orEmpty(),
-                    voiceSource=existing.voiceSource.takeIf { it=="手动" }.orEmpty(),portraitSource=existing.portraitSource.takeIf { it=="手动" }.orEmpty())
-            }
-            val doc=io.legado.app.help.readaloud.cardfirst.CardDesign.complete(
+            val raw = if (latest != null) latest.cardDocumentJson.cardDoc() else identityOnly(existing)
+            val doc = CardDesign.complete(
                 characterCards.applyUserOverrides(raw,latest?.createdAt ?: 0L,overrides))
             cardDao.saveExistingCard(card.copy(displayName=doc.base.name.value,roleType=doc.base.roleType.value,gender=doc.base.gender.value,
                 ageBand=doc.base.age.value,aliasesJson=aliasArray(doc),hasOpenDoubts=doc.doubts.isNotEmpty(),
                 cardDocumentJson=characterCards.encode(doc),currentChapter=latest?.chapterIndex ?: -1,
                 summaryText=doc.summary.text,firstAppearanceIndex=doc.firstAppearanceIndex,
                 firstAppearanceLabel=doc.firstAppearanceLabel,typeOrigin=doc.classification,
-                cardRevision=card.cardRevision+1,firstChapter=if (latest==null) -1 else card.firstChapter,
+                cardRevision=card.cardRevision+1,firstChapter=if (latest==null) -1 else minOf(card.firstChapter,latest.chapterIndex),
                 status=if (cardDao.redirect(id)==null) "ACTIVE" else "MERGED",updatedAt=now))
         }
         recountPresence(bookKey,cardDao.allCards(bookKey).map { it.internalId })
