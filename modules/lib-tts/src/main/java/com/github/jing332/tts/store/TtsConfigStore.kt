@@ -60,6 +60,12 @@ object TtsConfigStore {
     private val pluginsCache = ParseCache()
     private val voicesCache = ParseCache()
 
+    /** 同长度换序也必须失效（共享存储 mtime 可能粒度不足）。 */
+    fun invalidateOrder(plugins: Boolean) {
+        val cache = if (plugins) pluginsCache else voicesCache
+        synchronized(cache) { cache.data = null }
+    }
+
     private fun parseFile(file: File): JSONArray {
         val t = readSafe(file).trim()
         if (t.isEmpty()) return JSONArray()
@@ -298,53 +304,6 @@ object TtsConfigStore {
                 if (sr.optString("tag") == tag && sr.optString("tagRuleId") == engineId) {
                     entry.put("displayName", newName)
                     changed = true
-                }
-            }
-        }
-        if (changed) writeSafe(voicesFile(context), arr.toString())
-        return changed
-    }
-
-    /** 批212e：按条目 id 删除（UI 精确路径——同 tag 多条目/跨池同名时不误删） */
-    fun deleteConfigById(context: Context, entryId: Long): Boolean {
-        if (entryId == 0L) return false
-        val arr = parseFile(voicesFile(context))
-        var changed = false
-        for (g in 0 until arr.length()) {
-            val grp = arr.optJSONObject(g) ?: continue
-            val list = grp.optJSONArray("list") ?: continue
-            var groupChanged = false
-            val kept = JSONArray()
-            for (i in 0 until list.length()) {
-                val entry = list.optJSONObject(i) ?: continue
-                if (entry.optLong("id") == entryId) {
-                    groupChanged = true
-                } else {
-                    kept.put(entry)
-                }
-            }
-            if (groupChanged) {
-                grp.put("list", kept)
-                changed = true
-            }
-        }
-        if (changed) writeSafe(voicesFile(context), arr.toString())
-        return changed
-    }
-
-    /** 批212e：按条目 id 改显示名（UI 精确路径） */
-    fun updateDisplayNameById(context: Context, entryId: Long, newName: String): Boolean {
-        if (entryId == 0L) return false
-        val arr = parseFile(voicesFile(context))
-        var changed = false
-        for (g in 0 until arr.length()) {
-            val list = arr.optJSONObject(g)?.optJSONArray("list") ?: continue
-            for (i in 0 until list.length()) {
-                val entry = list.optJSONObject(i) ?: continue
-                if (entry.optLong("id") == entryId) {
-                    entry.put("displayName", newName)
-                    changed = true
-                    break
                 }
             }
         }

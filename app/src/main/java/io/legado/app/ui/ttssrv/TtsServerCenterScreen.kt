@@ -1,5 +1,22 @@
 package io.legado.app.ui.ttssrv
 
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import sh.calvin.reorderable.ReorderableItem
+import kotlinx.coroutines.isActive
+import io.legado.app.ui.widget.components.SheetSaveRow
+import io.legado.app.ui.widget.components.PickCard
+import io.legado.app.ui.widget.components.PickToolbar
+import io.legado.app.data.repository.VoiceSelection
+import io.legado.app.data.repository.VoiceTree
+import io.legado.app.data.repository.VoiceOrder
+import io.legado.app.data.repository.entryKey
+import io.legado.app.data.repository.pluginParent
+import io.legado.app.data.repository.moveBlock
 import android.app.Activity
 import android.app.Application
 import android.net.Uri
@@ -32,7 +49,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -66,7 +82,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.material3.Surface
 import io.legado.app.R
 import com.github.jing332.database.entities.systts.source.PluginTtsSource
 import com.github.jing332.tts.speech.plugin.engine.TtsPluginUiEngineV2
@@ -89,7 +104,6 @@ import io.legado.app.ui.widget.components.DraggableSelectionHandler
 import io.legado.app.ui.widget.components.SectionTitle
 import io.legado.app.ui.widget.components.SplicedColumnGroup
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
-import io.legado.app.ui.widget.components.button.series.MediumTonalButton
 import io.legado.app.ui.widget.components.button.series.SmallPlainButton
 import io.legado.app.ui.widget.components.card.GlassCard
 import io.legado.app.ui.widget.components.card.ReorderableSelectionItem
@@ -119,27 +133,20 @@ import kotlinx.coroutines.withContext
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
 private sealed interface CenterSheet {
-    data class EntryActions(val entry: EntryRow) : CenterSheet
     data object ManualImport : CenterSheet
 }
 
 /** 「新增分组」输入框的目标上下文（新建条目 / 编辑条目 / 移动声线 共用一套弹窗） */
 private enum class GroupNameDlgTarget { NewEntryL1, NewEntryL2, EditL1, EditL2, MoveL1, MoveL2 }
 
-private sealed interface PickerPurpose {
-    data object Audition : PickerPurpose
-}
 
 private val NE_MALE_AGES = listOf("男童", "少年", "男青年", "男中年", "男老年")
 private val NE_FEMALE_AGES = listOf("女童", "少女", "女青年", "女中年", "女老年")
 
-/** 条目选择 key 的严格形态：g{digits}_e{digits} / e_{digits} / k_{ruleId}|{tag} */
-private val ENTRY_SEL_KEY = Regex("^(?:g\\d+_e\\d+|e_\\d+|k_.+)$")
 
 private data class PickerTarget(
     val pluginId: String,
     val pluginName: String,
-    val purpose: PickerPurpose,
 )
 
 
@@ -164,7 +171,7 @@ fun TtsServerCenterRouteScreen(onBackClick: () -> Unit) {
  * TTS-Server 管理中心（书源管理式复刻版 v2）：
  *  - 顶栏：返回 / 搜索(展开) / 导入(按页面校验) / 切换引擎
  *  - 插件页：可拖动排序，点击选中；行内开关 + 编辑(元信息+变量)
- *  - 配置页：组/二级 默认收起 + 缩进 + 原版箭头；长按任一层级进入多选
+ *  - 配置页：组/二级 默认收起 + 缩进 + 原版箭头；单击选中，长按同层排序
  *  - 选中后：左侧 60dp 边缘滑选（复刻书源）+ 底部工具条
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -183,18 +190,15 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
 
     var searchMode by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    val collapsedGroups = remember { mutableStateMapOf<String, Boolean>() }
-    val collapsedCats = remember { mutableStateMapOf<String, Boolean>() }
+    var expandedKeys by remember { mutableStateOf(emptySet<String>()) }
 
     var selPlugins by remember { mutableStateOf(setOf<String>()) }
-    var selEntries by remember { mutableStateOf(setOf<String>()) }
-    var selGroupNames by remember { mutableStateOf(setOf<String>()) }
-    var selCatKeys by remember { mutableStateOf(setOf<String>()) }
-    var selGroupContext by remember { mutableStateOf<String?>(null) }
+    var picked by remember { mutableStateOf(VoiceSelection()) }
+    val selEntries = picked.leaves
     var activeBanks by remember { mutableStateOf<Set<String>>(emptySet()) }
-
-    // 插件拖动排序
-    var dragOrder by remember { mutableStateOf<List<PluginRow>?>(null) }
+    var pending by remember { mutableStateOf<VoiceOrder?>(null) }
+    var savingOrder by remember { mutableStateOf(false) }
+    var reloadSeq by remember { mutableStateOf(0) }
 
     var sheet by remember { mutableStateOf<CenterSheet?>(null) }
     var showImportPicker by remember { mutableStateOf(false) }
@@ -203,11 +207,8 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
 
     var showEngineSheet by remember { mutableStateOf(false) }
 
-    var showDeleteEntry by remember { mutableStateOf<EntryRow?>(null) }
-    var renameTarget by remember { mutableStateOf<EntryRow?>(null) }
 
     var importText by remember { mutableStateOf("") }
-    var renameText by remember { mutableStateOf("") }
     var varsEditorPlugin by remember { mutableStateOf<PluginRow?>(null) }
     var varFields by remember { mutableStateOf<List<VarField>>(emptyList()) }
     val varValues = remember { mutableStateMapOf<String, String>() }
@@ -223,7 +224,6 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
     var pickerVoices by remember { mutableStateOf<List<VoiceOption>>(emptyList()) }
     var pickerLocale by remember { mutableStateOf<LocaleOption?>(null) }
     var pickerBusy by remember { mutableStateOf(false) }
-    var newEntryGroupDefault by remember { mutableStateOf<String?>(null) }
     var neStep2 by remember { mutableStateOf(false) }
     var neGroup by remember { mutableStateOf("") }
     var nePluginId by remember { mutableStateOf("") }
@@ -301,26 +301,20 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
     }
 
     fun reload() {
+        val seq = ++reloadSeq
         scope.launch {
-            plugins = repo.loadPlugins()
-            groups = repo.loadGroups()
+            val nextPlugins = repo.loadPlugins()
+            val nextGroups = repo.loadGroups()
+            if (seq != reloadSeq) return@launch
+            plugins = nextPlugins.distinctBy { it.pluginId }
+            groups = nextGroups
+            selPlugins = selPlugins.intersect(plugins.map { it.pluginId }.toSet())
             engineValue = repo.currentEngineValue()
             engineLoaded = true
         }
     }
 
-    fun groupKeyOf(g: GroupRow): String = g.groupId.toString()
-
-    fun groupNameOfKey(key: String): String =
-        groups.firstOrNull { groupKeyOf(it) == key }?.name ?: key
-
-    fun entryKeyOf(e: EntryRow): String = when {
-        e.groupId != 0L && e.id != 0L -> "g${e.groupId}_e${e.id}"
-        else -> "e_${e.id}"
-    }
-
-    /** 拖选回调过滤：仅接受严格条目 key（g{digits}_e{digits} / e_{digits} / k_*），杜绝组/分类行 key 混入 */
-    fun isEntrySelKey(k: String): Boolean = ENTRY_SEL_KEY.matches(k)
+    fun entryKeyOf(e: EntryRow) = entryKey(e.groupId, e.id)
 
     // ---- 编辑条目：从现有标签反推 音色分配/类型/性别/年龄（编辑弹窗初始化与保存重命名用） ----
     fun deriveEditAssign(tag: String): String =
@@ -356,13 +350,6 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
             .filter { it.isNotBlank() }.toSet() -
             plugins.map { it.pluginId }.toSet()
     }
-    val groupEntryKeys = remember(groups) { groups.map { g -> g.entries.map { entryKeyOf(it) } } }
-
-    fun uniqueEntryList(src: List<EntryRow>): List<EntryRow> {
-        val seen = HashSet<String>()
-        return src.filter { seen.add(entryKeyOf(it)) }
-    }
-
     fun pluginNameOf(id: String): String = pluginNameById[id] ?: id
 
     fun matchedEntries(): List<EntryRow> {
@@ -382,28 +369,22 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         }
     }
 
-    /** 选择集变化后，由 selEntries 重新推导 组/分类 级别标记（反选/全选后勾子随动） */
-    fun normalizeSelection() {
-        val gSet = LinkedHashSet<String>()
-        groups.forEach { g ->
-            val keys = g.entries.map { entryKeyOf(it) }
-            if (keys.isNotEmpty() && keys.all { it in selEntries }) gSet.add(groupKeyOf(g))
-        }
-        selGroupNames = gSet
-        val cSet = LinkedHashSet<String>()
-        groups.forEach { g ->
-            g.entries.filter { it.categoryPath.isNotBlank() }
-                .groupBy { it.categoryPath.trim() }
-                .forEach { (cat, list) ->
-                    val keys = list.map { entryKeyOf(it) }
-                    if (keys.isNotEmpty() && keys.all { it in selEntries }) {
-                        cSet.add("${groupKeyOf(g)}|$cat")
-                    }
-                }
-        }
-        selCatKeys = cSet
-        // 选择集清空时同步清掉组级上下文（防陈旧上下文残留）
-        if (selEntries.isEmpty()) selGroupContext = null
+    fun editVoice(e: EntryRow) {
+        edName = e.displayName
+        edTag = e.tag
+        edCategory = e.categoryPath
+        edGroup = groups.firstOrNull { it.groupId == e.groupId }?.name ?: ""
+        val dRole = deriveEditRole(e.tag)
+        val dGender = deriveEditGender(e.tag)
+        edAssign = deriveEditAssign(e.tag)
+        edRoleType = dRole
+        edGender2 = dGender
+        edAge2 = deriveEditAge(e.tag, dRole, dGender)
+        edSlotDirty = false
+        edSpeed = if (e.speed > 0f) e.speed else 0f
+        edVolume = if (e.volume > 0f) e.volume else 0f
+        edPitch = if (e.pitch > 0f) e.pitch else 0f
+        editTarget = e
     }
 
     fun stopPlayer() {
@@ -420,12 +401,17 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         player = p
         p.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                if (player !== p) return
+                auditionVoiceId = null
                 context.toastOnUi("播放失败：${error.message.orEmpty()}")
                 stopPlayer()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) stopPlayer()
+                if (player === p && playbackState == Player.STATE_ENDED) {
+                    auditionVoiceId = null
+                    stopPlayer()
+                }
             }
         })
         p.setPlaybackParameters(
@@ -471,7 +457,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         val oldPlugin = auditionPluginId
         // 同插件已有合成在跑：旧请求会持 synthesisLock 到读完，新请求只会等 30s 后报「引擎忙」，
         // 且旧结果会被 seq 丢弃。直接忽略并提示，避免无意义的 30s 等待（换插件不受影响）。
-        if (oldPlugin == pluginId && auditionVoiceId != null) {
+        if (oldPlugin == pluginId && auditionJob?.isActive == true) {
             context.toastOnUi("正在合成，请稍候…")
             return
         }
@@ -494,25 +480,27 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 neSpeed, neVolume, nePitch, effectiveDataParams(),
             )
             if (seq == auditionSeq) {
-                auditionVoiceId = null
+                if (!r.ok || r.path == null) auditionVoiceId = null
                 handleAuditionResult(r)
             }
         }
     }
 
     fun auditionEntry(e: EntryRow) {
-        scope.launch {
+        stopAudition()
+        val seq = auditionSeq
+        auditionJob = scope.launch {
             context.toastOnUi("正在合成…")
             val r = if (e.id != 0L) {
                 repo.auditionByEntry(e.groupId, e.id, "你好，这里是移植层试听。")
             } else {
                 repo.auditionDetailed(e.tagRuleId, e.tag, "你好，这里是移植层试听。")
             }
-            handleAuditionResult(r)
+            if (seq == auditionSeq) handleAuditionResult(r)
         }
     }
 
-        fun openPluginEditor(p: PluginRow) {
+    fun openPluginEditor(p: PluginRow) {
         scope.launch {
             val fields = repo.loadVarFields(p.pluginId)
             varValues.clear()
@@ -534,10 +522,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         query = ""
         searchMode = false
         selPlugins = emptySet()
-        selEntries = emptySet()
-        selGroupNames = emptySet()
-        selCatKeys = emptySet()
-        selGroupContext = null
+        picked = VoiceSelection()
     }
 
     LaunchedEffect(Unit) {
@@ -571,13 +556,6 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         }
     }
 
-    // 新建条目：仅"长按分组 → 在此组新建条目"会预置一级分组；右下角 + 新增条目保持"未选分组"
-    LaunchedEffect(neStep2) {
-        if (neStep2 && neGroup.isBlank()) {
-            neGroup = newEntryGroupDefault.orEmpty()
-            neCat2 = ""
-        }
-    }
 
     // 池类型冻结（v4-B5/B6）：目标分组已有固定类型时，弹窗「音色分配 + 类型」**完全跟随分组**，
     // 从源头杜绝"不慎"把某个池改成别的类型（旁白/默认对话分组也由此自动回到对应档位）
@@ -689,54 +667,86 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         val pid = nePluginId
         val loc = neLocale
         nePreparing = true
-        scope.launch {
-            voiceLoading = true
-            try {
-                val list = repo.loadVoices(pid, loc)
-                if (list.isNotEmpty()) {
-                    voiceList = list
-                    voiceLoadedKey = key
-                }
-            } finally {
+        voiceLoading = true
+        voiceList = emptyList()
+        voiceLoadedKey = ""
+        try {
+            val list = repo.loadVoices(pid, loc)
+            if (isActive && nePluginId == pid && neLocale == loc) {
+                voiceList = list.distinctBy { it.id }
+                voiceLoadedKey = key
+            }
+        } finally {
+            if (isActive) {
                 voiceLoading = false
                 nePreparing = false
             }
         }
     }
 
-    // 组默认收起（只对首次出现的组设置）
-    LaunchedEffect(groups) {
-        groups.forEach { g ->
-            if (!collapsedGroups.containsKey(groupKeyOf(g))) {
-                collapsedGroups[groupKeyOf(g)] = true
-            }
-        }
+    val tree = remember(groups) { VoiceTree(groups) }
+    val validTree = remember(tree) {
+        tree.pools.size == groups.size && tree.entries.size == groups.sumOf { it.entries.size } &&
+            groups.none { it.groupId == 0L || it.entries.any { row -> row.id == 0L } }
     }
-
-    // 插件拖动排序状态
-    val reorderState = rememberReorderableLazyListState(listState) { from, to ->
-        val base = dragOrder ?: displayedPlugins()
-        val moved = base.toMutableList()
-        if (from.index in moved.indices && to.index in moved.indices) {
-            moved.add(to.index, moved.removeAt(from.index))
-            dragOrder = moved
-        }
+    LaunchedEffect(tree) {
+        picked = if (validTree) tree.select(picked, "", picked.leaves.intersect(tree.entries.keys)) else VoiceSelection()
     }
-    LaunchedEffect(reorderState.isAnyItemDragging, plugins) {
-        if (!reorderState.isAnyItemDragging) {
-            dragOrder?.let { pending ->
-                val ids = pending.map { it.pluginId }
-                if (plugins.map { it.pluginId } == ids) {
-                    dragOrder = null
+    val roots = remember(tree, picked) { tree.roots(picked) }
+    val rootOwners = remember(tree, roots) { roots.mapNotNull { tree.parent[it] }.toSet() }
+    val mixed = rootOwners.size > 1
+    val pluginIds = remember(plugins) { plugins.map { it.pluginId } }
+    val pluginList = remember(plugins, pending, query) {
+        val order = pending?.takeIf { it.parent == pluginParent && it.before == pluginIds }
+        if (order == null || query.isNotBlank()) displayedPlugins()
+        else plugins.associateBy { it.pluginId }.let { byId -> order.after.map { byId.getValue(it) } }
+    }
+    val visible = remember(tree, expandedKeys, query, plugins, pending) {
+        if (!validTree) emptyList() else if (query.isNotBlank()) matchedEntries().map(::entryKeyOf)
+        else tree.visible(expandedKeys, pending?.takeIf { it.before == tree.siblings[it.parent] })
+    }
+    fun persist(changes: List<VoiceOrder>) {
+        if (savingOrder) return
+        if (changes.isEmpty() || changes.all { it.after == it.before }) {
+            pending = null
+            return
+        }
+        savingOrder = true
+        scope.launch {
+            try {
+                if (!repo.saveOrder(changes)) context.toastOnUi("未保存排序，已恢复文件中的顺序")
+                val seq = ++reloadSeq
+                if (changes.first().parent == pluginParent) {
+                    val updated = repo.loadPlugins().distinctBy { it.pluginId }
+                    if (seq == reloadSeq) plugins = updated
                 } else {
-                    scope.launch {
-                        repo.setPluginsOrder(ids)
-                        dragOrder = null
-                        reload()
-                    }
+                    val updated = repo.loadGroups()
+                    if (seq == reloadSeq) groups = updated
                 }
+            } finally {
+                pending = null
+                savingOrder = false
             }
         }
+    }
+    fun pluginMove(from: String, to: String): VoiceOrder? {
+        val current = pending?.takeIf { it.parent == pluginParent }?.after ?: pluginIds
+        val next = current.moveBlock(from, to, selPlugins)
+        return if (next == current) null else VoiceOrder(pluginParent, pluginIds, next)
+    }
+    val canDrag = !savingOrder && !searchMode && query.isBlank()
+    val reorderState = rememberReorderableLazyListState(listState) { from, to ->
+        if (canDrag) {
+            val a = from.key as? String
+            val b = to.key as? String
+            if (a != null && b != null) {
+                val change = if (selectedTab == 0) pluginMove(a, b) else tree.drag(a, b, roots, pending)
+                if (change != null) pending = change
+            }
+        }
+    }
+    LaunchedEffect(reorderState.isAnyItemDragging, pending) {
+        if (!reorderState.isAnyItemDragging && !savingOrder) pending?.let { persist(listOf(it)) }
     }
 
     LaunchedEffect(pickerTarget) {
@@ -783,14 +793,14 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
 
     val uiState: ListUiState<Any> = if (selectedTab == 0) {
         CenterListUiState(
-            items = (dragOrder ?: displayedPlugins()).map { it as Any },
+            items = pluginList,
             selectedIds = selPlugins,
             searchKey = query,
             isSearch = searchMode,
         )
     } else {
         CenterListUiState(
-            items = groups.flatMap { it.entries }.map { it as Any },
+            items = remember(tree) { tree.entries.values.toList() },
             selectedIds = selEntries,
             searchKey = query,
             isSearch = searchMode,
@@ -813,79 +823,56 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 context.toastOnUi("已停用")
                 reload()
             } })
-            add(ActionItem("置顶") { scope.launch {
-                repo.movePluginsToEdge(selPlugins, true)
-                reload()
-            } })
-            add(ActionItem("置底") { scope.launch {
-                repo.movePluginsToEdge(selPlugins, false)
-                reload()
-            } })
+            for (top in listOf(true, false)) add(ActionItem(if (top) "置顶" else "置底") {
+                val (moved, rest) = pluginIds.partition { it in selPlugins }
+                persist(listOf(VoiceOrder(pluginParent, pluginIds, if (top) moved + rest else rest + moved)))
+            })
             if (selPlugins.size == 1) {
                 val pid = selPlugins.first()
                 add(ActionItem("试听（选语言）") {
-                    pickerTarget = PickerTarget(pid, pluginNameOf(pid), PickerPurpose.Audition)
+                    pickerTarget = PickerTarget(pid, pluginNameOf(pid))
                 })
             }
         }
     } else {
         buildList {
-            // 组级操作：仅当上下文分组的「整组或某个二级分组」处于全选态时展示（避免陈旧上下文）
-            val g = selGroupContext?.takeIf { key ->
-                key in selGroupNames || selCatKeys.any { it.startsWith("$key|") }
-            }
-            if (g != null) {
+            val single = roots.singleOrNull()
+            val group = tree.pools[single]
+            val category = tree.categories[single]
+            val poolId = group?.groupId ?: tree.parent[single]?.pool
+            val poolName = tree.pools["p$poolId"]?.name
+            if (roots.isNotEmpty() && roots.all { it in tree.pools }) {
                 add(ActionItem("导出分组") { scope.launch {
-                    // 多选分组：合并为一份文件导出（含所选全部分组）
-                    val ids = (selGroupNames.mapNotNull { it.toLongOrNull() } +
-                            listOfNotNull(g.toLongOrNull())).toSet()
                     detailTitle = "导出完成（分组）"
-                    detailText = repo.exportGroups(ids)
+                    detailText = repo.exportGroups(roots.map { tree.pools.getValue(it).groupId }.toSet())
                 } })
-                add(ActionItem("重命名分组") {
-                    renameGroupText = groupNameOfKey(g)
-                    renameGroupTarget = g
+            }
+            if (group != null) add(ActionItem("重置池类型") { scope.launch {
+                val ok = repo.resetGroupRoleType(group.groupId)
+                context.toastOnUi(if (ok) "已按组内首个声线重新推断池类型" else "重置失败")
+                reload()
+            } })
+            if (poolName != null && (category != null || group != null)) {
+                add(ActionItem("在此组新建条目") {
+                    neGroup = poolName
+                    neCat2 = category.orEmpty()
+                    pluginPickerSheet = true
                 })
-                add(ActionItem("重置池类型") { scope.launch {
-                    val ok = repo.resetGroupRoleType(g.toLongOrNull() ?: return@launch)
-                    context.toastOnUi(
-                        if (ok) "已按组内首个声线重新推断池类型" else "重置失败"
-                    )
-                    reload()
-                } })
-            } else if (selEntries.isNotEmpty()) {
-                add(ActionItem("移动声线") {
-                    moveKeys = selEntries
-                    mvGroup = ""
-                    mvCat = ""
-                    moveSheet = true
+                add(ActionItem("重命名分组") {
+                    renameGroupText = category ?: poolName
+                    renameGroupTarget = single
                 })
             }
-            add(ActionItem("置顶") { scope.launch {
-                when {
-                    selGroupNames.isNotEmpty() ->
-                        repo.moveGroupsToEdge(selGroupNames.mapNotNull { it.toLongOrNull() }.toSet(), true)
-                    selCatKeys.isNotEmpty() -> repo.moveCategoriesToEdge(selCatKeys, true)
-                    else -> repo.moveEntriesToEdge(selEntries, true)
-                }
-                reload()
-            } })
-            add(ActionItem("置底") { scope.launch {
-                when {
-                    selGroupNames.isNotEmpty() ->
-                        repo.moveGroupsToEdge(selGroupNames.mapNotNull { it.toLongOrNull() }.toSet(), false)
-                    selCatKeys.isNotEmpty() -> repo.moveCategoriesToEdge(selCatKeys, false)
-                    else -> repo.moveEntriesToEdge(selEntries, false)
-                }
-                reload()
-            } })
-            if (g != null) {
-                add(ActionItem("在此组新建条目") {
-                    // 长按进入：一级分组锁定为该组，分配方式随之固定
-                    newEntryGroupDefault = groupNameOfKey(g)
-                    neGroup = groupNameOfKey(g)
-                    neCat2 = ""
-                    pluginPickerSheet = true
+            tree.entries[single]?.let { row -> add(ActionItem("编辑声线") { editVoice(row) }) }
+            if (picked.headers.isEmpty() && selEntries.isNotEmpty()) add(ActionItem("移动声线") {
+                moveKeys = selEntries
+                mvGroup = ""
+                mvCat = ""
+                moveSheet = true
+            })
+            if (rootOwners.map { it.level }.distinct().size == 1) {
+                for (top in listOf(true, false)) add(ActionItem(if (top) "置顶" else "置底") {
+                    persist(tree.edge(roots, top))
                 })
             }
         }
@@ -972,27 +959,22 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         },
         onClearSelection = {
             selPlugins = emptySet()
-            selEntries = emptySet()
-            selGroupNames = emptySet()
-            selCatKeys = emptySet()
-            selGroupContext = null
+            picked = VoiceSelection()
         },
         onSelectAll = {
             if (selectedTab == 0) {
-                selPlugins = (dragOrder ?: displayedPlugins()).map { it.pluginId }.toSet()
+                selPlugins = selPlugins + pluginList.map { it.pluginId }.toSet()
             } else {
-                selEntries = matchedEntries().map { entryKeyOf(it) }.toSet()
-                normalizeSelection()
+                picked = VoiceSelection(selEntries + matchedEntries().map { entryKeyOf(it) })
             }
         },
         onSelectInvert = {
             if (selectedTab == 0) {
-                val disp = (dragOrder ?: displayedPlugins()).map { it.pluginId }.toSet()
-                selPlugins = disp - selPlugins
+                val disp = pluginList.map { it.pluginId }.toSet()
+                selPlugins = (selPlugins - disp) + (disp - selPlugins)
             } else {
                 val disp = matchedEntries().map { entryKeyOf(it) }.toSet()
-                selEntries = disp - selEntries
-                normalizeSelection()
+                picked = VoiceSelection((selEntries - disp) + (disp - selEntries))
             }
         },
         selectionSecondaryActions = secondaryActions,
@@ -1007,10 +989,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
             } else {
                 scope.launch {
                     repo.deleteEntries(set)
-                    selEntries = emptySet()
-                    selGroupNames = emptySet()
-                    selCatKeys = emptySet()
-                    selGroupContext = null
+                    picked = VoiceSelection()
                     reload()
                 }
             }
@@ -1018,7 +997,6 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         onAddClick = if (selectedTab == 1) {
             {
                 // 右下角 + 新增条目：不预置一级分组（应为"未选分组"态），由用户在下拉里选或新增
-                newEntryGroupDefault = null
                 neGroup = ""
                 neCat2 = ""
                 pluginPickerSheet = true
@@ -1037,7 +1015,6 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 ),
             ) {
                 if (selectedTab == 0) {
-                    val pluginList = dragOrder ?: displayedPlugins()
                     if (plugins.isEmpty()) {
                         item {
                             SplicedColumnGroup(title = "音色插件") {
@@ -1076,18 +1053,13 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                                 }
                             },
                             onClickEdit = { openPluginEditor(p) },
-                            canReorder = query.isBlank(),
+                            canReorder = canDrag,
                             reorderIndex = index,
                             reorderItemCount = pluginList.size,
+                            allowSelectionDrag = true,
                             onMoveItem = { from, to ->
-                                val moved = pluginList.toMutableList()
-                                if (from in moved.indices && to in moved.indices) {
-                                    moved.add(to, moved.removeAt(from))
-                                    scope.launch {
-                                        repo.setPluginsOrder(moved.map { it.pluginId })
-                                        dragOrder = null
-                                        reload()
-                                    }
+                                if (from in pluginList.indices && to in pluginList.indices) {
+                                    pluginMove(pluginList[from].pluginId, pluginList[to].pluginId)?.let { persist(listOf(it)) }
                                 }
                             },
                         )
@@ -1116,210 +1088,62 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                             }
                         }
                     }
-                    if (query.isNotBlank()) {
-                        val filtered = uniqueEntryList(matchedEntries())
-                        item { SectionTitle("搜索结果（${filtered.size}）") }
-                        items(filtered, key = { entryKeyOf(it) }) { e ->
-                            LevelRow(
-                                title = "[${e.tag}] ${e.displayName}",
-                                subtitle = "${e.voice} · ${pluginNameOf(e.pluginId)}",
-                                arrowExpanded = null,
-                                indent = 16.dp,
-                                selActive = entrySelActive,
-                                selected = entryKeyOf(e) in selEntries,
-                                onClick = {
-                                    if (entrySelActive) {
-                                        val k = entryKeyOf(e)
-                                        selEntries = if (k in selEntries) selEntries - k
-                                        else selEntries + k
-                                    } else {
-                                        sheet = CenterSheet.EntryActions(e)
-                                    }
-                                },
-                                onLongClick = {
-                                    if (!entrySelActive) {
-                                        selEntries = setOf(entryKeyOf(e))
-                                    }
-                                },
-                                trailing = {
-                                    SmallPlainButton(
-                                        icon = Icons.Default.PlayArrow,
-                                        contentDescription = "试听",
-                                        onClick = { auditionEntry(e) },
-                                    )
-                                },
-                            )
-                        }
-                    } else {
-                        groups.forEachIndexed { gi, g ->
-                            val groupKeys = groupEntryKeys.getOrElse(gi) { emptyList() }
-                            item(key = "g_${gi}_${g.name}") {
-                                val gSel = groupKeyOf(g) in selGroupNames
-                                LevelRow(
-                                    title = g.name,
-                                    subtitle = buildString {
-                                        append("共 ${g.entries.size} 条")
-                                        if (g.roleType.isNotBlank()) append(" · ${g.roleType}池")
-                                    },
-                                    arrowExpanded = collapsedGroups[groupKeyOf(g)] != true,
-                                    indent = 0.dp,
-                                    selActive = entrySelActive,
-                                    selected = gSel,
-                                    trailing = {
-                                        BankTag(
-                                            active = g.name in activeBanks,
-                                            onClick = {
-                                                scope.launch {
-                                                    val next: Set<String> = if (g.name in activeBanks) {
-                                                        activeBanks - g.name
-                                                    } else {
-                                                        // 同类型池仅允许启用一个：核心/路人/特殊 各自互斥
-                                                        val others = if (g.roleType.isNotBlank()) {
-                                                            groups.filter {
-                                                                it.name != g.name && it.roleType == g.roleType
-                                                            }.map { it.name }
-                                                        } else {
-                                                            emptyList()
-                                                        }
-                                                        if (others.isEmpty()) {
-                                                            activeBanks + g.name
-                                                        } else {
-                                                            (activeBanks - others.toSet()) + g.name
-                                                        }
-                                                    }
-                                                    repo.setActiveVoiceBanks(next.toList())
-                                                    activeBanks = next
-                                                    if (g.name in next && g.roleType.isNotBlank()) {
-                                                        val dropped = groups.filter {
-                                                            it.name != g.name && it.roleType == g.roleType
-                                                        }.count { it.name in activeBanks }
-                                                        if (dropped > 0) {
-                                                            context.toastOnUi(
-                                                                "已切换${g.roleType}池：${g.name}（同类型仅启用一个）"
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    },
-                                    onClick = {
-                                        if (entrySelActive) {
-                                            if (gSel) {
-                                                selEntries = selEntries - groupKeys.toSet()
-                                            } else {
-                                                selEntries = selEntries + groupKeys.toSet()
-                                                selGroupContext = groupKeyOf(g)
-                                            }
-                                            normalizeSelection()
-                                        } else {
-                                            collapsedGroups[groupKeyOf(g)] =
-                                                !(collapsedGroups[groupKeyOf(g)] ?: false)
-                                        }
-                                    },
-                                    onLongClick = {
-                                        if (!entrySelActive) {
-                                            selEntries = groupKeys.toSet()
-                                            selGroupContext = groupKeyOf(g)
-                                            normalizeSelection()
-                                        }
-                                    },
+                    if (!validTree) item { SectionTitle("配置 ID 缺失或重复，请核对导入文件") }
+                    if (query.isNotBlank()) item { SectionTitle("搜索结果（${visible.size}）") }
+                    if (mixed) item { SectionTitle("请缩小选择范围：仅同层、同一父组可一起拖动") }
+                    items(visible, key = { it }) { key ->
+                        val g = tree.pools[key]
+                        val e = tree.entries[key]
+                        val category = tree.categories[key]
+                        val header = e == null
+                        val checked = if (header) key in picked.headers else key in selEntries
+                        ReorderableItem(reorderState, key = key) { dragging ->
+                            val haptic = LocalHapticFeedback.current
+                            val handle = if (canDrag && !(checked && (mixed || key !in roots))) {
+                                Modifier.longPressDraggableHandle(
+                                    onDragStarted = { haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
+                                    onDragStopped = { haptic.performHapticFeedback(HapticFeedbackType.GestureEnd) },
                                 )
-                            }
-                            if (collapsedGroups[groupKeyOf(g)] != true) {
-                                // C6：未设二级分组的条目直接挂一级分组下（不再生成「未分类」节点）
-                                val sections = ArrayList<Pair<String?, List<EntryRow>>>()
-                                val direct = g.entries.filter { it.categoryPath.isBlank() }
-                                if (direct.isNotEmpty()) sections.add(null to direct)
-                                g.entries.filter { it.categoryPath.isNotBlank() }
-                                    .groupBy { it.categoryPath.trim() }
-                                    .forEach { (cat, list) -> sections.add(cat to list) }
-                                sections.forEach { (cat, list) ->
-                                    val isDirect = cat == null
-                                    val catKey = if (isDirect) "" else "${groupKeyOf(g)}|$cat"
-                                    val catKeys = list.map { entryKeyOf(it) }
-                                    if (!isDirect) {
-                                        item(key = "c_${gi}_$catKey") {
-                                        val cSel = catKey in selCatKeys
-                                        LevelRow(
-                                            title = cat,
-                                            subtitle = "共 ${list.size} 条",
-                                            arrowExpanded = collapsedCats[catKey] != true,
-                                            indent = 16.dp,
-                                            selActive = entrySelActive,
-                                            selected = cSel,
-                                            onClick = {
-                                                if (entrySelActive) {
-                                                    if (cSel) {
-                                                        selEntries = selEntries - catKeys.toSet()
-                                                    } else {
-                                                        selEntries = selEntries + catKeys.toSet()
-                                                        selGroupContext = groupKeyOf(g)
-                                                    }
-                                                    normalizeSelection()
-                                                } else {
-                                                    collapsedCats[catKey] =
-                                                        !(collapsedCats[catKey] ?: false)
-                                                }
-                                            },
-                                            onLongClick = {
-                                                if (!entrySelActive) {
-                                                    selEntries = catKeys.toSet()
-                                                    selGroupContext = groupKeyOf(g)
-                                                    normalizeSelection()
-                                                }
-                                            },
-                                        )
+                            } else Modifier
+                            val lift by animateFloatAsState(if (dragging) 1.025f else 1f, label = "voiceLift")
+                            LevelRow(
+                                modifier = Modifier.animateItem().zIndex(if (dragging) 1f else 0f).then(handle).scale(lift),
+                                title = g?.name ?: category ?: "[${e?.tag}] ${e?.displayName}",
+                                subtitle = if (e != null) "${e.voice} · ${pluginNameOf(e.pluginId)}" else buildString {
+                                    append("共 ${tree.ids(key).size} 条")
+                                    if (g != null && g.roleType.isNotBlank()) append(" · ${g.roleType}池")
+                                },
+                                arrowExpanded = if (header) key in expandedKeys else null,
+                                onExpand = { expandedKeys = if (key in expandedKeys) expandedKeys - key else expandedKeys + key },
+                                indent = when {
+                                    g != null || query.isNotBlank() -> 0.dp
+                                    e != null && e.categoryPath.isNotBlank() -> 32.dp
+                                    else -> 16.dp
+                                },
+                                selActive = entrySelActive, selected = checked,
+                                onClick = {
+                                    val ids = tree.ids(key)
+                                    val next = if (checked) picked.leaves - ids else picked.leaves + ids
+                                    picked = tree.select(picked, key, next)
+                                },
+                            ) {
+                                if (g != null) {
+                                    BankTag(active = g.name in activeBanks, onClick = {
+                                        val others = groups.filter { g.roleType.isNotBlank() && it.roleType == g.roleType }
+                                            .map { it.name }.toSet()
+                                        val next = if (g.name in activeBanks) activeBanks - g.name else (activeBanks - others) + g.name
+                                        scope.launch {
+                                            if (repo.setActiveVoiceBanks(next.toList())) activeBanks = next
+                                            else context.toastOnUi("未能保存启用状态")
                                         }
+                                    })
+                                } else if (e != null) {
+                                    when (key) {
+                                        narratorFirstKey -> VoiceEffectBadge("旁白 · 生效")
+                                        in dialogEffectiveKeys -> VoiceEffectBadge("生效 · 章内随机")
                                     }
-                                    if (isDirect || collapsedCats[catKey] != true) {
-                                        items(list, key = { entryKeyOf(it) }) { e ->
-                                            LevelRow(
-                                                title = "[${e.tag}] ${e.displayName}",
-                                                subtitle = "${e.voice} · ${pluginNameOf(e.pluginId)}",
-                                                arrowExpanded = null,
-                                                indent = 16.dp,
-                                                selActive = entrySelActive,
-                                                selected = entryKeyOf(e) in selEntries,
-                                                onClick = {
-                                                    if (entrySelActive) {
-                                                        val k = entryKeyOf(e)
-                                                        selEntries =
-                                                            if (k in selEntries) selEntries - k
-                                                            else selEntries + k
-                                                        normalizeSelection()
-                                                    } else {
-                                                        sheet = CenterSheet.EntryActions(e)
-                                                    }
-                                                },
-                                                onLongClick = {
-                                                    if (!entrySelActive) {
-                                                        selEntries = setOf(entryKeyOf(e))
-                                                        normalizeSelection()
-                                                    }
-                                                },
-                                                trailing = {
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        when {
-                                                            entryKeyOf(e) == narratorFirstKey -> {
-                                                                VoiceEffectBadge("旁白 · 生效")
-                                                                Spacer(modifier = Modifier.width(8.dp))
-                                                            }
-                                                            entryKeyOf(e) in dialogEffectiveKeys -> {
-                                                                VoiceEffectBadge("生效 · 章内随机")
-                                                                Spacer(modifier = Modifier.width(8.dp))
-                                                            }
-                                                        }
-                                                        SmallPlainButton(
-                                                            icon = Icons.Default.PlayArrow,
-                                                            contentDescription = "试听",
-                                                            onClick = { auditionEntry(e) },
-                                                        )
-                                                    }
-                                                },
-                                            )
-                                        }
-                                    }
+                                    SmallPlainButton(icon = Icons.Default.PlayArrow, contentDescription = "试听",
+                                        onClick = { auditionEntry(e) })
                                 }
                             }
                         }
@@ -1329,7 +1153,6 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
 
             // 边缘滑动选取（复刻书源管理的左侧 60dp 拖选条）
             if (selectedTab == 0 && pluginSelActive) {
-                val pluginList = dragOrder ?: displayedPlugins()
                 DraggableSelectionHandler(
                     listState = listState,
                     items = pluginList,
@@ -1342,46 +1165,17 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                         .align(Alignment.TopStart),
                 )
             } else if (selectedTab == 1 && entrySelActive) {
-                val flat = uniqueEntryList(groups.flatMap { it.entries })
+                val edgeKey = remember { arrayOf("") }
+                val currentTree by rememberUpdatedState(tree)
                 DraggableSelectionHandler(
                     listState = listState,
-                    items = flat,
+                    items = visible,
                     selectedIds = selEntries,
-                    onSelectionChange = { sel ->
-                        // 仅保留条目 key（组头/二级分组等行 key 会被剔除，避免误清空选择态）
-                        selEntries = sel.filterIsInstance<String>()
-                            .filter { isEntrySelKey(it) }
-                            .toSet()
-                        normalizeSelection()
-                    },
-                    idProvider = { entryKeyOf(it) },
-                    // 组行/二级分组行 → 整块切换（拖过头部=选中/取消该组全部条目），条目行 → 单条
+                    onSelectionChange = { picked = tree.select(picked, edgeKey[0], it) },
+                    idProvider = { it },
                     resolveIds = { raw ->
-                        val s = raw as? String
-                        when {
-                            s == null -> emptySet()
-                            ENTRY_SEL_KEY.matches(s) -> setOf(s)
-                            s.startsWith("g_") -> {
-                                val gi = s.removePrefix("g_").substringBefore('_').toIntOrNull()
-                                (gi?.let { groups.getOrNull(it) }
-                                    ?.entries?.map { entryKeyOf(it) }
-                                    ?.toSet()).orEmpty()
-                            }
-                            s.startsWith("c_") -> {
-                                val rest = s.removePrefix("c_")
-                                val gi = rest.substringBefore('_').toIntOrNull()
-                                val catKey = rest.substringAfter('_', "")
-                                val g = gi?.let { groups.getOrNull(it) }
-                                (g?.entries
-                                    ?.filter {
-                                        it.categoryPath.isNotBlank() &&
-                                            "${groupKeyOf(g)}|${it.categoryPath.trim()}" == catKey
-                                    }
-                                    ?.map { entryKeyOf(it) }
-                                    ?.toSet()).orEmpty()
-                            }
-                            else -> emptySet()
-                        }
+                        edgeKey[0] = raw as? String ?: ""
+                        currentTree.ids(edgeKey[0])
                     },
                     modifier = Modifier
                         .fillMaxHeight()
@@ -1504,26 +1298,17 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                         TinyClickableSettingItem(title = "无可用音色", onClick = {})
                     }
                     pickerVoices.forEach { v ->
-                        TinyClickableSettingItem(
-                            title = v.name.ifBlank { v.id },
-                            description = v.id,
-                            onClick = {
-                                val loc = pickerLocale ?: return@TinyClickableSettingItem
-                                when (t.purpose) {
-                                    PickerPurpose.Audition -> {
-                                        pickerTarget = null
-                                        scope.launch {
-                                            context.toastOnUi("正在合成…")
-                                            val r = repo.auditionDirect(
-                                                t.pluginId, loc.id, v.id, "你好，这是插件试听。"
-                                            )
-                                            handleAuditionResult(r)
-                                        }
-                                    }
-
-                                }
-                            },
-                        )
+                        fun listen() {
+                            val loc = pickerLocale ?: return
+                            pickerTarget = null
+                            auditionJob?.cancel()
+                            val seq = ++auditionSeq
+                            auditionJob = scope.launch {
+                                val result = repo.auditionDirect(t.pluginId, loc.id, v.id, "你好，这是插件试听。")
+                                if (seq == auditionSeq) handleAuditionResult(result)
+                            }
+                        }
+                        PickCard(v.name.ifBlank { v.id }, false, detail = v.id, listen = ::listen, onClick = ::listen)
                     }
                 }
             }
@@ -1539,57 +1324,8 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
             neStep2 = false
         },
         title = "新建条目 · ${nePluginName}",
-        endAction = {
-            MediumTonalButton(
-                onClick = {
-                    when {
-                        neGroup.isBlank() -> context.toastOnUi("请选择或新增一级分组")
-                        nePluginId.isBlank() -> context.toastOnUi("请选择插件")
-                        neVoiceSel.isEmpty() -> context.toastOnUi("请选择至少一个声音")
-                        else -> scope.launch {
-                            val effRole = VoiceBankRoleType.resolveAssignedRoleType(neAssign, neRole)
-                            // 一个分组只能是一种池类型：与已固定类型冲突时拦截
-                            val frozen = groups.firstOrNull { it.name == neGroup.trim() }
-                                ?.roleType?.takeIf { it.isNotBlank() }
-                            if (frozen != null && frozen != effRole) {
-                                context.toastOnUi(
-                                    "该分组已固定为「$frozen」池，不能作为「$effRole」池；请换个分组名，或长按分组「重置池类型」"
-                                )
-                                return@launch
-                            }
-                            val (ok, msg) = repo.createEntriesFromPlugin(
-                                groupName = neGroup.trim(),
-                                roleType = effRole,
-                                gender = neGender,
-                                age = if (effRole == VoiceBankRoleType.SPECIAL) "系统" else neAge,
-                                speed = neSpeed,
-                                volume = neVolume,
-                                pitch = nePitch,
-                                sampleRate = 24000,
-                                locale = neLocale,
-                                categoryPath = neCat2.trim(),
-                                pluginId = nePluginId,
-                                pluginVoiceIds = neVoiceSel.map { it.id },
-                                pluginVoiceNames = neVoiceSel.map { it.name },
-                                dataParams = effectiveDataParams(),
-                            )
-                            context.toastOnUi(msg)
-                            if (ok) {
-                                neStep2 = false
-                                neVoiceSel = emptyList()
-                                neGroup = ""
-                                neCat2 = ""
-                                reload()
-                            }
-                        }
-                    }
-                },
-                icon = Icons.Default.Check,
-                contentDescription = "保存",
-            )
-        },
     ) {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             // 目标分组已固定池类型 → 分配方式随之确定
             val targetFrozenRole = groups.firstOrNull { it.name == neGroup.trim() }
                 ?.roleType?.takeIf { it.isNotBlank() }
@@ -1847,6 +1583,49 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 )
             }
         }
+        SheetSaveRow {
+            when {
+                neGroup.isBlank() -> context.toastOnUi("请选择或新增一级分组")
+                nePluginId.isBlank() -> context.toastOnUi("请选择插件")
+                neVoiceSel.isEmpty() -> context.toastOnUi("请选择至少一个声音")
+                else -> scope.launch {
+                    val effRole = VoiceBankRoleType.resolveAssignedRoleType(neAssign, neRole)
+                    // 一个分组只能是一种池类型：与已固定类型冲突时拦截
+                    val frozen = groups.firstOrNull { it.name == neGroup.trim() }
+                        ?.roleType?.takeIf { it.isNotBlank() }
+                    if (frozen != null && frozen != effRole) {
+                        context.toastOnUi(
+                            "该分组已固定为「$frozen」池，不能作为「$effRole」池；请换个分组名，或点选分组「重置池类型」"
+                        )
+                        return@launch
+                    }
+                    val (ok, msg) = repo.createEntriesFromPlugin(
+                        groupName = neGroup.trim(),
+                        roleType = effRole,
+                        gender = neGender,
+                        age = if (effRole == VoiceBankRoleType.SPECIAL) "系统" else neAge,
+                        speed = neSpeed,
+                        volume = neVolume,
+                        pitch = nePitch,
+                        sampleRate = 24000,
+                        locale = neLocale,
+                        categoryPath = neCat2.trim(),
+                        pluginId = nePluginId,
+                        pluginVoiceIds = neVoiceSel.map { it.id },
+                        pluginVoiceNames = neVoiceSel.map { it.name },
+                        dataParams = effectiveDataParams(),
+                    )
+                    context.toastOnUi(msg)
+                    if (ok) {
+                        neStep2 = false
+                        neVoiceSel = emptyList()
+                        neGroup = ""
+                        neCat2 = ""
+                        reload()
+                    }
+                }
+            }
+        }
     }
 
     // ---------------- 新建条目 · 第一步：选择音色插件 ----------------
@@ -1892,122 +1671,41 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
             stopAudition(nePluginId)
             voicePickerSheet = false
         },
-        title = "选择声音 · 已选 ${neVoiceSel.size}",
-        endAction = {
-            MediumTonalButton(
-                onClick = {
-                    stopAudition(nePluginId)
-                    voicePickerSheet = false
-                },
-                icon = Icons.Default.Check,
-                contentDescription = "完成",
-            )
-        },
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            SearchBar(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                query = voiceQuery,
-                onQueryChange = { voiceQuery = it },
-                placeholder = "搜索声音（名称 / ID）",
-                shape = RoundedCornerShape(12.dp),
-                autoFocus = false,
-            )
-            if (voiceList.isEmpty()) {
-                if (voiceLoading) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        AppText(
-                            text = "正在加载声音列表…",
-                            style = LegadoTheme.typography.bodySmall,
-                        )
-                    }
-                } else {
-                    TinyClickableSettingItem(
-                        title = "该语言暂无声音",
-                        onClick = {},
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(380.dp),
-                ) {
-                    items(
-                        voiceList.filter {
-                            voiceQuery.isBlank() ||
-                                it.name.contains(voiceQuery, ignoreCase = true) ||
-                                it.id.contains(voiceQuery, ignoreCase = true)
-                        },
-                        key = { "nv_${it.id}" },
-                    ) { v ->
-                        val checked = neVoiceSel.any { it.id == v.id }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    neVoiceSel = if (checked) {
-                                        neVoiceSel.filterNot { it.id == v.id }
-                                    } else {
-                                        neVoiceSel + v
-                                    }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AppCheckbox(
-                                checked = checked,
-                                onCheckedChange = null,
-                                includeStateSemantics = false,
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                AppText(
-                                    text = v.name.ifBlank { v.id },
-                                    style = LegadoTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                AppText(
-                                    text = v.id,
-                                    style = LegadoTheme.typography.bodySmall,
-                                    color = LegadoTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (auditionVoiceId == v.id) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
-                                SmallPlainButton(
-                                    onClick = {
-                                        startAudition(
-                                            nePluginId, neLocale, v.id, neAuditionText,
-                                        )
-                                    },
-                                    icon = Icons.Default.PlayArrow,
-                                    contentDescription = "试听",
-                                )
-                            }
-                        }
-                    }
-                }
+        var draft by remember(voicePickerSheet, neLocale) { mutableStateOf(neVoiceSel.map { it.id }.toSet()) }
+        val hits = remember(voiceList, voiceQuery) {
+            voiceList.filter { voiceQuery.isBlank() || it.name.contains(voiceQuery, true) || it.id.contains(voiceQuery, true) }
+        }
+        val keys = remember(hits) { hits.mapTo(linkedSetOf()) { it.id } }
+        val all = keys.isNotEmpty() && draft.containsAll(keys)
+        PickToolbar("选择声音", draft.size, {
+            if (draft.isNotEmpty()) draft = emptySet() else {
+                stopAudition(nePluginId)
+                voicePickerSheet = false
             }
+        }, all) { draft = if (all) draft - keys else draft + keys }
+        SearchBar(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), query = voiceQuery,
+            onQueryChange = { voiceQuery = it }, placeholder = "搜索声音（名称 / ID）",
+            shape = RoundedCornerShape(12.dp), autoFocus = false)
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+            if (hits.isEmpty()) item { SectionTitle(when {
+                voiceLoading -> "正在加载声音列表…"
+                voiceList.isEmpty() -> "该语言暂无声音"
+                else -> "没有匹配的声音"
+            }) }
+            items(hits, key = { it.id }) { v ->
+                val checked = v.id in draft
+                PickCard(v.name.ifBlank { v.id }, checked, detail = v.id, playing = auditionVoiceId == v.id,
+                    listen = {
+                        if (auditionVoiceId == v.id) stopAudition(nePluginId)
+                        else startAudition(nePluginId, neLocale, v.id, neAuditionText)
+                    }) { draft = if (checked) draft - v.id else draft + v.id }
+            }
+        }
+        SheetSaveRow {
+            neVoiceSel = voiceList.filter { it.id in draft }
+            stopAudition(nePluginId)
+            voicePickerSheet = false
         }
     }
 
@@ -2152,7 +1850,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 val ok = pid != null && repo.savePluginUserVars(pid, varValues.toMap())
                 context.toastOnUi(
                     if (ok) "已保存登录态并写入插件"
-                    else "已填入登录态，但写入插件失败，请点右上角“保存”重试"
+                    else "已填入登录态，但写入插件失败，请点右下角“保存”重试"
                 )
             }
         }
@@ -2176,76 +1874,10 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         show = editTarget != null,
         onDismissRequest = { editTarget = null },
         title = "编辑条目：${editTarget?.displayName.orEmpty()}",
-        endAction = {
-            MediumTonalButton(
-                onClick = {
-                    val t = editTarget ?: return@MediumTonalButton
-                    val groupName = edGroup.trim()
-                    if (groupName.isBlank()) {
-                        context.toastOnUi("请选择一级分组")
-                        return@MediumTonalButton
-                    }
-                    // 目标分组已固定池类型 → 保存时按该池重命名标签（与新建弹窗的冻结口径一致）
-                    val targetExisting = groups.firstOrNull { it.name == groupName }
-                    val frozen = targetExisting?.roleType?.takeIf { it.isNotBlank() }
-                    val effRole = frozen
-                        ?: VoiceBankRoleType.resolveAssignedRoleType(edAssign, edRoleType)
-                    val needRegen = edSlotDirty ||
-                        (frozen != null && VoiceBankRoleType.fromTag(t.tag) != frozen)
-                    var newTag = edTag.trim()
-                    if (needRegen) {
-                        val prefix = VoiceBankRoleType.tagPrefix(
-                            effRole, edGender2,
-                            if (effRole == VoiceBankRoleType.SPECIAL) "系统" else edAge2,
-                        )
-                        val num0 = Regex("(\\d+)\\s*$").find(t.tag)?.groupValues?.get(1)
-                        var n = num0?.toIntOrNull() ?: 1
-                        val used = (targetExisting?.entries?.map { it.tag } ?: emptyList())
-                            .filter { it != t.tag }
-                            .toMutableSet()
-                        while (n < 100 && (prefix + "%02d".format(n)) in used) n++
-                        newTag = prefix + "%02d".format(n)
-                    }
-                    if (newTag.isBlank()) {
-                        context.toastOnUi("标签不能为空")
-                        return@MediumTonalButton
-                    }
-                    val newGroupName = groupName
-                    val existingGid = targetExisting?.groupId ?: 0L
-                    val newRoleType = effRole
-                    editTarget = null
-                    scope.launch {
-                        val targetGid = if (existingGid != 0L) existingGid
-                        else repo.ensureVoiceGroup(newGroupName, newRoleType)
-                        val ok = repo.updateVoiceEntry(
-                            groupId = t.groupId,
-                            entryId = t.id,
-                            tag = t.tag,
-                            newName = edName.trim(),
-                            newTag = newTag,
-                            newCategoryPath = edCategory.trim(),
-                            newGroupId = targetGid,
-                            speed = edSpeed,
-                            volume = edVolume,
-                            pitch = edPitch,
-                            newData = if (edUiLayout != null && !edUiEmpty) {
-                                edTempSource?.data
-                            } else {
-                                null
-                            },
-                        )
-                        context.toastOnUi(if (ok) "已保存" else "保存失败")
-                        reload()
-                    }
-                },
-                icon = Icons.Default.Check,
-                contentDescription = "保存",
-            )
-        },
     ) {
         val t = editTarget
         if (t != null) {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 SectionHint("— 音色分配 —")
                 SplicedColumnGroup {
                     val targetFrozenRole = groups.firstOrNull { it.name == edGroup }
@@ -2438,42 +2070,80 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 }
             }
         }
+        SheetSaveRow {
+            val t = editTarget ?: return@SheetSaveRow
+            val groupName = edGroup.trim()
+            if (groupName.isBlank()) {
+                context.toastOnUi("请选择一级分组")
+                return@SheetSaveRow
+            }
+            // 目标分组已固定池类型 → 保存时按该池重命名标签（与新建弹窗的冻结口径一致）
+            val targetExisting = groups.firstOrNull { it.name == groupName }
+            val frozen = targetExisting?.roleType?.takeIf { it.isNotBlank() }
+            val effRole = frozen
+                ?: VoiceBankRoleType.resolveAssignedRoleType(edAssign, edRoleType)
+            val needRegen = edSlotDirty ||
+                (frozen != null && VoiceBankRoleType.fromTag(t.tag) != frozen)
+            var newTag = edTag.trim()
+            if (needRegen) {
+                val prefix = VoiceBankRoleType.tagPrefix(
+                    effRole, edGender2,
+                    if (effRole == VoiceBankRoleType.SPECIAL) "系统" else edAge2,
+                )
+                val num0 = Regex("(\\d+)\\s*$").find(t.tag)?.groupValues?.get(1)
+                var n = num0?.toIntOrNull() ?: 1
+                val used = (targetExisting?.entries?.map { it.tag } ?: emptyList())
+                    .filter { it != t.tag }
+                    .toMutableSet()
+                while (n < 100 && (prefix + "%02d".format(n)) in used) n++
+                newTag = prefix + "%02d".format(n)
+            }
+            if (newTag.isBlank()) {
+                context.toastOnUi("标签不能为空")
+                return@SheetSaveRow
+            }
+            val newGroupName = groupName
+            val existingGid = targetExisting?.groupId ?: 0L
+            val newRoleType = effRole
+            editTarget = null
+            scope.launch {
+                val targetGid = if (existingGid != 0L) existingGid
+                else repo.ensureVoiceGroup(newGroupName, newRoleType)
+                if (targetGid == 0L) {
+                    context.toastOnUi("目标分组未创建，未保存")
+                    return@launch
+                }
+                val ok = repo.updateVoiceEntry(
+                    groupId = t.groupId,
+                    entryId = t.id,
+                    tag = t.tag,
+                    newName = edName.trim(),
+                    newTag = newTag,
+                    newCategoryPath = edCategory.trim(),
+                    newGroupId = targetGid,
+                    speed = edSpeed,
+                    volume = edVolume,
+                    pitch = edPitch,
+                    newData = if (edUiLayout != null && !edUiEmpty) {
+                        edTempSource?.data
+                    } else {
+                        null
+                    },
+                )
+                context.toastOnUi(if (ok) "已保存" else "保存失败")
+                reload()
+            }
+        }
     }
 
-    // ---------------- 移动声线（长按多选 → 三个点 → 移动声线） ----------------
+    // ---------------- 移动声线（点选 → 三个点 → 移动声线） ----------------
     AppModalBottomSheet(
         animateContentSize = false,
         show = moveSheet,
         onDismissRequest = { moveSheet = false },
         title = "移动声线：${moveKeys.size} 条",
-        endAction = {
-            MediumTonalButton(
-                onClick = {
-                    val name = mvGroup.trim()
-                    if (name.isBlank()) {
-                        context.toastOnUi("请选择目标分组")
-                    } else {
-                        val keys = moveKeys
-                        val cat = mvCat.trim()
-                        moveSheet = false
-                        scope.launch {
-                            val (count, msg) = repo.moveEntriesToGroup(keys, name, cat)
-                            context.toastOnUi(msg)
-                            if (count > 0) {
-                                selEntries = emptySet()
-                                selGroupContext = null
-                                normalizeSelection()
-                            }
-                            reload()
-                        }
-                    }
-                },
-                icon = Icons.Default.Check,
-                contentDescription = "移动",
-            )
-        },
     ) {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             SectionHint("— 移动到 —")
             SplicedColumnGroup {
                 NeGroupPickerRow(
@@ -2518,6 +2188,24 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 )
             }
         }
+        SheetSaveRow {
+            val name = mvGroup.trim()
+            if (name.isBlank()) {
+                context.toastOnUi("请选择目标分组")
+            } else {
+                val keys = moveKeys
+                val cat = mvCat.trim()
+                moveSheet = false
+                scope.launch {
+                    val (count, msg) = repo.moveEntriesToGroup(keys, name, cat)
+                    context.toastOnUi(msg)
+                    if (count > 0) {
+                        picked = VoiceSelection()
+                    }
+                    reload()
+                }
+            }
+        }
     }
 
     // ---------------- 编辑插件（元信息 + 变量，卡片化） ----------------
@@ -2526,39 +2214,10 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         show = varsEditorPlugin != null,
         onDismissRequest = { varsEditorPlugin = null },
         title = "编辑插件：${varsEditorPlugin?.name.orEmpty()}",
-        endAction = {
-            MediumTonalButton(
-                onClick = {
-                    val p = varsEditorPlugin ?: return@MediumTonalButton
-                    val id = vsId.trim().ifBlank { p.pluginId }
-                    varsEditorPlugin = null
-                    scope.launch {
-                        val ok = repo.updatePluginMeta(
-                            oldId = p.pluginId,
-                            newName = vsName,
-                            newId = id,
-                            newAuthor = vsAuthor,
-                            newVersion = vsVersion.toIntOrNull() ?: p.version,
-                        )
-                        val ok2 = repo.savePluginUserVars(id, varValues.toMap())
-                        repo.updatePluginShell(
-                            id,
-                            mapOf("iconUrl" to vsIcon, "description" to vsDesc),
-                        )
-                        context.toastOnUi(
-                            if (ok && ok2) "插件已保存" else "部分保存失败（检查 ID 是否重复）"
-                        )
-                        reload()
-                    }
-                },
-                icon = Icons.Default.Check,
-                contentDescription = "保存",
-            )
-        },
     ) {
         val p = varsEditorPlugin
         if (p != null) {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 SectionHint("— 插件信息 —")
                 SplicedColumnGroup {
                     SheetField("插件名（name）", vsName) { vsName = it }
@@ -2645,66 +2304,32 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 }
             }
         }
-    }
-
-    // ---------------- 声线条目操作 ----------------
-    AppModalBottomSheet(
-        animateContentSize = false,
-        show = sheet is CenterSheet.EntryActions,
-        onDismissRequest = { sheet = null },
-        title = (sheet as? CenterSheet.EntryActions)?.entry?.let {
-            "[${it.tag}] ${it.displayName}"
-        } ?: "声线条目",
-    ) {
-        val e = (sheet as? CenterSheet.EntryActions)?.entry
-        if (e != null) {
-            TinyClickableSettingItem(
-                title = "试听（合成并播放）",
-                description = "走 内置引擎 → 标签 ${e.tag}",
-                imageVector = Icons.Default.PlayArrow,
-                onClick = {
-                    sheet = null
-                    auditionEntry(e)
-                },
-            )
-            TinyClickableSettingItem(
-                title = "编辑条目",
-                description = "音色分组 / 基础信息 / 插件特色界面",
-                onClick = {
-                    sheet = null
-                    edName = e.displayName
-                    edTag = e.tag
-                    edCategory = e.categoryPath
-                    edGroup = groups.firstOrNull { it.groupId == e.groupId }?.name ?: ""
-                    val dRole = deriveEditRole(e.tag)
-                    val dGender = deriveEditGender(e.tag)
-                    edAssign = deriveEditAssign(e.tag)
-                    edRoleType = dRole
-                    edGender2 = dGender
-                    edAge2 = deriveEditAge(e.tag, dRole, dGender)
-                    edSlotDirty = false
-                    edSpeed = if (e.speed > 0f) e.speed else 0f
-                    edVolume = if (e.volume > 0f) e.volume else 0f
-                    edPitch = if (e.pitch > 0f) e.pitch else 0f
-                    editTarget = e
-                },
-            )
-            TinyClickableSettingItem(
-                title = "重命名显示名",
-                description = "当前：${e.displayName}",
-                onClick = {
-                    renameText = e.displayName
-                    sheet = null
-                    renameTarget = e
-                },
-            )
-            TinyClickableSettingItem(
-                title = "删除此声线配置",
-                onClick = {
-                    sheet = null
-                    showDeleteEntry = e
-                },
-            )
+        SheetSaveRow {
+            val p = varsEditorPlugin ?: return@SheetSaveRow
+            val id = vsId.trim().ifBlank { p.pluginId }
+            varsEditorPlugin = null
+            scope.launch {
+                val ok = repo.updatePluginMeta(
+                    oldId = p.pluginId,
+                    newName = vsName,
+                    newId = id,
+                    newAuthor = vsAuthor,
+                    newVersion = vsVersion.toIntOrNull() ?: p.version,
+                )
+                if (!ok) {
+                    context.toastOnUi("保存失败，请检查插件 ID")
+                    return@launch
+                }
+                val ok2 = repo.savePluginUserVars(id, varValues.toMap())
+                val shellSaved = repo.updatePluginShell(
+                    id,
+                    mapOf("iconUrl" to vsIcon, "description" to vsDesc),
+                )
+                context.toastOnUi(
+                    if (ok2 && shellSaved) "插件已保存" else "部分保存失败（检查 ID 是否重复）"
+                )
+                reload()
+            }
         }
     }
 
@@ -2743,64 +2368,10 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         }
     }
 
-    // ---------------- 删除确认（单条） ----------------
-    AppAlertDialog(
-        show = showDeleteEntry != null,
-        onDismissRequest = { showDeleteEntry = null },
-        title = "删除声线配置",
-        text = "确认删除 [${showDeleteEntry?.tag.orEmpty()}] ${showDeleteEntry?.displayName.orEmpty()} ？",
-        confirmText = "删除",
-        onConfirm = {
-            val e = showDeleteEntry ?: return@AppAlertDialog
-            showDeleteEntry = null
-            scope.launch {
-                // 批212e：条目 id 优先（同 tag 多条目/跨池同名时精确删除）；缺 id 的防御性回退旧法
-                if (e.id != 0L) repo.deleteEntryById(e.id) else repo.deleteEntry(e.tagRuleId, e.tag)
-                context.toastOnUi("已删除")
-                reload()
-            }
-        },
-        dismissText = "取消",
-        onDismiss = { showDeleteEntry = null },
-    )
-
-    // ---------------- 重命名（条目/分组） ----------------
-    AppAlertDialog(
-        show = renameTarget != null,
-        onDismissRequest = { renameTarget = null },
-        title = "重命名声线",
-        text = "当前：${renameTarget?.displayName.orEmpty()}",
-        content = {
-            AppTextField(
-                value = renameText,
-                onValueChange = { renameText = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "新显示名",
-            )
-        },
-        confirmText = "保存",
-        onConfirm = {
-            val e = renameTarget ?: return@AppAlertDialog
-            val name = renameText.trim()
-            renameTarget = null
-            if (name.isNotBlank()) {
-                scope.launch {
-                    // 批212e：条目 id 优先；缺 id 的防御性回退旧法
-                    val ok = if (e.id != 0L) repo.renameEntryById(e.id, name)
-                    else repo.renameEntry(e.tagRuleId, e.tag, name)
-                    context.toastOnUi(if (ok) "已重命名" else "未找到条目")
-                    reload()
-                }
-            }
-        },
-        dismissText = "取消",
-        onDismiss = { renameTarget = null },
-    )
-
     AppAlertDialog(
         show = renameGroupTarget != null,
         onDismissRequest = { renameGroupTarget = null },
-        title = "重命名分组：${groupNameOfKey(renameGroupTarget.orEmpty())}",
+        title = "重命名分组：${tree.categories[renameGroupTarget] ?: tree.pools[renameGroupTarget]?.name.orEmpty()}",
         content = {
             AppTextField(
                 value = renameGroupText,
@@ -2813,9 +2384,22 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         onConfirm = {
             val old = renameGroupTarget ?: return@AppAlertDialog
             renameGroupTarget = null
+            val group = tree.pools[old]
+            val cat = tree.categories[old]
+            val gid = group?.groupId ?: tree.parent[old]?.pool ?: return@AppAlertDialog
+            val next = renameGroupText.trim()
             scope.launch {
-                val ok = repo.renameGroup(old.toLongOrNull() ?: return@launch, renameGroupText.trim())
-                context.toastOnUi(if (ok) "已重命名" else "未找到分组")
+                val ok = repo.renameVoiceGroup(gid, cat ?: group?.name.orEmpty(), next, cat != null)
+                if (ok) {
+                    picked = VoiceSelection()
+                    if (group != null) {
+                        val refreshed = repo.loadGroups()
+                        val active = repo.getActiveVoiceBanks().toSet()
+                        groups = refreshed
+                        activeBanks = active
+                    }
+                }
+                context.toastOnUi(if (ok) "已重命名" else "名称为空、已占用或配置已变化")
                 reload()
             }
         },
@@ -2833,7 +2417,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
 }
 
 /**
- * 层级行（组 / 二级分类 / 声线）：原版箭头（KeyboardArrowDown 旋转）、方框、长按多选
+ * 层级行（组 / 二级分类 / 声线）：原版箭头（KeyboardArrowDown 旋转）、独立展开与点选
  */
 @Composable
 private fun LevelRow(
@@ -2845,7 +2429,7 @@ private fun LevelRow(
     selActive: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null,
+    onExpand: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val rotation by animateFloatAsState(
@@ -2863,7 +2447,7 @@ private fun LevelRow(
             LegadoTheme.colorScheme.surfaceContainer
         },
         onClick = onClick,
-        onLongClick = onLongClick,
+
     ) {
         Row(
             modifier = Modifier
@@ -2896,10 +2480,10 @@ private fun LevelRow(
                 }
             }
             trailing?.invoke()
-            if (arrowExpanded != null) {
+            if (arrowExpanded != null) IconButton(onClick = onExpand) {
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowDown,
-                    contentDescription = null,
+                    contentDescription = if (arrowExpanded) "收起分组" else "展开分组",
                     modifier = Modifier.rotate(rotation),
                 )
             }

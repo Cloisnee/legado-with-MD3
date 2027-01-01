@@ -31,17 +31,13 @@ import io.legado.app.domain.model.readaloud.cards.CardDocument
 import io.legado.app.domain.model.readaloud.cards.CardRef
 import io.legado.app.help.readaloud.cardfirst.CardPublicationPlan
 import io.legado.app.help.readaloud.cardfirst.UserOverrideSnapshot
-import io.legado.app.help.readaloud.cardfirst.PlannedCard
 import io.legado.app.help.readaloud.cardfirst.ChapterSlicer
 import io.legado.app.help.readaloud.cardfirst.ChapterSlice
 import io.legado.app.help.readaloud.audio.AudioPlanStore
-import io.legado.app.utils.ChapterLabels
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import io.legado.app.domain.model.readaloud.cards.ChapterPresence
-import io.legado.app.help.readaloud.cardfirst.ChapterEvidence
 import io.legado.app.data.entities.readaloud.RaCardChangeEntity
 import java.util.UUID
 

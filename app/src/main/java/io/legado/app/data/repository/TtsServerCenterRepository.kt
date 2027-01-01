@@ -8,7 +8,6 @@ import com.github.jing332.database.entities.systts.source.PluginTtsSource
 import com.github.jing332.tts.debug.PipelineProbe
 import com.github.jing332.tts.debug.SynthProbe
 import com.github.jing332.tts.speech.plugin.TtsPluginEngineManager
-import com.github.jing332.tts.speech.plugin.engine.TtsEngineContext
 import com.github.jing332.tts.speech.plugin.engine.TtsPluginUiEngineV2
 import com.github.jing332.tts.store.TtsConfigStore
 import io.legado.app.data.appDb
@@ -304,20 +303,6 @@ class TtsServerCenterRepository(private val app: Application) {
 
     // ---------------- 声线条目操作 ----------------
 
-    suspend fun renameEntry(ruleId: String, tag: String, newName: String): Boolean =
-        withContext(Dispatchers.IO) { TtsConfigStore.updateDisplayName(ctx, ruleId, tag, newName) }
-
-    suspend fun deleteEntry(ruleId: String, tag: String): Boolean =
-        withContext(Dispatchers.IO) { TtsConfigStore.deleteConfig(ctx, ruleId, tag) }
-
-    /** 批212e：按条目 id 精确删除（管理页用——同 tag 多条目/跨池同名时不误删） */
-    suspend fun deleteEntryById(entryId: Long): Boolean =
-        withContext(Dispatchers.IO) { TtsConfigStore.deleteConfigById(ctx, entryId) }
-
-    /** 批212e：按条目 id 精确重命名（管理页用） */
-    suspend fun renameEntryById(entryId: Long, newName: String): Boolean =
-        withContext(Dispatchers.IO) { TtsConfigStore.updateDisplayNameById(ctx, entryId, newName) }
-
     /** 试听（详细诊断版）：报告逐步写入 _audition/last_synth_result.txt；成功时返回文件路径 */
     suspend fun auditionDetailed(ruleId: String, tag: String, text: String): AuditionOutcome =
         withContext(Dispatchers.IO) {
@@ -474,7 +459,9 @@ class TtsServerCenterRepository(private val app: Application) {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val id = o.optString("pluginId").ifBlank { o.optString("id") }
+                if (finalId != oldId && id == finalId) return@runCatching false
                 if (id == oldId) {
+                    if (hit) return@runCatching false
                     o.put("name", newName)
                     o.put("pluginId", finalId)
                     o.put("author", newAuthor)
@@ -555,6 +542,7 @@ class TtsServerCenterRepository(private val app: Application) {
             if (!okShape) {
                 return@runCatching "导入失败：这不是配置列表 JSON（缺少 group/list 结构）"
             }
+            VoiceOrderJson.checkImport(arr)
             val (ae, re, ag) = TtsConfigStore.importVoices(ctx, arr)
             // 导入的列表同样「按类型固定」：新增/既有但缺 roleType 的分组按组名→标签前缀推断并落盘
             val frozen = ensureRoleTypesFrozen()
@@ -884,16 +872,23 @@ class TtsServerCenterRepository(private val app: Application) {
                 else -> age
             }
             val prefix = voicePrefixOf(effRole, gender, effAge)
-            val baseId = System.currentTimeMillis()
+            val usedTags = (0 until list.length()).mapTo(hashSetOf()) {
+                list.optJSONObject(it)?.optJSONObject("config")?.optJSONObject("speechRule")?.optString("tag")
+            }
+            var serial = 1
+            val reserved = (0 until list.length()).mapTo(hashSetOf()) { list.optJSONObject(it)?.optLong("id") }
+            var nextId = System.currentTimeMillis()
             var idx = 0
             pluginVoiceIds.forEach { vid ->
-                val tag = prefix + String.format("%02d", idx + 1)
+                var tag: String
+                do { tag = prefix + "%02d".format(Locale.ROOT, serial++) } while (!usedTags.add(tag))
                 val display = pluginVoiceNames.getOrNull(idx)
                     ?.takeIf { it.isNotBlank() } ?: vid
                 val dataJson = JSONObject().apply { dataParams.forEach { (k, v) -> put(k, v) } }
                 list.put(
                     JSONObject().apply {
-                        put("id", baseId + idx)
+                        while (!reserved.add(nextId)) nextId++
+                        put("id", nextId++)
                         put("displayName", display)
                         put("groupId", gid)
                         put("categoryPath", categoryPath)
@@ -1015,6 +1010,7 @@ class TtsServerCenterRepository(private val app: Application) {
                     entry.put("groupId", newGroupId)
                     val targetList = target.optJSONArray("list")
                         ?: JSONArray().also { target.put("list", it) }
+                    if ((0 until targetList.length()).any { targetList.optJSONObject(it)?.optLong("id") == entryId }) return@runCatching false
                     targetList.put(entry)
                     // 原分组变空 → 清理（避免空组残留）
                     if (oldList.length() == 0) arr.remove(hitG)
@@ -1050,42 +1046,22 @@ class TtsServerCenterRepository(private val app: Application) {
         }.getOrDefault(false)
     }
 
-    suspend fun renameGroup(groupId: Long, newName: String): Boolean =
+    internal suspend fun renameVoiceGroup(pool: Long, old: String, next: String, category: Boolean): Boolean =
         withContext(Dispatchers.IO) {
+            if (old == next) return@withContext true
             runCatching {
+                val active = if (category) emptyList() else getActiveVoiceBanks()
                 val file = TtsConfigStore.voicesFile(ctx)
-                val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
-                var hit = false
-                for (i in 0 until arr.length()) {
-                    val g = arr.optJSONObject(i)?.optJSONObject("group") ?: continue
-                    if (g.optLong("id") == groupId) {
-                        g.put("name", newName)
-                        hit = true
-                    }
+                val original = file.readText()
+                val raw = JSONArray(original.removePrefix("\uFEFF"))
+                VoiceOrderJson.rename(raw, pool, old, next, category)
+                writeOrder(file, original, raw.toString(), false)
+                if (old in active && !setActiveVoiceBanks(active.map { if (it == old) next else it })) {
+                    writeOrder(file, raw.toString(), original, false)
+                    error("未能更新启用池")
                 }
-                if (hit) file.writeText(arr.toString())
-                hit
-            }.getOrDefault(false)
+            }.isSuccess
         }
-
-    suspend fun deleteGroup(name: String): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val file = TtsConfigStore.voicesFile(ctx)
-            val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
-            val out = JSONArray()
-            var hit = false
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                if (item.optJSONObject("group")?.optString("name") == name) {
-                    hit = true
-                } else {
-                    out.put(item)
-                }
-            }
-            if (hit) file.writeText(out.toString())
-            hit
-        }.getOrDefault(false)
-    }
 
     /** 导出分组（多选合并为一份文件；数组含多个分组对象，可回导） */
     suspend fun exportGroups(groupIds: Set<Long>): String = withContext(Dispatchers.IO) {
@@ -1144,7 +1120,7 @@ class TtsServerCenterRepository(private val app: Application) {
     /**
      * 移动条目到目标分组（可同时改二级分组）：从原组摘除 → 追加到目标组末尾；
      * 目标组不存在则新建（roleType 按组名+条目标签推断）；被移空的原组自动清理。
-     * keys 支持 g{gid}_e{id} / e_{id} / k_{ruleId}|{tag} 三种形态（同列表 key 口径）。
+     * keys 统一为 g{gid}_e{id}（同列表 key 口径）。
      */
     suspend fun moveEntriesToGroup(
         keys: Set<String>,
@@ -1166,12 +1142,7 @@ class TtsServerCenterRepository(private val app: Application) {
                 val kept = JSONArray()
                 for (i in 0 until list.length()) {
                     val e = list.optJSONObject(i) ?: continue
-                    // 批212e：key 统一为条目 id（不再用 tagRuleId）
-                    val key = when {
-                        e.optLong("groupId") != 0L && e.optLong("id") != 0L ->
-                            "g${e.optLong("groupId")}_e${e.optLong("id")}"
-                        else -> "e_${e.optLong("id")}"
-                    }
+                    val key = entryKey(gid, e.optLong("id"))
                     if (key in keys) {
                         moved.add(JSONObject(e.toString()))
                         touched.add(gid)
@@ -1181,7 +1152,7 @@ class TtsServerCenterRepository(private val app: Application) {
                 }
                 grp.put("list", kept)
             }
-            if (moved.isEmpty()) return@runCatching 0 to "未找到可移动的条目"
+            require(moved.size == keys.size) { "声线已变化，请重新选择" }
             // 找/建目标组
             var target: JSONObject? = null
             var targetId = 0L
@@ -1218,6 +1189,8 @@ class TtsServerCenterRepository(private val app: Application) {
                 tGrp = target
             }
             val tList = tGrp.optJSONArray("list") ?: JSONArray().also { tGrp.put("list", it) }
+            val existing = (0 until tList.length()).mapTo(hashSetOf()) { tList.optJSONObject(it)?.optLong("id") }
+            require(moved.all { existing.add(it.optLong("id")) }) { "目标分组已有同 ID 声线，未移动" }
             moved.forEach { e ->
                 e.put("groupId", targetId)
                 e.put("categoryPath", categoryPath)
@@ -1385,42 +1358,30 @@ class TtsServerCenterRepository(private val app: Application) {
 
     // ---------------- 插件：排序 / 批量 ----------------
 
-    suspend fun setPluginsOrder(orderedIds: List<String>): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val file = TtsConfigStore.pluginsFile(ctx)
-            val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
-            val byId = linkedMapOf<String, JSONObject>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                byId[o.optString("pluginId").ifBlank { o.optString("id") }] = o
+    private fun writeOrder(file: File, expected: String, value: String, plugins: Boolean) {
+        val temp = File.createTempFile("order-", ".tmp", file.parentFile)
+        try {
+            temp.writeText(value)
+            synchronized(TtsConfigStore) {
+                check(file.readText() == expected && temp.renameTo(file))
+                TtsConfigStore.invalidateOrder(plugins)
             }
-            val out = JSONArray()
-            var order = 0
-            orderedIds.forEach { id ->
-                byId.remove(id)?.let { o -> o.put("order", order++); out.put(o) }
-            }
-            byId.values.forEach { o -> o.put("order", order++); out.put(o) }
-            file.writeText(out.toString())
-            true
-        }.getOrDefault(false)
+        } finally {
+            temp.delete()
+        }
     }
 
-    suspend fun movePluginsToEdge(ids: Set<String>, toTop: Boolean): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val file = TtsConfigStore.pluginsFile(ctx)
-                val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
-                val all = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-                fun idOf(o: JSONObject) = o.optString("pluginId").ifBlank { o.optString("id") }
-                val sel = all.filter { idOf(it) in ids }
-                val rest = all.filterNot { idOf(it) in ids }
-                val list = if (toTop) sel + rest else rest + sel
-                val out = JSONArray()
-                list.forEachIndexed { i, o -> o.put("order", i); out.put(o) }
-                file.writeText(out.toString())
-                true
-            }.getOrDefault(false)
-        }
+    internal suspend fun saveOrder(changes: List<VoiceOrder>): Boolean = withContext(Dispatchers.IO) {
+        if (changes.isEmpty()) return@withContext true
+        runCatching {
+            val plugins = changes.first().parent == pluginParent
+            val file = if (plugins) TtsConfigStore.pluginsFile(ctx) else TtsConfigStore.voicesFile(ctx)
+            val text = file.readText()
+            val raw = JSONArray(text.removePrefix("\uFEFF"))
+            VoiceOrderJson.apply(raw, changes)
+            writeOrder(file, text, raw.toString(), plugins)
+        }.isSuccess
+    }
 
     suspend fun setPluginsEnabled(ids: Set<String>, enabled: Boolean): Boolean =
         withContext(Dispatchers.IO) {
@@ -1509,107 +1470,6 @@ class TtsServerCenterRepository(private val app: Application) {
             hit
         }.getOrDefault(false)
     }
-
-    // ---------------- 条目排序（分类内拖动 / 置顶置底） ----------------
-
-    /** 批量置顶/置底（各自分类内，保持选中项相对顺序） */
-    suspend fun moveEntriesToEdge(keys: Set<String>, toTop: Boolean): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val file = TtsConfigStore.voicesFile(ctx)
-                val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
-                var hit = false
-                for (gi in 0 until arr.length()) {
-                    val grp = arr.optJSONObject(gi) ?: continue
-                    val gid = grp.optJSONObject("group")?.optLong("id") ?: 0L
-                    val list = grp.optJSONArray("list") ?: continue
-                    val entriesAll = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
-                    // 批212e：key 统一为条目 id
-                    fun keyOf(e: JSONObject): String {
-                        val eid = e.optLong("id")
-                        return when {
-                            gid != 0L && eid != 0L -> "g${gid}_e$eid"
-                            else -> "e_$eid"
-                        }
-                    }
-                    fun catOf(e: JSONObject) = e.optString("categoryPath").ifBlank { "未分类" }
-                    val changedCats = LinkedHashSet<String>()
-                    entriesAll.forEach { e -> if (keyOf(e) in keys) changedCats.add(catOf(e)) }
-                    if (changedCats.isEmpty()) continue
-                    val catOrdered = HashMap<String, ArrayDeque<JSONObject>>()
-                    changedCats.forEach { cat ->
-                        val selInCat = entriesAll.filter { catOf(it) == cat && keyOf(it) in keys }
-                        val restInCat = entriesAll.filter { catOf(it) == cat && keyOf(it) !in keys }
-                        val ordered = if (toTop) selInCat + restInCat else restInCat + selInCat
-                        catOrdered[cat] = ArrayDeque(ordered)
-                    }
-                    val result = ArrayList<JSONObject>()
-                    entriesAll.forEach { e ->
-                        val q = catOrdered[catOf(e)]
-                        if (q != null && q.isNotEmpty()) result.add(q.removeFirst()) else result.add(e)
-                    }
-                    val outList = JSONArray()
-                    result.forEach { outList.put(it) }
-                    grp.put("list", outList)
-                    hit = true
-                }
-                if (hit) file.writeText(arr.toString())
-                hit
-            }.getOrDefault(false)
-        }
-
-    /** 一级分组置顶/置底（整组在分组列表中的顺序；ids=group.id 集合） */
-    suspend fun moveGroupsToEdge(ids: Set<Long>, toTop: Boolean): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val file = TtsConfigStore.voicesFile(ctx)
-                val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
-                val all = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-                fun gId(g: JSONObject) = g.optJSONObject("group")?.optLong("id") ?: 0L
-                val sel = all.filter { gId(it) in ids }
-                if (sel.isEmpty()) return@runCatching false
-                val rest = all.filterNot { gId(it) in ids }
-                val ordered = if (toTop) sel + rest else rest + sel
-                val out = JSONArray()
-                ordered.forEachIndexed { i, g ->
-                    g.optJSONObject("group")?.put("order", i)
-                    out.put(g)
-                }
-                file.writeText(out.toString())
-                true
-            }.getOrDefault(false)
-        }
-
-    /** 二级分类置顶/置底（整块在所属分组内的顺序），keys = "组ID|分类名" */
-    suspend fun moveCategoriesToEdge(catKeys: Set<String>, toTop: Boolean): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val file = TtsConfigStore.voicesFile(ctx)
-                val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
-                var hit = false
-                for (gi in 0 until arr.length()) {
-                    val grp = arr.optJSONObject(gi) ?: continue
-                    val gid = grp.optJSONObject("group")?.optLong("id") ?: 0L
-                    val list = grp.optJSONArray("list") ?: continue
-                    val entriesAll = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
-                    fun catOf(e: JSONObject) = e.optString("categoryPath").ifBlank { "未分类" }
-                    val selCats = entriesAll.map { catOf(it) }.distinct()
-                        .filter { "$gid|$it" in catKeys }
-                    if (selCats.isEmpty()) continue
-                    val selBlocks = selCats.map { cat -> entriesAll.filter { catOf(it) == cat } }
-                        .sortedBy { block -> entriesAll.indexOfFirst { it === block.first() } }
-                    val selEntries = selBlocks.flatten()
-                    val rest = entriesAll.filter { catOf(it) !in selCats }
-                    val ordered = if (toTop) selEntries + rest else rest + selEntries
-                    val outList = JSONArray()
-                    ordered.forEach { outList.put(it) }
-                    grp.put("list", outList)
-                    hit = true
-                }
-                if (hit) file.writeText(arr.toString())
-                hit
-            }.getOrDefault(false)
-        }
 
     // ---------------- 朗读扩展设置（响度均衡） ----------------
 

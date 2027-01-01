@@ -312,6 +312,7 @@ fun LazyItemScope.ReorderableSelectionItem(
     moreContentDescription: String? = null,
     reorderIndex: Int? = null,
     reorderItemCount: Int = 0,
+    allowSelectionDrag: Boolean = false,
     onMoveItem: ((from: Int, to: Int) -> Unit)? = null,
 ) {
     val hapticFeedback = LocalHapticFeedback.current
@@ -319,7 +320,7 @@ fun LazyItemScope.ReorderableSelectionItem(
         Modifier.reorderAccessibility(
             index = reorderIndex,
             itemCount = reorderItemCount,
-            enabled = canReorder && !inSelectionMode,
+            enabled = canReorder && (!inSelectionMode || allowSelectionDrag),
             onMove = onMoveItem,
         )
     } else Modifier
@@ -354,7 +355,7 @@ fun LazyItemScope.ReorderableSelectionItem(
                 .then(reorderAccessibilityModifier)
                 .zIndex(if (isDragging) 1f else 0f)
                 .then(
-                    if (canReorder && !inSelectionMode) {
+                    if (canReorder && (!inSelectionMode || allowSelectionDrag)) {
                         Modifier.longPressDraggableHandle(
                             onDragStarted = {
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
