@@ -84,7 +84,8 @@ internal object PublicationReview {
         candidate: FrozenCards?, script: ScriptPublication?): List<RaChapterBuildEntity> {
         val live = roots.filter { it.state == "CARDS_READY" || it.state == "SCRIPT_READY" }
         val target = live.singleOrNull { it.chapterIndex == chapter }
-        val versions = db.characterCardDao.versionsOfBook(book).groupBy { it.cardBuildId }
+        val versions = db.chapterCardDao.inSource(book, live.firstOrNull()?.sourceKey,
+            db.characterCardDao.versionsOfBook(book)).groupBy { it.cardBuildId }
         val owners = db.chapterCardDao.originals(book).associateBy { it.cardBuildId }
         val analyses = db.raBuildDao.allAnalysesOf(book).associateBy { it.id }
         fun speakers(build: RaChapterBuildEntity) = build.analysisId?.let { SpokenPresence.overlay(analyses.getValue(it)).keys }.orEmpty()

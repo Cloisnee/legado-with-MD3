@@ -97,6 +97,18 @@ data class ScriptPublication(
     val expectedCardBuildId: String? = null,
 )
 
+/** Only manual extensions can differ between two sources pointing at one immutable S1/S2 batch. */
+internal suspend fun ChapterCardDao.inSource(
+    book: String, source: String?, versions: List<RaCardVersionEntity>,
+): List<RaCardVersionEntity> {
+    if (source == null || versions.none { it.inputRevisionHash.startsWith("manual-split:") }) return versions
+    val keys = versions.filter { it.inputRevisionHash.startsWith("manual-split:") }.mapTo(hashSetOf()) { it.cardBuildId }
+    val allowed = active(book, source).filter { it.cardBuildId in keys }.associate {
+        it.cardBuildId to RaJsonCodec.decode<List<String>>(it.cardIdsJson).toHashSet()
+    }
+    return versions.filter { it.cardBuildId !in keys || it.internalCardId in allowed[it.cardBuildId].orEmpty() }
+}
+
 /**
  * 章节人物卡/剧本发布：单事务重验代次与正文，写卡、版本、关联、重定向、名册、
  * 切片、最终段、演绎行与两阶段就绪。旧可播版在替代成功前保持只读。
@@ -203,6 +215,10 @@ class ChapterCardRepository(
             val head = requireNotNull(characterCards.decode(card.cardDocumentJson))
             val edits = planADao.overrides(bookKey, internalCardId)
             val now = System.currentTimeMillis()
+            val active = chapterCardDao.active(bookKey, sourceKey).filter {
+                internalCardId in RaJsonCodec.decode<List<String>>(it.cardIdsJson)
+            }.mapTo(hashSetOf()) { it.cardBuildId }
+            val earlier = cardDao.versionsOfCard(bookKey, internalCardId).filter { it.isCurrent && it.cardBuildId in active }
             chapterIndexes.sorted().forEach { chapter ->
                 val build = buildDao.getBuild(bookKey, sourceKey, chapter) ?: return@forEach
                 val analysisId = build.analysisId ?: return@forEach
@@ -217,12 +233,13 @@ class ChapterCardRepository(
                 }
                 chapterCardDao.upsert(row.copy(cardIdsJson = RaJsonCodec.encode(ids + internalCardId), updatedAt = now))
                 if (previous != null) return@forEach
-                val prior = cardDao.latestVersionBefore(bookKey, internalCardId, chapter)
+                val prior = earlier.lastOrNull { it.chapterIndex < chapter }
                 val raw = when {
                     prior != null -> requireNotNull(characterCards.decode(prior.cardDocumentJson))
-                    card.currentChapter < chapter || card.currentChapter == chapter && head.base.name.reason == "用户手动添加" -> head
+                    card.currentChapter <= chapter && head.base.name.reason == "用户手动添加" && head.chapterPresence.isEmpty() -> head
                     else -> identityOnly(head)
                 }
+                // The original head may belong to a later chapter or to another source entirely.
                 val document = CardDesign.complete(characterCards.applyUserOverrides(raw, prior?.createdAt ?: 0L, edits))
                     .copy(chapterPresence = emptyList())
                 cardDao.upsertVersion(
@@ -748,6 +765,7 @@ class ChapterCardRepository(
             if (head.internalId !in presence || (head.firstAppearanceIndex ?: Int.MAX_VALUE) <= row.chapterIndex) continue
             val doc = requireNotNull(characterCards.decode(head.cardDocumentJson)).withWitness(row.chapterIndex, label, "S3")
             cardDao.saveExistingCard(head.copy(displayName = doc.base.name.value, firstAppearanceIndex = doc.firstAppearanceIndex,
+                firstChapter = minOf(head.firstChapter, row.chapterIndex),
                 firstAppearanceLabel = doc.firstAppearanceLabel, cardDocumentJson = characterCards.encode(doc),
                 cardRevision = head.cardRevision + 1))
         }
@@ -1024,6 +1042,12 @@ class ChapterCardRepository(
     }
 
     private suspend fun restoreCardsFromVersions(bookKey: String, fromChapter: Int, now: Long) {
+        val activeScripts = buildDao.allBuildsOf(bookKey).mapNotNullTo(hashSetOf()) { it.analysisId }
+        val labels = chapterCardDao.originals(bookKey).associate { it.cardBuildId to it.label }
+        val spoken = mutableMapOf<String, Pair<Int, String>>()
+        buildDao.allAnalysesOf(bookKey).filter { it.id in activeScripts }.sortedBy { it.chapterIndex }.forEach { a ->
+            for (id in SpokenPresence.overlay(a).keys) spoken.putIfAbsent(id, a.chapterIndex to labels.getValue(a.cardBuildId))
+        }
         for (card in cardDao.allCards(bookKey)) {
             val id = card.internalId
             val latest = cardDao.latestVersionBefore(bookKey,id,fromChapter)
@@ -1036,8 +1060,8 @@ class ChapterCardRepository(
                 continue
             }
             val raw = if (latest != null) latest.cardDocumentJson.cardDoc() else identityOnly(existing)
-            val doc = CardDesign.complete(
-                characterCards.applyUserOverrides(raw,latest?.createdAt ?: 0L,overrides))
+            val restored = CardDesign.complete(characterCards.applyUserOverrides(raw,latest?.createdAt ?: 0L,overrides))
+            val doc = spoken[id]?.let { (chapter, label) -> restored.withWitness(chapter, label, "S3") } ?: restored
             cardDao.saveExistingCard(card.copy(displayName=doc.base.name.value,roleType=doc.base.roleType.value,gender=doc.base.gender.value,
                 ageBand=doc.base.age.value,aliasesJson=aliasArray(doc),hasOpenDoubts=doc.doubts.isNotEmpty(),
                 cardDocumentJson=characterCards.encode(doc),currentChapter=latest?.chapterIndex ?: -1,

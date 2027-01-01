@@ -68,6 +68,40 @@ class PublicationJourneyTest {
         assertEquals(mapOf("李四" to "出场","李四(伪装张三)" to "提及"),views)
     }
 
+    @Test fun manualCastOnSharedBatchNeverBecomesAnotherSourcesHistory() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val book = f.bookKey
+            f.reply(f.newCardResponse("云舟"))
+            assertTrue(f.pipeline.ensureScript(f.input(0,"云舟轻声道：“走吧。”"),front) is ScriptOutcome.Ready)
+            val first = f.scene().cards.single()
+            f.reply(f.newCardResponse("林砚"))
+            assertTrue(f.pipeline.ensureScript(f.input(1),front) is ScriptOutcome.Ready)
+            f.identities.onSourceChanged(f.book.bookUrl,url,b)
+            assertTrue(f.pipeline.ensureScript(f.other(),front) is ScriptOutcome.Ready)
+            val before = f.scene()
+            val shared = before.builds.filter { it.chapterIndex == 1 }
+            assertEquals(2,shared.size)
+            assertEquals(1,shared.map { it.cardBuildId }.distinct().size)
+            val segment = before.segments.first { it.chapterIndex == 1 }
+            f.room.chapters.assign(book,1,listOf(segment.id),first.internalId,first.displayName,b)
+            val after = f.scene()
+            assertEquals(segment,after.segments.single { it.id == segment.id })
+            val attached = after.cardVersions.single { it.chapterIndex == 1 && it.internalCardId == first.internalId }
+            val doc = requireNotNull(f.room.cards.decode(attached.cardDocumentJson))
+            assertTrue(doc.base.name.refs.isEmpty() && doc.summary.text.isEmpty() && doc.chapterPresence.isEmpty())
+            suspend fun actor(source: String) = f.room.cards.historyCorpus(book,2,source).single { it.internalId == first.internalId }
+            assertEquals(0,actor(f.sourceKey).lastAppearanceChapter)
+            assertEquals(requireNotNull(f.room.cards.decode(first.cardDocumentJson)).summary,actor(f.sourceKey).document.summary)
+            assertEquals(1,actor(b).lastAppearanceChapter)
+            assertEquals("",actor(b).document.summary.text)
+            f.maintenance.deleteChapters(book,b,listOf(1))
+            assertEquals(-1,actor(b).lastAppearanceChapter)
+            assertEquals(0,actor(f.sourceKey).lastAppearanceChapter)
+            assertEquals(segment,f.scene().segments.single { it.id == segment.id })
+            assertEquals(1,f.maintenance.exportBooksZip(listOf(book),ByteArrayOutputStream()))
+        }
+    }
+
     @Test fun earlierManualCastingCannotPublishFutureEvidenceOrBlockTailRollback() = runBlocking {
         CardFirstIntegrationFixture().use { f ->
             val book = f.bookKey
@@ -85,12 +119,16 @@ class PublicationJourneyTest {
             val cut = requireNotNull(f.room.cards.decode(early.cardDocumentJson))
             assertTrue(cut.base.name.refs.isEmpty() && cut.chapterPresence.isEmpty() && cut.events.isEmpty())
             assertTrue(cut.summary.text.isEmpty() && cut.firstAppearanceIndex == null)
-            assertEquals(actual, f.room.cards.decode(mixed.cards.single { it.internalId == later.internalId }.cardDocumentJson))
+            val label = mixed.originals.single { it.cardBuildId == early.cardBuildId }.label
+            assertEquals(actual.withWitness(0, label, "S3"), f.room.cards.decode(mixed.cards.single { it.internalId == later.internalId }.cardDocumentJson))
+            assertEquals(0,f.room.cards.historyCorpus(book,1,f.sourceKey).single { it.internalId == later.internalId }.lastAppearanceChapter)
             f.maintenance.deleteChapters(book, f.sourceKey, listOf(2), rollbackFrom = 2)
             val after = f.scene()
             assertEquals(later.internalId, after.segments.single { it.id == line.id }.characterId)
             val kept = after.cards.single { it.internalId == later.internalId }
             assertEquals(0, kept.currentChapter)
+            assertEquals(0, kept.firstAppearanceIndex)
+            assertEquals(label, kept.firstAppearanceLabel)
             assertTrue(requireNotNull(f.room.cards.decode(kept.cardDocumentJson)).base.name.refs.isEmpty())
             assertEquals(1, f.maintenance.exportBooksZip(listOf(book), ByteArrayOutputStream()))
         }

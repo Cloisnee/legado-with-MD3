@@ -303,8 +303,12 @@ class CharacterCardRepository(
             val cards = allCards.filter { it.internalId !in redirects }
             val scriptIds = roots.mapNotNullTo(hashSetOf()) { it.analysisId }
             val seen = hashMapOf<String, MutableSet<Int>>()
-            val snapshots = cardDao.versionsOfBook(bookKey).filter { it.isCurrent && it.cardBuildId in active && it.chapterIndex < chapterIndex }
-                .sortedBy { it.chapterIndex }
+            val allVersions = cardDao.versionsOfBook(bookKey)
+            val published = allVersions.asSequence().filterNot { it.inputRevisionHash.startsWith("manual-split:") }
+                .mapTo(hashSetOf()) { it.internalCardId }
+            val snapshots = chapterCardDao.inSource(bookKey, sourceKey, allVersions.filter {
+                it.isCurrent && it.cardBuildId in active && it.chapterIndex < chapterIndex
+            }).sortedBy { it.chapterIndex }
             val replay = hashMapOf<String, CardDocument>()
             snapshots.forEach { version ->
                 val owner = owners.getValue(version.cardBuildId)
@@ -320,8 +324,12 @@ class CharacterCardRepository(
                 } }
                 if (valid) seen.getOrPut(resolveRedirect(version.internalCardId, redirects)) { hashSetOf() }.add(version.chapterIndex)
             }
-            database.raBuildDao.allAnalysesOf(bookKey).filter { it.id in scriptIds }.forEach { analysis ->
-                for (id in SpokenPresence.overlay(analysis).keys) seen.getOrPut(resolveRedirect(id, redirects)) { hashSetOf() }.add(analysis.chapterIndex)
+            val spoken = mutableMapOf<String, Pair<Int, String>>()
+            database.raBuildDao.allAnalysesOf(bookKey).filter { it.id in scriptIds }.sortedBy { it.chapterIndex }.forEach { analysis ->
+                for (id in SpokenPresence.overlay(analysis).keys) {
+                    seen.getOrPut(resolveRedirect(id, redirects)) { hashSetOf() }.add(analysis.chapterIndex)
+                    spoken.putIfAbsent(id, analysis.chapterIndex to owners.getValue(analysis.cardBuildId).label)
+                }
             }
             val overridesByCard = database.raPlanADao.overridesOfBook(bookKey).groupBy { it.subjectKey }
             val versionsByCard = snapshots.groupBy { it.internalCardId }.mapValues { (_, versions) -> versions.maxBy { it.chapterIndex } }
@@ -329,10 +337,13 @@ class CharacterCardRepository(
             allCards.forEach { card ->
                 val version = versionsByCard[card.internalId]
                 val baseDoc = replay[card.internalId]
-                    ?: card.takeIf { it.userEdited && it.currentChapter < chapterIndex }?.cardDocumentJson?.let(::decode)
+                    ?: card.takeIf { it.userEdited && it.currentChapter < chapterIndex &&
+                        (sourceKey == null || it.internalId !in published) }?.cardDocumentJson?.let(::decode)
                 if (baseDoc != null) {
                     val index = card.firstAppearanceIndex
-                    val anchored = if (index != null && index < chapterIndex && card.firstAppearanceLabel.isNotBlank())
+                    val anchored = if (sourceKey != null) {
+                        spoken[card.internalId]?.let { (ch, label) -> baseDoc.withWitness(ch, label, "S3") } ?: baseDoc
+                    } else if (index != null && index < chapterIndex && card.firstAppearanceLabel.isNotBlank())
                         baseDoc.withWitness(index, card.firstAppearanceLabel, "已发布") else baseDoc
                     documents[card.internalId] = applyUserOverrides(
                         anchored,
