@@ -447,18 +447,26 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
     }
 
     /** 重新拉取厂商模型列表（协议请求，分析/音频平台一致） */
-    fun refetchModels(p: AiProvider) {
+    var catalogProgress by remember { mutableStateOf("") }
+    var catalogFailure by remember { mutableStateOf<String?>(null) }
+    fun refetchModels() {
+        if (catalogProgress.isNotBlank()) return
+        val targets = cfg?.providers.orEmpty().filter { it.id in selVendors }
+        if (targets.isEmpty()) return
+        catalogProgress = "拉取中 0/${targets.size}"
         scope.launch {
-            context.toastOnUi("正在重新拉取…")
-            repo.fetchProviderModels(p)
-                .onSuccess { list ->
-                    val n = repo.addModelsFromProvider(p.id, list)
-                    context.toastOnUi("拉取完成，新增 $n 个")
-                    reload()
-                }
-                .onFailure { context.toastOnUi("拉取失败：${it.localizedMessage}") }
+            try {
+                val result = repo.refreshCatalogs(targets) { i, size -> catalogProgress = "拉取中 $i/$size" }
+                cfg = repo.load()
+                if (selVendors == targets.map { it.id }.toSet()) clearSel()
+                val summary = "拉取完成：成功 ${targets.size - result.failures.size} 家，新增 ${result.added} 个模型"
+                if (result.failures.isEmpty()) context.toastOnUi(summary)
+                else catalogFailure = "$summary，失败 ${result.failures.size} 家\n" + result.failures.joinToString("\n")
+            } finally { catalogProgress = "" }
         }
     }
+    AppAlertDialog(show = catalogFailure != null, onDismissRequest = { catalogFailure = null },
+        title = "模型拉取结果", text = catalogFailure.orEmpty(), confirmText = "知道了", onConfirm = { catalogFailure = null })
 
     suspend fun testOneNow(m: AiModelEntry, p: AiProvider) {
         if (testInflight[m.id] == true) return
@@ -745,13 +753,7 @@ fun AiModelManageScreen(app: Application, onBack: () -> Unit,
                                 context.toastOnUi("请只选择一个服务商再编辑")
                             }
                         })
-                        add(ActionItem("重新拉取模型", Icons.Default.Refresh) {
-                            if (selVendors.size == 1 && target != null) {
-                                refetchModels(target)
-                            } else {
-                                context.toastOnUi("请只选择一个服务商再拉取")
-                            }
-                        })
+                        add(ActionItem(catalogProgress.ifBlank { "重新拉取模型" }, Icons.Default.Refresh) { refetchModels() })
                     }
                     if (tab == 0 && libCtx == "model") {
                         add(ActionItem(batchProgress.ifBlank { "批量测试" }, Icons.Default.Refresh) { testSelected() })

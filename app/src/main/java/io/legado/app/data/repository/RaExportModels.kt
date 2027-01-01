@@ -204,6 +204,9 @@ data class ExportBookV8(
         }) return "变更引用非法"
         if (userOverrides.any { (it.fieldKey.startsWith("different") || it.fieldKey.startsWith("cannot") || it.fieldKey=="voiceFrom") &&
             !it.deleted && it.value.isNotBlank() && it.value !in ids && cards.none { c -> c.cardId == it.value } }) return "手工关系悬空"
+        // A manual roster attachment does not publish a new head. Several sources can also
+        // have live versions of the same person at the same chapter. Never guess by max(index).
+        val liveByPerson = cardVersions.filter { it.isCurrent }.groupBy { it.internalCardId to it.chapterIndex }
         fun validateDocument(json: String, ownerId: String, ownerVersion: RaCardVersionEntity?): Boolean {
             val d = RaJsonCodec.decode<CardDocument>(json)
             if (d.base.name.value.isBlank() || d.base.roleType.value !in setOf("核心", "路人", "特殊") ||
@@ -212,8 +215,12 @@ data class ExportBookV8(
             val refs = listOf(d.base.name, d.base.roleType, d.base.gender, d.base.age, d.base.bodyForm).flatMap { it.refs } +
                 d.base.aliases.flatMap { it.refs } + d.details.fields().values.flatten().flatMap { it.refs } +
                 d.relations.flatMap { it.refs } + d.events.flatMap { it.refs } + d.doubts.flatMap { it.refs } + d.summary.refs
-            val version = ownerVersion ?: cardVersions.filter { it.internalCardId == ownerId && it.isCurrent }
-                .maxByOrNull { it.chapterIndex }
+            val version = ownerVersion ?: if (d.chapterPresence.isEmpty()) null else {
+                val chapter = cardMap.getValue(ownerId).currentChapter
+                liveByPerson[ownerId to chapter].orEmpty().firstOrNull { candidate ->
+                    RaJsonCodec.decode<CardDocument>(candidate.cardDocumentJson).chapterPresence == d.chapterPresence
+                } ?: return false
+            }
             val chapterRow = version?.let { origins[it.cardBuildId] }
             val ownPresence = d.chapterPresence.all { p ->
                 if (p.kind !in setOf("出场", "提及") || p.reason.isBlank() || p.source !in setOf("S1", "S3")) return@all false
@@ -221,9 +228,6 @@ data class ExportBookV8(
                 if (p.source == "S3") return@all false
                 if (p.source == "S1" && p.refs.isEmpty()) {
                     if (!ChapterEvidence.specific(p.reason)) return@all false
-                    // The head may lack a later S3 confirmation, but may not invent an S1 registration.
-                    if (ownerVersion == null && p !in RaJsonCodec.decode<CardDocument>(version.cardDocumentJson).chapterPresence)
-                        return@all false
                     // One change per person and batch. CREATE/MERGE/UPDATE take precedence, then
                     // the selected APPEAR/MENTION (checked against the version above, not every secondary reason).
                     val change = batchChanges[Triple(row.cardBuildId, row.chapterIndex, ownerId)]?.singleOrNull()
@@ -234,8 +238,10 @@ data class ExportBookV8(
             }
             return refs.all(::valid) && ownPresence
         }
-        if (cards.any { card -> !validateDocument(card.cardDocumentJson, card.internalId, null) } ||
-            cardVersions.any { version -> !validateDocument(version.cardDocumentJson, version.internalCardId, version) }) return "人物卡文档/引用非法"
+        for (card in cards) if (!validateDocument(card.cardDocumentJson, card.internalId, null))
+            return "人物卡文档/引用非法：${card.cardId} · 当前档案（第${card.currentChapter + 1}章）"
+        for (v in cardVersions) if (!validateDocument(v.cardDocumentJson, v.internalCardId, v))
+            return "人物卡文档/引用非法：${v.cardId} · 第${v.chapterIndex + 1}章 · ${v.cardBuildId.takeLast(8)}"
         fun hasCycle(edges:Map<String,String>):Boolean = edges.keys.any { start ->
             val seen=HashSet<String>();var cursor=start
             while (seen.add(cursor)) cursor=edges[cursor] ?: return@any false

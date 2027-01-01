@@ -68,6 +68,47 @@ class PublicationJourneyTest {
         assertEquals(mapOf("李四" to "出场","李四(伪装张三)" to "提及"),views)
     }
 
+    @Test fun editedLaterChapterAndRetiredWitnessDoNotBlockExportOrRemoval() = runBlocking {
+        CardFirstIntegrationFixture().use { f ->
+            val key = f.bookKey
+            suspend fun publish(ch: Int, name: String, again: Boolean = false) {
+                f.reply(f.newCardResponse(name))
+                val outcome = f.pipeline.ensureScript(f.input(ch).copy(rebuildCards = again, rebuildScript = again), front)
+                assertTrue(outcome.toString(), outcome is ScriptOutcome.Ready)
+            }
+            publish(0, "林砚")
+            publish(1, "江栖")
+            publish(2, "云舟")
+            val first = f.scene().cards.single { it.displayName == "林砚" }
+            val second = f.scene().cards.single { it.displayName == "江栖" }
+            val third = f.scene().cards.single { it.displayName == "云舟" }
+            f.room.cards.updateDisplayName(key, third.internalId, "云舟先生")
+            val line = f.scene().segments.first { it.chapterIndex == 2 }
+            f.room.chapters.assign(key, 2, listOf(line.id), first.internalId, first.displayName, f.sourceKey)
+            assertEquals(first.internalId, f.scene().segments.first { it.id == line.id }.characterId)
+            publish(1, "未来新人", true)
+            val result = f.scene()
+            assertEquals("云舟先生", result.cards.single { it.internalId == third.internalId }.displayName)
+            assertTrue(result.cardVersions.single { it.internalCardId == second.internalId }.let { !it.isCurrent })
+            assertEquals(0, result.cards.single { it.internalId == second.internalId }.appearanceCount)
+            assertTrue(requireNotNull(f.room.cards.decode(result.cards.single { it.internalId == second.internalId }.cardDocumentJson)).chapterPresence.isEmpty())
+            val original = result.cardVersions.first { it.internalCardId == first.internalId && it.chapterIndex == 0 }
+            val other = result.cardVersions.first { it.internalCardId == third.internalId }
+            val forged = requireNotNull(f.room.cards.decode(original.cardDocumentJson)).copy(
+                chapterPresence = requireNotNull(f.room.cards.decode(other.cardDocumentJson)).chapterPresence)
+            assertNotNull(result.copy(cards = result.cards.map { if (it.internalId == first.internalId)
+                it.copy(cardDocumentJson = f.room.cards.encode(forged)) else it }).validateForImport())
+            val out = ByteArrayOutputStream()
+            assertEquals(1, f.maintenance.exportBooksZip(listOf(key), out))
+            f.maintenance.deleteChapters(key, f.sourceKey, listOf(0))
+            assertEquals("CARDS_READY", f.scene().builds.single { it.chapterIndex == 0 }.state)
+            f.maintenance.confirmDelete(f.maintenance.previewDelete(key, listOf(second.internalId)))
+            assertFalse(f.scene().cards.any { it.internalId == second.internalId })
+            f.maintenance.deleteChapters(key, f.sourceKey, listOf(2), rollbackFrom = 2)
+            assertTrue(f.scene().builds.all { it.chapterIndex < 2 })
+        }
+    }
+
     /** G14/G50: two genuine database closes. No reconstructed rows, no reset between operations. */
     @Test fun interruptedPublicationThroughSharedSourceAndPortablePlayback() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()

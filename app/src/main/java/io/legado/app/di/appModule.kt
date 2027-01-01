@@ -2,7 +2,6 @@ package io.legado.app.di
 
 import io.legado.app.help.readaloud.voice.*
 
-import io.legado.app.feature.readaloud.settings.AiAnalysisStatusViewModel
 
 import android.os.Build
 import coil3.ImageLoader
@@ -465,7 +464,6 @@ val appModule = module {
     singleOf(::CardBuildOwners)
     singleOf(::CardFirstPipeline)
     singleOf(::ReadAloudBuildCoordinator)
-    viewModelOf(::AiAnalysisStatusViewModel)
     singleOf(::PrepareChapterSpeechPlanUseCase)
     singleOf(::SyncReadAloudVoicesUseCase)
     singleOf(::CacheBookChaptersUseCase)

@@ -10,8 +10,8 @@ import kotlinx.collections.immutable.persistentSetOf
 /** 朗读日志页分区：朗读分析 / 视听规划 / 音频缓存 */
 enum class TtsCacheTab(val category: AppLog.Category) {
     Analysis(AppLog.Category.ANALYSIS),
-    AudioVisual(AppLog.Category.AUDIO_VISUAL),
     Audio(AppLog.Category.AUDIO),
+    AudioVisual(AppLog.Category.AUDIO_VISUAL),
 }
 
 /** 章节音频任务状态（与「书架书籍」缓存页同构：等待/缓存中/暂停/失败） */

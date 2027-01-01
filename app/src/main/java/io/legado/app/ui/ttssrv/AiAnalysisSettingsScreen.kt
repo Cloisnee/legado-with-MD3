@@ -31,10 +31,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.help.readaloud.analysis.AnalysisConfigStore
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.legado.app.feature.readaloud.settings.AiAnalysisBuildUiState
-import io.legado.app.feature.readaloud.settings.AiAnalysisStatusViewModel
-import org.koin.androidx.compose.koinViewModel
 import io.legado.app.help.readaloud.cardfirst.CardPrompts
 import io.legado.app.ui.book.read.sheet.ReadAloudNumberConfigSheet
 import io.legado.app.ui.theme.LegadoTheme
@@ -64,9 +60,7 @@ import org.koin.core.context.GlobalContext
  */
 @Composable
 fun AiAnalysisSettingsRouteScreen(onBackClick: () -> Unit) {
-    val viewModel: AiAnalysisStatusViewModel = koinViewModel()
-    val status by viewModel.state.collectAsStateWithLifecycle()
-    AiAnalysisSettingsScreen(onBack = onBackClick, buildStatus = status)
+    AiAnalysisSettingsScreen(onBack = onBackClick)
 }
 
 private enum class PromptTarget(val title: String, val key: String) {
@@ -88,7 +82,6 @@ private fun AnalysisConfigStore.Config.withPrompt(key: String, value: String): A
 @Composable
 fun AiAnalysisSettingsScreen(
     onBack: () -> Unit,
-    buildStatus: AiAnalysisBuildUiState = AiAnalysisBuildUiState(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -149,15 +142,6 @@ fun AiAnalysisSettingsScreen(
         ) {
             item {
                 SplicedColumnGroup(title = "历史窗口与后台") {
-                    val status = buildStatus
-                    if (status.bookUrl.isNotBlank()) {
-                        TinyClickableSettingItem(
-                            title = "当前会话",
-                            description = "状态：${status.label} · 已就绪 ${status.builtChapters} 章 · " +
-                                "待缓存 ${status.cachedPending} 章",
-                            onClick = {},
-                        )
-                    }
                     TinyClickableSettingItem(
                         title = "核心/特殊历史窗章数",
                         description = "近 ${cfg.coreHistoryChapters} 章",

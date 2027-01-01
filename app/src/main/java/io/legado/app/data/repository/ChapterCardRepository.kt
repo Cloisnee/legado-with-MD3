@@ -402,7 +402,25 @@ class ChapterCardRepository(
             chapterCardDao.deleteChapter(bookKey, sourceKey, chapterIndex)
             val shared = chapterCardDao.atChapter(bookKey, chapterIndex).map { it.cardBuildId }.toSet()
             val exclusive = retired.map { it.cardBuildId }.filterNot { it in shared }
+            // Include people omitted by the replacement. Keep their original and user edits,
+            // but never publish an appearance for a batch with no remaining active source.
+            val omitted = exclusive.flatMap { cardDao.versionsForBuild(bookKey, it) }
+                .mapTo(mutableSetOf()) { it.internalCardId } - plan.cards.map { it.internalId }.toSet()
             if (exclusive.isNotEmpty()) cardDao.retireBuildVersions(bookKey, exclusive)
+            val remaining = if (omitted.isEmpty()) emptyMap() else
+                cardDao.currentVersionsAt(bookKey, chapterIndex).groupBy { it.internalCardId }
+            for (id in omitted) {
+                val head = heads.getValue(id)
+                if (head.currentChapter != chapterIndex) continue
+                val doc = requireNotNull(characterCards.decode(head.cardDocumentJson))
+                if (doc.chapterPresence.isEmpty()) continue
+                val matching = remaining[id].orEmpty().any { other ->
+                    characterCards.decode(other.cardDocumentJson)?.chapterPresence == doc.chapterPresence
+                }
+                if (!matching) cardDao.saveExistingCard(head.copy(
+                    cardDocumentJson = characterCards.encode(doc.copy(chapterPresence = emptyList())),
+                    cardRevision = head.cardRevision + 1, updatedAt = now))
+            }
             chapterCardDao.insertOriginal(RaCardPublicationEntity(bookKey, requestKey, sourceKey, chapterIndex, contentHash,
                 ChapterSlicer.VERSION, slices.size, PublicationProof.original(slices), if (slices.isEmpty()) PublicationProof.EMPTY else "",
                 row.cardIdsJson, row.tempMapJson, RaJsonCodec.encode(candidate.dependencies), candidate.graph, candidate.label))
@@ -553,7 +571,7 @@ class ChapterCardRepository(
                     updatedAt = now,
                 ),
             )
-            recountPresence(bookKey, plan.cards.map { it.internalId })
+            recountPresence(bookKey, omitted + plan.cards.map { it.internalId })
             checkpoint?.let { writeCheckpoint(bookKey, sourceKey, chapterIndex, contentHash, it, generation) }
         return true
     }

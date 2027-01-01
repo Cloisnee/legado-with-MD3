@@ -184,7 +184,7 @@ fun BookManageScreen(
     }
     AppAlertDialog(show = state.rerunMessage != null, onDismissRequest = { if (!state.running) vm.dismissBatch() },
         title = "章节重析", text = state.rerunMessage.orEmpty(), confirmText = if (state.running) "停止重析" else "知道了",
-        onConfirm = vm::dismissBatch, dismissText = "", onDismiss = { if (!state.running) vm.dismissBatch() })
+        onConfirm = vm::dismissBatch)
 
     LaunchedEffect(Unit) {
         vm.configure(externalBookUrl, embedded, initialChapter)

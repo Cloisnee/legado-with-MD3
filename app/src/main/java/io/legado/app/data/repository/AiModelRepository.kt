@@ -1,5 +1,6 @@
 package io.legado.app.data.repository
 
+import kotlinx.coroutines.ensureActive
 import android.app.Application
 import com.github.jing332.compat.fs.TtsDirProvider
 import kotlinx.coroutines.Dispatchers
@@ -658,16 +659,28 @@ class AiModelRepository(private val app: Application) {
     }
 
     /** 批量写入厂商模型（已存在则跳过），返回新增数量 */
-    suspend fun addModelsFromProvider(providerId: String, names: List<FetchedModel>): Int {
-        val cfg = load()
+    internal suspend fun refreshCatalogs(providers: List<AiProvider>, progress: (Int, Int) -> Unit): CatalogResult =
+        refreshCatalogsInOrder(providers, progress) { provider ->
+            val rows = fetchProviderModels(provider).getOrThrow()
+            addModelsFromProvider(provider.id, rows, provider)
+        }
+
+    suspend fun addModelsFromProvider(providerId: String, names: List<FetchedModel>, expected: AiProvider? = null): Int =
+        withContext(Dispatchers.IO) {
+            synchronized(fileLock) { appendModels(providerId, names, expected) }
+        }
+
+    private fun appendModels(providerId: String, names: List<FetchedModel>, expected: AiProvider?): Int {
+        val cfg = readConfig()
+        if (expected != null) check(cfg.providers.singleOrNull { it.id == providerId } == expected) { "厂商已更改" }
         val existing =
             cfg.models.filter { it.providerId == providerId }.map { it.modelId }.toSet()
         val toAdd = names.distinctBy { it.modelId }.filterNot { it.modelId in existing }
         if (toAdd.isEmpty()) return 0
-        val now = System.currentTimeMillis()
+        val batch = java.util.UUID.randomUUID()
         val list = cfg.models + toAdd.mapIndexed { i, name ->
             AiModelEntry(
-                id = "m_${now}_$i",
+                id = "m_${batch}_$i",
                 providerId = providerId,
                 name = name.modelId,
                 modelId = name.modelId,
@@ -675,7 +688,7 @@ class AiModelRepository(private val app: Application) {
                 enabled = cfg.providers.any { it.id == providerId && VoiceSynthPlatforms.isVoice(it.kind) },
             )
         }
-        if (!save(cfg.copy(models = list))) return 0
+        check(writeConfig(cfg.copy(models = list))) { "写入模型列表失败" }
         return toAdd.size
     }
 
@@ -751,3 +764,26 @@ data class TestResult(
     val message: String,
     val category: String = if (ok) AiModelTestCategory.PASS else AiModelTestCategory.OTHER,
 )
+
+internal data class CatalogResult(val added: Int, val failures: List<String>)
+
+internal suspend fun refreshCatalogsInOrder(
+    providers: List<AiProvider>, progress: (Int, Int) -> Unit, fetch: suspend (AiProvider) -> Int,
+): CatalogResult {
+    val queue = providers.distinctBy { it.id }
+    val failed = mutableListOf<String>()
+    var added = 0
+    for ((index, provider) in queue.withIndex()) {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        progress(index + 1, queue.size)
+        try {
+            added += fetch(provider)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            val reason = error.message.orEmpty().let { if (provider.apiKey.isEmpty()) it else it.replace(provider.apiKey, "***") }
+            failed += "${provider.name}：${reason.ifBlank { error.javaClass.simpleName }.take(160)}"
+        }
+    }
+    return CatalogResult(added, failed)
+}

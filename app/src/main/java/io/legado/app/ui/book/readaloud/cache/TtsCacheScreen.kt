@@ -223,8 +223,8 @@ fun TtsCacheScreen(
                     AppTabRow(
                         tabTitles = listOf(
                             stringResource(R.string.tts_log_tab_analysis),
-                            stringResource(R.string.tts_log_tab_audio_visual),
                             stringResource(R.string.tts_log_tab_audio),
+                            stringResource(R.string.tts_log_tab_audio_visual),
                         ),
                         selectedTabIndex = state.activeTab.ordinal,
                         onTabSelected = { index ->
@@ -362,7 +362,7 @@ internal fun LogEntryCard(
     GlassCard(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 3.dp),
+            .padding(bottom = 4.dp),
         cornerRadius = 10.dp,
         containerColor = if (selected) {
             LegadoTheme.colorScheme.secondaryContainer
