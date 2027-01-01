@@ -79,17 +79,24 @@ fun SelectionBottomBar(
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var pendingSecondaryAction by remember { mutableStateOf<ActionItem?>(null) }
-    // Remove the Popup first; only then mount the action's Dialog/Sheet in the next composition pass.
+    var secondaryActionReady by remember { mutableStateOf(false) }
+    // First composition: unmount the Popup. Second composition: only then mount the action's Dialog/Sheet.
     if (!showMenu) {
         pendingSecondaryAction?.let { action ->
             SideEffect {
-                pendingSecondaryAction = null
-                action.onClick()
+                if (!secondaryActionReady) {
+                    secondaryActionReady = true
+                } else {
+                    pendingSecondaryAction = null
+                    secondaryActionReady = false
+                    action.onClick()
+                }
             }
         }
     }
     fun deferSecondaryAction(action: ActionItem) {
         showMenu = false
+        secondaryActionReady = false
         pendingSecondaryAction = action
     }
     val isMiuix = ThemeResolver.isMiuixEngine(LegadoTheme.composeEngine)

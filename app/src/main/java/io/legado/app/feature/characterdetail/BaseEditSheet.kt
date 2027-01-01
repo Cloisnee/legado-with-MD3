@@ -65,9 +65,11 @@ internal fun BaseEditSheet(state: CharacterDetailUiState, close: () -> Unit, sav
                         modifier = Modifier.fillMaxWidth(), label = "主名", singleLine = true,
                         trailingIcon = { LockButton("name", "主名") })
                 }
-                IconButton(onClick = { settings = true }, modifier = Modifier.testTag("word-settings")) {
-                    Icon(Icons.Default.Settings, "主名词库设置", tint = if (wordType != null) LegadoTheme.colorScheme.primary
-                        else LegadoTheme.colorScheme.onSurfaceVariant)
+                Box(Modifier.size(48.dp).testTag("word-settings")) {
+                    IconButton(onClick = { settings = true }, modifier = Modifier.fillMaxSize()) {
+                        Icon(Icons.Default.Settings, "主名词库设置", tint = if (wordType != null) LegadoTheme.colorScheme.primary
+                            else LegadoTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
             for ((key, label, options) in choices) {

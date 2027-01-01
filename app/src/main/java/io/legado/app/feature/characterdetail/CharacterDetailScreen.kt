@@ -436,6 +436,7 @@ class CharacterDetailViewModel(
                 val impact = plan.current
                 val bodyFormOnly = edit != null && word == null && edit.changed.isNotEmpty() &&
                     edit.changed.all { it == "bodyForm" }
+                if (edit != null) println("ROLE_SAVE_DIAG changed=${edit.changed} word=$word bodyFormOnly=$bodyFormOnly conflict=${impact.conflict} hidden=${impact.hidden.size} redraw=${impact.canRedraw}")
                 if (edit != null && word == null &&
                     (bodyFormOnly || ("roleType" !in edit.changed && impact.role == impact.card.roleType)) &&
                     impact.conflict == null && impact.hidden.isEmpty() && !impact.canRedraw) {
@@ -444,7 +445,10 @@ class CharacterDetailViewModel(
                     load(state.bookKey, actor.id)
                 } else _preview.value = plan
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { _notices.emit("预览失败：${e.message ?: e.javaClass.simpleName}") }
+            catch (e: Exception) {
+                if (edit != null) println("ROLE_SAVE_DIAG failure=${e::class.simpleName}:${e.message}")
+                _notices.emit("预览失败：${e.message ?: e.javaClass.simpleName}")
+            }
         }
     }
 
