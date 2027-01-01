@@ -6,7 +6,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
-import androidx.test.core.app.ApplicationProvider
 import io.legado.app.data.entities.readaloud.*
 import io.legado.app.data.repository.RaJsonCodec
 import io.legado.app.domain.model.readaloud.cards.*
@@ -127,13 +126,20 @@ class CharacterArchiveRefactorUiTest {
         detail()
         compose.onNodeWithTag("base-name").performClick()
         compose.onNodeWithTag("base-sheet").assertExists()
+        compose.onNodeWithTag("word-settings").performClick()
         compose.onNodeWithText("加入裸属类词库").assertIsDisplayed()
         compose.onNodeWithText("加入特殊词库").assertIsDisplayed()
+        compose.onNodeWithTag("word-路人").performClick().assertIsSelected()
+        compose.onNodeWithTag("word-特殊").performClick().assertIsSelected()
+        compose.onNodeWithTag("word-路人").assertIsNotSelected()
+        compose.onNodeWithTag("word-特殊").performClick().assertIsNotSelected()
+        compose.onNodeWithTag("word-confirm").performClick()
         val sheet = compose.onNodeWithTag("base-sheet").fetchSemanticsNode().boundsInRoot
         val window = compose.onNode(isRoot() and hasAnyDescendant(hasTestTag("base-sheet"))).fetchSemanticsNode().boundsInRoot
         assertTrue(sheet.top > window.top && window.bottom - sheet.bottom <= with(compose.density) { 80.dp.toPx() })
         compose.onNode(hasSetTextAction()).performTextReplacement("林砚之")
-        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithTag("base-save").assertHasClickAction().performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("base-sheet").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithTag("base-sheet").assertDoesNotExist()
         compose.waitUntil(20_000) {
             compose.onAllNodes(hasTestTag("base-name") and hasText("林砚之")).fetchSemanticsNodes().size == 1
@@ -144,6 +150,7 @@ class CharacterArchiveRefactorUiTest {
         listOf("保存别名修改", "加入裸属类词库", "加入特殊词库", "释放为独立角色", "删除别名").forEach {
             compose.onNodeWithText(it).assertIsDisplayed()
         }
+        compose.onNodeWithTag("alias-save").assertIsDisplayed().assertHasClickAction()
         compose.onNodeWithText("释放为独立角色").assertHasClickAction().performClick()
         compose.onNodeWithTag("alias-sheet").assertDoesNotExist()
         compose.waitUntil(20_000) {
@@ -171,14 +178,16 @@ class CharacterArchiveRefactorUiTest {
     @Test fun bodyFormRowOffersHumanChoicesAndPersistsTheSelectedLock() {
         detail()
         compose.onNodeWithTag("base-bodyForm").assertExists().assertHasClickAction().performClick()
-        compose.onNodeWithText("形态").assertIsDisplayed()
+        compose.onNode(hasText("形态") and hasAnyAncestor(hasTestTag("base-sheet"))).performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("choice-人形").assertIsDisplayed()
         compose.onNodeWithTag("base-sheet").assertIsDisplayed()
-        compose.onNodeWithText("编辑形态").assertIsDisplayed()
+        compose.onNodeWithText("编辑基础信息").assertIsDisplayed()
         compose.onNodeWithTag("choice-人形").assertIsSelected()
         compose.onNodeWithTag("choice-非人形").performClick().assertIsSelected()
-        compose.onNodeWithText("锁定此字段，AI 后续不覆盖").assertIsDisplayed()
-        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithTag("lock-bodyForm").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag("lock-roleType").assertIsNotSelected()
+        compose.onNodeWithText("锁定的字段不会被 AI 覆盖").assertIsDisplayed()
+        compose.onNodeWithTag("base-save").assertHasClickAction().performClick()
         compose.waitUntil(20_000) { runBlocking {
             f.room.cards.card(id)?.let { f.room.cards.document(it)?.base?.bodyForm?.value == "非人形" } == true
         } }

@@ -1,5 +1,9 @@
 package io.legado.app.feature.characterdetail
 
+import io.legado.app.data.repository.BaseEdit
+import io.legado.app.ui.widget.components.SheetSaveRow
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
 import io.legado.app.help.readaloud.voice.VoiceDesignService
 import io.legado.app.help.readaloud.visual.PortraitVisualService
 import io.legado.app.help.readaloud.visual.ImageSynthScheduler
@@ -17,7 +21,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,7 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,7 +57,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -146,7 +147,7 @@ internal data class CharacterDetailUiState(
     val preview: CardReferencePreview? = null,
     val portraitPath: String = "",
     val portraitPreviewPrompt: String = "",
-    val portraitPreviewSource: String = "",
+    val revision: Long = 0L,
     val targetChapter: Int? = null,
     val chapterChoices: ImmutableList<Int> = persistentListOf(),
     val deletion: io.legado.app.data.repository.ImageImpact? = null,
@@ -155,6 +156,7 @@ internal data class CharacterDetailUiState(
 
 internal sealed interface ArchiveIntent {
     data class Load(val bookKey: String, val id: String) : ArchiveIntent
+    data class SaveBase(val edit: BaseEdit, val wordType: String?) : ArchiveIntent
     data class EditBase(val key: String, val value: String, val locked: Boolean) : ArchiveIntent
     data class AddAlias(val alias: String) : ArchiveIntent
     data class SaveAlias(val oldAlias: String, val newAlias: String) : ArchiveIntent
@@ -198,6 +200,8 @@ class CharacterDetailViewModel(
     private val _preview = MutableStateFlow<RolePreview?>(null)
     internal val preview = _preview.asStateFlow()
     private var previewSequence = 0L
+    private val _baseSaves = MutableStateFlow(0L)
+    internal val baseSaves = _baseSaves.asStateFlow()
     private val _state = MutableStateFlow(CharacterDetailUiState())
     internal val state = _state.asStateFlow()
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -228,7 +232,9 @@ class CharacterDetailViewModel(
     internal fun onIntent(intent: ArchiveIntent) {
         when (intent) {
             is ArchiveIntent.Load -> load(intent.bookKey, intent.id)
-            is ArchiveIntent.EditBase -> if (intent.key == "roleType") previewRole(intent.value,intent.locked) else editBase(intent)
+            is ArchiveIntent.EditBase -> editBase(intent)
+            is ArchiveIntent.SaveBase -> previewRole(intent.wordType ?: intent.edit.values.getValue("roleType"),
+                "roleType" in intent.edit.locks, intent.wordType?.let { intent.edit.values.getValue("name") }, edit = intent.edit)
             is ArchiveIntent.AddAlias -> editAlias(null, intent.alias)
             is ArchiveIntent.SaveAlias -> editAlias(intent.oldAlias, intent.newAlias)
             is ArchiveIntent.RemoveAlias -> editAlias(intent.alias, null)
@@ -304,6 +310,7 @@ class CharacterDetailViewModel(
             val chapterRows = chapterCards.chapterCardsOfBook(bookKey).filter { row ->
                 row.sourceKey == sourceKey && parseIds(row.cardIdsJson).contains(id)
             }
+            val eligible = visual.portraitChapters(bookKey, sourceKey)
             val voice = characters.voiceProfilesOf(id).firstOrNull()
             val galleryPortrait = runCatching {
                 visual.gallery(bookKey).portraits.firstOrNull { it.id == id }?.path.orEmpty()
@@ -316,7 +323,7 @@ class CharacterDetailViewModel(
                 actor = actor,
                 document = document,
                 portraitPreviewPrompt = preview?.text.orEmpty(),
-                portraitPreviewSource = preview?.renderedSource.orEmpty(),
+                revision = entity?.cardRevision ?: 0L,
                 aliases = characters.aliasesOf(id).map { it.surface }
                     .let { CardAliasProjection.visible(actor.displayName, it).toImmutableList() },
                 lockedFields = planA.overrides(bookKey, id)
@@ -333,8 +340,9 @@ class CharacterDetailViewModel(
                 speechChapters = chapterRows.map { it.chapterIndex }.distinct().sorted().toImmutableList(),
                 chapterLabels = labels.toImmutableMap(),
                 portraitPath = galleryPortrait,
-                targetChapter = _state.value.targetChapter ?: catalog.bookByKey(bookKey)?.durChapterIndex?.takeIf { it>=0 },
-                chapterChoices = (labels.keys + chapterCards.chapterCardsOfBook(bookKey).filter { it.sourceKey==sourceKey }.map { it.chapterIndex }).sorted().toImmutableList(),
+                targetChapter = _state.value.targetChapter?.takeIf { it in eligible }
+                    ?: catalog.bookByKey(bookKey)?.durChapterIndex?.takeIf { it in eligible },
+                chapterChoices = eligible.toImmutableList(),
                 loading = false,
             )
         }
@@ -346,18 +354,10 @@ class CharacterDetailViewModel(
         viewModelScope.launch {
             runCatching {
                 val key = intent.key
-                if (key != "voiceDesign" && key != "portraitDesign") require(intent.value.isNotBlank()) { "基础信息不能为空" }
-                if (key == "name") {
-                    cards.updateDisplayName(state.bookKey,actor.id,intent.value,intent.locked)
-                    return@runCatching
-                }
                 val oldValue = when (key) {
                     "voiceDesign" -> state.document?.voiceDesign.orEmpty()
                     "portraitDesign" -> state.document?.portraitDesign.orEmpty()
-                    "gender" -> actor.gender
-                    "bodyForm" -> state.document?.base?.bodyForm?.value?.ifBlank { "人形" } ?: "人形"
-                    "age" -> actor.ageBand
-                    else -> error("未知基础信息字段：$key")
+                    else -> error("未知设计字段：$key")
                 }
                 planA.applyUserOverride(
                     state.bookKey, actor.id, key, intent.value, deleted = false, locked = intent.locked,
@@ -366,9 +366,6 @@ class CharacterDetailViewModel(
                     when (key) {
                         "voiceDesign" -> cards.updateBase(state.bookKey, actor.id, voiceDesign = intent.value)
                         "portraitDesign" -> cards.updateBase(state.bookKey, actor.id, portraitDesign = intent.value)
-                        "gender" -> characters.updateAttributes(actor.id, gender = intent.value)
-                        "age" -> characters.updateAttributes(actor.id, ageBand = intent.value)
-                        "bodyForm" -> characters.updateAttributes(actor.id, bodyForm = intent.value)
                     }
                     cards.recordChange(state.bookKey, actor.id, actor.lastChapter, "FIELD", "用户修改$key: $oldValue → ${intent.value}")
                 }
@@ -421,15 +418,21 @@ class CharacterDetailViewModel(
         }
     }
 
-    private fun previewRole(type: String, locked: Boolean, word: String? = null, alias: Boolean = false) {
+    private fun previewRole(type: String, locked: Boolean, word: String? = null, alias: Boolean = false, edit: BaseEdit? = null) {
         val state = _state.value
         val actor = state.actor ?: return
         val request = ++previewSequence
         viewModelScope.launch {
             try {
-                val plan = edits.preview(state.bookKey, actor.id, type, locked, word, alias)
-                if (request == previewSequence && _state.value.actor?.id == actor.id && _state.value.bookKey == state.bookKey)
-                    _preview.value = plan
+                val plan = edits.preview(state.bookKey, actor.id, type, locked, word, alias, edit)
+                if (request != previewSequence || _state.value.actor?.id != actor.id || _state.value.bookKey != state.bookKey) return@launch
+                val impact = plan.current
+                if (edit != null && word == null && "roleType" !in edit.changed && impact.role == impact.card.roleType &&
+                    impact.conflict == null && impact.hidden.isEmpty() && !impact.canRedraw) {
+                    edits.apply(plan, setOf(actor.id), emptySet())
+                    _baseSaves.value++
+                    load(state.bookKey, actor.id)
+                } else _preview.value = plan
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { _notices.emit("预览失败：${e.message ?: e.javaClass.simpleName}") }
         }
@@ -443,6 +446,7 @@ class CharacterDetailViewModel(
         viewModelScope.launch {
             try {
                 val added = edits.apply(plan,intent.selected,intent.redraw)
+                if (plan.edit != null) _baseSaves.value++
                 _notices.emit(if (plan.word == null) "已修改本卡，词库未变" else
                     "${if (added == 0) "已收录" else "新增 $added 词"}，应用 ${intent.selected.size} 张卡")
             } catch (e: CancellationException) { throw e }
@@ -529,6 +533,8 @@ fun CharacterDetailRouteScreen(
     LaunchedEffect(bookKey, characterId) { vm.onIntent(ArchiveIntent.Load(bookKey, characterId)) }
     LaunchedEffect(vm) { vm.notices.collect { context.toastOnUi(it) } }
 
+    val committed by vm.baseSaves.collectAsStateWithLifecycle()
+    var baseSheet by rememberSaveable(bookKey, characterId, committed) { mutableStateOf(false) }
     var editField by rememberSaveable(bookKey, characterId) { mutableStateOf<String?>(null) }
     var editValue by rememberSaveable(bookKey, characterId) { mutableStateOf("") }
     var editLocked by rememberSaveable(bookKey, characterId) { mutableStateOf(true) }
@@ -595,14 +601,15 @@ fun CharacterDetailRouteScreen(
                 item("base") {
                     GlassCard(Modifier.fillMaxWidth()) {
                         Row(
-                            Modifier.fillMaxWidth().padding(10.dp),
+                            Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally,
+                            Column(Modifier.weight(1f).fillMaxHeight().padding(vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Surface(
-                                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).testTag("detail-photo")
+                                    modifier = Modifier.fillMaxWidth().weight(1f).testTag("detail-photo")
                                         .clip(RoundedCornerShape(12.dp)).clickable { portraitSheet = true },
                                     shape = RoundedCornerShape(12.dp),
                                     color = LegadoTheme.colorScheme.surfaceContainerHighest,
@@ -631,7 +638,7 @@ fun CharacterDetailRouteScreen(
                                             label = label,
                                             value = value,
                                             locked = key in state.lockedFields,
-                                            modifier = Modifier.fillMaxWidth().testTag("base-$key").clickable { openEdit(key, value) }
+                                            modifier = Modifier.fillMaxWidth().testTag("base-$key").clickable { baseSheet = true }
                                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                                         )
                                         if (index < baseFields.lastIndex) DashedInsetDivider()
@@ -656,18 +663,15 @@ fun CharacterDetailRouteScreen(
                             else -> document.voiceSource.ifBlank { "未设置" }
                         }
                         AppText("声音 · $source",style=LegadoTheme.typography.bodySmall)
-                        if (owner==null && document.base.roleType.value=="核心") DesignLine("声音设计提示词", document.voiceDesign) { openEdit("voiceDesign", document.voiceDesign) }
+                        if (owner==null && document.base.roleType.value=="核心") DesignLine("voiceDesign", document.voiceDesign) { openEdit("voiceDesign", document.voiceDesign) }
                         val imageSource = when {
-                            document.portraitDesign.isBlank() -> "未设置（出图时将使用${state.portraitPreviewSource}）"
+                            document.portraitDesign.isBlank() -> "无原词 · 使用本地聚合"
                             document.portraitSource == "手动" -> "手动"
                             else -> "模型原词"
                         }
                         AppText("画像 · $imageSource", style = LegadoTheme.typography.bodySmall)
-                        DesignLine("画像设计提示词", document.portraitDesign) { openEdit("portraitDesign", document.portraitDesign) }
-                        if (state.portraitPreviewPrompt.isNotBlank()) {
-                            AppText("当前聚合预览：${state.portraitPreviewPrompt}", style = LegadoTheme.typography.bodySmall,
-                                color = LegadoTheme.colorScheme.onSurfaceVariant)
-                        }
+                        val shown = document.portraitDesign.ifBlank { state.portraitPreviewPrompt }
+                        DesignLine("portraitDesign", shown) { openEdit("portraitDesign", shown) }
                     }
                 }
                 item("voice") {
@@ -830,53 +834,33 @@ fun CharacterDetailRouteScreen(
         }
     }
 
+    if (baseSheet) BaseEditSheet(state, {
+        baseSheet = false
+        vm.onIntent(ArchiveIntent.DismissRole)
+    }) { edit, word -> vm.onIntent(ArchiveIntent.SaveBase(edit, word)) }
     val rolePreview by vm.preview.collectAsStateWithLifecycle()
     rolePreview?.takeIf { it.book == bookKey && it.actor == characterId }?.let { plan ->
         RoleDecisionSheet(plan,vm::onIntent)
     }
     val field = editField
-    AppModalBottomSheet(
-        show = field != null,
-        modifier = Modifier.testTag("base-sheet"),
-        onDismissRequest = { editField = null },
-        title = when (field) { "voiceDesign" -> "声音设计提示词"; "portraitDesign" -> "画像设计提示词"; "name" -> "编辑主名"; "roleType" -> "编辑类型"; "gender" -> "编辑性别"; "bodyForm" -> "编辑形态"; else -> "编辑年龄" },
-    ) {
-        if (field != null) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                if (field == "voiceDesign" || field == "portraitDesign") {
-                    AppTextField(value = editValue, onValueChange = { editValue = it.take(240) },
-                        label = if (field == "voiceDesign") "声音设计提示词" else "画像设计提示词",
-                        modifier = Modifier.fillMaxWidth(), singleLine = false)
-                } else if (field == "name") {
-                    AppTextField(value = editValue, onValueChange = { editValue = it }, modifier = Modifier.fillMaxWidth(),
-                        label = "主名", singleLine = true)
-                    SheetAction("加入裸属类词库") { actor?.let { editField = null; vm.onIntent(ArchiveIntent.AddWord(it.displayName, false)) } }
-                    SheetAction("加入特殊词库") { actor?.let { editField = null; vm.onIntent(ArchiveIntent.AddWord(it.displayName, true)) } }
-                } else {
-                    val choices = when (field) {
-                        "roleType" -> listOf("核心", "路人", "特殊")
-                        "gender" -> listOf("男", "女", "其他")
-                        "bodyForm" -> listOf("人形", "非人形")
-                        else -> listOf("幼年", "少年", "青年", "中年", "老年")
-                    }
-                    FlowRow(Modifier.fillMaxWidth().testTag("choice-chips"), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        choices.forEach { option ->
-                            androidx.compose.material3.FilterChip(
-                                selected = editValue == option, onClick = { editValue = option },
-                                label = { AppText(option) }, shape = CircleShape, modifier = Modifier.testTag("choice-$option"),
-                            )
-                        }
-                    }
-                }
+    if (field != null) {
+        val title = if (field == "voiceDesign") "声音设计提示词" else "画像设计提示词"
+        AppModalBottomSheet(show = true, onDismissRequest = { editField = null }, title = title) {
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                AppTextField(value = editValue, onValueChange = { editValue = it },
+                    label = title, modifier = Modifier.fillMaxWidth(), singleLine = false)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = editLocked, onCheckedChange = { editLocked = it })
                     AppText("锁定此字段，AI 后续不覆盖")
                 }
-                SheetAction("保存") {
-                    vm.onIntent(ArchiveIntent.EditBase(field, editValue.trim(), editLocked))
-                    editField = null
+            }
+            SheetSaveRow(tag = "design-save") {
+                val value = editValue.trim()
+                val aggregate = field == "portraitDesign" && document?.portraitDesign.isNullOrBlank()
+                if (!aggregate || value != state.portraitPreviewPrompt) {
+                    vm.onIntent(ArchiveIntent.EditBase(field, value, editLocked))
                 }
+                editField = null
             }
         }
     }
@@ -884,7 +868,7 @@ fun CharacterDetailRouteScreen(
     AppModalBottomSheet(show = addAliasSheet, onDismissRequest = { addAliasSheet = false }, title = "添加别名") {
         AppTextField(value = aliasDraft, onValueChange = { aliasDraft = it }, modifier = Modifier.fillMaxWidth(),
             label = "别名", singleLine = true)
-        SheetAction("添加别名") { vm.onIntent(ArchiveIntent.AddAlias(aliasDraft)); addAliasSheet = false }
+        SheetSaveRow(tag = "alias-add") { vm.onIntent(ArchiveIntent.AddAlias(aliasDraft)); addAliasSheet = false }
     }
 
     val alias = selectedAlias
@@ -895,15 +879,15 @@ fun CharacterDetailRouteScreen(
         title = alias?.let { "别名 · $it" },
     ) {
         if (alias != null) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 AppTextField(value = aliasEditDraft, onValueChange = { aliasEditDraft = it }, modifier = Modifier.fillMaxWidth(),
                     label = "修改别名", singleLine = true)
-                SheetAction("保存别名修改") { vm.onIntent(ArchiveIntent.SaveAlias(alias, aliasEditDraft)); selectedAlias = null }
                 SheetAction("加入裸属类词库") { vm.onIntent(ArchiveIntent.AddWord(alias, false, alias = true)); selectedAlias = null }
                 SheetAction("加入特殊词库") { vm.onIntent(ArchiveIntent.AddWord(alias, true, alias = true)); selectedAlias = null }
                 SheetAction("释放为独立角色") { vm.onIntent(ArchiveIntent.ReleaseAlias(alias)); selectedAlias = null }
                 SheetAction("删除别名", destructive = true) { vm.onIntent(ArchiveIntent.RemoveAlias(alias)); selectedAlias = null }
             }
+            SheetSaveRow("保存别名修改", "alias-save") { vm.onIntent(ArchiveIntent.SaveAlias(alias, aliasEditDraft)); selectedAlias = null }
         }
     }
 
@@ -925,12 +909,16 @@ fun CharacterDetailRouteScreen(
             onDismissRequest={ vm.onIntent(ArchiveIntent.ConfirmImage(null)) },dismissText="取消",onDismiss={ vm.onIntent(ArchiveIntent.ConfirmImage(null)) },
             confirmText="确认删除",onConfirm={ vm.onIntent(ArchiveIntent.ConfirmImage(plan)) })
     }
-    AppModalBottomSheet(show=chooseChapter,onDismissRequest={ chooseChapter=false },title="选择生图章节") {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-            if (state.chapterChoices.isEmpty()) AppText("暂无可选章节，请先生成剧本并完成视听规划")
-            state.chapterChoices.forEach { index -> SheetAction(chapterLabel(index,state.chapterLabels)) {
-                vm.onIntent(ArchiveIntent.ChooseChapter(index));chooseChapter=false;portraitSheet=true
-            } }
+    if (chooseChapter) {
+        if (state.chapterChoices.isEmpty()) {
+            AppModalBottomSheet(show = true, onDismissRequest = { chooseChapter = false }, title = "选择生图章节") {
+                AppText("暂无可选章节，请先生成剧本并完成视听规划")
+            }
+        } else ChapterPickSheet(state.chapterChoices, { chapterLabel(it, state.chapterLabels) },
+            listOfNotNull(state.targetChapter).toSet(), { chooseChapter = false }, single = true, title = "选择生图章节") {
+            vm.onIntent(ArchiveIntent.ChooseChapter(it.single()))
+            chooseChapter = false
+            portraitSheet = true
         }
     }
     AppModalBottomSheet(show = portraitSheet, onDismissRequest = { portraitSheet = false }, title = "人物大头照") {
@@ -1094,12 +1082,11 @@ private fun EvidenceText(
 }
 
 @Composable
-private fun DesignLine(label: String, value: String, edit: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        AppText(label, Modifier.weight(1f), style = LegadoTheme.typography.titleSmall)
-        SmallPlainButton(onClick = edit, text = "编辑")
+private fun DesignLine(key: String, value: String, edit: () -> Unit) {
+    GlassCard(Modifier.fillMaxWidth().testTag("design-$key"), cornerRadius = 12.dp,
+        containerColor = LegadoTheme.colorScheme.surfaceContainerHigh, onClick = edit) {
+        AppText(value.ifBlank { "未填写" }, Modifier.fillMaxWidth().padding(12.dp), style = LegadoTheme.typography.bodyMedium)
     }
-    AppText(value.ifBlank { "未填写" }, style = LegadoTheme.typography.bodyMedium)
 }
 
 @Composable
@@ -1155,10 +1142,11 @@ private fun RoleDecisionSheet(plan: RolePreview, send: (ArchiveIntent) -> Unit) 
     var expanded by remember(plan) { mutableStateOf(false) }
     val cancel = { send(ArchiveIntent.DismissRole) }
     AppModalBottomSheet(show = true, onDismissRequest = cancel,
-        title = if (plan.word == null) "修改角色类型" else if (plan.type == "路人") "加入裸称词库" else "加入特殊词库") {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("role-impact"),
+        title = if (plan.word == null) "确认基础信息变更" else if (plan.type == "路人") "加入裸称词库" else "加入特殊词库") {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).testTag("role-impact"),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (plan.word == null) AppText("只改本卡，不写词库 · ${if (plan.locked) "锁定类型" else "保留人工类型"}")
+            plan.edit?.summary?.takeIf { it.isNotEmpty() }?.let { AppText(it) }
+            if (plan.word == null) AppText("只改本卡，不写词库")
             else {
                 AppText("${plan.word} · 规范键 ${RoleWords.key(plan.word)}${if (plan.known) " · 已收录" else ""}")
                 AppText(when {
@@ -1182,16 +1170,16 @@ private fun RoleDecisionSheet(plan: RolePreview, send: (ArchiveIntent) -> Unit) 
                 if (checked && row.canRedraw && row.conflict == null && row.choices.isNotEmpty()) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         androidx.compose.material3.FilterChip(selected = row.id !in redraw, onClick = { redraw = redraw - row.id }, label = { AppText("保留原声") })
-                        androidx.compose.material3.FilterChip(selected = row.id in redraw, onClick = { redraw = redraw + row.id }, label = { AppText("按新类型重抽") })
+                        androidx.compose.material3.FilterChip(selected = row.id in redraw, onClick = { redraw = redraw + row.id }, label = { AppText("按新档位重抽") })
                     }
                 }
             }
-            if (!protected || plan.word != null) {
-                val label = if (selected.isEmpty()) androidx.compose.ui.res.stringResource(io.legado.app.R.string.role_store_only)
-                    else "确认应用（${selected.size} 张卡）"
-                SheetAction(label) { send(ArchiveIntent.ApplyRole(plan,selected,redraw)) }
-            }
             SheetAction("取消", action = cancel)
         }
+        if (!protected || plan.word != null && plan.edit?.changed.isNullOrEmpty()) {
+            val label = if (selected.isEmpty()) androidx.compose.ui.res.stringResource(io.legado.app.R.string.role_store_only)
+                else "确认应用（${selected.size} 张卡）"
+            SheetSaveRow(label, "role-save", confirm = true) { send(ArchiveIntent.ApplyRole(plan,selected,redraw)) }
+        } else AppText("当前存在冲突，请返回修改。未写入任何字段或词库。")
     }
 }

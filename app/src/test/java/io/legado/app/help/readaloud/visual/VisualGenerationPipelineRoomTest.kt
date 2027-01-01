@@ -10,7 +10,6 @@ import kotlinx.coroutines.CoroutineStart
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import androidx.test.core.app.ApplicationProvider
 import androidx.lifecycle.ViewModelStore
 import io.legado.app.feature.audiovisual.AudioVisualPlanViewModel
@@ -321,7 +320,7 @@ class VisualGenerationPipelineRoomTest {
         val client=ImageFixtureClient()
         CardFirstIntegrationFixture(client).use { f ->
             configure(f)
-            val card=f.room.cards.createCard(f.bookKey,"悬浮公交智能系统","特殊","其他","青年",0,emptyList())
+            val card=f.room.cards.createCard(f.bookKey,"悬浮公交智能系统","特殊","女","青年",0,emptyList())
             val initial=requireNotNull(f.room.cards.document(card)).copy(
                 base=requireNotNull(f.room.cards.document(card)).base.copy(bodyForm=CardFact("非人形","智能系统")),
                 details=requireNotNull(f.room.cards.document(card)).details.copy(

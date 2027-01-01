@@ -550,6 +550,7 @@ class CharacterCardRepository(
 
     internal suspend fun saveProjection(card: RaCardEntity, doc: CardDocument) {
         cardDao.saveExistingCard(card.copy(displayName = doc.base.name.value, roleType = doc.base.roleType.value,
+            gender = doc.base.gender.value, ageBand = doc.base.age.value,
             typeOrigin = doc.classification, cardDocumentJson = encode(doc), aliasesJson = encodeAliases(doc),
             summaryText = doc.summary.text, firstAppearanceIndex = doc.firstAppearanceIndex,
             firstAppearanceLabel = doc.firstAppearanceLabel,
@@ -574,6 +575,7 @@ class CharacterCardRepository(
                 if (value == old.value) old else old.copy(value = value, reason = "用户手动修改")
             val base = document.base
             require(card.bookKey == bookKey)
+            require(gender == null || gender == "男" || gender == "女") { "性别仅支持男、女" }
             val updated = CardDesign.complete(document.copy(voiceDesign = voiceDesign ?: document.voiceDesign,
                 voiceSource = if (voiceDesign == null) document.voiceSource else "手动",
                 portraitSource = if (portraitDesign == null) document.portraitSource else "手动",
@@ -786,6 +788,7 @@ class CharacterCardRepository(
 
     private suspend fun insertManual(words: RoleWords, manualType: Boolean, bookKey: String, displayName: String,
         roleType: String, gender: String, ageBand: String, chapterIndex: Int, aliases: List<String>): RaCardEntity {
+        require(gender == "男" || gender == "女") { "性别仅支持男、女" }
         val number = nextCardNumber(bookKey)
         rememberCardNumber(bookKey, number)
         val internalId = UUID.randomUUID().toString()

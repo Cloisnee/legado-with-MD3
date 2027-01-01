@@ -327,11 +327,13 @@ class UiSnapshotCaptureTest {
         fun saveAndAwaitLock(field: String) {
             val locked = hasText("已锁") and hasAnyAncestor(hasTestTag("base-$field"))
             compose.onAllNodes(locked, useUnmergedTree = true).assertCountEquals(0)
-            compose.onNodeWithText("保存").performClick()
+            compose.onNodeWithTag("lock-$field").performScrollTo().performClick().assertIsSelected()
+            compose.onNodeWithTag("base-save").assertIsDisplayed().assertHasClickAction().performClick()
             if (field == "roleType") {
                 compose.waitUntil(20_000) { compose.onAllNodesWithTag("role-impact").fetchSemanticsNodes().size == 1 }
                 compose.onAllNodes(locked, useUnmergedTree = true).assertCountEquals(0)
-                compose.onNodeWithText("确认应用（1 张卡）").performScrollTo().assertHasClickAction().performClick()
+                compose.onNodeWithText("确认应用（1 张卡）").assertIsDisplayed()
+                compose.onNodeWithTag("role-save").assertHasClickAction().performClick()
             }
             compose.waitUntil(20_000) {
                 compose.onAllNodes(locked, useUnmergedTree = true).fetchSemanticsNodes().size == 1
@@ -340,10 +342,13 @@ class UiSnapshotCaptureTest {
         }
         saveAndAwaitLock("roleType")
         compose.onNodeWithTag("base-name").performClick()
-        val nameBounds = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("base-sheet")),
+        val nameBounds = compose.onNodeWithTag("base-name-row").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val input = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("base-sheet")),
             useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val actions = listOf("加入裸属类词库", "加入特殊词库", "保存").map { label ->
-            compose.onNodeWithTag("sheet-action-$label", true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val gear = compose.onNodeWithTag("word-settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(input.right <= gear.left + 1f && abs(nameBounds.left - input.left) <= 2f && abs(nameBounds.right - gear.right) <= 2f)
+        val actions = listOf("roleType", "gender", "age").map { field ->
+            compose.onNodeWithTag("field-$field", true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         }
         actions.forEach { action ->
             assertTrue("主名输入框与动作卡宽度不同：$nameBounds / $action", abs(nameBounds.width - action.width) <= 2f)

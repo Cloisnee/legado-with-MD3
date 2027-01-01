@@ -80,9 +80,9 @@ class CardCharacterUiTest {
         compose.onNodeWithContentDescription("编辑人物信息").assertDoesNotExist()
         compose.onNodeWithTag("archive-detail").performScrollToNode(hasTestTag("base-name"))
         compose.onNodeWithTag("base-name").performClick()
-        compose.onNodeWithText("编辑主名").assertExists()
+        compose.onNodeWithText("编辑基础信息").assertExists()
         compose.onNode(hasSetTextAction()).performTextReplacement("改后主名")
-        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithTag("base-save").assertHasClickAction().performClick()
         compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("base-name") and hasText("改后主名")).fetchSemanticsNodes().size == 1 }
         compose.runOnIdle { runBlocking {
             Assert.assertEquals("改后主名",f.room.cards.card(id)?.displayName)
@@ -132,21 +132,25 @@ class CardCharacterUiTest {
         compose.waitUntil(20_000) { compose.onAllNodesWithText("已锁", useUnmergedTree = true).fetchSemanticsNodes().size == 4 }
         compose.onAllNodesWithText("已锁", useUnmergedTree = true).assertCountEquals(4)
         compose.onNode(hasTestTag("base-gender") and hasText("男")).performClick()
-        compose.onNodeWithText("编辑性别").assertExists()
+        compose.onNodeWithText("编辑基础信息").assertExists()
         compose.onNode(hasTestTag("choice-男") and hasText("男")).assertExists()
         compose.onNode(hasTestTag("choice-女") and hasText("女")).assertExists()
         compose.onNode(hasTestTag("choice-女") and hasText("女")).performClick()
         compose.onNodeWithText("未知", useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithTag("base-save").assertHasClickAction().performClick()
+        compose.onNodeWithText("其他", useUnmergedTree = true).assertDoesNotExist()
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("role-impact").fetchSemanticsNodes().size == 1 }
+        Assert.assertEquals("男", runBlocking { f.room.cards.card(id)?.gender })
+        compose.onNodeWithTag("role-save").assertHasClickAction().performClick()
         compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("base-gender") and hasText("女")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasTestTag("base-age") and hasText("青年")).assertExists()
         compose.onNode(hasTestTag("base-age") and hasText("青年")).performClick()
-        compose.onNodeWithText("编辑年龄").assertExists()
+        compose.onNodeWithText("编辑基础信息").assertExists()
         listOf("幼年", "少年", "青年", "中年", "老年").forEach {
             compose.onNode(hasTestTag("choice-$it") and hasText(it)).assertExists()
         }
         compose.onNodeWithText("未知", useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithTag("base-save").assertHasClickAction().performClick()
     }
     @Test fun embeddedActorsIncludeUnvoicedChapterCardsButExcludeOtherChaptersAndArchive() {
         val other = runBlocking { f.room.cards.cards(f.bookKey).single { it.internalId != id }.internalId }
@@ -250,12 +254,13 @@ class CardCharacterUiTest {
         } }
         compose.waitUntil(20_000) { compose.onAllNodesWithTag("detail-photo").fetchSemanticsNodes().isNotEmpty() }
         val list = compose.onNodeWithTag("archive-detail")
-        val preview = "当前聚合预览：单人主体，画面仅此一人，年轻男子"
+        val preview = "单人主体，画面仅此一人，年轻男子"
         list.performScrollToNode(hasText(preview))
-        compose.onNodeWithText("画像 · 未设置（出图时将使用本地聚合）").assertExists()
+        compose.onNodeWithText("画像 · 无原词 · 使用本地聚合").assertExists()
         compose.onNodeWithText(preview).assertExists()
-        val vm = org.koin.core.context.GlobalContext.get().get<CharacterDetailViewModel>()
-        compose.runOnIdle { vm.onIntent(ArchiveIntent.EditBase("portraitDesign", "银白短发", true)) }
+        compose.onNodeWithText(preview).assertHasClickAction().performClick()
+        compose.onNode(hasSetTextAction()).assertTextContains(preview).performTextReplacement("银白短发")
+        compose.onNodeWithTag("design-save").performClick()
         compose.waitUntil(20_000) { compose.onAllNodesWithText("画像 · 手动").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("银白短发").assertExists()
         compose.onNodeWithText(preview).assertDoesNotExist()
