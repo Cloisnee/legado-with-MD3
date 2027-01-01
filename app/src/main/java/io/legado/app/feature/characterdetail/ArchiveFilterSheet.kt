@@ -1,5 +1,12 @@
 package io.legado.app.feature.characterdetail
 
+import io.legado.app.ui.widget.components.*
+import io.legado.app.ui.widget.components.icon.AppIcons
+import io.legado.app.ui.widget.components.settingItem.TinyClickableSettingItem
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -44,8 +51,8 @@ import io.legado.app.ui.widget.components.topbar.TopBarActionButton
 internal fun ArchiveFilterAction(state: ArchiveFilterState, onClick: () -> Unit) {
     TopBarActionButton(
         onClick = onClick,
-        imageVector = Icons.Default.FilterAlt,
-        contentDescription = if (state.active) "筛选（${state.types.size + if (state.chapter != null) 1 else 0} 项）" else "筛选",
+        imageVector = AppIcons.Filter,
+        contentDescription = if (state.active) "筛选（${state.types.size + state.chapters.size} 项）" else "筛选",
     )
 }
 
@@ -55,17 +62,14 @@ internal fun ArchiveAppliedChips(
     state: ArchiveFilterState,
     label: (Int) -> String,
     onOpen: () -> Unit,
-    onChapter: () -> Unit,
+    onChapter: (Int) -> Unit,
     onType: (String) -> Unit,
 ) {
     if (!state.active) return
-    val chapter = state.chapter
     LazyRow(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (chapter != null) {
-            item(key = "chapter") {
-                InputChip(selected = true, onClick = onChapter, modifier = Modifier.testTag("filter-chapter-chip"),
-                    label = { AppText("${label(chapter)} ×", maxLines = 1) })
-            }
+        items(state.chapters.sorted(), key = { "chapter-$it" }) { chapter ->
+            InputChip(selected = true, onClick = { onChapter(chapter) }, modifier = Modifier.testTag("filter-chapter-chip"),
+                label = { AppText("${label(chapter)} ×", maxLines = 1) })
         }
         items(state.types.sorted(), key = { "type-$it" }) { type ->
             InputChip(selected = true, onClick = { onType(type) }, label = { AppText(type) },
@@ -77,97 +81,95 @@ internal fun ArchiveAppliedChips(
     }
 }
 
-/**
- * 草稿筛选：选章是单选弹层（可搜章号/标题），类型是多选；取消/遮罩/返回完全放弃草稿，
- * 只有「查看 N 人」才提交。千章目录不进横向 chip。
- */
 @Composable
 internal fun ArchiveFilterSheet(
-    roster: ArchiveRoster,
-    chapterLabel: (Int) -> String,
-    initial: ArchiveFilterState,
-    onDismiss: () -> Unit,
-    visible: (String) -> Boolean = { true },
-    onConfirm: (ArchiveFilterState) -> Unit,
+    roster: ArchiveRoster, chapterLabel: (Int) -> String, initial: ArchiveFilterState,
+    onDismiss: () -> Unit, visible: (String) -> Boolean = { true }, onConfirm: (ArchiveFilterState) -> Unit,
 ) {
     var draft by remember(roster.scope, initial) { mutableStateOf(initial) }
     var picking by remember { mutableStateOf(false) }
+    var choosingTypes by remember { mutableStateOf(false) }
     AppModalBottomSheet(show = true, onDismissRequest = onDismiss, modifier = Modifier.testTag("archive-filter"),
+        startAction = { IconButton(onDismiss, Modifier.testTag("filter-close")) { Icon(Icons.Default.Close, "关闭") } },
         title = stringResource(R.string.roster_filter)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                AppText("章节", style = LegadoTheme.typography.titleSmall)
-                AppText("全部章节含手工、无图与未配音的人；单章按本源名册。", style = LegadoTheme.typography.bodySmall)
-            }
-            FilledTonalButton(onClick = { picking = true }, modifier = Modifier.testTag("filter-pick-chapter")) {
-                AppText(draft.chapter?.let(chapterLabel) ?: stringResource(R.string.roster_any))
-            }
-        }
-        AppText(stringResource(R.string.roster_type), Modifier.padding(top = 12.dp), style = LegadoTheme.typography.titleSmall)
-        AppText("空选或全选都视为全部；按当前有效类型（人工优先）。", style = LegadoTheme.typography.bodySmall)
-        LazyRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(roster.types, key = { it }) { type ->
-                FilterChip(selected = type in draft.types, onClick = { draft = draft.toggleType(type) },
-                    label = { AppText(type) }, modifier = Modifier.testTag("filter-chip-$type"))
-            }
-        }
-        if (ArchiveFilter.chapterLost(roster, draft)) {
-            val removed = requireNotNull(draft.chapter)
-            AppText("第 ${removed + 1} 章已不在当前来源名册里，请换一章或看全部。",
-                color = LegadoTheme.colorScheme.error, style = LegadoTheme.typography.bodySmall)
-        }
-        val count = ArchiveFilter.count(roster, draft, visible)
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onDismiss, modifier = Modifier.testTag("filter-cancel")) { AppText(stringResource(R.string.roster_cancel)) }
-            TextButton(onClick = { draft = draft.cleared() }, modifier = Modifier.testTag("filter-reset")) { AppText(stringResource(R.string.roster_reset)) }
-            FilledTonalButton(modifier = Modifier.weight(1f).testTag("filter-confirm"), onClick = { onConfirm(draft) }) {
-                AppText(stringResource(R.string.roster_count, count))
-            }
-        }
+        TinyClickableSettingItem(title = "章节", modifier = Modifier.testTag("filter-pick-chapter"),
+            description = when (draft.chapters.size) {
+                0 -> "全部章节"
+                1 -> chapterLabel(draft.chapters.single())
+                else -> "已选 ${draft.chapters.size} 章"
+            }, onClick = { picking = true })
+        TinyClickableSettingItem(title = stringResource(R.string.roster_type), modifier = Modifier.testTag("filter-types"),
+            trailingContent = {
+                androidx.compose.material3.Surface(shape = RoundedCornerShape(8.dp), color = LegadoTheme.colorScheme.surfaceContainerHigh) {
+                    AppText(draft.types.joinToString("、").ifEmpty { "全部" }, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = LegadoTheme.typography.bodySmall)
+                }
+            }, onClick = { choosingTypes = true })
+        if (ArchiveFilter.chapterLost(roster, draft)) AppText("部分章节已移除，请重新选章。", color = LegadoTheme.colorScheme.error)
+        SheetSaveRow(stringResource(R.string.roster_count, ArchiveFilter.count(roster, draft, visible)), "filter-confirm") { onConfirm(draft) }
     }
-    if (picking) ChapterPickSheet(roster.chapters, chapterLabel, draft.chapter,
-        dismiss = { picking = false }) { chapter ->
-        draft = draft.withChapter(chapter)
-        picking = false
+    if (picking) ChapterPickSheet(roster.chapters, chapterLabel, draft.chapters, { picking = false }) {
+        draft = draft.copy(chapters = it); picking = false
+    }
+    if (choosingTypes) {
+        var pending by remember { mutableStateOf(draft) }
+        val types = listOf("核心", "路人", "特殊")
+        val all = pending.types.isEmpty() || pending.types.containsAll(types)
+        AppModalBottomSheet(true, { choosingTypes = false }, title = "角色类型") {
+            PickCard("全部", all) { pending = pending.copy(types = emptySet()) }
+            types.forEach { name ->
+                PickCard(name, name in pending.types, Modifier.testTag("filter-chip-$name")) { pending = pending.toggleType(name) }
+            }
+            SheetSaveRow("可多选", "types-commit", confirm = true) {
+                draft = if (all) pending.copy(types = emptySet()) else pending
+                choosingTypes = false
+            }
+        }
     }
 }
 
-/** 独立选章弹层：可搜章号、短标与标题，懒加载并带快滚；定位已选。 */
+/** 筛选与生图共用视觉，不共用候选范围、选择数和提交动作。 */
 @Composable
 internal fun ChapterPickSheet(
-    chapters: List<Int>,
-    chapterLabel: (Int) -> String,
-    selected: Int?,
-    dismiss: () -> Unit,
-    allOption: Boolean = true,
-    title: String = stringResource(R.string.roster_pick),
-    pick: (Int?) -> Unit,
+    chapters: List<Int>, chapterLabel: (Int) -> String, selected: Set<Int>, dismiss: () -> Unit,
+    single: Boolean = false, title: String = stringResource(R.string.roster_pick), pick: (Set<Int>) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    var pending by remember(chapters, selected) { mutableStateOf(selected.intersect(chapters.toSet())) }
     val labels = remember(chapters, chapterLabel) { chapters.associateWith(chapterLabel) }
     val hits = remember(labels, query) {
-        chapters.filter { chapter ->
-            query.isBlank() || "${chapter + 1}".contains(query.trim()) ||
-                labels.getValue(chapter).contains(query.trim(), ignoreCase = true)
-        }
+        val key = query.trim()
+        chapters.filter { key.isEmpty() || (it + 1).toString().contains(key) || labels.getValue(it).contains(key, true) }
     }
-    AppModalBottomSheet(show = true, onDismissRequest = dismiss, modifier = Modifier.testTag("chapter-pick"), title = title) {
-        SearchBar(Modifier.fillMaxWidth(), query = query, onQueryChange = { query = it }, placeholder = stringResource(R.string.roster_hint))
-        if (allOption) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { pick(null) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            AppText(if (selected == null) "● 全部章节" else "○ 全部章节")
+    val all = hits.isNotEmpty() && pending.containsAll(hits)
+    AppModalBottomSheet(show = true, onDismissRequest = dismiss, modifier = Modifier.testTag("chapter-pick"), animateContentSize = false) {
+        PickToolbar(title, pending.size, { if (pending.isEmpty()) dismiss() else pending = emptySet() }, all,
+            if (single) null else ({ pending = if (all) pending - hits.toSet() else pending + hits }))
+        if (pending.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(pending.sorted(), key = { it }) { n ->
+                InputChip(selected = true, onClick = { pending = pending - n }, label = { AppText("第${n+1}章 ×") })
+            }
+        }
+        SearchBar(Modifier.fillMaxWidth().padding(bottom = 8.dp), query = query, onQueryChange = { query = it },
+            autoFocus = false, shape = RoundedCornerShape(12.dp), placeholder = stringResource(R.string.roster_hint))
+        val scroll = rememberLazyListState()
+        LaunchedEffect(hits) {
+            if (hits.isNotEmpty()) scroll.scrollToItem(if (query.isBlank()) hits.indexOf(selected.minOrNull()).coerceAtLeast(0) else 0)
         }
         if (hits.isEmpty()) AppText("没有匹配的章节", Modifier.padding(12.dp))
-        val scroll = rememberLazyListState()
-        LaunchedEffect(hits, selected) {
-            if (hits.isNotEmpty()) scroll.scrollToItem(if (query.isBlank() && selected != null) hits.indexOf(selected).coerceAtLeast(0) else 0)
-        }
-        FastScrollLazyColumn(Modifier.fillMaxWidth().weight(1f,fill=false).heightIn(max = 420.dp), state = scroll) {
-            items(hits, key = { it }) { chapter ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("chapter-$chapter").clickable { pick(chapter) }
-                    .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    AppText("${if (chapter == selected) "●" else "○"} ${chapter + 1} · ${labels.getValue(chapter)}", maxLines = 2)
+        FastScrollLazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp), state = scroll) {
+            items(hits, key = { it }) { n ->
+                PickCard("${n + 1} · ${labels.getValue(n)}", n in pending, Modifier.testTag("chapter-$n")) {
+                    pending = when {
+                        n in pending -> pending - n
+                        single -> setOf(n)
+                        else -> pending + n
+                    }
                 }
             }
+        }
+        if (!single || pending.isNotEmpty()) SheetSaveRow(if (single) "确认使用本章画风" else "空选为全部章节", "chapters-commit", single) {
+            pick(pending)
         }
     }
 }

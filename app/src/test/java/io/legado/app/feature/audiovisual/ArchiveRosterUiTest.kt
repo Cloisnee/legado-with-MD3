@@ -97,11 +97,11 @@ class ArchiveRosterUiTest {
                 val selected = types.filterIndexed { i,_ -> mask and (1 shl i) != 0 }.toSet()
                 val expected = raw.filter { (n == 0 || n.toString() in it[3].split(',')) &&
                     (mask == 0 || it[2] in selected) }.map { it[0] }
-                compose.runOnIdle { filter.value = ArchiveFilterState(if (n==0) null else n-1, selected) }
+                compose.runOnIdle { filter.value = ArchiveFilterState(if (n==0) emptySet() else setOf(n-1), selected) }
                 assertEquals("$engine $tag chapter=$n mask=$mask",expected,visible(tag))
                 checked++
             }
-            compose.runOnIdle { filter.value=ArchiveFilterState(0,setOf("核心")) }
+            compose.runOnIdle { filter.value=ArchiveFilterState(setOf(0),setOf("核心")) }
             assertEquals(listOf("0","4"),visible(tag))
             compose.onNodeWithText("赵宴月").assertExists()
             compose.onNodeWithText("赵董事长").assertExists()
@@ -117,10 +117,12 @@ class ArchiveRosterUiTest {
 
     @Test fun archiveSearchAndDraftAreLocalWhileCommittedScopeAndMissingChapterAreShared() {
         show("md3")
-        compose.runOnIdle { filter.value = ArchiveFilterState(0,setOf("核心")) }
+        compose.runOnIdle { filter.value = ArchiveFilterState(setOf(0),setOf("核心")) }
         compose.onNodeWithContentDescription("筛选（2 项）").performClick()
-        compose.onNodeWithTag("filter-reset").performClick()
-        compose.onNodeWithTag("filter-cancel").performClick()
+        compose.onNodeWithTag("filter-types").performClick()
+        compose.onNodeWithTag("filter-chip-路人").performClick()
+        compose.onNodeWithTag("types-commit").performClick()
+        compose.onNodeWithTag("filter-close").performClick()
         assertEquals(listOf("0","4"),visible("archive-list"))
         compose.onNodeWithContentDescription("搜索").performClick()
         compose.onNode(hasSetTextAction()).performTextReplacement("董事")
@@ -154,22 +156,28 @@ class ArchiveRosterUiTest {
         compose.onNode(hasSetTextAction()).performTextReplacement("归家")
         compose.onNodeWithTag("chapter-1198").assertExists()
         compose.onNodeWithTag("chapter-1199").performClick()
+        assertTrue(picked.isEmpty())
+        compose.onNodeWithTag("chapters-commit").performClick()
+        compose.onNodeWithTag("filter-types").performClick()
         compose.onNodeWithTag("filter-chip-核心").performClick()
+        compose.onNodeWithTag("types-commit").performClick()
         assertTrue(picked.isEmpty())
         compose.onNodeWithTag("filter-confirm").performClick()
-        compose.runOnIdle { assertEquals(listOf(ArchiveFilterState(1199,setOf("核心"))),picked) }
+        compose.runOnIdle { assertEquals(listOf(ArchiveFilterState(setOf(1199),setOf("核心"))),picked) }
     }
 
     @Test fun manualGenerationRequiresAnIndependentPlannedChapterAndFilterNeverEnqueues() {
         val settings = AppUiConfiguration(appShell=AppShellSettings(composeEngine="md3",themeMode="1"))
         val state = AudioVisualUiState(key=ChapterKey(scope.bookKey,"url",scope.sourceKey,null),
-            portraits=portraits,roster=roster,filter=ArchiveFilterState(0,setOf("核心")),
+            portraits=portraits,roster=roster,filter=ArchiveFilterState(setOf(0),setOf("核心")),
             portraitTargets=persistentListOf(5,7),hasImageModels=true)
         compose.setContent { AppTheme(settings) { AlbumScreen(state,false,{},{},{},{ events += it }) } }
         compose.onAllNodesWithText("生图")[0].performClick()
         assertTrue(events.all { it == PlanIntent.Expand(null) })
         compose.onNodeWithTag("chapter-0").assertDoesNotExist()
         compose.onNodeWithTag("chapter-5").performClick()
+        compose.runOnIdle { assertTrue(events.all { it == PlanIntent.Expand(null) }) }
+        compose.onNodeWithTag("chapters-commit").performClick()
         compose.runOnIdle {
             assertEquals(listOf(PlanIntent.GeneratePortrait("0",5)),events.filterNot { it == PlanIntent.Expand(null) })
         }

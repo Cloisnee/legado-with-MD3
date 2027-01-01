@@ -1,5 +1,6 @@
 package io.legado.app.feature.characterdetail
 
+import androidx.compose.animation.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
@@ -173,18 +174,18 @@ internal fun BookCharacterArchiveScreen(
                     )
                     if (roster != null) ArchiveFilterAction(state.filter, onClick = { filtering = true })
                 },
+                bottomContent = {
+                    AnimatedVisibility(search, Modifier.adaptiveHorizontalPadding(),
+                        enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                        SearchBar(query = query, onQueryChange = { query = it }, placeholder = "搜索人物/编号/别名/声线")
+                    }
+                },
             )
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).adaptiveHorizontalPadding()) {
-            if (search) SearchBar(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                query = query,
-                onQueryChange = { query = it },
-                placeholder = "搜索人物/编号/别名/声线",
-            )
             ArchiveAppliedChips(state.filter, chapterLabel, onOpen = { filtering = true },
-                onChapter = { roster?.let { commit(it.scope, state.filter.withChapter(null)) } }, onType = { type ->
+                onChapter = { ch -> roster?.let { commit(it.scope, state.filter.copy(chapters = state.filter.chapters - ch)) } }, onType = { type ->
                     roster?.let { commit(it.scope, state.filter.withoutType(type)) }
                 })
             if (roster != null && ArchiveFilter.chapterLost(roster, state.filter)) {
@@ -200,7 +201,7 @@ internal fun BookCharacterArchiveScreen(
                 else if (filtered.isEmpty()) item {
                     val reason = when {
                         state.rows.isEmpty() -> "暂无人物档案"
-                        roster != null && ArchiveFilter.chapterLost(roster, state.filter) -> "已选章节已移除，没有可显示的人"
+                        roster != null && filtered.isEmpty() && ArchiveFilter.chapterLost(roster, state.filter) -> "已选章节已移除，没有可显示的人"
                         else -> "没有符合筛选的人物档案"
                     }
                     AppText(reason, Modifier.padding(12.dp))

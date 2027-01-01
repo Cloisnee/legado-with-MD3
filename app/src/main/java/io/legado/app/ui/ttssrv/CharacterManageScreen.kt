@@ -2,7 +2,6 @@ package io.legado.app.ui.ttssrv
 
 import android.app.Application
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -202,8 +201,8 @@ fun CharacterManageScreen(
                     AnimatedVisibility(
                         modifier = Modifier.adaptiveHorizontalPadding(),
                         visible = searchMode,
-                        enter = fadeIn(tween(180)) + expandVertically(tween(180)),
-                        exit = fadeOut(tween(180)) + shrinkVertically(tween(180)),
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
                     ) {
                         SearchBar(
                             query = query,

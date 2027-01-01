@@ -1,5 +1,13 @@
 package io.legado.app.ui.ttssrv
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import io.legado.app.data.repository.RaVoiceAuditionRepository
+import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import io.legado.app.ui.widget.components.PickCard
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -71,12 +79,17 @@ fun VoiceTagPickerSheet(
     ) {
         val req = request
         if (req != null) {
+            val context = LocalContext.current
+            val auditions = org.koin.compose.koinInject<RaVoiceAuditionRepository>()
+            val scope = rememberCoroutineScope()
+            var job by remember { mutableStateOf<Job?>(null) }
+            DisposableEffect(request, show) { onDispose { job?.cancel(); auditions.release() } }
             val expected = repo.expectedVoicePrefix(req.roletype, req.gender, req.age)
             Column(modifier = Modifier.fillMaxWidth()) {
                 SearchBar(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                        .padding(bottom = 8.dp),
                     query = query,
                     onQueryChange = { query = it },
                     placeholder = "搜索声线标签（期望前缀：$expected）",
@@ -119,13 +132,17 @@ fun VoiceTagPickerSheet(
                                 }
                             }
                             items(showList, key = { "vp_$it" }) { tag ->
-                                TinyClickableSettingItem(
-                                    title = tag,
-                                    onClick = {
-                                        req.onPicked(tag)
-                                        onDismiss()
-                                    },
-                                )
+                                PickCard(tag, checked = false, listen = {
+                                    job?.cancel()
+                                    auditions.release()
+                                    job = scope.launch {
+                                        val result = auditions.audition(tag, "你好，这是一段声线试听。")
+                                        if (result is RaVoiceAuditionRepository.Outcome.Failed) context.toastOnUi(result.message)
+                                    }
+                                }) {
+                                    req.onPicked(tag)
+                                    onDismiss()
+                                }
                             }
                         }
                     }

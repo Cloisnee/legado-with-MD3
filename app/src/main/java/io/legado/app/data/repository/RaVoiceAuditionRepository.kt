@@ -1,5 +1,6 @@
 package io.legado.app.data.repository
 
+import kotlinx.coroutines.ensureActive
 import io.legado.app.help.readaloud.voice.AiVoiceLineSynthesizer
 
 import android.app.Application
@@ -69,7 +70,9 @@ class RaVoiceAuditionRepository(
     private suspend fun play(path: String, source: String): Outcome {
         return try {
             withContext(Dispatchers.IO) {
+                val caller = kotlinx.coroutines.currentCoroutineContext()
                 synchronized(playerLock) {
+                    caller.ensureActive()
                     val current = player ?: MediaPlayer().also { player = it }
                     current.reset()
                     current.setDataSource(path)

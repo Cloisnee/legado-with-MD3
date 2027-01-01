@@ -1,5 +1,8 @@
 package io.legado.app.ui.ttssrv
 
+import io.legado.app.ui.widget.components.SheetSaveRow
+import io.legado.app.ui.widget.components.PickCard
+import io.legado.app.ui.widget.components.settingItem.TinyDropdownSettingItem
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -159,62 +162,9 @@ private fun uploadTag(context: android.content.Context, a: AudioLibrary.AudioAss
     if (isUploadedNow(context, a)) "已上传" else "未上传"
 
 @Composable
-private fun FilterChipRow(
-    title: String,
-    options: List<Pair<String, String?>>,
-    selected: String?,
-    onSelect: (String?) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp),
-    ) {
-        AppText(
-            text = title,
-            style = LegadoTheme.typography.labelMedium,
-            color = LegadoTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(vertical = 6.dp),
-        )
-        // ⑧ 等大矩形标签：宽度＝「一行四个」的平均宽（右侧留 1 个间距富余，不撑满左右边界）；
-        //    R 角/上下高度对齐「音频编辑页·使用正则」小标签（12dp 圆角 + 垂直 8dp + labelMediumEmphasized）
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val gap = 8.dp
-            val itemWidth = (maxWidth - gap * 4) / 4
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(gap),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                options.forEach { (label, value) ->
-                    val sel = selected == value
-                    Box(
-                        modifier = Modifier
-                            .width(itemWidth)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (sel) LegadoTheme.colorScheme.primaryContainer
-                                else LegadoTheme.colorScheme.onSheetContent,
-                            )
-                            .selectable(
-                                selected = sel,
-                                role = Role.RadioButton,
-                                onClick = { onSelect(value) },
-                            )
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AppText(
-                            text = label,
-                            style = LegadoTheme.typography.labelMediumEmphasized,
-                            maxLines = 1,
-                            color = if (sel) LegadoTheme.colorScheme.onPrimaryContainer
-                            else LegadoTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-        }
-    }
+private fun AudioFilterRow(title: String, options: List<Pair<String, String?>>, selected: String?, onSelect: (String?) -> Unit) {
+    TinyDropdownSettingItem(title, selected.orEmpty(), displayEntries = options.map { it.first }.toTypedArray(),
+        entryValues = options.map { it.second.orEmpty() }.toTypedArray()) { onSelect(it.ifEmpty { null }) }
 }
 
 @Composable
@@ -514,35 +464,46 @@ fun AudioLibraryScreen(
         onDismissRequest = { filterSheet = false },
         title = "筛选",
     ) {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            FilterChipRow(
+        var source by remember(filterSheet) { mutableStateOf(fltSource) }
+        var rule by remember(filterSheet) { mutableStateOf(fltRule) }
+        var mod by remember(filterSheet) { mutableStateOf(fltMod) }
+        var upload by remember(filterSheet) { mutableStateOf(fltUpload) }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            AudioFilterRow(
                 title = "来源",
                 options = listOf(
                     "全部" to null, "远程" to "remote", "合成" to "generated", "本地" to "local",
                 ),
-                selected = fltSource,
-                onSelect = { fltSource = it },
+                selected = source,
+                onSelect = { source = it },
             )
-            FilterChipRow(
+            AudioFilterRow(
                 title = "规则",
                 options = listOf(
                     "全部" to null, "正则" to "regex", "词林" to "net", "未填" to "unset",
                 ),
-                selected = fltRule,
-                onSelect = { fltRule = it },
+                selected = rule,
+                onSelect = { rule = it },
             )
-            FilterChipRow(
+            AudioFilterRow(
                 title = "修改",
                 options = listOf("全部" to null, "已修改" to "modified", "未修改" to "unmodified"),
-                selected = fltMod,
-                onSelect = { fltMod = it },
+                selected = mod,
+                onSelect = { mod = it },
             )
-            FilterChipRow(
+            AudioFilterRow(
                 title = "上传",
                 options = listOf("全部" to null, "已上传" to "uploaded", "未上传" to "not"),
-                selected = fltUpload,
-                onSelect = { fltUpload = it },
+                selected = upload,
+                onSelect = { upload = it },
             )
+        }
+        SheetSaveRow {
+            fltSource = source
+            fltRule = rule
+            fltMod = mod
+            fltUpload = upload
+            filterSheet = false
         }
     }
 
@@ -1085,19 +1046,11 @@ private fun AudioMoveSheet(
         show = show,
         onDismissRequest = onDismiss,
         title = "移动音频：$count 条",
-        endAction = {
-            MediumTonalButton(
-                onClick = onConfirm,
-                icon = Icons.Default.Check,
-                contentDescription = "移动",
-            )
-        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(modifier = Modifier.fillMaxWidth()) {
@@ -1130,6 +1083,7 @@ private fun AudioMoveSheet(
                 }
             }
         }
+        SheetSaveRow(onSave = onConfirm)
     }
 }
 
@@ -1253,55 +1207,17 @@ private fun AudioMergeFollowSheet(
         show = show,
         onDismissRequest = onDismiss,
         title = "合并跟随：${items.size} 条",
-        endAction = {
-            MediumTonalButton(
-                onClick = onConfirm,
-                icon = Icons.Default.Check,
-                contentDescription = "合并",
-            )
-        },
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             AppText(
-                text = "勾选要跟随的目标（单选）。其余音频的「名称 + 词模式词 + 别名」将并入目标的匹配规则（词模式），随后连文件删除其余音频。",
+                text = "点选要跟随的目标（单选）。其余音频的「名称 + 词模式词 + 别名」将并入目标的匹配规则（词模式），随后连文件删除其余音频。",
                 style = LegadoTheme.typography.labelSmall,
                 color = LegadoTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
             )
             items.forEach { a ->
-                val checked = a.id == targetId
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onTargetChange(if (checked) null else a.id) }
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AppCheckbox(
-                        checked = checked,
-                        onCheckedChange = null,
-                        includeStateSemantics = false,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    AppText(
-                        text = a.name,
-                        style = LegadoTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    SmallPlainButton(
-                        onClick = { onPreview(a) },
-                        icon = if (playingId == a.id) Icons.Default.Stop else Icons.Default.PlayArrow,
-                        contentDescription = "试听",
-                    )
+                PickCard(a.name, a.id == targetId, playing = playingId == a.id, listen = { onPreview(a) }) {
+                    onTargetChange(a.id)
                 }
             }
             // P1.5：警告文案合并一处（正则关闭提示 + 删除提示）
@@ -1320,5 +1236,6 @@ private fun AudioMergeFollowSheet(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
             )
         }
+        SheetSaveRow(onSave = onConfirm)
     }
 }

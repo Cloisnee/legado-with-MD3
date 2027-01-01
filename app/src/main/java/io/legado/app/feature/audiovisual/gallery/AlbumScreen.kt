@@ -79,7 +79,7 @@ internal fun AlbumScreen(state: AudioVisualUiState, shots: Boolean, back: () -> 
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (!shots && roster != null) ArchiveAppliedChips(state.filter, chapterLabel, onOpen = { filtering = true },
-                onChapter = { commit(state.filter.withChapter(null)) }, onType = { commit(state.filter.withoutType(it)) })
+                onChapter = { commit(state.filter.copy(chapters = state.filter.chapters - it)) }, onType = { commit(state.filter.withoutType(it)) })
             if (!shots && roster != null && ArchiveFilter.chapterLost(roster,state.filter)) {
                 Text(androidx.compose.ui.res.stringResource(io.legado.app.R.string.roster_missing),
                     Modifier.fillMaxWidth().clickable { filtering = true }.padding(12.dp))
@@ -255,8 +255,8 @@ private fun AlbumContent(state: AudioVisualUiState, shots: Boolean, open: (Strin
             }
         } else ChapterPickSheet(state.portraitTargets,
             { number -> state.chapters[number] ?: io.legado.app.utils.ChapterLabels.of(null, number) },
-            selected = null, dismiss = { generating = null }, allOption = false, title = title) { target ->
-            if (target != null) send(PlanIntent.GeneratePortrait(person, target))
+            selected = emptySet(), dismiss = { generating = null }, single = true, title = title) { chosen ->
+            send(PlanIntent.GeneratePortrait(person, chosen.single()))
             generating = null
         }
     }

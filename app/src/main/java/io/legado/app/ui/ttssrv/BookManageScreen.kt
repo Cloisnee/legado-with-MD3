@@ -1,11 +1,14 @@
 package io.legado.app.ui.ttssrv
 
+import io.legado.app.ui.widget.components.settingItem.TinyDropdownSettingItem
+import io.legado.app.ui.widget.components.settingItem.TinySettingItem
+import io.legado.app.ui.widget.components.SheetSaveRow
+import io.legado.app.ui.widget.components.card.TextCard
 import android.app.Application
 import io.legado.app.feature.audiovisual.AudioVisualRoute
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -250,8 +253,8 @@ fun BookManageScreen(
                     AnimatedVisibility(
                         modifier = Modifier.adaptiveHorizontalPadding(),
                         visible = searchMode && hostTab == 1,
-                        enter = fadeIn(tween(180)) + expandVertically(tween(180)),
-                        exit = fadeOut(tween(180)) + shrinkVertically(tween(180)),
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
                     ) {
                         SearchBar(
                             query = query,
@@ -828,160 +831,42 @@ fun BookManageScreen(
         onDismissRequest = { newCharDialog = false },
         title = "新增人物",
     ) {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-            ) {
-                AppTextField(
-                    value = ncName,
-                    onValueChange = { ncName = it },
-                    label = "主名",
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            AppTextField(value = ncName, onValueChange = { ncName = it }, label = "主名", singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
+            val roles = arrayOf("核心", "路人", "特殊")
+            val genders = arrayOf("男", "女")
+            TinyDropdownSettingItem("类型", ncRole, displayEntries = roles, entryValues = roles) {
+                if (it != ncRole) ncVoice = ""
+                ncRole = it
             }
-            SmallChoiceRow(
-                label = "类型",
-                options = listOf("核心", "特殊", "路人"),
-                selected = ncRole,
-                onSelect = { ncRole = it },
-            )
-            SmallChoiceRow(
-                label = "性别",
-                options = listOf("男", "女"),
-                selected = ncGender,
-                onSelect = { ncGender = it },
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AppText(
-                    text = "声线",
-                    style = LegadoTheme.typography.labelSmall,
-                    modifier = Modifier.width(52.dp),
-                )
-                BmVoiceChip(ncVoice) {
-                    val age = when {
-                        ncRole == "特殊" -> "系统"
-                        ncGender == "女" -> "女青年"
-                        else -> "男青年"
-                    }
-                    bmPicker = VoiceTagPickRequest(ncRole, ncGender, age, "选择声线") {
-                        ncVoice = it
-                    }
-                }
+            TinyDropdownSettingItem("性别", ncGender, displayEntries = genders, entryValues = genders) {
+                if (it != ncGender) ncVoice = ""
+                ncGender = it
             }
-            TinyClickableSettingItem(
-                title = "创建并标记",
-                onClick = {
-                    val ch = state.selectedChapter
-                    val nm = ncName.trim()
-                    if (ch == null || nm.isEmpty()) {
-                        context.toastOnUi("主名不能为空")
-                        return@TinyClickableSettingItem
-                    }
-                    val finalName = io.legado.app.domain.gateway.RoleWords.clean(nm)
-                    val targets = (tagPanelFor ?: emptyList()).toList()
-                    newCharDialog = false
-                    vm.createCharacter(finalName, ncRole, ncGender, ncVoice, ch) { id, createdName ->
-                        applySpeakerTo(targets, createdName, id)
-                    }
-                },
-            )
+            TinySettingItem(title = "声线", trailingContent = {
+                TextCard(text = ncVoice.ifBlank { "未设置" }, backgroundColor = LegadoTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = LegadoTheme.colorScheme.onSurface)
+            }, onClick = {
+                bmPicker = VoiceTagPickRequest(ncRole, ncGender, if (ncRole == "特殊") "系统" else "青年", "选择声线") { ncVoice = it }
+            })
+        }
+        SheetSaveRow("保存后创建并标记所选台词") {
+            val ch = state.selectedChapter
+            val name = io.legado.app.domain.gateway.RoleWords.clean(ncName.trim())
+            if (ch == null || name.isEmpty()) {
+                context.toastOnUi("主名不能为空")
+                return@SheetSaveRow
+            }
+            val targets = tagPanelFor.orEmpty().toList()
+            newCharDialog = false
+            vm.createCharacter(name, ncRole, ncGender, ncVoice, ch) { id, createdName ->
+                applySpeakerTo(targets, createdName, id)
+            }
         }
     }
 }
 
-// ---------------- 组件 ----------------
-
-@Composable
-private fun SmallChoiceRow(
-    label: String,
-    options: List<String>,
-    selected: String,
-    onSelect: (String) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AppText(
-            text = label,
-            style = LegadoTheme.typography.labelSmall,
-            modifier = Modifier.width(52.dp),
-        )
-        options.forEach { opt ->
-            SmallChoiceTag(
-                text = opt,
-                selected = opt == selected,
-                onClick = { onSelect(opt) },
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-        }
-    }
-}
-
-@Composable
-private fun BmVoiceChip(voice: String, onClick: () -> Unit) {
-    val active = voice.isNotBlank()
-    val bg = if (active) {
-        LegadoTheme.colorScheme.primary.copy(alpha = 0.12f)
-    } else {
-        LegadoTheme.colorScheme.surfaceVariant
-    }
-    val fg = if (active) {
-        LegadoTheme.colorScheme.primary
-    } else {
-        LegadoTheme.colorScheme.onSurfaceVariant
-    }
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-    ) {
-        AppText(
-            text = voice.ifBlank { "未设置" },
-            style = LegadoTheme.typography.labelSmall,
-            color = fg,
-        )
-    }
-}
-
-@Composable
-private fun SmallChoiceTag(text: String, selected: Boolean, onClick: () -> Unit) {
-    val bg = if (selected) {
-        LegadoTheme.colorScheme.primary
-    } else {
-        LegadoTheme.colorScheme.surfaceVariant
-    }
-    val fg = if (selected) {
-        LegadoTheme.colorScheme.onPrimary
-    } else {
-        LegadoTheme.colorScheme.onSurfaceVariant
-    }
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-    ) {
-        AppText(
-            text = text,
-            style = LegadoTheme.typography.labelSmall,
-            color = fg,
-        )
-    }
-}
 @Composable
 internal fun CinemaActions(embedded: Boolean, tab: Int, onSearch: () -> Unit, onRerun: () -> Unit) {
     if (tab == 1) TopBarActionButton(onClick = onSearch, imageVector = Icons.Default.Search, contentDescription = "搜索")

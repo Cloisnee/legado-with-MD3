@@ -32,14 +32,12 @@ data class ArchiveRoster(
     }
 }
 
-/** 已提交条件：`chapter == null` 表示全部章节，[types] 为空表示全部类型。 */
+/** 空集合表示不限章节（含手工卡），非空取所选有效名册并集。 */
 data class ArchiveFilterState(
-    val chapter: Int? = null,
+    val chapters: Set<Int> = emptySet(),
     val types: Set<String> = emptySet(),
 ) {
-    val active: Boolean get() = chapter != null || types.isNotEmpty()
-
-    fun withChapter(value: Int?): ArchiveFilterState = copy(chapter = value)
+    val active: Boolean get() = chapters.isNotEmpty() || types.isNotEmpty()
 
     fun toggleType(value: String): ArchiveFilterState =
         copy(types = if (value in types) types - value else types + value)
@@ -53,9 +51,9 @@ object ArchiveFilter {
     /** 结果 = 当前可见卡 ∩ 章节集合 ∩（类型并集）；空选视为全部。顺序沿用名册卡号。 */
     fun apply(roster: ArchiveRoster, state: ArchiveFilterState, query: (String) -> Boolean = { true }): List<String> {
         // 已选章被移除时不回退到全部，页面另给换章提示，避免把 0 人画成整本。
-        val ids = roster.idsOf(state.chapter)
+        val ids = if (state.chapters.isEmpty()) null else state.chapters.flatMapTo(hashSetOf()) { roster.chapterIds[it].orEmpty() }
         val types = state.types
-        return roster.people.filter { it in ids && (types.isEmpty() || roster.typeOf[it] in types) && query(it) }
+        return roster.people.filter { (ids == null || it in ids) && (types.isEmpty() || roster.typeOf[it] in types) && query(it) }
     }
 
     fun count(roster: ArchiveRoster, state: ArchiveFilterState, query: (String) -> Boolean = { true }): Int =
@@ -63,7 +61,7 @@ object ArchiveFilter {
 
     /** 已选章被移除或换源后不在名册里：页面要明确提示换章，不能静默显示 0 人。 */
     fun chapterLost(roster: ArchiveRoster, state: ArchiveFilterState): Boolean =
-        state.chapter != null && state.chapter !in roster.chapterIds
+        state.chapters.any { it !in roster.chapterIds }
 
 }
 
