@@ -136,7 +136,7 @@ class TtsServerCenterRepository(private val app: Application) {
             for (g in 0 until arr.length()) {
                 val grp = arr.optJSONObject(g) ?: continue
                 val name = grp.optJSONObject("group")?.optString("name") ?: "未命名分组"
-                val gid = grp.optJSONObject("group")?.optLong("id") ?: 0L
+                val gid = grp.optJSONObject("group")?.localVoiceId() ?: 0L
                 val list = grp.optJSONArray("list") ?: JSONArray()
                 val entries = buildList {
                     for (i in 0 until list.length()) {
@@ -147,7 +147,7 @@ class TtsServerCenterRepository(private val app: Application) {
                         val ap = cfg.optJSONObject("audioParams")
                         add(
                             EntryRow(
-                                id = e.optLong("id"),
+                                id = e.localVoiceId(),
                                 displayName = e.optString("displayName"),
                                 tag = sr.optString("tag"),
                                 tagRuleId = sr.optString("tagRuleId"),
@@ -213,7 +213,8 @@ class TtsServerCenterRepository(private val app: Application) {
             if (!needFreeze) return@runCatching 0
             val file = TtsConfigStore.voicesFile(ctx)
             if (!file.exists()) return@runCatching 0
-            val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
+            val original = file.readText()
+            val arr = JSONArray(original.removePrefix("\uFEFF"))
             var frozen = 0
             for (i in 0 until arr.length()) {
                 val grp = arr.optJSONObject(i) ?: continue
@@ -230,7 +231,7 @@ class TtsServerCenterRepository(private val app: Application) {
                 gObj.put("roleType", VoiceBankRoleType.infer(gObj.optString("name"), tags))
                 frozen++
             }
-            if (frozen > 0) file.writeText(arr.toString())
+            if (frozen > 0) TtsConfigStore.publish(file, original, arr.toString())
             frozen
         }.getOrDefault(0)
     }
@@ -286,7 +287,8 @@ class TtsServerCenterRepository(private val app: Application) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val file = TtsConfigStore.pluginsFile(ctx)
-                val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
+                val original = file.readText()
+                val arr = JSONArray(original.removePrefix("\uFEFF"))
                 var hit = false
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
@@ -296,7 +298,7 @@ class TtsServerCenterRepository(private val app: Application) {
                         hit = true
                     }
                 }
-                if (hit) file.writeText(arr.toString())
+                if (hit) TtsConfigStore.publish(file, original, arr.toString())
                 hit
             }.getOrDefault(false)
         }
@@ -423,7 +425,8 @@ class TtsServerCenterRepository(private val app: Application) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val file = TtsConfigStore.pluginsFile(ctx)
-                val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
+                val original = file.readText()
+                val arr = JSONArray(original.removePrefix("\uFEFF"))
                 var hit = false
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
@@ -436,7 +439,7 @@ class TtsServerCenterRepository(private val app: Application) {
                     }
                 }
                 if (hit) {
-                    file.writeText(arr.toString())
+                    TtsConfigStore.publish(file, original, arr.toString())
                     TtsPluginEngineManager.remove(pluginId)
                 }
                 hit
@@ -450,10 +453,14 @@ class TtsServerCenterRepository(private val app: Application) {
         newId: String,
         newAuthor: String,
         newVersion: Int,
+        vars: Map<String, String>,
+        icon: String,
+        description: String,
     ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val file = TtsConfigStore.pluginsFile(ctx)
-            val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
+            val original = file.readText()
+            val arr = JSONArray(original.removePrefix("\uFEFF"))
             val finalId = newId.trim().ifBlank { oldId }
             var hit = false
             for (i in 0 until arr.length()) {
@@ -466,11 +473,14 @@ class TtsServerCenterRepository(private val app: Application) {
                     o.put("pluginId", finalId)
                     o.put("author", newAuthor)
                     o.put("version", newVersion)
+                    o.put("userVars", JSONObject(vars))
+                    o.put("iconUrl", icon)
+                    o.put("description", description)
                     hit = true
                 }
             }
             if (hit) {
-                file.writeText(arr.toString())
+                TtsConfigStore.publish(file, original, arr.toString())
                 TtsPluginEngineManager.remove(oldId)
                 if (finalId != oldId) TtsPluginEngineManager.remove(finalId)
             }
@@ -812,7 +822,8 @@ class TtsServerCenterRepository(private val app: Application) {
             if (groupName.isBlank()) return@runCatching false to "分组名不能为空"
             if (pluginId.isBlank() || pluginVoiceIds.isEmpty()) return@runCatching false to "请选择插件与声音"
             val file = TtsConfigStore.voicesFile(ctx)
-            val arr = if (file.exists()) JSONArray(file.readText().removePrefix("\uFEFF")) else JSONArray()
+            val original = if (file.exists()) file.readText() else null
+            val arr = if (original == null) JSONArray() else JSONArray(original.removePrefix("\uFEFF"))
             var grp: JSONObject? = null
             for (i in 0 until arr.length()) {
                 val g = arr.optJSONObject(i) ?: continue
@@ -825,7 +836,7 @@ class TtsServerCenterRepository(private val app: Application) {
             var inherited = false
             if (grp == null) {
                 gObj = JSONObject().apply {
-                    put("id", System.currentTimeMillis())
+                    put("id", arr.nextPoolId())
                     put("name", groupName)
                     put("order", arr.length())
                     put("roleType", roleType)
@@ -862,7 +873,6 @@ class TtsServerCenterRepository(private val app: Application) {
                     inherited = frozen != VoiceBankRoleType.normalize(roleType)
                 }
             }
-            val gid = gObj.optLong("id")
             val list = grp.optJSONArray("list") ?: JSONArray().also { grp.put("list", it) }
             // 生效类型/年龄一律按分组冻结值归一（防止"特殊↔非特殊"混用时生成 `系统01` 之类错标签）
             val effRole = VoiceBankRoleType.normalize(gObj.optString("roleType")).ifBlank { roleType }
@@ -876,7 +886,7 @@ class TtsServerCenterRepository(private val app: Application) {
                 list.optJSONObject(it)?.optJSONObject("config")?.optJSONObject("speechRule")?.optString("tag")
             }
             var serial = 1
-            val reserved = (0 until list.length()).mapTo(hashSetOf()) { list.optJSONObject(it)?.optLong("id") }
+            val reserved = (0 until list.length()).mapTo(hashSetOf()) { list.optJSONObject(it)?.localVoiceId() }
             var nextId = System.currentTimeMillis()
             var idx = 0
             pluginVoiceIds.forEach { vid ->
@@ -890,7 +900,7 @@ class TtsServerCenterRepository(private val app: Application) {
                         while (!reserved.add(nextId)) nextId++
                         put("id", nextId++)
                         put("displayName", display)
-                        put("groupId", gid)
+                        put("groupId", gObj.get("id"))
                         put("categoryPath", categoryPath)
                         put(
                             "config",
@@ -926,7 +936,7 @@ class TtsServerCenterRepository(private val app: Application) {
                 idx++
             }
             file.parentFile?.mkdirs()
-            file.writeText(arr.toString())
+            TtsConfigStore.publish(file, original, arr.toString())
             val note = if (inherited) "（沿用分组固定类型「$effRole」）" else ""
             true to "已生成 ${pluginVoiceIds.size} 条：${prefix}01…${String.format("%02d", pluginVoiceIds.size)}$note"
         }.getOrElse { false to "创建失败：${it.message ?: it.javaClass.simpleName}" }
@@ -943,23 +953,25 @@ class TtsServerCenterRepository(private val app: Application) {
     suspend fun updateVoiceEntry(
         groupId: Long, entryId: Long, tag: String,
         newName: String, newTag: String, newCategoryPath: String, newGroupId: Long,
+        newGroupName: String, newRoleType: String,
         speed: Float, volume: Float, pitch: Float,
         newData: Map<String, String>? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val file = TtsConfigStore.voicesFile(ctx)
-            val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
+            val original = file.readText()
+            val arr = JSONArray(original.removePrefix("\uFEFF"))
             var hitG = -1
             var hitI = -1
             outer@ for (gi in 0 until arr.length()) {
                 val grp = arr.optJSONObject(gi) ?: continue
-                val gid = grp.optJSONObject("group")?.optLong("id") ?: 0L
+                val gid = grp.optJSONObject("group")?.localVoiceId() ?: 0L
                 if (groupId != 0L && gid != groupId) continue
                 val list = grp.optJSONArray("list") ?: continue
                 for (i in 0 until list.length()) {
                     val e = list.optJSONObject(i) ?: continue
                     val sr = e.optJSONObject("config")?.optJSONObject("speechRule")
-                    val byId = entryId != 0L && e.optLong("id") == entryId
+                    val byId = entryId != 0L && e.localVoiceId() == entryId
                     val byTag = entryId == 0L && sr?.optString("tag") == tag
                     if (byId || byTag) {
                         hitG = gi
@@ -992,7 +1004,7 @@ class TtsServerCenterRepository(private val app: Application) {
                 )
             }
 
-            if (newGroupId != 0L && newGroupId != groupId) {
+            if (newGroupId != groupId) {
                 // 迁移分组：从原组摘除 → 追加到目标组
                 val oldItem = arr.optJSONObject(hitG)
                 val oldList = oldItem?.optJSONArray("list")
@@ -1001,22 +1013,31 @@ class TtsServerCenterRepository(private val app: Application) {
                     var target: JSONObject? = null
                     for (gi in 0 until arr.length()) {
                         val item = arr.optJSONObject(gi) ?: continue
-                        if (item.optJSONObject("group")?.optLong("id") == newGroupId) {
+                        if (item.optJSONObject("group")?.localVoiceId() == newGroupId) {
                             target = item
                             break
                         }
                     }
-                    if (target == null) return@runCatching false
-                    entry.put("groupId", newGroupId)
+                    if (newGroupId == 0L) {
+                        require(newGroupName.isNotBlank() && (0 until arr.length()).none {
+                            arr.optJSONObject(it)?.optJSONObject("group")?.optString("name") == newGroupName
+                        })
+                        val meta = JSONObject().put("id", arr.nextPoolId()).put("name", newGroupName)
+                            .put("order", arr.length()).put("roleType", VoiceBankRoleType.normalize(newRoleType))
+                        target = JSONObject().put("group", meta).put("list", JSONArray())
+                        arr.put(target)
+                    }
+                    if (target == null || target.getJSONObject("group").getString("name") != newGroupName) return@runCatching false
+                    entry.put("groupId", target.getJSONObject("group").get("id"))
                     val targetList = target.optJSONArray("list")
                         ?: JSONArray().also { target.put("list", it) }
-                    if ((0 until targetList.length()).any { targetList.optJSONObject(it)?.optLong("id") == entryId }) return@runCatching false
+                    if ((0 until targetList.length()).any { targetList.optJSONObject(it)?.localVoiceId() == entryId }) return@runCatching false
                     targetList.put(entry)
                     // 原分组变空 → 清理（避免空组残留）
                     if (oldList.length() == 0) arr.remove(hitG)
                 }
             }
-            file.writeText(arr.toString())
+            TtsConfigStore.publish(file, original, arr.toString())
             true
         }.getOrDefault(false)
     }
@@ -1031,16 +1052,17 @@ class TtsServerCenterRepository(private val app: Application) {
         runCatching {
             val file = TtsConfigStore.voicesFile(ctx)
             if (!file.exists()) return@runCatching false
-            val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
+            val original = file.readText()
+            val arr = JSONArray(original.removePrefix("\uFEFF"))
             var hit = false
             for (i in 0 until arr.length()) {
                 val g = arr.optJSONObject(i)?.optJSONObject("group") ?: continue
-                if (g.optLong("id") == groupId) {
+                if (g.localVoiceId() == groupId) {
                     g.remove("roleType")
                     hit = true
                 }
             }
-            if (hit) file.writeText(arr.toString())
+            if (hit) TtsConfigStore.publish(file, original, arr.toString())
             if (hit) ensureRoleTypesFrozen()
             hit
         }.getOrDefault(false)
@@ -1055,9 +1077,9 @@ class TtsServerCenterRepository(private val app: Application) {
                 val original = file.readText()
                 val raw = JSONArray(original.removePrefix("\uFEFF"))
                 VoiceOrderJson.rename(raw, pool, old, next, category)
-                writeOrder(file, original, raw.toString(), false)
+                TtsConfigStore.publish(file, original, raw.toString())
                 if (old in active && !setActiveVoiceBanks(active.map { if (it == old) next else it })) {
-                    writeOrder(file, raw.toString(), original, false)
+                    TtsConfigStore.publish(file, raw.toString(), original)
                     error("未能更新启用池")
                 }
             }.isSuccess
@@ -1071,7 +1093,7 @@ class TtsServerCenterRepository(private val app: Application) {
             val out = JSONArray()
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
-                if (item.optJSONObject("group")?.optLong("id") in groupIds) out.put(item)
+                if (item.optJSONObject("group")?.localVoiceId() in groupIds) out.put(item)
             }
             if (out.length() == 0) return@runCatching "未找到分组"
             val f = File(exportsDir(), "voices_group_${ts()}.json")
@@ -1080,41 +1102,11 @@ class TtsServerCenterRepository(private val app: Application) {
         }.getOrDefault("导出失败")
     }
 
-    /** 确保分组存在（不存在则新建空组，返回其 id；roleType 为冻结值，空串表示待推断） */
-    suspend fun ensureVoiceGroup(name: String, roleType: String): Long = withContext(Dispatchers.IO) {
-        val n = name.trim()
-        if (n.isEmpty()) return@withContext 0L
-        runCatching {
-            val file = TtsConfigStore.voicesFile(ctx)
-            val arr = if (file.exists()) {
-                JSONArray(file.readText().removePrefix("\uFEFF"))
-            } else {
-                JSONArray()
-            }
-            for (i in 0 until arr.length()) {
-                val grp = arr.optJSONObject(i) ?: continue
-                val gObj = grp.optJSONObject("group") ?: continue
-                if (gObj.optString("name") == n) return@runCatching gObj.optLong("id")
-            }
-            val id = System.currentTimeMillis()
-            arr.put(
-                JSONObject().apply {
-                    put(
-                        "group",
-                        JSONObject().apply {
-                            put("id", id)
-                            put("name", n)
-                            put("order", arr.length())
-                            put("roleType", VoiceBankRoleType.normalize(roleType))
-                        },
-                    )
-                    put("list", JSONArray())
-                },
-            )
-            file.parentFile?.mkdirs()
-            file.writeText(arr.toString())
-            id
-        }.getOrDefault(0L)
+    private fun JSONArray.nextPoolId(): Long {
+        val reserved = (0 until length()).mapTo(hashSetOf()) { optJSONObject(it)?.optJSONObject("group")?.localVoiceId() }
+        var id = System.currentTimeMillis()
+        while (id in reserved) id++
+        return id
     }
 
     /**
@@ -1132,17 +1124,19 @@ class TtsServerCenterRepository(private val app: Application) {
         if (keys.isEmpty()) return@withContext 0 to "未选中条目"
         runCatching {
             val file = TtsConfigStore.voicesFile(ctx)
-            val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
+            val original = file.readText()
+            val arr = JSONArray(original.removePrefix("\uFEFF"))
             val moved = ArrayList<JSONObject>()
             val touched = HashSet<Long>()
             for (gi in 0 until arr.length()) {
                 val grp = arr.optJSONObject(gi) ?: continue
-                val gid = grp.optJSONObject("group")?.optLong("id") ?: 0L
+                val gid = grp.optJSONObject("group")?.localVoiceId() ?: 0L
                 val list = grp.optJSONArray("list") ?: continue
                 val kept = JSONArray()
                 for (i in 0 until list.length()) {
-                    val e = list.optJSONObject(i) ?: continue
-                    val key = entryKey(gid, e.optLong("id"))
+                    val e = list.optJSONObject(i)
+                    if (e == null) { kept.put(list.get(i)); continue }
+                    val key = entryKey(gid, e.localVoiceId())
                     if (key in keys) {
                         moved.add(JSONObject(e.toString()))
                         touched.add(gid)
@@ -1155,13 +1149,11 @@ class TtsServerCenterRepository(private val app: Application) {
             require(moved.size == keys.size) { "声线已变化，请重新选择" }
             // 找/建目标组
             var target: JSONObject? = null
-            var targetId = 0L
             for (gi in 0 until arr.length()) {
                 val grp = arr.optJSONObject(gi) ?: continue
                 val gObj = grp.optJSONObject("group") ?: continue
                 if (gObj.optString("name") == name) {
                     target = grp
-                    targetId = gObj.optLong("id")
                     break
                 }
             }
@@ -1171,7 +1163,7 @@ class TtsServerCenterRepository(private val app: Application) {
                     it.optJSONObject("config")?.optJSONObject("speechRule")
                         ?.optString("tag")?.takeIf { t -> t.isNotBlank() }
                 }
-                targetId = System.currentTimeMillis()
+                val targetId = arr.nextPoolId()
                 tGrp = JSONObject().apply {
                     put(
                         "group",
@@ -1189,24 +1181,24 @@ class TtsServerCenterRepository(private val app: Application) {
                 tGrp = target
             }
             val tList = tGrp.optJSONArray("list") ?: JSONArray().also { tGrp.put("list", it) }
-            val existing = (0 until tList.length()).mapTo(hashSetOf()) { tList.optJSONObject(it)?.optLong("id") }
-            require(moved.all { existing.add(it.optLong("id")) }) { "目标分组已有同 ID 声线，未移动" }
+            val existing = (0 until tList.length()).mapTo(hashSetOf()) { tList.optJSONObject(it)?.localVoiceId() }
+            require(moved.all { existing.add(it.localVoiceId()) }) { "目标分组已有同 ID 声线，未移动" }
             moved.forEach { e ->
-                e.put("groupId", targetId)
+                e.put("groupId", tGrp.getJSONObject("group").get("id"))
                 e.put("categoryPath", categoryPath)
                 tList.put(e)
             }
             // 仅清理「被移空」的原组（其它空组不动）
             val pruned = JSONArray()
             for (gi in 0 until arr.length()) {
-                val grp = arr.optJSONObject(gi) ?: continue
-                val gid = grp.optJSONObject("group")?.optLong("id") ?: 0L
+                val grp = arr.getJSONObject(gi)
+                val gid = grp.optJSONObject("group")?.localVoiceId() ?: 0L
                 val list = grp.optJSONArray("list")
                 if (gid in touched && (list == null || list.length() == 0)) continue
                 pruned.put(grp)
             }
             file.parentFile?.mkdirs()
-            file.writeText(pruned.toString())
+            TtsConfigStore.publish(file, original, pruned.toString())
             moved.size to "已移动 ${moved.size} 条到「$name」"
         }.getOrElse { 0 to "移动失败：${it.message ?: it.javaClass.simpleName}" }
     }
@@ -1219,12 +1211,12 @@ class TtsServerCenterRepository(private val app: Application) {
                 var found: JSONObject? = null
                 loop@ for (g in 0 until arr.length()) {
                     val grp = arr.optJSONObject(g) ?: continue
-                    val gid = grp.optJSONObject("group")?.optLong("id") ?: 0L
+                    val gid = grp.optJSONObject("group")?.localVoiceId() ?: 0L
                     if (groupId != 0L && gid != groupId) continue
                     val list = grp.optJSONArray("list") ?: continue
                     for (i in 0 until list.length()) {
                         val e = list.optJSONObject(i) ?: continue
-                        if (e.optLong("id") == entryId) {
+                        if (e.localVoiceId() == entryId) {
                             found = e
                             break@loop
                         }
@@ -1317,26 +1309,6 @@ class TtsServerCenterRepository(private val app: Application) {
         }.getOrNull()
     }
 
-    /** 更新插件壳字段（元数据）：name/author/iconUrl/description/pluginGroupName 等 */
-    suspend fun updatePluginShell(pluginId: String, fields: Map<String, String>): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val file = TtsConfigStore.pluginsFile(ctx)
-                val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
-                var hit = false
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val id = o.optString("pluginId").ifBlank { o.optString("id") }
-                    if (id != pluginId) continue
-                    fields.forEach { (k, v) -> o.put(k, v) }
-                    hit = true
-                    break
-                }
-                if (hit) file.writeText(arr.toString())
-                hit
-            }.getOrDefault(false)
-        }
-
     /** 建立插件 UI 会话（补丁版添加插件TTS同款）：eval → source=seed/临时源 → onLoadData →（主线程调用方）onLoadUI */
     suspend fun createPluginUiSession(
         pluginId: String,
@@ -1358,19 +1330,6 @@ class TtsServerCenterRepository(private val app: Application) {
 
     // ---------------- 插件：排序 / 批量 ----------------
 
-    private fun writeOrder(file: File, expected: String, value: String, plugins: Boolean) {
-        val temp = File.createTempFile("order-", ".tmp", file.parentFile)
-        try {
-            temp.writeText(value)
-            synchronized(TtsConfigStore) {
-                check(file.readText() == expected && temp.renameTo(file))
-                TtsConfigStore.invalidateOrder(plugins)
-            }
-        } finally {
-            temp.delete()
-        }
-    }
-
     internal suspend fun saveOrder(changes: List<VoiceOrder>): Boolean = withContext(Dispatchers.IO) {
         if (changes.isEmpty()) return@withContext true
         runCatching {
@@ -1379,7 +1338,7 @@ class TtsServerCenterRepository(private val app: Application) {
             val text = file.readText()
             val raw = JSONArray(text.removePrefix("\uFEFF"))
             VoiceOrderJson.apply(raw, changes)
-            writeOrder(file, text, raw.toString(), plugins)
+            TtsConfigStore.publish(file, text, raw.toString())
         }.isSuccess
     }
 
@@ -1387,7 +1346,8 @@ class TtsServerCenterRepository(private val app: Application) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val file = TtsConfigStore.pluginsFile(ctx)
-                val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
+                val original = file.readText()
+                val arr = JSONArray(original.removePrefix("\uFEFF"))
                 var hit = false
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
@@ -1396,7 +1356,7 @@ class TtsServerCenterRepository(private val app: Application) {
                         o.put("isEnabled", enabled); hit = true
                     }
                 }
-                if (hit) file.writeText(arr.toString())
+                if (hit) TtsConfigStore.publish(file, original, arr.toString())
                 hit
             }.getOrDefault(false)
         }
@@ -1404,15 +1364,16 @@ class TtsServerCenterRepository(private val app: Application) {
     suspend fun deletePlugins(ids: Set<String>): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val file = TtsConfigStore.pluginsFile(ctx)
-            val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
+            val original = file.readText()
+            val arr = JSONArray(original.removePrefix("\uFEFF"))
             val out = JSONArray()
             var hit = false
             for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("pluginId").ifBlank { o.optString("id") }
-                if (id in ids) hit = true else out.put(o)
+                val o = arr.optJSONObject(i)
+                val id = o?.optString("pluginId")?.ifBlank { o.optString("id") }
+                if (id in ids) hit = true else out.put(arr.get(i))
             }
-            if (hit) file.writeText(out.toString())
+            if (hit) TtsConfigStore.publish(file, original, out.toString())
             hit
         }.getOrDefault(false)
     }
@@ -1438,36 +1399,25 @@ class TtsServerCenterRepository(private val app: Application) {
     suspend fun deleteEntries(keys: Set<String>): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val file = TtsConfigStore.voicesFile(ctx)
-            val arr = JSONArray(file.readText().removePrefix("\uFEFF"))
-            var hit = false
-            for (gi in 0 until arr.length()) {
+            val original = file.readText()
+            val arr = JSONArray(original.removePrefix("\uFEFF"))
+            val remaining = keys.toMutableSet()
+            for (gi in arr.length() - 1 downTo 0) {
                 val grp = arr.optJSONObject(gi) ?: continue
-                val gid = grp.optJSONObject("group")?.optLong("id") ?: 0L
+                val gid = grp.optJSONObject("group")?.localVoiceId() ?: continue
                 val list = grp.optJSONArray("list") ?: continue
                 val kept = JSONArray()
                 for (i in 0 until list.length()) {
-                    val e = list.optJSONObject(i) ?: continue
-                    val eid = e.optLong("id")
-                    // 批212e：key 统一为条目 id
-                    val key = when {
-                        gid != 0L && eid != 0L -> "g${gid}_e$eid"
-                        else -> "e_$eid"
-                    }
-                    if (key in keys) hit = true else kept.put(e)
+                    val e = list.optJSONObject(i)
+                    val key = e?.let { entryKey(gid, it.localVoiceId()) }
+                    if (key != null && key in keys) require(remaining.remove(key)) else kept.put(list.get(i))
                 }
-                grp.put("list", kept)
+                if (kept.length() == list.length()) continue
+                if (kept.length() == 0) arr.remove(gi) else grp.put("list", kept)
             }
-            if (hit) {
-                val pruned = JSONArray()
-                for (gi in 0 until arr.length()) {
-                    val grp = arr.optJSONObject(gi) ?: continue
-                    val list = grp.optJSONArray("list")
-                    if (list == null || list.length() == 0) continue
-                    pruned.put(grp)
-                }
-                file.writeText(pruned.toString())
-            }
-            hit
+            require(keys.isNotEmpty() && remaining.isEmpty())
+            TtsConfigStore.publish(file, original, arr.toString())
+            true
         }.getOrDefault(false)
     }
 

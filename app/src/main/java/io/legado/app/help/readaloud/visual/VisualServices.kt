@@ -113,9 +113,23 @@ private const val HEADSHOT = "构图规范：1K 方形纯大头照，面部特�
 private fun RaCardEntity.subjectName() = ChapterLabels.stripPasserbySuffix(displayName)
     .substringBefore('(').substringBefore('（').trim().takeUnless { it.equals("null", true) }.orEmpty()
 
-private fun RaCardEntity.subjectPrefix(animal: Boolean): String = if (animal) {
+internal fun RaCardEntity.subjectPrefix(animal: Boolean): String = if (animal) {
     "单一主体，画面仅此一个主体" + subjectName().let { if (it.isBlank()) "" else "：$it" }
 } else "单人主体，画面仅此一人"
+
+/** The preview includes the current subject. Store only the user's description, not that generated header. */
+internal fun portraitBody(text: String, prefix: String): String {
+    val value = text.trim()
+    if (!value.startsWith(prefix)) return value
+    val tail = value.substring(prefix.length)
+    if (tail.isEmpty()) return ""
+    if (tail.startsWith('，')) return tail.drop(1)
+    if (tail.startsWith('（') && tail.contains('）')) {
+        val identity = tail.substringAfter('（').substringBefore('）')
+        return listOf(identity, tail.substringAfter('）').removePrefix("，")).filter(String::isNotBlank).joinToString("，")
+    }
+    return value
+}
 
 /** Pure projection of this snapshot. Never write the result into the document or borrow a future version. */
 internal fun portraitAggregatePreview(card: RaCardEntity, doc: CardDocument?): PortraitPromptPlan {
@@ -158,8 +172,9 @@ internal fun headPromptPlan(card: RaCardEntity, doc: CardDocument?, style: RaVis
     val manual = doc?.portraitSource == CardDesign.USER
     val evolved = evolvedAppearance?.takeUnless { manual || doc.borrowsBody() }?.portraitTraits(animal).orEmpty()
     val prefix = card.subjectPrefix(animal)
-    val provided = evolved.joinToString("，").ifBlank { CardDesign.validPortrait(doc?.portraitDesign.orEmpty(), animal) }
-        .removePrefix("$prefix，")
+    val provided = evolved.joinToString("，").ifBlank {
+        CardDesign.validPortrait(portraitBody(doc?.portraitDesign.orEmpty(), prefix), animal)
+    }
     val plan = if (provided.isBlank() || provided == prefix) portraitAggregatePreview(card, doc) else PortraitPromptPlan(
         "$prefix，$provided",
         if (manual) CardDesign.USER else CardDesign.MODEL,

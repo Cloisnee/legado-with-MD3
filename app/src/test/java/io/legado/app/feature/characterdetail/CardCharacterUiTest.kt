@@ -62,6 +62,35 @@ class CardCharacterUiTest {
         ).toString())
     }
 
+    @Test fun configurationHeaderArrowAndExplicitSelectionKeepDistinctActions() {
+        loadKoinModules(module { single<io.legado.app.domain.gateway.ReadAloudSettingsGateway> { f.aloud } })
+        val file = TtsConfigStore.voicesFile(f.app)
+        val tree = JSONArray(file.readText())
+        val list = tree.getJSONObject(0).getJSONArray("list")
+        repeat(list.length()) { list.getJSONObject(it).put("categoryPath", "少年组") }
+        TtsConfigStore.publish(file, file.readText(), tree.toString())
+        compose.setContent { AppTheme(AppUiConfiguration(appShell=AppShellSettings(composeEngine="md3",themeMode="1"))) {
+            io.legado.app.ui.ttssrv.TtsServerCenterScreen(f.app) {}
+        } }
+        compose.onAllNodesWithText("配置列表").onFirst().performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithContentDescription("展开分组").fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithText("少年组").assertDoesNotExist()
+        compose.onNodeWithContentDescription("展开分组").performClick()
+        compose.onNodeWithText("少年组").performClick()
+        val more = f.app.getString(io.legado.app.R.string.more_menu)
+        compose.onAllNodesWithContentDescription(more).onLast().performClick()
+        compose.onNodeWithText("重置池类型").assertDoesNotExist()
+        compose.onNodeWithText("导出分组").assertDoesNotExist()
+        compose.onNodeWithText("在此组新建条目").assertHasClickAction()
+        compose.onNodeWithText("重命名分组").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("少女组")
+        compose.onNodeWithText("保存").performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("少女组").fetchSemanticsNodes().isNotEmpty() }
+        val disk = runBlocking { TtsServerCenterRepository(f.app).loadGroups().single() }
+        Assert.assertEquals("核心",disk.name)
+        Assert.assertEquals(listOf("少女组","少女组"),disk.entries.map { it.categoryPath })
+    }
+
     private fun archiveAndDetail(engine:String) {
         var detail by mutableStateOf<String?>(null)
         compose.setContent { AppTheme(AppUiConfiguration(appShell=AppShellSettings(composeEngine=engine,themeMode="1"))) {
@@ -97,6 +126,9 @@ class CardCharacterUiTest {
         compose.onNodeWithText("试听当前声线").assertDoesNotExist()
         compose.onNodeWithText("改用音色池声线").performClick()
         compose.waitUntil(20_000) { compose.onAllNodesWithText("男青年02").fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithContentDescription("试听").onLast().performClick()
+        compose.onNodeWithText("男青年02").assertHasClickAction()
+        Assert.assertEquals("男青年01",runBlocking { f.room.cards.voice(id)?.voiceTag })
         compose.onNodeWithText("男青年02").performClick()
         compose.waitUntil(20_000) { compose.onAllNodesWithText("男青年02").fetchSemanticsNodes().size == 1 }
         compose.runOnIdle { runBlocking {

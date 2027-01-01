@@ -49,7 +49,7 @@ object TtsConfigStore {
 
     // ---------------- 解析缓存 ----------------
     // plugins.json（可达数 MB）/ voices.json（数百 KB）的每次全量解析是列表页载入卡顿的主因；
-    // 以「mtime×31+length」为键缓存解析结果——任何写盘都会改变键，下次读取自动重读。
+    // 以「mtime×31+length」为键缓存解析结果——应用内写入同步失效，外部改动依赖文件元数据。
     // 约定：load* 返回值一律"只读"使用；写路径自行读文件（parseFile），不经过缓存。
 
     private class ParseCache {
@@ -60,10 +60,29 @@ object TtsConfigStore {
     private val pluginsCache = ParseCache()
     private val voicesCache = ParseCache()
 
-    /** 同长度换序也必须失效（共享存储 mtime 可能粒度不足）。 */
-    fun invalidateOrder(plugins: Boolean) {
-        val cache = if (plugins) pluginsCache else voicesCache
-        synchronized(cache) { cache.data = null }
+    /** Single publication point for plugin and voice edits. A stale snapshot must never replace newer changes. */
+    fun publish(file: File, expected: String?, text: String) {
+        val cache = when (file.name) {
+            "plugins.json" -> pluginsCache
+            "voices.json" -> voicesCache
+            else -> error("未知配置文件")
+        }
+        val temp = File.createTempFile("tts-", ".tmp", file.parentFile)
+        try {
+            temp.writeText(text)
+            synchronized(cache) {
+                check((if (file.exists()) file.readText() else null) == expected) { "配置已变化，请刷新后重试" }
+                check(temp.renameTo(file)) { "配置未能写入" }
+                cache.data = null
+            }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private fun snapshot(file: File): Pair<String?, JSONArray> {
+        val text = if (file.exists()) file.readText() else null
+        return text to if (text == null) JSONArray() else JSONArray(text.removePrefix("\uFEFF"))
     }
 
     private fun parseFile(file: File): JSONArray {
@@ -95,7 +114,8 @@ object TtsConfigStore {
 
     /** 合并导入：同 pluginId 覆盖，否则追加。返回 新增/覆盖/跳过 */
     fun importPlugins(context: Context, incoming: JSONArray): Triple<Int, Int, Int> {
-        val current = parseFile(pluginsFile(context))
+        val file = pluginsFile(context)
+        val (original, current) = snapshot(file)
         val ordered = linkedMapOf<String, JSONObject>()
         for (i in 0 until current.length()) {
             val o = current.optJSONObject(i) ?: continue
@@ -120,7 +140,7 @@ object TtsConfigStore {
         }
         val out = JSONArray()
         ordered.values.forEach { out.put(it) }
-        writeSafe(pluginsFile(context), out.toString())
+        publish(file, original, out.toString())
         return Triple(add, replace, skip)
     }
 
@@ -194,11 +214,12 @@ object TtsConfigStore {
 
     /** 合并导入：group 按 id 合并，list 条目按 id 覆盖/追加。返回 新增条目/覆盖条目/新增分组 */
     fun importVoices(context: Context, incoming: JSONArray): Triple<Int, Int, Int> {
-        val current = parseFile(voicesFile(context))
+        val file = voicesFile(context)
+        val (original, current) = snapshot(file)
         val groups = linkedMapOf<String, JSONObject>()
         for (i in 0 until current.length()) {
-            val g = current.optJSONObject(i) ?: continue
-            groups[g.optJSONObject("group")?.optString("id") ?: "g$i"] = g
+            val g = current.getJSONObject(i)
+            require(groups.put(g.getJSONObject("group").getString("id"), g) == null) { "现有池 ID 重复" }
         }
         var addEntries = 0
         var replaceEntries = 0
@@ -208,28 +229,35 @@ object TtsConfigStore {
             val gid = g.optJSONObject("group")?.optString("id") ?: "g$i"
             val existing = groups[gid]
             if (existing == null) {
-                groups[gid] = g; addGroups++; continue
+                groups[gid] = g
+                addGroups++
+                addEntries += g.optJSONArray("list")?.length() ?: 0
+                continue
             }
             val list = existing.optJSONArray("list") ?: JSONArray().also { existing.put("list", it) }
-            val byId = linkedMapOf<String, JSONObject>()
+            val byId = mutableMapOf<String, Int>()
             for (j in 0 until list.length()) {
                 val e = list.optJSONObject(j) ?: continue
-                byId[e.optString("id", "e$j")] = e
+                if (e.has("id")) require(byId.put(e.getString("id"), j) == null) { "现有声线 ID 重复" }
             }
             val incomingList = g.optJSONArray("list") ?: JSONArray()
             for (j in 0 until incomingList.length()) {
                 val e = incomingList.optJSONObject(j) ?: continue
                 val eid = e.optString("id", "e$j")
-                if (byId.containsKey(eid)) replaceEntries++ else addEntries++
-                byId[eid] = e
+                val slot = byId[eid]
+                if (slot == null) {
+                    byId[eid] = list.length()
+                    list.put(e)
+                    addEntries++
+                } else {
+                    list.put(slot, e)
+                    replaceEntries++
+                }
             }
-            val newList = JSONArray()
-            byId.values.forEach { newList.put(it) }
-            existing.put("list", newList)
         }
         val out = JSONArray()
         groups.values.forEach { out.put(it) }
-        writeSafe(voicesFile(context), out.toString())
+        publish(file, original, out.toString())
         return Triple(addEntries, replaceEntries, addGroups)
     }
 
@@ -274,27 +302,29 @@ object TtsConfigStore {
 
     /** 删除某 tag 对应配置；true=删除成功 */
     fun deleteConfig(context: Context, engineId: String, tag: String): Boolean {
-        val arr = parseFile(voicesFile(context))
+        val file = voicesFile(context)
+        val (original, arr) = snapshot(file)
         var changed = false
         for (g in 0 until arr.length()) {
             val grp = arr.optJSONObject(g) ?: continue
             val list = grp.optJSONArray("list") ?: continue
             val kept = JSONArray()
             for (i in 0 until list.length()) {
-                val entry = list.optJSONObject(i) ?: continue
-                val sr = entry.optJSONObject("config")?.optJSONObject("speechRule")
+                val entry = list.optJSONObject(i)
+                val sr = entry?.optJSONObject("config")?.optJSONObject("speechRule")
                 val match = sr != null && sr.optString("tag") == tag && sr.optString("tagRuleId") == engineId
-                if (match) changed = true else kept.put(entry)
+                if (match) changed = true else kept.put(list.get(i))
             }
             if (changed) grp.put("list", kept)
         }
-        if (changed) writeSafe(voicesFile(context), arr.toString())
+        if (changed) publish(file, original, arr.toString())
         return changed
     }
 
     /** 改配置显示名；true=修改成功 */
     fun updateDisplayName(context: Context, engineId: String, tag: String, newName: String): Boolean {
-        val arr = parseFile(voicesFile(context))
+        val file = voicesFile(context)
+        val (original, arr) = snapshot(file)
         var changed = false
         for (g in 0 until arr.length()) {
             val list = arr.optJSONObject(g)?.optJSONArray("list") ?: continue
@@ -307,7 +337,7 @@ object TtsConfigStore {
                 }
             }
         }
-        if (changed) writeSafe(voicesFile(context), arr.toString())
+        if (changed) publish(file, original, arr.toString())
         return changed
     }
 

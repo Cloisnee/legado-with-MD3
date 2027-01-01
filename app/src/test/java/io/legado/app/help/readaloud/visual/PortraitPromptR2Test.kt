@@ -20,6 +20,24 @@ class PortraitPromptR2Test {
             details=CardDetails(personality=listOf(f("沉静"))),summary=CardText("摘要"),portraitDesign=value)
         return headPrompt(RaCardEntity("id","b","正式编号_1",1,"小五",ageBand=age,cardDocumentJson="{}"),doc,style)
     }
+    @Test fun editedAnimalAggregateRetainsIdentityButNeverEmbedsTheGeneratedHeaderTwice() {
+        fun f(v: String) = CardFact(v,"原文")
+        val doc = CardDocument(CardBase(f("小五"),f("核心"),f("男"),f("少年"),bodyForm=f("非人形")),
+            details=CardDetails(identity=listOf(f("灵兽"),f("白狐"))),summary=CardText("摘要"))
+        val card = RaCardEntity("id","b","正式编号_1",1,"小五",cardDocumentJson="{}")
+        val edit = portraitAggregatePreview(card, doc).text + "，金色眼瞳"
+        val prefix = card.subjectPrefix(true)
+        assertTrue(edit, edit.startsWith("$prefix（灵兽、白狐）"))
+        val body = portraitBody(edit,prefix)
+        assertFalse("小五" in body || "单一主体" in body)
+        for (raw in listOf(edit, body)) {
+            val prompt = render(raw, "非人形")
+            for (word in listOf("单一主体", "小五", "灵兽", "白狐", "金色眼瞳"))
+                assertEquals(prompt,1,prompt.split(word).size-1)
+        }
+        assertEquals("墨瞳", portraitBody("单人主体，画面仅此一人，墨瞳",card.subjectPrefix(false)))
+    }
+
     @Test fun allTwentyBoundariesAndBodyPhrasesUseActualPortraitPrompt() {
         val fixture = read("D_20个拼词反例")
         val cases = fixture.getJSONArray("cases")

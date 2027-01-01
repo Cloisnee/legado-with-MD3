@@ -1,5 +1,8 @@
 package io.legado.app.feature.characterdetail
 
+import io.legado.app.help.readaloud.visual.isNonHuman
+import io.legado.app.help.readaloud.visual.subjectPrefix
+import io.legado.app.help.readaloud.visual.portraitBody
 import io.legado.app.data.repository.BaseEdit
 import io.legado.app.ui.widget.components.SheetSaveRow
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -147,6 +150,7 @@ internal data class CharacterDetailUiState(
     val preview: CardReferencePreview? = null,
     val portraitPath: String = "",
     val portraitPreviewPrompt: String = "",
+    val portraitPrefix: String = "",
     val revision: Long = 0L,
     val targetChapter: Int? = null,
     val chapterChoices: ImmutableList<Int> = persistentListOf(),
@@ -323,6 +327,7 @@ class CharacterDetailViewModel(
                 actor = actor,
                 document = document,
                 portraitPreviewPrompt = preview?.text.orEmpty(),
+                portraitPrefix = if (entity == null) "" else entity.subjectPrefix(isNonHuman(entity, document)),
                 revision = entity?.cardRevision ?: 0L,
                 aliases = characters.aliasesOf(id).map { it.surface }
                     .let { CardAliasProjection.visible(actor.displayName, it).toImmutableList() },
@@ -359,15 +364,17 @@ class CharacterDetailViewModel(
                     "portraitDesign" -> state.document?.portraitDesign.orEmpty()
                     else -> error("未知设计字段：$key")
                 }
+                val value = if (key == "portraitDesign" && state.portraitPrefix.isNotBlank())
+                    portraitBody(intent.value, state.portraitPrefix) else intent.value
                 planA.applyUserOverride(
-                    state.bookKey, actor.id, key, intent.value, deleted = false, locked = intent.locked,
+                    state.bookKey, actor.id, key, value, deleted = false, locked = intent.locked,
                     reason = "人物档案手动编辑",
                 ) {
                     when (key) {
-                        "voiceDesign" -> cards.updateBase(state.bookKey, actor.id, voiceDesign = intent.value)
-                        "portraitDesign" -> cards.updateBase(state.bookKey, actor.id, portraitDesign = intent.value)
+                        "voiceDesign" -> cards.updateBase(state.bookKey, actor.id, voiceDesign = value)
+                        "portraitDesign" -> cards.updateBase(state.bookKey, actor.id, portraitDesign = value)
                     }
-                    cards.recordChange(state.bookKey, actor.id, actor.lastChapter, "FIELD", "用户修改$key: $oldValue → ${intent.value}")
+                    cards.recordChange(state.bookKey, actor.id, actor.lastChapter, "FIELD", "用户修改$key: $oldValue → $value")
                 }
             }.onFailure { _notices.emit("保存失败：${it.localizedMessage ?: it.javaClass.simpleName}") }
             load(state.bookKey, actor.id)

@@ -132,10 +132,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
-private sealed interface CenterSheet {
-    data object ManualImport : CenterSheet
-}
-
 /** 「新增分组」输入框的目标上下文（新建条目 / 编辑条目 / 移动声线 共用一套弹窗） */
 private enum class GroupNameDlgTarget { NewEntryL1, NewEntryL2, EditL1, EditL2, MoveL1, MoveL2 }
 
@@ -200,7 +196,9 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
     var savingOrder by remember { mutableStateOf(false) }
     var reloadSeq by remember { mutableStateOf(0) }
 
-    var sheet by remember { mutableStateOf<CenterSheet?>(null) }
+    var manualImport by remember { mutableStateOf(false) }
+    var creating by remember { mutableStateOf(false) }
+    var savingPlugin by remember { mutableStateOf(false) }
     var showImportPicker by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf("") }
     var detailText by remember { mutableStateOf<String?>(null) }
@@ -518,6 +516,8 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
     }
 
     fun switchTab(t: Int) {
+        if (!savingOrder) pending = null
+        stopAudition()
         selectedTab = t
         query = ""
         searchMode = false
@@ -695,6 +695,9 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
     val roots = remember(tree, picked) { tree.roots(picked) }
     val rootOwners = remember(tree, roots) { roots.mapNotNull { tree.parent[it] }.toSet() }
     val mixed = rootOwners.size > 1
+    LaunchedEffect(mixed) {
+        if (mixed) context.toastOnUi("请缩小选择范围：仅同层、同一父组可一起拖动")
+    }
     val pluginIds = remember(plugins) { plugins.map { it.pluginId } }
     val pluginList = remember(plugins, pending, query) {
         val order = pending?.takeIf { it.parent == pluginParent && it.before == pluginIds }
@@ -963,9 +966,11 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         },
         onSelectAll = {
             if (selectedTab == 0) {
-                selPlugins = selPlugins + pluginList.map { it.pluginId }.toSet()
+                val hits = pluginList.mapTo(hashSetOf()) { it.pluginId }
+                selPlugins = if (selPlugins.containsAll(hits)) selPlugins - hits else selPlugins + hits
             } else {
-                picked = VoiceSelection(selEntries + matchedEntries().map { entryKeyOf(it) })
+                val hits = matchedEntries().mapTo(hashSetOf()) { entryKeyOf(it) }
+                picked = tree.select(picked, "", if (selEntries.containsAll(hits)) selEntries - hits else selEntries + hits)
             }
         },
         onSelectInvert = {
@@ -974,7 +979,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 selPlugins = (selPlugins - disp) + (disp - selPlugins)
             } else {
                 val disp = matchedEntries().map { entryKeyOf(it) }.toSet()
-                picked = VoiceSelection((selEntries - disp) + (disp - selEntries))
+                picked = tree.select(picked, "", (selEntries - disp) + (disp - selEntries))
             }
         },
         selectionSecondaryActions = secondaryActions,
@@ -982,14 +987,14 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
             val set = ids.filterIsInstance<String>().toSet()
             if (selectedTab == 0) {
                 scope.launch {
-                    repo.deletePlugins(set)
-                    selPlugins = emptySet()
+                    if (repo.deletePlugins(set)) selPlugins = emptySet()
+                    else context.toastOnUi("未删除，插件已变化或写入失败")
                     reload()
                 }
             } else {
                 scope.launch {
-                    repo.deleteEntries(set)
-                    picked = VoiceSelection()
+                    if (repo.deleteEntries(set)) picked = VoiceSelection()
+                    else context.toastOnUi("未删除，配置已变化或写入失败")
                     reload()
                 }
             }
@@ -1090,7 +1095,6 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                     }
                     if (!validTree) item { SectionTitle("配置 ID 缺失或重复，请核对导入文件") }
                     if (query.isNotBlank()) item { SectionTitle("搜索结果（${visible.size}）") }
-                    if (mixed) item { SectionTitle("请缩小选择范围：仅同层、同一父组可一起拖动") }
                     items(visible, key = { it }) { key ->
                         val g = tree.pools[key]
                         val e = tree.entries[key]
@@ -1197,7 +1201,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         },
         onManualInput = {
             showImportPicker = false
-            sheet = CenterSheet.ManualImport
+            manualImport = true
         },
         allowExtensions = arrayOf("json", "txt"),
     )
@@ -1205,8 +1209,8 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
     // ---------------- 手动粘贴 ----------------
     AppModalBottomSheet(
         animateContentSize = false,
-        show = sheet is CenterSheet.ManualImport,
-        onDismissRequest = { sheet = null },
+        show = manualImport,
+        onDismissRequest = { manualImport = false },
         title = if (selectedTab == 0) "粘贴插件 JSON" else "粘贴配置列表 JSON",
     ) {
         AppTextField(
@@ -1236,7 +1240,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
             title = "确认导入",
             onClick = {
                 val text = importText
-                sheet = null
+                manualImport = false
                 importText = ""
                 if (text.isBlank()) {
                     context.toastOnUi("内容为空")
@@ -1250,7 +1254,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 }
             },
         )
-        TinyClickableSettingItem(title = "取消", onClick = { sheet = null })
+        TinyClickableSettingItem(title = "取消", onClick = { manualImport = false })
     }
 
     // ---------------- 声线选择（试听 / 新建共用） ----------------
@@ -1588,41 +1592,45 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 neGroup.isBlank() -> context.toastOnUi("请选择或新增一级分组")
                 nePluginId.isBlank() -> context.toastOnUi("请选择插件")
                 neVoiceSel.isEmpty() -> context.toastOnUi("请选择至少一个声音")
+                creating -> Unit
                 else -> scope.launch {
-                    val effRole = VoiceBankRoleType.resolveAssignedRoleType(neAssign, neRole)
-                    // 一个分组只能是一种池类型：与已固定类型冲突时拦截
-                    val frozen = groups.firstOrNull { it.name == neGroup.trim() }
-                        ?.roleType?.takeIf { it.isNotBlank() }
-                    if (frozen != null && frozen != effRole) {
-                        context.toastOnUi(
-                            "该分组已固定为「$frozen」池，不能作为「$effRole」池；请换个分组名，或点选分组「重置池类型」"
+                    creating = true
+                    try {
+                        val effRole = VoiceBankRoleType.resolveAssignedRoleType(neAssign, neRole)
+                        // 一个分组只能是一种池类型：与已固定类型冲突时拦截
+                        val frozen = groups.firstOrNull { it.name == neGroup.trim() }
+                            ?.roleType?.takeIf { it.isNotBlank() }
+                        if (frozen != null && frozen != effRole) {
+                            context.toastOnUi(
+                                "该分组已固定为「$frozen」池，不能作为「$effRole」池；请换个分组名，或点选分组「重置池类型」"
+                            )
+                            return@launch
+                        }
+                        val (ok, msg) = repo.createEntriesFromPlugin(
+                            groupName = neGroup.trim(),
+                            roleType = effRole,
+                            gender = neGender,
+                            age = if (effRole == VoiceBankRoleType.SPECIAL) "系统" else neAge,
+                            speed = neSpeed,
+                            volume = neVolume,
+                            pitch = nePitch,
+                            sampleRate = 24000,
+                            locale = neLocale,
+                            categoryPath = neCat2.trim(),
+                            pluginId = nePluginId,
+                            pluginVoiceIds = neVoiceSel.map { it.id },
+                            pluginVoiceNames = neVoiceSel.map { it.name },
+                            dataParams = effectiveDataParams(),
                         )
-                        return@launch
-                    }
-                    val (ok, msg) = repo.createEntriesFromPlugin(
-                        groupName = neGroup.trim(),
-                        roleType = effRole,
-                        gender = neGender,
-                        age = if (effRole == VoiceBankRoleType.SPECIAL) "系统" else neAge,
-                        speed = neSpeed,
-                        volume = neVolume,
-                        pitch = nePitch,
-                        sampleRate = 24000,
-                        locale = neLocale,
-                        categoryPath = neCat2.trim(),
-                        pluginId = nePluginId,
-                        pluginVoiceIds = neVoiceSel.map { it.id },
-                        pluginVoiceNames = neVoiceSel.map { it.name },
-                        dataParams = effectiveDataParams(),
-                    )
-                    context.toastOnUi(msg)
-                    if (ok) {
-                        neStep2 = false
-                        neVoiceSel = emptyList()
-                        neGroup = ""
-                        neCat2 = ""
-                        reload()
-                    }
+                        context.toastOnUi(msg)
+                        if (ok) {
+                            neStep2 = false
+                            neVoiceSel = emptyList()
+                            neGroup = ""
+                            neCat2 = ""
+                            reload()
+                        }
+                    } finally { creating = false }
                 }
             }
         }
@@ -2095,7 +2103,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 val used = (targetExisting?.entries?.map { it.tag } ?: emptyList())
                     .filter { it != t.tag }
                     .toMutableSet()
-                while (n < 100 && (prefix + "%02d".format(n)) in used) n++
+                while ((prefix + "%02d".format(n)) in used) n++
                 newTag = prefix + "%02d".format(n)
             }
             if (newTag.isBlank()) {
@@ -2105,14 +2113,9 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
             val newGroupName = groupName
             val existingGid = targetExisting?.groupId ?: 0L
             val newRoleType = effRole
+            val params = if (edUiLayout != null && !edUiEmpty) edTempSource?.data?.toMap() else null
             editTarget = null
             scope.launch {
-                val targetGid = if (existingGid != 0L) existingGid
-                else repo.ensureVoiceGroup(newGroupName, newRoleType)
-                if (targetGid == 0L) {
-                    context.toastOnUi("目标分组未创建，未保存")
-                    return@launch
-                }
                 val ok = repo.updateVoiceEntry(
                     groupId = t.groupId,
                     entryId = t.id,
@@ -2120,15 +2123,11 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                     newName = edName.trim(),
                     newTag = newTag,
                     newCategoryPath = edCategory.trim(),
-                    newGroupId = targetGid,
+                    newGroupId = existingGid, newGroupName = newGroupName, newRoleType = newRoleType,
                     speed = edSpeed,
                     volume = edVolume,
                     pitch = edPitch,
-                    newData = if (edUiLayout != null && !edUiEmpty) {
-                        edTempSource?.data
-                    } else {
-                        null
-                    },
+                    newData = params,
                 )
                 context.toastOnUi(if (ok) "已保存" else "保存失败")
                 reload()
@@ -2307,28 +2306,18 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         SheetSaveRow {
             val p = varsEditorPlugin ?: return@SheetSaveRow
             val id = vsId.trim().ifBlank { p.pluginId }
-            varsEditorPlugin = null
+            if (savingPlugin) return@SheetSaveRow
+            savingPlugin = true
             scope.launch {
-                val ok = repo.updatePluginMeta(
-                    oldId = p.pluginId,
-                    newName = vsName,
-                    newId = id,
-                    newAuthor = vsAuthor,
-                    newVersion = vsVersion.toIntOrNull() ?: p.version,
-                )
-                if (!ok) {
-                    context.toastOnUi("保存失败，请检查插件 ID")
-                    return@launch
-                }
-                val ok2 = repo.savePluginUserVars(id, varValues.toMap())
-                val shellSaved = repo.updatePluginShell(
-                    id,
-                    mapOf("iconUrl" to vsIcon, "description" to vsDesc),
-                )
-                context.toastOnUi(
-                    if (ok2 && shellSaved) "插件已保存" else "部分保存失败（检查 ID 是否重复）"
-                )
-                reload()
+                try {
+                    val ok = repo.updatePluginMeta(p.pluginId, vsName, id, vsAuthor,
+                        vsVersion.toIntOrNull() ?: p.version, varValues.toMap(), vsIcon, vsDesc)
+                    if (ok) {
+                        if (varsEditorPlugin == p) varsEditorPlugin = null
+                        reload()
+                    }
+                    context.toastOnUi(if (ok) "插件已保存" else "保存失败，请检查插件 ID 或刷新重试")
+                } finally { savingPlugin = false }
             }
         }
     }

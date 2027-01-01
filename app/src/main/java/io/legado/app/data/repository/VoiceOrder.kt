@@ -24,6 +24,15 @@ internal fun List<String>.moveBlock(from: String, to: String, selection: Set<Str
     return rest.toMutableList().apply { addAll(indexOf(to) + if (end > start) 1 else 0, moving) }
 }
 
+/** The file identity remains the original string. Avoid Android optLong's lossy Double conversion. */
+private fun stableVoiceId(value: String) = java.util.UUID.nameUUIDFromBytes(value.toByteArray()).mostSignificantBits or Long.MIN_VALUE
+internal fun JSONObject.localVoiceId(): Long {
+    if (isNull("id")) return 0L
+    val raw = getString("id")
+    if (raw.isBlank()) return 0L
+    return raw.toLongOrNull()?.takeIf { it.toString() == raw } ?: stableVoiceId("id:$raw")
+}
+
 internal fun entryKey(pool: Long, id: Long) = "g${pool}_e$id"
 private fun categoryKey(pool: Long, path: String) = "c$pool|$path"
 internal val pluginParent = VoiceParent(VoiceLevel.PLUGIN)
@@ -130,30 +139,34 @@ internal object VoiceOrderJson {
     private fun JSONObject.visible() = optJSONObject("config")?.optJSONObject("speechRule") != null
     private fun JSONArray.indices() = 0 until length()
     private fun JSONArray.pool(id: Long) = getJSONObject(indices().single {
-        optJSONObject(it)?.optJSONObject("group")?.optLong("id") == id
+        optJSONObject(it)?.optJSONObject("group")?.localVoiceId() == id
     })
 
     /** Allocate missing ids once on import; do not guess which of two existing ids wins. */
     fun checkImport(raw: JSONArray) {
         val used = hashSetOf<Long>()
-        var next = System.currentTimeMillis()
-        fun assign(o: JSONObject, seen: MutableSet<Long>) {
-            if (o.optLong("id") == 0L) {
-                while (next in seen) next++
-                o.put("id", next++)
-            }
-            require(seen.add(o.optLong("id"))) { "同一层出现重复 ID，未覆盖原配置" }
+        fun assign(o: JSONObject, seen: MutableSet<Long>, fallback: () -> String) {
+            if (o.localVoiceId() == 0L) o.put("id", stableVoiceId(fallback()))
+            require(seen.add(o.localVoiceId())) { "同一层出现重复 ID，未覆盖原配置" }
         }
         for (i in raw.indices()) {
             val group = raw.getJSONObject(i)
             val meta = group.getJSONObject("group")
-            assign(meta, used)
+            assign(meta, used) { "pool:" + meta.getString("name").trim().also { require(it.isNotEmpty()) } }
             val list = group.getJSONArray("list")
             val seen = hashSetOf<Long>()
             for (j in list.indices()) {
                 val e = list.getJSONObject(j)
-                assign(e, seen)
-                e.put("groupId", meta.getLong("id"))
+                assign(e, seen) {
+                    val config = e.optJSONObject("config")
+                    val rule = config?.optJSONObject("speechRule")
+                    val source = config?.optJSONObject("source")
+                    val identity = listOf(rule?.optString("tagRuleId"), rule?.optString("tag"),
+                        source?.optString("pluginId"), source?.optString("locale"), source?.optString("voice"))
+                    val key = if (identity.all { it.isNullOrBlank() }) e.toString() else JSONArray(identity).toString()
+                    "entry:${meta.getString("id")}:$key"
+                }
+                e.put("groupId", meta.get("id"))
             }
         }
     }
@@ -175,9 +188,9 @@ internal object VoiceOrderJson {
                 if (owner !in changes) continue
                 val key = when (owner.level) {
                     VoiceLevel.PLUGIN -> row.optString("pluginId").ifBlank { row.optString("id") }.takeIf { it.isNotBlank() } ?: continue
-                    VoiceLevel.POOL -> "p${row.optJSONObject("group")?.optLong("id") ?: continue}"
+                    VoiceLevel.POOL -> "p${row.optJSONObject("group")?.localVoiceId() ?: continue}"
                     VoiceLevel.CATEGORY -> if (row.visible() && row.path().isNotEmpty()) categoryKey(pool, row.path()) else continue
-                    VoiceLevel.ENTRY -> if (row.visible()) entryKey(pool, row.optLong("id")) else continue
+                    VoiceLevel.ENTRY -> if (row.visible()) entryKey(pool, row.localVoiceId()) else continue
                 }
                 slots.getOrPut(owner) { mutableListOf() }.add(i)
                 val block = blocks.getOrPut(owner) { linkedMapOf() }.getOrPut(key) { mutableListOf() }

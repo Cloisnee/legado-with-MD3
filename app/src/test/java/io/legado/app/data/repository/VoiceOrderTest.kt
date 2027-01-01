@@ -58,6 +58,45 @@ class VoiceOrderJsonTest {
         {"id":1,"categoryPath":"男","config":{"speechRule":{},"extra":45}}, {"future":true},
         {"id":2,"categoryPath":"女","config":{"speechRule":{}}}, {"id":3,"categoryPath":"男","config":{"speechRule":{}}}]},
         {"group":{"id":2,"name":"二"},"list":[{"id":1,"categoryPath":"男","config":{"speechRule":{}}}]}]""")
+    @Test fun repeatImportReloadReorderRenameMoveAndDeletePreserveIdentityAndUnknownRows() = kotlinx.coroutines.runBlocking {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val store = com.github.jing332.tts.store.TtsConfigStore
+        val file = store.voicesFile(app)
+        val saved = file.takeIf { it.exists() }?.readText()
+        try {
+            val repo = TtsServerCenterRepository(app)
+            store.publish(file,saved,"[]")
+            val json = """[{"group":{"name":"测试池","id":"core","roleType":"核心"},"list":[
+                {"id":"voice-A","categoryPath":"甲","config":{"speechRule":{"tag":"男青年01"}}},
+                {"id":"voice-B","categoryPath":"甲","config":{"speechRule":{"tag":"男青年02"}}},
+                {"config":{"speechRule":{"tag":"男青年03"}}},{"future":true}]}]"""
+            repeat(2) { assertTrue(repo.importVoices(json).startsWith("导入配置列表完成")) }
+            val group = repo.loadGroups().single()
+            val tree = VoiceTree(listOf(group))
+            assertEquals(3, tree.entries.size)
+            val (a,b) = group.entries.map { entryKey(group.groupId,it.id) }
+            val move = requireNotNull(tree.drag(a,b,emptySet(),null))
+            val before = file.readText()
+            assertTrue(repo.saveOrder(listOf(move)))
+            assertFalse(repo.saveOrder(listOf(move)))
+            assertTrue(runCatching { store.publish(file,before,"[]") }.isFailure)
+            assertEquals(listOf("男青年02","男青年01","男青年03"), repo.loadGroups().single().entries.map { it.tag })
+            assertTrue(repo.renameVoiceGroup(group.groupId,"甲","乙",true))
+            assertEquals("乙",repo.loadGroups().single().entries.first().categoryPath)
+            assertEquals(1,repo.moveEntriesToGroup(setOf(a),"新组","丙").first)
+            assertEquals("丙",repo.loadGroups().last().entries.single().categoryPath)
+            assertFalse(repo.deleteEntries(setOf(a,b)))
+            assertTrue(repo.deleteEntries(setOf(b)))
+            val raw = JSONArray(file.readText())
+            assertEquals("core",raw.getJSONObject(0).getJSONObject("group").getString("id"))
+            assertTrue(raw.getJSONObject(0).getJSONArray("list").getJSONObject(1).getBoolean("future"))
+            assertEquals("voice-A",raw.getJSONObject(1).getJSONArray("list").getJSONObject(0).getString("id"))
+        } finally {
+            if (saved == null) file.delete() else store.publish(file,file.readText(),saved)
+        }
+        Unit
+    }
+
     @Test fun serializedOrderKeepsUnknownSlotsAndUnaffectedPools() {
         val raw = source()
         val other = raw.getJSONObject(1).toString()
