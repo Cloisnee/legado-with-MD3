@@ -60,9 +60,11 @@ internal fun BaseEditSheet(state: CharacterDetailUiState, close: () -> Unit, sav
         Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth().testTag("base-name-row"), verticalAlignment = Alignment.CenterVertically) {
-                AppTextField(value = values.getValue("name"), onValueChange = { values = values + ("name" to it) },
-                    modifier = Modifier.weight(1f).testTag("base-name-input"), label = "主名", singleLine = true,
-                    trailingIcon = { LockButton("name", "主名") })
+                Box(Modifier.weight(1f).testTag("base-name-input")) {
+                    AppTextField(value = values.getValue("name"), onValueChange = { values = values + ("name" to it) },
+                        modifier = Modifier.fillMaxWidth(), label = "主名", singleLine = true,
+                        trailingIcon = { LockButton("name", "主名") })
+                }
                 IconButton(onClick = { settings = true }, modifier = Modifier.testTag("word-settings")) {
                     Icon(Icons.Default.Settings, "主名词库设置", tint = if (wordType != null) LegadoTheme.colorScheme.primary
                         else LegadoTheme.colorScheme.onSurfaceVariant)

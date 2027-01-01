@@ -27,12 +27,11 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -80,13 +79,13 @@ fun SelectionBottomBar(
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var pendingSecondaryAction by remember { mutableStateOf<ActionItem?>(null) }
-    LaunchedEffect(pendingSecondaryAction) {
-        val action = pendingSecondaryAction ?: return@LaunchedEffect
-        // RoundDropdownMenu owns its exit transition. Do not mount a second Popup/Dialog in the same frame.
-        delay(180)
-        if (pendingSecondaryAction === action) {
-            pendingSecondaryAction = null
-            action.onClick()
+    // Remove the Popup first; only then mount the action's Dialog/Sheet in the next composition pass.
+    if (!showMenu) {
+        pendingSecondaryAction?.let { action ->
+            SideEffect {
+                pendingSecondaryAction = null
+                action.onClick()
+            }
         }
     }
     fun deferSecondaryAction(action: ActionItem) {
@@ -169,8 +168,8 @@ fun SelectionBottomBar(
                                 contentDescription = moreActionsDescription
                             )
                         }
-                        RoundDropdownMenu(
-                            expanded = showMenu,
+                        if (showMenu) RoundDropdownMenu(
+                            expanded = true,
                             onDismissRequest = { showMenu = false }
                         ) {
                             secondaryActions.forEach { action ->
@@ -250,8 +249,8 @@ fun SelectionBottomBar(
                                 contentDescription = moreActionsDescription
                             )
                         }
-                        RoundDropdownMenu(
-                            expanded = showMenu,
+                        if (showMenu) RoundDropdownMenu(
+                            expanded = true,
                             onDismissRequest = { showMenu = false }
                         ) {
                             secondaryActions.forEach { action ->

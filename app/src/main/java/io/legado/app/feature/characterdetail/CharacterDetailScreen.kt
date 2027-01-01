@@ -434,7 +434,10 @@ class CharacterDetailViewModel(
                 val plan = edits.preview(state.bookKey, actor.id, type, locked, word, alias, edit)
                 if (request != previewSequence || _state.value.actor?.id != actor.id || _state.value.bookKey != state.bookKey) return@launch
                 val impact = plan.current
-                if (edit != null && word == null && "roleType" !in edit.changed && impact.role == impact.card.roleType &&
+                val bodyFormOnly = edit != null && word == null && edit.changed.isNotEmpty() &&
+                    edit.changed.all { it == "bodyForm" }
+                if (edit != null && word == null &&
+                    (bodyFormOnly || ("roleType" !in edit.changed && impact.role == impact.card.roleType)) &&
                     impact.conflict == null && impact.hidden.isEmpty() && !impact.canRedraw) {
                     edits.apply(plan, setOf(actor.id), emptySet())
                     _baseSaves.value++

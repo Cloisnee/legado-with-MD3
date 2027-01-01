@@ -346,7 +346,8 @@ class UiSnapshotCaptureTest {
         val input = compose.onNodeWithTag("base-name-input", useUnmergedTree = true)
             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val gear = compose.onNodeWithTag("word-settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertTrue(input.right <= gear.left + 1f && abs(nameBounds.left - input.left) <= 2f && abs(nameBounds.right - gear.right) <= 2f)
+        assertTrue("主名行内部几何未对齐：row=$nameBounds input=$input gear=$gear",
+            input.right <= gear.left + 1f && abs(nameBounds.left - input.left) <= 2f && abs(nameBounds.right - gear.right) <= 2f)
         val actions = listOf("roleType", "gender", "age").map { field ->
             compose.onNodeWithTag("field-$field", true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         }
