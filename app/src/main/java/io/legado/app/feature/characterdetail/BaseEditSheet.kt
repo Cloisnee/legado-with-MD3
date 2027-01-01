@@ -61,7 +61,7 @@ internal fun BaseEditSheet(state: CharacterDetailUiState, close: () -> Unit, sav
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth().testTag("base-name-row"), verticalAlignment = Alignment.CenterVertically) {
                 AppTextField(value = values.getValue("name"), onValueChange = { values = values + ("name" to it) },
-                    modifier = Modifier.weight(1f), label = "主名", singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("base-name-input"), label = "主名", singleLine = true,
                     trailingIcon = { LockButton("name", "主名") })
                 IconButton(onClick = { settings = true }, modifier = Modifier.testTag("word-settings")) {
                     Icon(Icons.Default.Settings, "主名词库设置", tint = if (wordType != null) LegadoTheme.colorScheme.primary

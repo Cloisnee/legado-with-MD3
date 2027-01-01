@@ -844,7 +844,11 @@ fun CharacterDetailRouteScreen(
     if (baseSheet) BaseEditSheet(state, {
         baseSheet = false
         vm.onIntent(ArchiveIntent.DismissRole)
-    }) { edit, word -> vm.onIntent(ArchiveIntent.SaveBase(edit, word)) }
+    }) { edit, word ->
+        // 先移除编辑层，再让 VM 异步做版本校验/保存；草稿会随 RolePreview 保留到确认完成。
+        baseSheet = false
+        vm.onIntent(ArchiveIntent.SaveBase(edit, word))
+    }
     val rolePreview by vm.preview.collectAsStateWithLifecycle()
     rolePreview?.takeIf { it.book == bookKey && it.actor == characterId }?.let { plan ->
         RoleDecisionSheet(plan,vm::onIntent)

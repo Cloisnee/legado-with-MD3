@@ -343,8 +343,8 @@ class UiSnapshotCaptureTest {
         saveAndAwaitLock("roleType")
         compose.onNodeWithTag("base-name").performClick()
         val nameBounds = compose.onNodeWithTag("base-name-row").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val input = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("base-sheet")),
-            useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val input = compose.onNodeWithTag("base-name-input", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val gear = compose.onNodeWithTag("word-settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue(input.right <= gear.left + 1f && abs(nameBounds.left - input.left) <= 2f && abs(nameBounds.right - gear.right) <= 2f)
         val actions = listOf("roleType", "gender", "age").map { field ->
