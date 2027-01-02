@@ -25,6 +25,9 @@ import io.legado.app.ui.widget.components.PickCard
 import io.legado.app.ui.widget.components.SheetSaveRow
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 import io.legado.app.ui.widget.components.settingItem.TinyDropdownSettingItem
+import io.legado.app.ui.widget.components.settingItem.TinySettingItemBottomPadding
+
+private val EditActionSize = 48.dp
 
 private val choices = listOf(
     Triple("roleType", "类型", arrayOf("核心", "路人", "特殊")),
@@ -42,10 +45,10 @@ internal fun BaseEditSheet(state: CharacterDetailUiState, close: () -> Unit, sav
     var values by rememberSaveable { mutableStateOf(BaseEdit.valuesOf(original)) }
     var locks by rememberSaveable { mutableStateOf(initialLocks.toList()) }
     var wordType by rememberSaveable { mutableStateOf<String?>(null) }
-    @Composable fun LockButton(key: String, label: String) {
+    @Composable fun LockButton(key: String, label: String, modifier: Modifier = Modifier) {
         val locked = key in locks
         IconButton(onClick = { locks = if (locked) locks - key else locks + key },
-            modifier = Modifier.testTag("lock-$key").semantics { selected = locked }) {
+            modifier = modifier.size(EditActionSize).testTag("lock-$key").semantics { selected = locked }) {
             Icon(if (locked) Icons.Default.Lock else Icons.Default.LockOpen,
                 if (locked) "解锁$label" else "锁定$label",
                 tint = if (locked) LegadoTheme.colorScheme.primary else LegadoTheme.colorScheme.onSurfaceVariant)
@@ -71,7 +74,7 @@ internal fun BaseEditSheet(state: CharacterDetailUiState, close: () -> Unit, sav
                             onValueChange = { values = values + (key to it) },
                         )
                     }
-                    LockButton(key, label)
+                    LockButton(key, label, Modifier.padding(bottom = TinySettingItemBottomPadding))
                 }
             }
         }
@@ -105,7 +108,7 @@ internal fun NameWordField(
             value = value, onValueChange = onValueChange, label = if (main) "主名" else "修改别名",
             modifier = Modifier.weight(1f).testTag("$prefix-name-input"), singleLine = true, trailingIcon = lock,
         )
-        IconButton(onClick = { settings = true }, modifier = Modifier.testTag("word-settings")
+        IconButton(onClick = { settings = true }, modifier = Modifier.size(EditActionSize).testTag("word-settings")
             .semantics { selected = wordType != null }) {
             Icon(Icons.Default.Settings, title, tint = if (wordType != null) LegadoTheme.colorScheme.primary
                 else LegadoTheme.colorScheme.onSurfaceVariant)

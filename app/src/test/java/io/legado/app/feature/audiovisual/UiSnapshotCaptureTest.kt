@@ -17,6 +17,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import coil3.EventListener
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.annotation.DelicateCoilApi
+import coil3.decode.BitmapFactoryDecoder
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
+import coil3.request.ImageResult
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.request.crossfade
 import io.legado.app.data.entities.readaloud.RaChapterAnalysisEntity
 import io.legado.app.data.entities.readaloud.RaChapterCardsEntity
 import io.legado.app.data.entities.readaloud.RaChapterSliceEntity
@@ -46,6 +57,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.*
 import splitties.init.injectAsAppCtx
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
@@ -359,15 +371,18 @@ class UiSnapshotCaptureTest {
         val nameBounds = compose.onNodeWithTag("base-name-row").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val input = compose.onNodeWithTag("base-name-input", useUnmergedTree = true)
             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val gear = compose.onNodeWithTag("word-settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val gear = compose.onNodeWithTag("word-settings").assertIsDisplayed().assertHasClickAction().fetchSemanticsNode().boundsInRoot
+        assertEquals(48f, gear.width, 0f)
         assertTrue("主名行内部几何未对齐：row=$nameBounds input=$input gear=$gear",
             input.right <= gear.left + 1f && abs(nameBounds.left - input.left) <= 2f && abs(nameBounds.right - gear.right) <= 2f)
         val actions = listOf("roleType", "gender", "age", "bodyForm").map { field ->
             val lock = compose.onNodeWithTag("lock-$field").assertHasClickAction().fetchSemanticsNode().boundsInRoot
             val card = compose.onNodeWithTag("dropdown-$field").assertHasClickAction().fetchSemanticsNode().boundsInRoot
+            assertEquals(gear.size, lock.size)
             assertTrue("锁未对齐：$field $gear / $lock", abs(gear.center.x - lock.center.x) <= 1f)
             assertTrue("卡片未对齐：$input / $card", abs(card.left - input.left) <= 1f && abs(card.right - input.right) <= 1f)
-            assertTrue(card.right <= lock.left && abs(card.center.y - lock.center.y) <= 1f)
+            assertTrue("卡片与锁未对齐：$field $card / $lock",
+                card.right <= lock.left && abs(card.center.y - lock.center.y) <= 1f)
             compose.onNodeWithTag("field-$field", true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         }
         actions.forEach { action ->
@@ -522,7 +537,29 @@ class UiSnapshotCaptureTest {
         dialog.assertDoesNotExist()
     }
 
+    @OptIn(DelicateCoilApi::class)
     @Test fun photoLoadCannotChangeTheFiveRowHeaderHeight() {
+        // Robolectric 不能可靠地通过 ImageDecoder 的文件 JNI 解码。保留真实文件、AsyncImage 和裁切绘制。
+        val loaded = AtomicReference<ImageResult>()
+        val original = SingletonImageLoader.get(app)
+        val loader = ImageLoader.Builder(app)
+            .allowHardware(false)
+            .crossfade(false)
+            .components { add(BitmapFactoryDecoder.Factory()) }
+            .eventListener(object : EventListener() {
+                override fun onSuccess(request: ImageRequest, result: SuccessResult) = loaded.set(result)
+                override fun onError(request: ImageRequest, result: ErrorResult) = loaded.set(result)
+            }).build()
+        try {
+            SingletonImageLoader.setUnsafe(loader)
+            checkPortraitBounds(loaded)
+        } finally {
+            SingletonImageLoader.setUnsafe(original)
+            loader.shutdown()
+        }
+    }
+
+    private fun checkPortraitBounds(loaded: AtomicReference<ImageResult>) {
         val path = mutableStateOf("")
         val actor = RaCharacter("portrait", "novel", "林砚")
         compose.setContent { AppTheme(settings) {
@@ -540,11 +577,25 @@ class UiSnapshotCaptureTest {
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(color)
             image.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            bitmap.recycle()
             compose.runOnIdle { path.value = image.absolutePath }
-            compose.waitUntil(20_000) {
-                val pixels = compose.onNodeWithTag("detail-photo").captureToImage().asAndroidBitmap()
-                pixels.getPixel(pixels.width / 2, pixels.height / 2) == color
+            var center: Int? = null
+            try {
+                compose.waitUntil(20_000) {
+                    compose.waitForIdle()
+                    val result = loaded.get() ?: return@waitUntil false
+                    if (result.request.data != image.absolutePath) return@waitUntil false
+                    if (result is ErrorResult) throw AssertionError("${image.name} 解码失败", result.throwable)
+                    val pixels = compose.onNodeWithTag("detail-photo").captureToImage().asAndroidBitmap()
+                    center = pixels.getPixel(pixels.width / 2, pixels.height / 2)
+                    center == color
+                }
+            } catch (e: ComposeTimeoutException) {
+                throw AssertionError("${image.name} 加载=${loaded.get()?.request?.data} 中心=$center 预期=$color", e)
+            } finally {
+                image.delete()
             }
+            assertEquals(color, center)
             assertEquals(right, bounds("detail-info"))
             assertEquals(left, bounds("detail-portrait-column"))
             assertEquals(face, bounds("detail-photo"))

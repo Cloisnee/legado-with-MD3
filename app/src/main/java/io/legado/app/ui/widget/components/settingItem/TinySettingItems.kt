@@ -97,6 +97,9 @@ val LocalSliderDragState = staticCompositionLocalOf<SliderDragState?> { null }
 /** Long instructions and model paths opt in; compact rows elsewhere are unchanged. */
 internal val LocalWrapSettingText = staticCompositionLocalOf { false }
 
+/** 卡片外的行间距；同排的独立操作也要留出这段空白。 */
+internal val TinySettingItemBottomPadding = 4.dp
+
 @Composable
 fun TinySettingItem(
     title: String,
@@ -130,7 +133,7 @@ fun TinySettingItem(
         } else null,
         onLongClick = if (enabled) onLongClick else null,
         modifier = modifier
-            .padding(bottom = 4.dp)
+            .padding(bottom = TinySettingItemBottomPadding)
             .heightIn(min = 56.dp)
             .fillMaxWidth()
             .semantics(mergeDescendants = true) {
