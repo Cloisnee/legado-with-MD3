@@ -930,7 +930,7 @@ internal fun ChapterRerunSheet(visual: Boolean, chapters: List<Int>, current: In
             }
         }
         AppAlertDialog(show = detail.isNotEmpty(), onDismissRequest = { detail = "" }, title = "待复核 · 仍可播放",
-            text = detail, confirmText = "知道了", onConfirm = { detail = "" }, dismissText = "", onDismiss = { detail = "" })
+            text = detail, confirmText = "知道了", onConfirm = { detail = "" })
         androidx.compose.material3.FilledTonalButton(modifier = Modifier.fillMaxWidth(),
             enabled = selected.isNotEmpty() && (snapshot == null || preview != null && !snapshot.running),
             onClick = { if (execute != null && preview != null) execute(preview) else submit(selected.toSortedSet(), rebuild) }) {

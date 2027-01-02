@@ -2,6 +2,7 @@ package io.legado.app.data.repository
 
 import android.app.Application
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -13,6 +14,23 @@ class VoiceOrderTest {
         EntryRow(i+1L, "a", "tag", "rule", "tagName", "plug", "zh", "voice", path, 1f, 1f, 1f, id)
     }, id)
     private val tree = VoiceTree(listOf(group(1,listOf("a","b","a","")),group(2,listOf("a","b"))))
+
+    @Test fun badgesShowOnlyPlayableIdentitiesEvenWhenTheFirstRowIsDisabled() {
+        val template = group(1, listOf("")).entries.single()
+        fun row(id: Long, tag: String, plugin: String = "on", enabled: Boolean = true) =
+            template.copy(id = id, tag = tag, pluginId = plugin, enabled = enabled)
+        val narrator = GroupRow("解说", listOf(row(1, "旁白01", enabled = false), row(2, "旁白02", "off"),
+            row(3, "旁白03", "gone"), row(4, "旁白04"), row(5, "旁白05")), 1, "旁白")
+        val dialog = GroupRow("对话", listOf(row(1, "duihuaA01"), row(2, "duihuaB01", "off"),
+            row(3, "duihuaA01"), row(4, "duihuaB02")), 2, "默认对话")
+        val groups = listOf(narrator, dialog)
+        val banks = setOf("解说", "对话")
+        val (first, random) = effectiveVoiceKeys(groups, banks, setOf("on"))
+        assertEquals(entryKey(1, 4), first)
+        assertEquals(setOf(entryKey(2, 1), entryKey(2, 4)), random)
+        assertEquals(null to emptySet<String>(), effectiveVoiceKeys(groups, banks, emptySet()))
+        assertEquals(null to emptySet<String>(), effectiveVoiceKeys(groups, emptySet(), setOf("on")))
+    }
 
     @Test fun selectedChildrenNeverImplicitlyBecomeHeaders() {
         val all = tree.ids("p1")
@@ -93,6 +111,86 @@ class VoiceOrderJsonTest {
             assertEquals("voice-A",raw.getJSONObject(1).getJSONArray("list").getJSONObject(0).getString("id"))
         } finally {
             if (saved == null) file.delete() else store.publish(file,file.readText(),saved)
+        }
+        Unit
+    }
+
+    @Test fun pluginBatchesRejectMissingOrDuplicatedSelectionsAndKeepOpaqueSlots() = kotlinx.coroutines.runBlocking {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val repo = TtsServerCenterRepository(app)
+        val store = com.github.jing332.tts.store.TtsConfigStore
+        val file = store.pluginsFile(app)
+        val saved = file.takeIf { it.exists() }?.readText()
+        try {
+            val raw = """[{"pluginId":"a","userVars":{"k":"v"}},42,{"future":1},{"future":2},{"id":"b"}]"""
+            store.publish(file, saved, raw)
+            assertFalse(repo.deletePlugins(setOf("a", "gone")))
+            assertFalse(repo.setPluginsEnabled(setOf("a", "gone"), false))
+            assertEquals(raw, file.readText())
+            assertTrue(repo.setPluginsEnabled(setOf("a", "b"), false))
+            assertEquals(listOf(false, false), repo.loadPlugins().map { it.enabled })
+            val patch = JSONArray("""[{"pluginId":"a","code":"test"}]""")
+            assertEquals(Triple(0, 1, 0), store.importPlugins(app, patch))
+            val merged = JSONArray(file.readText())
+            assertEquals("v", merged.getJSONObject(0).getJSONObject("userVars").getString("k"))
+            assertEquals(42, merged.getInt(1))
+            assertTrue(repo.deletePlugins(setOf("a", "b")))
+            assertEquals("""[42,{"future":1},{"future":2}]""", file.readText())
+            val dup = """[{"pluginId":"a"},{"id":"a"}]"""
+            store.publish(file, file.readText(), dup)
+            assertFalse(repo.deletePlugins(setOf("a")))
+            assertFalse(repo.setPluginsEnabled(setOf("a"), true))
+            assertTrue(runCatching { store.importPlugins(app, patch) }.isFailure)
+            assertEquals(dup, file.readText())
+        } finally {
+            if (saved == null) file.delete() else store.publish(file, file.readText(), saved)
+        }
+        Unit
+    }
+
+    @Test fun previewSelectionAndPlaybackAgreeWhenEarlierEntriesAreDisabled() = kotlinx.coroutines.runBlocking {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val pool = ReadAloudVoicePoolRepository(app)
+        val store = com.github.jing332.tts.store.TtsConfigStore
+        val voices = store.voicesFile(app)
+        val plugins = store.pluginsFile(app)
+        val active = java.io.File(store.storeDir(app), "readaloud_ext.json")
+        val saved = listOf(voices, plugins, active).associateWith { f -> f.takeIf { it.exists() }?.readText() }
+        try {
+            active.writeText("""{"activeVoiceBanks":["核心"]}""")
+            store.publish(plugins, saved[plugins], """[{"pluginId":"off","enabled":false},{"pluginId":"on","isEnabled":true}]""")
+            fun row(id: String, tag: String, plugin: String, enabled: Boolean) = JSONObject().put("id", id)
+                .put("isEnabled", enabled).put("config", JSONObject().put("speechRule", JSONObject().put("tag", tag))
+                    .put("source", JSONObject().put("pluginId", plugin).put("voice", id)))
+            val tag = "男青年01"
+            val rows = JSONArray().put(row("removed", tag, "gone", true))
+                .put(row("A",tag,"on",false)).put(row("B",tag,"off",true))
+                .put(row("C",tag,"on",true)).put(row("D",tag,"on",true)).put(row("E","男青年02","off",true))
+            val group = JSONObject().put("group", JSONObject().put("name", "核心").put("id", "core")).put("list", rows)
+            store.publish(voices, saved[voices], JSONArray().put(group).toString())
+            val before = voices.readText()
+            assertEquals(listOf(tag), pool.loadVoiceTagPool())
+            assertEquals(listOf(tag), pool.loadActiveVoiceGroups().single().tags)
+            val picked = requireNotNull(pool.activeEntry(tag))
+            assertEquals("C", picked.getString("id"))
+            assertEquals("C" to picked.getJSONObject("config").toString(), pool.loadActivePoolTagEntries().getValue(tag))
+            assertNull(pool.activeEntry("男青年02"))
+            val repo = TtsServerCenterRepository(app)
+            assertTrue(repo.setPluginsEnabled(setOf("on"), false))
+            assertTrue(pool.loadActiveVoiceGroups().isEmpty())
+            assertTrue(pool.loadVoiceTagPool().isEmpty())
+            assertNull(pool.activeEntry(tag))
+            assertTrue(pool.loadActivePoolTagEntries().isEmpty())
+            assertTrue(repo.setPluginsEnabled(setOf("off"), true))
+            assertEquals(listOf(tag, "男青年02"), pool.loadActiveVoiceGroups().single().tags)
+            assertEquals("B", pool.loadActivePoolTagEntries().getValue(tag).first)
+            assertEquals("B", pool.activeEntry(tag)?.getString("id"))
+            assertEquals(before, voices.readText())
+        } finally {
+            saved.forEach { (file, text) ->
+                if (text == null) file.delete() else if (file == active) file.writeText(text)
+                else store.publish(file, file.readText(), text)
+            }
         }
         Unit
     }

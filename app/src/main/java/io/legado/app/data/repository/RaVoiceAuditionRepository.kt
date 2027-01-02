@@ -50,19 +50,14 @@ class RaVoiceAuditionRepository(
 
     suspend fun audition(voiceTag: String, text: String): Outcome {
         if (voiceTag.isBlank()) return Outcome.Failed("该方案未设置声线")
-        val active = runCatching { voicePool.loadActiveVoiceBanks().toSet() }.getOrDefault(emptySet())
-        if (active.isEmpty()) return Outcome.Failed("未选择声线池，请先在配置列表中选择")
-        val groups = runCatching { centerRepo.loadGroups() }.getOrDefault(emptyList())
-        val entry = groups.filter { it.name in active }.flatMap { it.entries }
-            .firstOrNull { it.tag == voiceTag }
-            ?: return Outcome.Failed("当前已选声线池中没有标签「$voiceTag」")
-        val out = runCatching {
-            if (entry.id != 0L) centerRepo.auditionByEntry(entry.groupId, entry.id, text)
-            else centerRepo.auditionDetailed(entry.tagRuleId, voiceTag, text)
-        }.getOrNull()
-        val path = out?.path
-        if (out?.ok != true || path.isNullOrBlank()) {
-            return Outcome.Failed("试听失败：${out?.message?.ifBlank { "合成失败" } ?: "合成失败"}")
+        val entry = voicePool.activeEntry(voiceTag.trim()) ?: return Outcome.Failed(
+            if (voicePool.loadActiveVoiceBanks().isEmpty()) "未选择声线池，请先在配置列表中选择"
+            else "当前启用池内没有可用标签「$voiceTag」"
+        )
+        val out = centerRepo.auditionEntry(entry, text)
+        val path = out.path
+        if (!out.ok || path.isNullOrBlank()) {
+            return Outcome.Failed("试听失败：${out.message.ifBlank { "合成失败" }}")
         }
         return play(path, "音色池声线")
     }

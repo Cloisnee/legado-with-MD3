@@ -444,7 +444,6 @@ class CharacterDetailViewModel(
                     impact.hidden.isEmpty() && !impact.canRedraw
                 if (direct) {
                     edits.apply(plan, setOf(actor.id), emptySet())
-                    println("ROLE_SAVE_DIAG committed=${edit?.changed} form=${impact.document.base.bodyForm.value}")
                 }
                 withContext(Dispatchers.Main.immediate) {
                     if (direct) {
@@ -456,7 +455,6 @@ class CharacterDetailViewModel(
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (edit != null) println("ROLE_SAVE_DIAG failure=${e::class.simpleName}:${e.message}")
                 _notices.emit("预览失败：${e.message ?: e.javaClass.simpleName}")
             }
         }

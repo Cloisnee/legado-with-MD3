@@ -62,6 +62,7 @@ data class EntryRow(
     val pitch: Float,
     val groupId: Long = 0L,
     val sourceData: Map<String, String> = emptyMap(),
+    val enabled: Boolean = true,
 )
 
 data class GroupRow(
@@ -148,6 +149,7 @@ class TtsServerCenterRepository(private val app: Application) {
                         add(
                             EntryRow(
                                 id = e.localVoiceId(),
+                                enabled = e.optBoolean("isEnabled", true) && !e.isNull("id") && e.optString("id").isNotBlank(),
                                 displayName = e.optString("displayName"),
                                 tag = sr.optString("tag"),
                                 tagRuleId = sr.optString("tagRuleId"),
@@ -1225,6 +1227,12 @@ class TtsServerCenterRepository(private val app: Application) {
                 found
             }.getOrNull()
             if (entry == null) return@withContext AuditionOutcome(false, null, "未找到条目 id=$entryId")
+            auditionEntry(entry, text)
+        }
+
+    internal suspend fun auditionEntry(entry: JSONObject, text: String): AuditionOutcome =
+        withContext(Dispatchers.IO) {
+            val entryId = entry.localVoiceId()
             val cfg = entry.optJSONObject("config")
                 ?: return@withContext AuditionOutcome(false, null, "条目配置缺失")
             val src = cfg.optJSONObject("source")
@@ -1342,40 +1350,32 @@ class TtsServerCenterRepository(private val app: Application) {
         }.isSuccess
     }
 
-    suspend fun setPluginsEnabled(ids: Set<String>, enabled: Boolean): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val file = TtsConfigStore.pluginsFile(ctx)
-                val original = file.readText()
-                val arr = JSONArray(original.removePrefix("\uFEFF"))
-                var hit = false
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val id = o.optString("pluginId").ifBlank { o.optString("id") }
-                    if (id in ids) {
-                        o.put("isEnabled", enabled); hit = true
-                    }
-                }
-                if (hit) TtsConfigStore.publish(file, original, arr.toString())
-                hit
-            }.getOrDefault(false)
-        }
+    suspend fun setPluginsEnabled(ids: Set<String>, enabled: Boolean) = changePlugins(ids, enabled)
 
-    suspend fun deletePlugins(ids: Set<String>): Boolean = withContext(Dispatchers.IO) {
+    suspend fun deletePlugins(ids: Set<String>) = changePlugins(ids, enabled = null)
+
+    /** enabled 为空表示删除。每个选中的 ID 必须且只能命中一次，否则整批不写。 */
+    private suspend fun changePlugins(ids: Set<String>, enabled: Boolean?): Boolean = withContext(Dispatchers.IO) {
         runCatching {
+            require(ids.isNotEmpty() && ids.none(String::isBlank))
             val file = TtsConfigStore.pluginsFile(ctx)
             val original = file.readText()
             val arr = JSONArray(original.removePrefix("\uFEFF"))
             val out = JSONArray()
-            var hit = false
+            val remaining = ids.toMutableSet()
             for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i)
-                val id = o?.optString("pluginId")?.ifBlank { o.optString("id") }
-                if (id in ids) hit = true else out.put(arr.get(i))
+                val item = arr.optJSONObject(i)
+                val id = item?.optString("pluginId")?.ifBlank { item.optString("id") }
+                if (id != null && id in ids) {
+                    require(remaining.remove(id))
+                    if (enabled == null) continue
+                    requireNotNull(item).put("isEnabled", enabled)
+                }
+                out.put(arr.get(i))
             }
-            if (hit) TtsConfigStore.publish(file, original, out.toString())
-            hit
-        }.getOrDefault(false)
+            require(remaining.isEmpty())
+            TtsConfigStore.publish(file, original, out.toString())
+        }.isSuccess
     }
 
     suspend fun exportPluginsByIds(ids: Set<String>): String = withContext(Dispatchers.IO) {

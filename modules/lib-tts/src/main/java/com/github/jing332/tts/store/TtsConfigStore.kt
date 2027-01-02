@@ -116,10 +116,11 @@ object TtsConfigStore {
     fun importPlugins(context: Context, incoming: JSONArray): Triple<Int, Int, Int> {
         val file = pluginsFile(context)
         val (original, current) = snapshot(file)
-        val ordered = linkedMapOf<String, JSONObject>()
+        // 不把整份文件折成 ID 字典：未知条目没有 ID，也必须保留其原始槽位。
+        val slots = mutableMapOf<String, Int>()
         for (i in 0 until current.length()) {
-            val o = current.optJSONObject(i) ?: continue
-            ordered[effectivePluginId(o)] = o
+            val id = effectivePluginId(current.optJSONObject(i) ?: continue)
+            if (id.isNotBlank()) require(slots.put(id, i) == null) { "已有插件 ID 重复，未覆盖" }
         }
         var add = 0
         var replace = 0
@@ -130,17 +131,19 @@ object TtsConfigStore {
             if (id.isBlank()) {
                 skip++; continue
             }
-            val old = ordered[id]
+            val slot = slots[id]
+            val old = slot?.let { current.getJSONObject(it) }
             if (old != null) replace++ else add++
             // 覆盖导入时保留旧 userVars（Bearer/Token 等），避免用户重填凭据
             if (old != null && !o.has("userVars")) {
                 old.optJSONObject("userVars")?.let { runCatching { o.put("userVars", it) } }
             }
-            ordered[id] = o
+            if (slot == null) {
+                slots[id] = current.length()
+                current.put(o)
+            } else current.put(slot, o)
         }
-        val out = JSONArray()
-        ordered.values.forEach { out.put(it) }
-        publish(file, original, out.toString())
+        publish(file, original, current.toString())
         return Triple(add, replace, skip)
     }
 

@@ -91,6 +91,7 @@ import io.legado.app.data.repository.GroupRow
 import io.legado.app.data.repository.LocaleOption
 import io.legado.app.data.repository.PluginRow
 import io.legado.app.data.repository.TtsServerCenterRepository
+import io.legado.app.data.repository.effectiveVoiceKeys
 import io.legado.app.domain.model.readaloud.VoiceBankRoleType
 import io.legado.app.data.repository.VoiceOption
 import io.legado.app.data.repository.VarField
@@ -817,16 +818,17 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                 detailTitle = "导出完成（所选插件）"
                 detailText = repo.exportPluginsByIds(selPlugins)
             } })
-            add(ActionItem("启用所选") { scope.launch {
-                repo.setPluginsEnabled(selPlugins, true)
-                context.toastOnUi("已启用")
-                reload()
-            } })
-            add(ActionItem("停用所选") { scope.launch {
-                repo.setPluginsEnabled(selPlugins, false)
-                context.toastOnUi("已停用")
-                reload()
-            } })
+            for (enable in listOf(true, false)) {
+                val action = if (enable) "启用" else "停用"
+                add(ActionItem("${action}所选") {
+                    val ids = selPlugins
+                    scope.launch {
+                        val ok = repo.setPluginsEnabled(ids, enable)
+                        context.toastOnUi(if (ok) "已$action" else "未$action，插件已变化或写入失败")
+                        reload()
+                    }
+                })
+            }
             for (top in listOf(true, false)) add(ActionItem(if (top) "置顶" else "置底") {
                 val (moved, rest) = pluginIds.partition { it in selPlugins }
                 persist(listOf(VoiceOrder(pluginParent, pluginIds, if (top) moved + rest else rest + moved)))
@@ -882,17 +884,9 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         }
     }
 
-    // P1.6·⑤：声线「生效」徽标（旁白=启用组的第 1 条；默认对话=启用组的 duihuaA/B 条，章内随机）
-    val narratorFirstKey = groups
-        .firstOrNull { it.roleType == VoiceBankRoleType.NARRATOR && it.name in activeBanks }
-        ?.entries?.firstOrNull()?.let { entryKeyOf(it) }
-    val dialogEffectiveKeys: Set<String> = groups
-        .firstOrNull { it.roleType == VoiceBankRoleType.DEFAULT_DIALOG && it.name in activeBanks }
-        ?.entries
-        ?.filter { it.tag.startsWith("duihuaA") || it.tag.startsWith("duihuaB") }
-        ?.map { entryKeyOf(it) }
-        ?.toSet()
-        ?: emptySet()
+    val (narratorFirstKey, dialogEffectiveKeys) = remember(groups, activeBanks, plugins) {
+        effectiveVoiceKeys(groups, activeBanks, plugins.filter { it.enabled }.mapTo(hashSetOf()) { it.pluginId })
+    }
 
     RuleListScaffold(
         title = stringResource(R.string.read_aloud_engines_and_voices),
