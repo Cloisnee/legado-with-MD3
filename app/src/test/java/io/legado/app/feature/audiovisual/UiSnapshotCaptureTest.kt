@@ -1,12 +1,16 @@
 package io.legado.app.feature.audiovisual
 
 import android.app.Application
+import io.legado.app.support.menuEntry
 import android.graphics.Bitmap
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import io.legado.app.ui.widget.components.log.LogDetailSheet
+import io.legado.app.domain.model.readaloud.v4.RaCharacter
 import androidx.compose.ui.test.*
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
@@ -204,9 +208,13 @@ class UiSnapshotCaptureTest {
         // 03 — animation settings Sheet.
         goTo(3)
         compose.onNodeWithTag("motion-sheet").assertIsDisplayed()
-        listOf("轻弹缩放", "淡入淡出", "底部滑入", "瞬切无动画", "极快 120ms", "标准 220ms", "舒缓 360ms").forEach {
-            compose.onNodeWithText(it).assertExists()
+        fun checkMenu(tag: String, values: List<String>, selected: String) {
+            compose.onNodeWithTag(tag).assert(hasText(selected)).performClick()
+            values.forEach { compose.onNode(menuEntry(it)).assertExists().assertHasClickAction() }
+            compose.onNode(menuEntry(selected)).assertIsSelected().performClick()
         }
+        checkMenu("motion-style", listOf("轻弹缩放", "淡入淡出", "底部滑入", "瞬切无动画"), "轻弹缩放")
+        checkMenu("motion-speed", listOf("极快 120ms", "标准 220ms", "舒缓 360ms"), "标准 220ms")
         capture("03_theater_settings_sheet", windowTag = "motion-sheet")
 
         // 04 — book-assets management: only two actions, three tabs, and both album containers.
@@ -317,10 +325,16 @@ class UiSnapshotCaptureTest {
         assertTrue(badge.center.y in body.top..body.bottom && badge.width > 0 && badge.height > 0)
         capture("10_character_detail_top")
         compose.onNodeWithTag("base-roleType").performClick()
-        compose.onNodeWithTag("choice-chips").assertIsDisplayed()
-        val chipA = compose.onNodeWithTag("choice-核心").fetchSemanticsNode().boundsInRoot
-        val chipB = compose.onNodeWithTag("choice-特殊").fetchSemanticsNode().boundsInRoot
-        assertTrue(chipA.right < chipB.left && abs(chipA.center.y - chipB.center.y) <= 1f)
+        compose.onNodeWithTag("dropdown-roleType").assertIsDisplayed().assert(hasText("核心"))
+        compose.onNode(menuEntry("特殊")).assertDoesNotExist()
+        compose.onNodeWithTag("dropdown-roleType").performClick()
+        val options = listOf("核心", "路人", "特殊").map {
+            compose.onNode(menuEntry(it)).assertIsDisplayed().assertHasClickAction().fetchSemanticsNode().boundsInRoot
+        }
+        options.zipWithNext().forEach { (a, b) ->
+            assertTrue(a.bottom <= b.top && abs(a.center.x - b.center.x) <= 1f)
+        }
+        compose.onNode(menuEntry("核心")).assertIsSelected().performClick()
         capture("16_detail_choices", "base-sheet")
         // 关闭编辑窗早于 Room 提交和档案回读。等当前字段的回显，避免下一次保存或滚动
         // 与上一次刷新交错（变更记录在出场章节之前，插入记录会改变标题位置）。
@@ -348,7 +362,12 @@ class UiSnapshotCaptureTest {
         val gear = compose.onNodeWithTag("word-settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue("主名行内部几何未对齐：row=$nameBounds input=$input gear=$gear",
             input.right <= gear.left + 1f && abs(nameBounds.left - input.left) <= 2f && abs(nameBounds.right - gear.right) <= 2f)
-        val actions = listOf("roleType", "gender", "age").map { field ->
+        val actions = listOf("roleType", "gender", "age", "bodyForm").map { field ->
+            val lock = compose.onNodeWithTag("lock-$field").assertHasClickAction().fetchSemanticsNode().boundsInRoot
+            val card = compose.onNodeWithTag("dropdown-$field").assertHasClickAction().fetchSemanticsNode().boundsInRoot
+            assertTrue("锁未对齐：$field $gear / $lock", abs(gear.center.x - lock.center.x) <= 1f)
+            assertTrue("卡片未对齐：$input / $card", abs(card.left - input.left) <= 1f && abs(card.right - input.right) <= 1f)
+            assertTrue(card.right <= lock.left && abs(card.center.y - lock.center.y) <= 1f)
             compose.onNodeWithTag("field-$field", true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         }
         actions.forEach { action ->
@@ -434,27 +453,117 @@ class UiSnapshotCaptureTest {
         val action = compose.onNodeWithContentDescription("重析")
         assertTrue(action.fetchSemanticsNode().boundsInRoot.left >= search.right - 1f)
         action.performClick()
+        compose.onNodeWithText("已选 1").assertIsDisplayed()
+        compose.onNodeWithContentDescription("清空选择").performClick()
         compose.onNodeWithText("自选章节重析").assertIsDisplayed()
-        compose.onNodeWithText("已选 1 / 5 章").assertIsDisplayed()
-        compose.onNodeWithTag("rerun-4").performClick()
+        compose.onNodeWithTag("rerun-save").assertIsNotEnabled()
+        compose.onNodeWithTag("rerun-1").performClick().assertIsSelected()
+        val list = compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(
+            SemanticsProperties.VerticalScrollAxisRange))
+        list.performScrollToNode(hasTestTag("rerun-4"))
+        compose.onNodeWithTag("rerun-4").performClick().assertIsSelected()
+        list.performScrollToIndex(0)
         compose.onNodeWithTag("rerun-0").performClick()
-        compose.onNodeWithText("重做人物卡与剧本（完整流程）").performClick()
+        compose.onNodeWithTag("rerun-mode").assert(hasText("仅重做剧本")).performClick()
+        compose.onNode(menuEntry("重做人物卡和剧本")).performClick()
+        compose.onNodeWithText("已选 3").assertIsDisplayed()
+        compose.onNodeWithText("顺带重做后续章节").assertIsOff()
         capture("18_rerun_script", "chapter-rerun")
-        compose.onNodeWithText("确认重析").performClick()
+        compose.onNodeWithTag("rerun-save").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(listOf(0, 1, 4) to true, accepted.single()); tab.value = 2 }
         compose.onNodeWithContentDescription("搜索").assertDoesNotExist()
         compose.onNodeWithContentDescription("重析").performClick()
-        compose.onNodeWithText("自选章节更新视听规划").assertIsDisplayed()
-        compose.onNodeWithText("已选 1 / 5 章").assertIsDisplayed()
+        compose.onNodeWithText("已选 1").assertIsDisplayed()
+        compose.onNodeWithTag("rerun-1").assertIsSelected()
         compose.onNodeWithText("仅重做剧本").assertDoesNotExist()
+        compose.onNodeWithTag("rerun-mode").assertDoesNotExist()
         compose.onNodeWithText("全选").performClick()
-        compose.onNodeWithText("已选 5 / 5 章").assertIsDisplayed()
+        compose.onNodeWithText("已选 5").assertIsDisplayed()
+        (0..4).forEach { compose.onNodeWithTag("rerun-$it").assertIsSelected() }
         capture("19_rerun_plan", "chapter-rerun")
         compose.onNodeWithText("取消全选").performClick()
-        compose.onNodeWithText("更新视听规划").assertIsNotEnabled()
+        compose.onNodeWithText("自选章节更新视听规划").assertIsDisplayed()
+        compose.onNodeWithTag("rerun-save").assertIsNotEnabled()
         compose.onNodeWithTag("rerun-2").performClick()
-        compose.onNodeWithText("更新视听规划").performClick()
+        compose.onNodeWithTag("rerun-save").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(listOf(2) to false, accepted.last()) }
+    }
+
+    @Test fun diagnosticWrapsShortPathAndScrollsLongTextWithoutMovingActions() {
+        val long = mutableStateOf(false)
+        val shown = mutableStateOf(true)
+        val report = (1..100).joinToString("\n") { "诊断行 $it" }
+        var copied = ""
+        compose.setContent { AppTheme(settings) {
+            LogDetailSheet(show = shown.value, title = "诊断报告",
+                content = if (long.value) report else "/exports/voices.json",
+                onDismissRequest = { shown.value = false },
+                onCopy = if (long.value) ({ copied = report }) else null)
+        } }
+        val dialog = compose.onNodeWithTag("log-dialog", true)
+        val small = dialog.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText("复制").assertDoesNotExist()
+        compose.onNodeWithText("确定").assertIsDisplayed()
+        compose.runOnIdle { long.value = true }
+        val large = dialog.fetchSemanticsNode().boundsInRoot
+        assertTrue("$small / $large", small.height < large.height && large.height <= 800f * 0.62f + 1f)
+        fun bounds(text: String) = compose.onNodeWithText(text).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val top = bounds("诊断报告")
+        val bottom = bounds("确定")
+        val body = compose.onNode(hasScrollAction())
+        body.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 300f) }
+        compose.waitForIdle()
+        assertTrue(body.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f)
+        assertEquals(top, bounds("诊断报告"))
+        assertEquals(bottom, bounds("确定"))
+        compose.onNodeWithText("复制").performClick()
+        compose.runOnIdle { assertEquals(report, copied); assertTrue(shown.value) }
+        compose.onNodeWithText("确定").performClick()
+        dialog.assertDoesNotExist()
+    }
+
+    @Test fun photoLoadCannotChangeTheFiveRowHeaderHeight() {
+        val path = mutableStateOf("")
+        val actor = RaCharacter("portrait", "novel", "林砚")
+        compose.setContent { AppTheme(settings) {
+            DetailHeader(actor, path.value, "正式编号_1", "人形", persistentSetOf(), {}, {})
+        } }
+        fun bounds(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val right = bounds("detail-info")
+        val left = bounds("detail-portrait-column")
+        val face = bounds("detail-photo")
+        assertEquals(right.top, left.top)
+        assertEquals(right.bottom, left.bottom)
+        for ((width, height) in listOf(180 to 1600, 640 to 640, 1024 to 160)) {
+            val image = File(app.cacheDir, "header-$width.png")
+            val color = android.graphics.Color.rgb(width % 255, 36, 146)
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(color)
+            image.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            compose.runOnIdle { path.value = image.absolutePath }
+            compose.waitUntil(20_000) {
+                val pixels = compose.onNodeWithTag("detail-photo").captureToImage().asAndroidBitmap()
+                pixels.getPixel(pixels.width / 2, pixels.height / 2) == color
+            }
+            assertEquals(right, bounds("detail-info"))
+            assertEquals(left, bounds("detail-portrait-column"))
+            assertEquals(face, bounds("detail-photo"))
+        }
+    }
+
+    @Test fun bothMotionDropdownsApplyTheirOwnValueAndPreserveTheOtherOne() {
+        val motion = mutableStateOf(TheaterMotion())
+        compose.setContent { AppTheme(settings) {
+            TheaterMotionSheet(motion.value, { motion.value = it }, {})
+        } }
+        compose.onNodeWithTag("motion-style").performClick()
+        compose.onNode(menuEntry("底部滑入")).performClick()
+        compose.runOnIdle { assertEquals(TheaterMotion("slide", 220), motion.value) }
+        compose.onNodeWithTag("motion-speed").performClick()
+        compose.onNode(menuEntry("舒缓 360ms")).performClick()
+        compose.runOnIdle { assertEquals(TheaterMotion("slide", 360), motion.value) }
+        compose.onNodeWithTag("motion-style").assert(hasText("底部滑入"))
+        compose.onNodeWithTag("motion-speed").assert(hasText("舒缓 360ms"))
     }
 
     @Test fun bookAssetsLiveImmediatelyBelowCinemaInReadAloudGroup() {

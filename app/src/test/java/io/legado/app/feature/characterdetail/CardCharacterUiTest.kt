@@ -1,6 +1,8 @@
 package io.legado.app.feature.characterdetail
 
 import android.app.Application
+import androidx.compose.ui.unit.dp
+import io.legado.app.support.menuEntry
 import android.content.Context
 import io.legado.app.data.entities.readaloud.RaChapterBuildEntity
 import io.legado.app.data.entities.readaloud.RaChapterCardsEntity
@@ -75,7 +77,8 @@ class CardCharacterUiTest {
         compose.onAllNodesWithText("配置列表").onFirst().performClick()
         compose.waitUntil(20_000) { compose.onAllNodesWithContentDescription("展开分组").fetchSemanticsNodes().size == 1 }
         compose.onNodeWithText("少年组").assertDoesNotExist()
-        compose.onNodeWithContentDescription("展开分组").performClick()
+        compose.onNodeWithContentDescription("展开分组").assertWidthIsEqualTo(36.dp).performClick()
+        compose.onNodeWithContentDescription("收起分组").assertWidthIsEqualTo(36.dp)
         compose.onNodeWithText("少年组").performClick()
         val more = f.app.getString(io.legado.app.R.string.more_menu)
         compose.onAllNodesWithContentDescription(more).onLast().performClick()
@@ -165,9 +168,11 @@ class CardCharacterUiTest {
         compose.onAllNodesWithText("已锁", useUnmergedTree = true).assertCountEquals(4)
         compose.onNode(hasTestTag("base-gender") and hasText("男")).performClick()
         compose.onNodeWithText("编辑基础信息").assertExists()
-        compose.onNode(hasTestTag("choice-男") and hasText("男")).assertExists()
-        compose.onNode(hasTestTag("choice-女") and hasText("女")).assertExists()
-        compose.onNode(hasTestTag("choice-女") and hasText("女")).performClick()
+        compose.onNodeWithTag("dropdown-gender").assert(hasText("男")).performClick()
+        compose.onNode(menuEntry("男")).assertIsSelected()
+        compose.onNode(menuEntry("女")).assertIsNotSelected().performClick()
+        compose.onNodeWithTag("dropdown-gender").assert(hasText("女"))
+        compose.onNodeWithTag("lock-gender").assertIsSelected()
         compose.onNodeWithText("未知", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("base-save").assertHasClickAction().performClick()
         compose.onNodeWithText("其他", useUnmergedTree = true).assertDoesNotExist()
@@ -178,10 +183,12 @@ class CardCharacterUiTest {
         compose.onNode(hasTestTag("base-age") and hasText("青年")).assertExists()
         compose.onNode(hasTestTag("base-age") and hasText("青年")).performClick()
         compose.onNodeWithText("编辑基础信息").assertExists()
+        compose.onNodeWithTag("dropdown-age").performScrollTo().performClick()
         listOf("幼年", "少年", "青年", "中年", "老年").forEach {
-            compose.onNode(hasTestTag("choice-$it") and hasText(it)).assertExists()
+            compose.onNode(menuEntry(it)).assertExists().assertHasClickAction()
         }
         compose.onNodeWithText("未知", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNode(menuEntry("青年")).assertIsSelected().performClick()
         compose.onNodeWithTag("base-save").assertHasClickAction().performClick()
     }
     @Test fun embeddedActorsIncludeUnvoicedChapterCardsButExcludeOtherChaptersAndArchive() {

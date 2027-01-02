@@ -3,6 +3,8 @@ package io.legado.app.ui.ttssrv
 import io.legado.app.ui.widget.components.settingItem.TinyDropdownSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinySettingItem
 import io.legado.app.ui.widget.components.SheetSaveRow
+import io.legado.app.ui.widget.components.ChapterPicker
+import io.legado.app.ui.widget.components.settingItem.TinySwitchSettingItem
 import io.legado.app.ui.widget.components.card.TextCard
 import android.app.Application
 import io.legado.app.feature.audiovisual.AudioVisualRoute
@@ -18,7 +20,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import io.legado.app.domain.model.readaloud.v4.ChapterRerun
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -170,7 +171,7 @@ fun BookManageScreen(
     var showReanalysis by remember(state.currentBookKey, state.currentSourceKey, hostTab, embedded) { mutableStateOf(false) }
     if (showReanalysis) ChapterRerunSheet(hostTab == 2, state.chapters, state.selectedChapter, ::chFullTitle,
         dismiss = { showReanalysis = false }, snapshot = state.takeIf { hostTab == 1 },
-        execute = { showReanalysis = false; vm.reanalyze(it) }) { selected, _ ->
+        execute = { showReanalysis = false; vm.reanalyze(it) }, shortLabel = ::chLabel) { selected, _ ->
         showReanalysis = false
         if (hostTab == 2) plan.onIntent(io.legado.app.feature.audiovisual.PlanIntent.Rerun(selected))
     }
@@ -866,77 +867,76 @@ internal fun CinemaActions(embedded: Boolean, tab: Int, onSearch: () -> Unit, on
 @Composable
 internal fun ChapterRerunSheet(visual: Boolean, chapters: List<Int>, current: Int?, label: (Int) -> String,
     dismiss: () -> Unit, snapshot: BookManageUiState? = null, execute: ((ChapterRerun) -> Unit)? = null,
-    submit: (Set<Int>, Boolean) -> Unit) {
-    val frozen = remember(snapshot?.currentBookKey,snapshot?.currentSourceKey) { snapshot }
-    var rebuild by remember { mutableStateOf(false) }
-    var extend by remember { mutableStateOf(false) }
-    val ordered = remember(chapters,rebuild,frozen) {
-        (if (rebuild && frozen != null) frozen.roots.map { it.chapterIndex } else chapters).distinct().sorted()
+    shortLabel: (Int) -> String = { "第${it + 1}章" }, submit: (Set<Int>, Boolean) -> Unit) {
+    val frozen = remember(snapshot?.currentBookKey, snapshot?.currentSourceKey, visual) { snapshot?.takeUnless { visual } }
+    val roots = remember(frozen) { frozen?.roots.orEmpty().associateBy { it.chapterIndex } }
+    var rebuild by remember(visual, frozen) { mutableStateOf(false) }
+    var extend by remember(visual, frozen) { mutableStateOf(false) }
+    val ordered = remember(chapters, rebuild, roots) {
+        (if (rebuild && frozen != null) roots.keys else chapters).distinct().sorted()
     }
-    var selected by remember(current) { mutableStateOf(setOfNotNull(current?.takeIf { it in ordered })) }
-    val preview = remember(selected,rebuild,extend,frozen) { frozen?.let {
-        runCatching { ChapterRerun.preview(it.currentBookUrl,it.currentBookKey,it.currentSourceKey,it.roots,selected,rebuild,extend) }.getOrNull()
-    } }
+    var selected by remember(current, visual, frozen, chapters) { mutableStateOf(setOfNotNull(current?.takeIf { it in ordered })) }
+    val preview = remember(selected, rebuild, extend, frozen) {
+        if (frozen == null || selected.isEmpty()) null else runCatching {
+            ChapterRerun.preview(frozen.currentBookUrl, frozen.currentBookKey, frozen.currentSourceKey,
+                frozen.roots, selected, rebuild, extend)
+        }.getOrNull()
+    }
     var detail by remember { mutableStateOf("") }
+    val ready = selected.isNotEmpty() && (frozen == null || preview != null && snapshot?.running == false)
+    val hint = when {
+        selected.isEmpty() -> "请至少选择 1 个章节"
+        visual -> "更新已选 ${selected.size} 章视听规划"
+        !ready -> if (snapshot?.running == true) "正在重析" else "名册或剧本不可用，请重新预览"
+        else -> "确认重析已选 ${selected.size} 章"
+    }
     AppModalBottomSheet(show = true, onDismissRequest = dismiss, modifier = Modifier.testTag("chapter-rerun"),
-        title = if (visual) "自选章节更新视听规划" else "自选章节重析") {
-        if (!visual) {
-            listOf("仅重做剧本", "重做人物卡与剧本（完整流程）").forEachIndexed { index, title ->
-                Row(Modifier.fillMaxWidth().clickable {
-                    rebuild = index == 1
-                    if (!rebuild) { extend = false; selected = selected.intersect(chapters.toSet()) }
-                }.padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.RadioButton(selected = (index == 1) == rebuild, onClick = null)
-                    AppText(title, Modifier.padding(start = 10.dp))
+        animateContentSize = false) {
+        ChapterPicker(
+            title = if (visual) "自选章节更新视听规划" else "自选章节重析",
+            chapters = ordered, label = label, shortLabel = shortLabel, selected = selected,
+            select = { selected = it }, dismiss = dismiss, tag = "rerun",
+            controls = if (visual) null else ({
+                val modes = arrayOf("仅重做剧本", "重做人物卡和剧本")
+                TinyDropdownSettingItem("如何重做", if (rebuild) modes[1] else modes[0],
+                    displayEntries = modes, entryValues = modes, modifier = Modifier.testTag("rerun-mode")) {
+                    rebuild = it == modes[1]
+                    if (!rebuild) {
+                        extend = false
+                        selected = selected.intersect(chapters.toSet())
+                    }
                 }
-            }
-        }
-        if (rebuild && !visual) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { extend = !extend },verticalAlignment = Alignment.CenterVertically) {
-                AppCheckbox(extend,onCheckedChange = null)
-                AppText(stringResource(io.legado.app.R.string.rerun_more))
-            }
-        }
-        if (preview != null) AppText(stringResource(io.legado.app.R.string.rerun_cost, preview.added.size,
-            preview.added.size - preview.addedScripts, preview.addedScripts))
-        val all = ordered.isNotEmpty() && selected.size == ordered.size
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            AppText("已选 ${selected.size} / ${ordered.size} 章", Modifier.weight(1f))
-            androidx.compose.material3.TextButton(enabled = ordered.isNotEmpty(),
-                onClick = { selected = if (all) emptySet() else ordered.toSet() }) { AppText(if (all) "取消全选" else "全选") }
-        }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 360.dp)) {
-            items(ordered, key = { it }) { chapter ->
-                val checked = chapter in selected
-                Row(Modifier.fillMaxWidth().testTag("rerun-$chapter").clickable {
-                    selected = if (checked) selected - chapter else selected + chapter
-                }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    AppCheckbox(checked, onCheckedChange = null)
-                    AppText(label(chapter), Modifier.weight(1f).padding(start = 10.dp), maxLines = 2)
-                    val root = frozen?.roots?.firstOrNull { it.chapterIndex == chapter }
-                    if (root != null && root.analysisId == null) AppText("仅卡")
-                    if (root != null && root.reviewReasons != "[]") androidx.compose.material3.TextButton(onClick = {
-                        detail = runCatching {
-                            val rows = org.json.JSONArray(root.reviewReasons)
-                            (0 until rows.length()).joinToString("\n") { n ->
-                                val why = rows.getJSONObject(n)
-                                val person = frozen.records.firstOrNull { it.id == why.optString("id") }?.name.orEmpty()
-                                "${label(why.getInt("chapter"))} · $person · ${why.getString("kind")}"
-                            }
-                        }.getOrDefault("依赖记录读取失败")
-                    }) { AppText("待复核") }
+                AnimatedVisibility(visible = rebuild, enter = expandVertically(expandFrom = Alignment.Top),
+                    exit = shrinkVertically(shrinkTowards = Alignment.Top)) {
+                    TinySwitchSettingItem(title = stringResource(R.string.rerun_more), checked = extend,
+                        description = "重算所选章之后的已分析章节，保证跨章人物连贯",
+                        onCheckedChange = { extend = it })
                 }
-            }
-        }
-        AppAlertDialog(show = detail.isNotEmpty(), onDismissRequest = { detail = "" }, title = "待复核 · 仍可播放",
-            text = detail, confirmText = "知道了", onConfirm = { detail = "" })
-        androidx.compose.material3.FilledTonalButton(modifier = Modifier.fillMaxWidth(),
-            enabled = selected.isNotEmpty() && (snapshot == null || preview != null && !snapshot.running),
-            onClick = { if (execute != null && preview != null) execute(preview) else submit(selected.toSortedSet(), rebuild) }) {
-            AppText(if (visual) "更新视听规划" else "确认重析")
+                if (preview != null) AppText(stringResource(R.string.rerun_cost, preview.added.size,
+                    preview.added.size - preview.addedScripts, preview.addedScripts),
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp), style = LegadoTheme.typography.bodySmall)
+            }),
+            badge = { chapter ->
+                val root = roots[chapter]
+                if (root != null && root.analysisId == null) TextCard(text = "仅卡")
+                if (root != null && root.reviewReasons != "[]") androidx.compose.material3.TextButton(onClick = {
+                    detail = runCatching {
+                        val rows = org.json.JSONArray(root.reviewReasons)
+                        (0 until rows.length()).joinToString("\n") { n ->
+                            val why = rows.getJSONObject(n)
+                            val person = frozen?.records?.firstOrNull { it.id == why.optString("id") }?.name.orEmpty()
+                            "${label(why.getInt("chapter"))} · $person · ${why.getString("kind")}"
+                        }
+                    }.getOrDefault("依赖记录读取失败")
+                }) { AppText("待复核") }
+            },
+        )
+        SheetSaveRow(hint, "rerun-save", enabled = ready) {
+            if (execute != null && preview != null) execute(preview) else submit(selected.toSortedSet(), rebuild)
         }
     }
+    AppAlertDialog(show = detail.isNotEmpty(), onDismissRequest = { detail = "" }, title = "待复核 · 仍可播放",
+        text = detail, confirmText = "知道了", onConfirm = { detail = "" })
 }
 
 /** Preserve chip spelling and clipboard text. Only the spoken explanation expands @ms. */

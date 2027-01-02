@@ -2,13 +2,11 @@ package io.legado.app.feature.characterdetail
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.*
@@ -25,15 +23,14 @@ import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.AppTextField
 import io.legado.app.ui.widget.components.PickCard
 import io.legado.app.ui.widget.components.SheetSaveRow
-import io.legado.app.ui.widget.components.card.GlassCard
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
-import io.legado.app.ui.widget.components.text.AppText
+import io.legado.app.ui.widget.components.settingItem.TinyDropdownSettingItem
 
 private val choices = listOf(
-    Triple("roleType", "类型", listOf("核心", "路人", "特殊")),
-    Triple("gender", "性别", listOf("男", "女")),
-    Triple("age", "年龄", listOf("幼年", "少年", "青年", "中年", "老年")),
-    Triple("bodyForm", "形态", listOf("人形", "非人形")),
+    Triple("roleType", "类型", arrayOf("核心", "路人", "特殊")),
+    Triple("gender", "性别", arrayOf("男", "女")),
+    Triple("age", "年龄", arrayOf("幼年", "少年", "青年", "中年", "老年")),
+    Triple("bodyForm", "形态", arrayOf("人形", "非人形")),
 )
 
 @Composable
@@ -45,7 +42,6 @@ internal fun BaseEditSheet(state: CharacterDetailUiState, close: () -> Unit, sav
     var values by rememberSaveable { mutableStateOf(BaseEdit.valuesOf(original)) }
     var locks by rememberSaveable { mutableStateOf(initialLocks.toList()) }
     var wordType by rememberSaveable { mutableStateOf<String?>(null) }
-    var settings by rememberSaveable { mutableStateOf(false) }
     @Composable fun LockButton(key: String, label: String) {
         val locked = key in locks
         IconButton(onClick = { locks = if (locked) locks - key else locks + key },
@@ -58,59 +54,72 @@ internal fun BaseEditSheet(state: CharacterDetailUiState, close: () -> Unit, sav
     AppModalBottomSheet(show = true, modifier = Modifier.testTag("base-sheet"), title = "编辑基础信息",
         onDismissRequest = close, animateContentSize = false) {
         Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth().testTag("base-name-row"), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f).testTag("base-name-input")) {
-                    AppTextField(value = values.getValue("name"), onValueChange = { values = values + ("name" to it) },
-                        modifier = Modifier.fillMaxWidth(), label = "主名", singleLine = true,
-                        trailingIcon = { LockButton("name", "主名") })
-                }
-                Box(Modifier.size(48.dp).testTag("word-settings")) {
-                    IconButton(onClick = { settings = true }, modifier = Modifier.fillMaxSize()) {
-                        Icon(Icons.Default.Settings, "主名词库设置", tint = if (wordType != null) LegadoTheme.colorScheme.primary
-                            else LegadoTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
+            verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            NameWordField(
+                value = values.getValue("name"), onValueChange = { values = values + ("name" to it) },
+                wordType = wordType, onWordType = { wordType = it },
+                lock = { LockButton("name", "主名") },
+            )
             for ((key, label, options) in choices) {
-                GlassCard(Modifier.fillMaxWidth().testTag("field-$key"), cornerRadius = 12.dp,
-                    containerColor = LegadoTheme.colorScheme.surfaceContainerLow) {
-                    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        AppText(label, style = LegadoTheme.typography.bodyMedium)
-                        LockButton(key, label)
-                        FlowRow(Modifier.weight(1f).padding(end = 8.dp).testTag(if (key == "roleType") "choice-chips" else "chips-$key"),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End)) {
-                            options.forEach { option ->
-                                FilterChip(selected = values[key] == option,
-                                    onClick = { values = values + (key to option) }, label = { AppText(option) },
-                                    shape = CircleShape, modifier = Modifier.testTag("choice-$option"))
-                            }
-                        }
+                Row(Modifier.fillMaxWidth().testTag("field-$key"), verticalAlignment = Alignment.CenterVertically) {
+                    // TinyDropdownSettingItem 的菜单锚点占满可用宽度，单独为锁保留末列。
+                    Box(Modifier.weight(1f)) {
+                        TinyDropdownSettingItem(
+                            title = label, selectedValue = values.getValue(key),
+                            displayEntries = options, entryValues = options,
+                            modifier = Modifier.testTag("dropdown-$key"),
+                            onValueChange = { values = values + (key to it) },
+                        )
                     }
+                    LockButton(key, label)
                 }
             }
         }
         val name = RoleWords.clean(values.getValue("name"))
-        SheetSaveRow(when {
-            name.isBlank() -> "请输入主名"
-            wordType == "路人" -> "保存前预览加入裸属类词库的影响"
-            wordType == "特殊" -> "保存前预览加入特殊类词库的影响"
-            else -> "锁定的字段不会被 AI 覆盖"
-        }, "base-save") {
-            if (name.isNotBlank()) {
-                val edit = BaseEdit(revision, original, initialLocks, values + ("name" to name), locks.toSet())
-                if (edit.changed.isEmpty() && wordType == null) close() else save(edit, wordType)
-            }
+        val hint = if (name.isBlank()) "请输入主名" else wordSaveHint(wordType, "锁定的字段不会被 AI 覆盖")
+        SheetSaveRow(hint, "base-save", enabled = name.isNotBlank()) {
+            val edit = BaseEdit(revision, original, initialLocks, values + ("name" to name), locks.toSet())
+            if (edit.changed.isEmpty() && wordType == null) close() else save(edit, wordType)
+        }
+    }
+}
+
+internal fun wordSaveHint(type: String?, fallback: String) = when (type) {
+    "路人" -> "保存前预览加入裸属类词库的影响"
+    "特殊" -> "保存前预览加入特殊类词库的影响"
+    else -> fallback
+}
+
+/** 两个编辑窗共用同一条输入行。二级窗的选择只在点勾时交回外层草稿。 */
+@Composable
+internal fun NameWordField(
+    value: String, onValueChange: (String) -> Unit, wordType: String?, onWordType: (String?) -> Unit,
+    lock: (@Composable () -> Unit)? = null,
+) {
+    val main = lock != null
+    val prefix = if (main) "base" else "alias"
+    val title = if (main) "主名词库设置" else "别名词库设置"
+    var settings by rememberSaveable { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().testTag("$prefix-name-row"), verticalAlignment = Alignment.CenterVertically) {
+        AppTextField(
+            value = value, onValueChange = onValueChange, label = if (main) "主名" else "修改别名",
+            modifier = Modifier.weight(1f).testTag("$prefix-name-input"), singleLine = true, trailingIcon = lock,
+        )
+        IconButton(onClick = { settings = true }, modifier = Modifier.testTag("word-settings")
+            .semantics { selected = wordType != null }) {
+            Icon(Icons.Default.Settings, title, tint = if (wordType != null) LegadoTheme.colorScheme.primary
+                else LegadoTheme.colorScheme.onSurfaceVariant)
         }
     }
     if (settings) {
         var draft by rememberSaveable { mutableStateOf(wordType) }
-        AppModalBottomSheet(show = true, title = "主名词库设置", onDismissRequest = { settings = false }) {
-            for ((type, title) in listOf("路人" to "加入裸属类词库", "特殊" to "加入特殊类词库")) {
-                PickCard(title, draft == type, Modifier.testTag("word-$type")) { draft = if (draft == type) null else type }
+        AppModalBottomSheet(show = true, title = title, onDismissRequest = { settings = false }) {
+            for ((type, label) in listOf("路人" to "加入裸属类词库", "特殊" to "加入特殊类词库")) {
+                PickCard(label, draft == type, Modifier.testTag("word-$type")) { draft = if (draft == type) null else type }
             }
-            SheetSaveRow("只修改草稿，保存基础信息后再预览", "word-confirm", confirm = true) {
-                wordType = draft
+            val hint = if (main) "只修改草稿，保存基础信息后再预览" else "只修改草稿，保存别名修改后再预览"
+            SheetSaveRow(hint, "word-confirm", confirm = true) {
+                onWordType(draft)
                 settings = false
             }
         }

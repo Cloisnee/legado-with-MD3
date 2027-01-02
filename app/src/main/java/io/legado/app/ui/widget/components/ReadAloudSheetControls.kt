@@ -24,13 +24,21 @@ import io.legado.app.ui.widget.components.text.AppText
 /** Keep the action outside the scrolling content, including above the IME. */
 @Composable
 internal fun SheetSaveRow(hint: String = "", tag: String = "save", confirm: Boolean = false,
-    onSave: () -> Unit) {
+    enabled: Boolean = true, onSave: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         AppText(hint, Modifier.weight(1f).padding(end = 12.dp), style = LegadoTheme.typography.bodySmall,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
-        // tooltipText 会把 modifier 留给外层 Box（无点击语义）；这里用 content 直接承载语义与 testTag。
-        AppFloatingActionButton(onClick = onSave, modifier = Modifier.testTag(tag),
-            content = { Icon(if (confirm) Icons.Default.Check else Icons.Default.Save, if (confirm) "确认" else "保存") })
+        // FAB 没有 enabled 参数。用同形的扁平按钮，禁用时不保留可触发的保存动作。
+        FilledIconButton(
+            onClick = onSave, enabled = enabled, modifier = Modifier.size(56.dp).testTag(tag),
+            shape = FloatingActionButtonDefaults.shape,
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = LegadoTheme.colorScheme.primaryContainer,
+                contentColor = LegadoTheme.colorScheme.primary,
+            ),
+        ) {
+            Icon(if (confirm) Icons.Default.Check else Icons.Default.Save, if (confirm) "确认" else "保存")
+        }
     }
 }
 
@@ -46,7 +54,8 @@ internal fun PickToolbar(title: String, count: Int, clear: () -> Unit, all: Bool
 
 @Composable
 internal fun PickCard(title: String, checked: Boolean, modifier: Modifier = Modifier, detail: String = "",
-    playing: Boolean = false, listen: (() -> Unit)? = null, onClick: () -> Unit) {
+    playing: Boolean = false, listen: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit) {
     val color by androidx.compose.animation.animateColorAsState(
         if (checked) LegadoTheme.colorScheme.secondaryContainer else LegadoTheme.colorScheme.surfaceContainerLow,
         label = "pickColor")
@@ -59,6 +68,7 @@ internal fun PickCard(title: String, checked: Boolean, modifier: Modifier = Modi
                 if (detail.isNotBlank()) AppText(detail, style = LegadoTheme.typography.bodySmall, maxLines = 2,
                     overflow = TextOverflow.Ellipsis, color = LegadoTheme.colorScheme.onSurfaceVariant)
             }
+            trailing?.invoke()
             if (listen != null) IconButton(onClick = listen) { Icon(if (playing) Icons.Default.Stop else Icons.Default.PlayArrow, if (playing) "停止试听" else "试听") }
         }
     }

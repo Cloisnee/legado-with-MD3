@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -51,6 +50,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
@@ -266,21 +266,15 @@ fun TinyDropdownSettingItem(
             onDismissRequest = { showMenu = false },
         ) { dismiss ->
             displayEntries.forEachIndexed { index, display ->
+                val checked = selectedValue == entryValues[index]
                 RoundDropdownMenuItem(
                     text = display,
+                    isSelected = checked,
+                    modifier = Modifier.semantics { selected = checked },
                     onClick = {
                         onValueChange(entryValues[index])
                         dismiss()
                     },
-                    trailingIcon = if (selectedValue == entryValues[index]) {
-                        {
-                            AppIcon(
-                                Icons.Default.Check,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    } else null,
                 )
             }
         }

@@ -9,7 +9,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -20,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -32,10 +30,6 @@ import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.text.AppText
 import androidx.compose.ui.res.stringResource
 import io.legado.app.R
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.LaunchedEffect
-import io.legado.app.ui.widget.components.SearchBar
-import io.legado.app.ui.widget.components.lazylist.FastScrollLazyColumn
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 import io.legado.app.ui.widget.components.topbar.TopBarActionButton
 
@@ -127,40 +121,9 @@ internal fun ChapterPickSheet(
     chapters: List<Int>, chapterLabel: (Int) -> String, selected: Set<Int>, dismiss: () -> Unit,
     single: Boolean = false, title: String = stringResource(R.string.roster_pick), pick: (Set<Int>) -> Unit,
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
     var pending by remember(chapters, selected) { mutableStateOf(selected.intersect(chapters.toSet())) }
-    val labels = remember(chapters, chapterLabel) { chapters.associateWith(chapterLabel) }
-    val hits = remember(labels, query) {
-        val key = query.trim()
-        chapters.filter { key.isEmpty() || (it + 1).toString().contains(key) || labels.getValue(it).contains(key, true) }
-    }
-    val all = hits.isNotEmpty() && pending.containsAll(hits)
     AppModalBottomSheet(show = true, onDismissRequest = dismiss, modifier = Modifier.testTag("chapter-pick"), animateContentSize = false) {
-        PickToolbar(title, pending.size, { if (pending.isEmpty()) dismiss() else pending = emptySet() }, all,
-            if (single) null else ({ pending = if (all) pending - hits.toSet() else pending + hits }))
-        if (pending.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(pending.sorted(), key = { it }) { n ->
-                InputChip(selected = true, onClick = { pending = pending - n }, label = { AppText("第${n+1}章 ×") })
-            }
-        }
-        SearchBar(Modifier.fillMaxWidth().padding(bottom = 8.dp), query = query, onQueryChange = { query = it },
-            autoFocus = false, shape = RoundedCornerShape(12.dp), placeholder = stringResource(R.string.roster_hint))
-        val scroll = rememberLazyListState()
-        LaunchedEffect(hits) {
-            if (hits.isNotEmpty()) scroll.scrollToItem(if (query.isBlank()) hits.indexOf(selected.minOrNull()).coerceAtLeast(0) else 0)
-        }
-        if (hits.isEmpty()) AppText("没有匹配的章节", Modifier.padding(12.dp))
-        FastScrollLazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp), state = scroll) {
-            items(hits, key = { it }) { n ->
-                PickCard("${n + 1} · ${labels.getValue(n)}", n in pending, Modifier.testTag("chapter-$n")) {
-                    pending = when {
-                        n in pending -> pending - n
-                        single -> setOf(n)
-                        else -> pending + n
-                    }
-                }
-            }
-        }
+        ChapterPicker(title, chapters, chapterLabel, pending, { pending = it }, dismiss, single = single)
         if (!single || pending.isNotEmpty()) SheetSaveRow(if (single) "确认使用本章画风" else "空选为全部章节", "chapters-commit", single) {
             pick(pending)
         }

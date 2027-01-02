@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.FloatingActionButtonMenu
 import androidx.compose.material3.FloatingActionButtonMenuItem
 import androidx.compose.material3.Icon
@@ -48,10 +49,12 @@ import io.legado.app.R
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.ProvideAppDensity
 import io.legado.app.ui.theme.ThemeResolver
+import io.legado.app.ui.widget.components.modalBottomSheet.LocalSheetFab
 import io.legado.app.ui.widget.components.text.AppText
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.basic.FloatingActionButton as MiuixFloatingActionButton
+import top.yukonga.miuix.kmp.basic.FloatingActionButtonDefaults as MiuixFabDefaults
 import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
 
@@ -67,13 +70,14 @@ fun AppFloatingActionButton(
     content: (@Composable () -> Unit)? = null
 ) {
     val isMiuix = ThemeResolver.isMiuixEngine(LegadoTheme.composeEngine)
+    val flat = LocalSheetFab.current
     val fabContent: @Composable () -> Unit = {
         if (icon != null) {
             if (isMiuix){
                 MiuixIcon(
                     imageVector = icon,
                     contentDescription = tooltipText,
-                    tint = containerColor
+                    tint = if (flat) contentColor else containerColor
                 )
             } else {
                 Icon(
@@ -92,9 +96,12 @@ fun AppFloatingActionButton(
             onClick = onClick,
             modifier = modifier,
             content = fabContent,
-            containerColor = LegadoTheme.colorScheme.surfaceContainer
+            containerColor = if (flat) containerColor else LegadoTheme.colorScheme.surfaceContainer,
+            shadowElevation = if (flat) 0.dp else MiuixFabDefaults.ShadowElevation,
         )
     } else {
+        val elevation = if (flat) FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp)
+            else FloatingActionButtonDefaults.elevation()
         if (tooltipText != null) {
             Box(modifier = modifier) {
                 TooltipBox(
@@ -115,6 +122,7 @@ fun AppFloatingActionButton(
                         onClick = onClick,
                         containerColor = containerColor,
                         contentColor = contentColor,
+                        elevation = elevation,
                         content = fabContent
                     )
                 }
@@ -125,6 +133,7 @@ fun AppFloatingActionButton(
                 modifier = modifier,
                 containerColor = containerColor,
                 contentColor = contentColor,
+                elevation = elevation,
                 content = fabContent
             )
         }

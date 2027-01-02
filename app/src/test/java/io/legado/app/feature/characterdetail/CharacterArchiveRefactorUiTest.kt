@@ -1,6 +1,7 @@
 package io.legado.app.feature.characterdetail
 
 import android.app.Application
+import io.legado.app.support.menuEntry
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
@@ -147,9 +148,19 @@ class CharacterArchiveRefactorUiTest {
         compose.onNodeWithTag("archive-detail").performScrollToNode(hasText("阿砚"))
         compose.onNodeWithText("阿砚").performClick()
         compose.onNodeWithTag("alias-sheet").assertExists()
-        listOf("保存别名修改", "加入裸属类词库", "加入特殊词库", "释放为独立角色", "删除别名").forEach {
+        listOf("保存别名修改", "释放为独立角色", "删除别名").forEach {
             compose.onNodeWithText(it).assertIsDisplayed()
         }
+        compose.onNodeWithText("加入裸属类词库").assertDoesNotExist()
+        compose.onNodeWithText("加入特殊词库").assertDoesNotExist()
+        compose.onNodeWithContentDescription("别名词库设置").performClick()
+        compose.onNodeWithText("加入裸属类词库").assertIsDisplayed()
+        compose.onNodeWithText("加入特殊类词库").assertIsDisplayed()
+        compose.onNodeWithTag("word-特殊").performClick()
+        compose.onNodeWithTag("word-confirm").performClick()
+        compose.onNodeWithTag("word-settings").assertIsSelected()
+        compose.onNodeWithText("保存前预览加入特殊类词库的影响").assertIsDisplayed()
+        compose.onNodeWithTag("role-impact").assertDoesNotExist()
         compose.onNodeWithTag("alias-save").assertIsDisplayed().assertHasClickAction()
         compose.onNodeWithText("释放为独立角色").assertHasClickAction().performClick()
         compose.onNodeWithTag("alias-sheet").assertDoesNotExist()
@@ -175,15 +186,62 @@ class CharacterArchiveRefactorUiTest {
         compose.onNodeWithTag("section-默认声线").assertIsDisplayed()
     }
 
+    @Test fun aliasWordDraftUsesLastInputAndCommitsOnlyAfterPreviewConfirmation() {
+        detail()
+        val old = runBlocking { f.room.cards.card(id) }
+        val rules = runBlocking { f.wordLibrary.snapshot() }
+        fun unchanged() = runBlocking {
+            assertEquals(old, f.room.cards.card(id))
+            assertEquals(rules.revision, f.wordLibrary.snapshot().revision)
+        }
+        fun preview() {
+            compose.onNodeWithTag("archive-detail").performScrollToNode(hasText("阿砚"))
+            compose.onNodeWithText("阿砚").performClick()
+            compose.onNodeWithTag("word-settings").assertIsNotSelected().performClick()
+            compose.onNodeWithTag("word-路人").performClick().assertIsSelected()
+            compose.onNodeWithTag("word-特殊").performClick().assertIsSelected()
+            compose.onNodeWithTag("word-路人").assertIsNotSelected()
+            compose.onNodeWithTag("word-confirm").performClick()
+            compose.onNodeWithTag("word-settings").assertIsSelected()
+            compose.onNodeWithTag("role-impact").assertDoesNotExist()
+            compose.onNode(hasSetTextAction()).performTextReplacement("听雨剑客")
+            unchanged()
+            compose.onNodeWithTag("alias-save").performClick()
+            compose.waitUntil(20_000) { compose.onAllNodesWithTag("role-impact").fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithText("听雨剑客 · 规范键 听雨剑客").assertIsDisplayed()
+            compose.onNodeWithText("停用别名：阿砚", substring = true).assertExists()
+            unchanged()
+        }
+        preview()
+        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithTag("role-impact").assertDoesNotExist()
+        unchanged()
+        preview()
+        compose.onNodeWithTag("role-save").performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("暂无别名").fetchSemanticsNodes().size == 1 }
+        runBlocking {
+            val card = requireNotNull(f.room.cards.card(id))
+            assertEquals("核心", card.roleType)
+            assertEquals("[]", card.aliasesJson)
+            assertEquals(requireNotNull(old).cardRevision + 1, card.cardRevision)
+            assertEquals("special", f.wordLibrary.snapshot().exact("听雨剑客"))
+            assertEquals(rules.exact("阿砚"), f.wordLibrary.snapshot().exact("阿砚"))
+            assertTrue(f.planA.overrides(f.bookKey, id).any { it.fieldKey == "alias:阿砚" && it.deleted })
+        }
+    }
+
     @Test fun bodyFormRowOffersHumanChoicesAndPersistsTheSelectedLock() {
         detail()
         compose.onNodeWithTag("base-bodyForm").assertExists().assertHasClickAction().performClick()
         compose.onNode(hasText("形态") and hasAnyAncestor(hasTestTag("base-sheet"))).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("choice-人形").assertIsDisplayed()
+        compose.onNodeWithTag("dropdown-bodyForm").assertIsDisplayed().assert(hasText("人形"))
         compose.onNodeWithTag("base-sheet").assertIsDisplayed()
         compose.onNodeWithText("编辑基础信息").assertIsDisplayed()
-        compose.onNodeWithTag("choice-人形").assertIsSelected()
-        compose.onNodeWithTag("choice-非人形").performClick().assertIsSelected()
+        compose.onNodeWithTag("dropdown-bodyForm").performClick()
+        compose.onNode(menuEntry("人形")).assertIsDisplayed().assertIsSelected()
+        compose.onNode(menuEntry("非人形")).assertIsNotSelected().performClick()
+        compose.onNodeWithTag("dropdown-bodyForm").assert(hasText("非人形")).performClick()
+        compose.onNode(menuEntry("非人形")).assertIsSelected().performClick()
         compose.onNodeWithTag("lock-bodyForm").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithTag("lock-roleType").assertIsNotSelected()
         compose.onNodeWithText("锁定的字段不会被 AI 覆盖").assertIsDisplayed()

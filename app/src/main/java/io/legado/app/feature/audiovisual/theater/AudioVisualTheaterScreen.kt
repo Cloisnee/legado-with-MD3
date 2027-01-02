@@ -23,6 +23,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import io.legado.app.help.readaloud.visual.VisualStyleStore
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
+import io.legado.app.ui.widget.components.settingItem.LocalWrapSettingText
+import io.legado.app.ui.widget.components.settingItem.TinyDropdownSettingItem
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -149,19 +151,20 @@ private fun Control(icon: ImageVector, description: String, onClick: () -> Unit)
 internal fun TheaterMotionSheet(motion: TheaterMotion, change: (TheaterMotion) -> Unit, close: () -> Unit) {
     AppModalBottomSheet(show = true, onDismissRequest = close, title = "剧场显示与动效设置",
         endAction = { IconButton(onClick = close) { Icon(Icons.Default.Close, "关闭") } }) {
-        Column(Modifier.fillMaxWidth().testTag("motion-sheet").padding(bottom = 18.dp)
-            .verticalScroll(rememberScrollState())) {
-            Text("头像框 + 对话框同步动画形式", color = MaterialTheme.colorScheme.primary)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                VisualStyleStore.animations.forEach { (key, name) ->
-                    FilterChip(motion.style == key, { change(motion.copy(style = key)) }, { Text(name) })
-                }
-            }
-            Text("进退场动画速率", color = MaterialTheme.colorScheme.primary)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                VisualStyleStore.speeds.forEach { (ms, name) ->
-                    FilterChip(motion.ms == ms, { change(motion.copy(ms = ms)) }, { Text("$name ${ms}ms") })
-                }
+        CompositionLocalProvider(LocalWrapSettingText provides true) {
+            Column(Modifier.testTag("motion-sheet").verticalScroll(rememberScrollState())) {
+                TinyDropdownSettingItem(
+                    title = "头像框 + 对话框同步动画形式", selectedValue = motion.style,
+                    displayEntries = VisualStyleStore.animations.values.toTypedArray(),
+                    entryValues = VisualStyleStore.animations.keys.toTypedArray(),
+                    modifier = Modifier.testTag("motion-style"),
+                ) { change(motion.copy(style = it)) }
+                TinyDropdownSettingItem(
+                    title = "进退场动画速率", selectedValue = motion.ms.toString(),
+                    displayEntries = VisualStyleStore.speeds.map { (ms, name) -> "$name ${ms}ms" }.toTypedArray(),
+                    entryValues = VisualStyleStore.speeds.keys.map { it.toString() }.toTypedArray(),
+                    modifier = Modifier.testTag("motion-speed"),
+                ) { change(motion.copy(ms = it.toInt())) }
             }
         }
     }

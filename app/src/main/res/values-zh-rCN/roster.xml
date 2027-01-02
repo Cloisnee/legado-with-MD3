@@ -1,5 +1,5 @@
 <resources>
-    <string name="rerun_more">顺带重算后续已分析章节</string>
+    <string name="rerun_more">顺带重做后续章节</string>
     <string name="rerun_cost">追加 %1$d 章（仅卡 %2$d，含剧本 %3$d） · 可能调用模型，逐章提交，失败即停</string>
     <string name="roster_filter">筛选人物</string>
     <string name="roster_any">全部章节</string>

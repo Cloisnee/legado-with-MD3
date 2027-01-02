@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -43,6 +44,9 @@ import io.legado.app.ui.theme.ThemeResolver
 import io.legado.app.ui.widget.components.menuItem.LocalUseMiuixWindowPopup
 import top.yukonga.miuix.kmp.window.WindowBottomSheet
 
+// 底窗内容会被尺寸动画裁边；只有窗内的 FAB 去掉投影，页面悬浮按钮保留原高度。
+internal val LocalSheetFab = staticCompositionLocalOf { false }
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AppModalBottomSheet(
@@ -57,7 +61,7 @@ fun AppModalBottomSheet(
     contentPaddingEnabled: Boolean = true,
     sheetGesturesEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
-) {
+) = CompositionLocalProvider(LocalSheetFab provides true) {
     val colorScheme = LocalLegadoThemeColors.current.colorScheme
     val sheetContainerColor = LegadoTheme.colorScheme.surfaceContainer
     val sheetContentColor = LegadoTheme.colorScheme.onSurface

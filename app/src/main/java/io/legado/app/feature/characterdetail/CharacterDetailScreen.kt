@@ -3,6 +3,7 @@ package io.legado.app.feature.characterdetail
 import io.legado.app.help.readaloud.visual.isNonHuman
 import io.legado.app.help.readaloud.visual.subjectPrefix
 import io.legado.app.help.readaloud.visual.portraitBody
+import io.legado.app.data.repository.AliasEdit
 import io.legado.app.data.repository.BaseEdit
 import io.legado.app.ui.widget.components.SheetSaveRow
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -165,12 +166,11 @@ internal sealed interface ArchiveIntent {
     data class SaveBase(val edit: BaseEdit, val wordType: String?) : ArchiveIntent
     data class EditBase(val key: String, val value: String, val locked: Boolean) : ArchiveIntent
     data class AddAlias(val alias: String) : ArchiveIntent
-    data class SaveAlias(val oldAlias: String, val newAlias: String) : ArchiveIntent
+    data class SaveAlias(val edit: AliasEdit, val newAlias: String, val wordType: String?) : ArchiveIntent
     data class RemoveAlias(val alias: String) : ArchiveIntent
     data class ReleaseAlias(val alias: String) : ArchiveIntent
     data object UndoMerge : ArchiveIntent
     data class UndoMergeSource(val id: String) : ArchiveIntent
-    data class AddWord(val word: String, val special: Boolean, val alias: Boolean = false) : ArchiveIntent
     data class ApplyRole(val preview: RolePreview, val selected: Set<String>, val redraw: Set<String>) : ArchiveIntent
     data object DismissRole : ArchiveIntent
     data class ChooseVoice(val tag: String) : ArchiveIntent
@@ -242,7 +242,7 @@ class CharacterDetailViewModel(
             is ArchiveIntent.SaveBase -> previewRole(intent.wordType ?: intent.edit.values.getValue("roleType"),
                 "roleType" in intent.edit.locks, intent.wordType?.let { intent.edit.values.getValue("name") }, edit = intent.edit)
             is ArchiveIntent.AddAlias -> editAlias(null, intent.alias)
-            is ArchiveIntent.SaveAlias -> editAlias(intent.oldAlias, intent.newAlias)
+            is ArchiveIntent.SaveAlias -> editAlias(intent.edit.original, intent.newAlias, intent.wordType, intent.edit)
             is ArchiveIntent.RemoveAlias -> editAlias(intent.alias, null)
             is ArchiveIntent.ReleaseAlias -> releaseAlias(intent.alias)
             ArchiveIntent.UndoMerge -> undoMerge()
@@ -255,7 +255,6 @@ class CharacterDetailViewModel(
                     load(state.bookKey, actor.id)
                 }
             }
-            is ArchiveIntent.AddWord -> previewRole(if (intent.special) "特殊" else "路人",false,intent.word,intent.alias)
             is ArchiveIntent.ApplyRole -> applyRole(intent)
             ArchiveIntent.DismissRole -> { previewSequence++; _preview.value = null }
             is ArchiveIntent.ChooseVoice -> chooseVoice(intent.tag)
@@ -383,7 +382,12 @@ class CharacterDetailViewModel(
         }
     }
 
-    private fun editAlias(old: String?, replacement: String?) {
+    private fun editAlias(old: String?, replacement: String?, wordType: String? = null, draft: AliasEdit? = null) {
+        // 普通编辑会锁住新别名；选了词库时必须先预览，不能先把改名写回再补一次停用。
+        if (wordType != null) {
+            previewRole(wordType, locked = false, word = requireNotNull(replacement), alias = requireNotNull(draft))
+            return
+        }
         val state = _state.value
         val actor = state.actor ?: return
         viewModelScope.launch {
@@ -427,7 +431,7 @@ class CharacterDetailViewModel(
         }
     }
 
-    private fun previewRole(type: String, locked: Boolean, word: String? = null, alias: Boolean = false, edit: BaseEdit? = null) {
+    private fun previewRole(type: String, locked: Boolean, word: String? = null, alias: AliasEdit? = null, edit: BaseEdit? = null) {
         val state = _state.value
         val actor = state.actor ?: return
         val request = ++previewSequence
@@ -563,7 +567,6 @@ fun CharacterDetailRouteScreen(
     var addAliasSheet by rememberSaveable(bookKey, characterId) { mutableStateOf(false) }
     var aliasDraft by rememberSaveable(bookKey, characterId) { mutableStateOf("") }
     var selectedAlias by rememberSaveable(bookKey, characterId) { mutableStateOf<String?>(null) }
-    var aliasEditDraft by rememberSaveable(bookKey, characterId) { mutableStateOf("") }
     var chooseChapter by rememberSaveable(bookKey,characterId) { mutableStateOf(false) }
     var portraitSheet by rememberSaveable(bookKey, characterId) { mutableStateOf(false) }
     var voiceSheet by rememberSaveable(bookKey, characterId) { mutableStateOf(false) }
@@ -621,54 +624,11 @@ fun CharacterDetailRouteScreen(
                     }
                 }
                 item("base") {
-                    GlassCard(Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f).fillMaxHeight().padding(vertical = 12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth().weight(1f).testTag("detail-photo")
-                                        .clip(RoundedCornerShape(12.dp)).clickable { portraitSheet = true },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = LegadoTheme.colorScheme.surfaceContainerHighest,
-                                ) {
-                                    if (state.portraitPath.isNotBlank()) {
-                                        AsyncImage(state.portraitPath, contentDescription = "人物大头照", contentScale = ContentScale.Crop)
-                                    } else {
-                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                            AppText(actor.displayName.take(1).ifBlank { "人" }, style = LegadoTheme.typography.headlineLarge)
-                                        }
-                                    }
-                                }
-                                NumberPill(state.allCards.firstOrNull { it.internalId == actor.id }?.officialId.orEmpty())
-                            }
-                            GlassCard(Modifier.weight(2f).fillMaxWidth().testTag("detail-info")) {
-                                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                                    val baseFields = listOf(
-                                        Triple("name", "主名", actor.displayName),
-                                        Triple("roleType", "类型", actor.roleType),
-                                        Triple("gender", "性别", actor.gender),
-                                        Triple("age", "年龄", actor.ageBand),
-                                        Triple("bodyForm", "形态", document.base.bodyForm.value.ifBlank { "人形" }),
-                                    )
-                                    baseFields.forEachIndexed { index, (key, label, value) ->
-                                        BaseInfoRow(
-                                            label = label,
-                                            value = value,
-                                            locked = key in state.lockedFields,
-                                            modifier = Modifier.fillMaxWidth().testTag("base-$key").clickable { baseSheet = true }
-                                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        )
-                                        if (index < baseFields.lastIndex) DashedInsetDivider()
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    DetailHeader(
+                        actor, state.portraitPath, state.allCards.firstOrNull { it.internalId == actor.id }?.officialId.orEmpty(),
+                        document.base.bodyForm.value, state.lockedFields,
+                        onPortrait = { portraitSheet = true }, onEdit = { baseSheet = true },
+                    )
                 }
                 item("summary") {
                     FactSection("人物综述") {
@@ -737,7 +697,6 @@ fun CharacterDetailRouteScreen(
                                 Surface(
                                     modifier = Modifier.clip(CircleShape).clickable {
                                         selectedAlias = alias
-                                        aliasEditDraft = alias
                                     },
                                     shape = CircleShape,
                                     color = LegadoTheme.colorScheme.secondaryContainer,
@@ -897,23 +856,22 @@ fun CharacterDetailRouteScreen(
         SheetSaveRow(tag = "alias-add") { vm.onIntent(ArchiveIntent.AddAlias(aliasDraft)); addAliasSheet = false }
     }
 
-    val alias = selectedAlias
-    AppModalBottomSheet(
-        show = alias != null,
-        modifier = Modifier.testTag("alias-sheet"),
-        onDismissRequest = { selectedAlias = null },
-        title = alias?.let { "别名 · $it" },
-    ) {
-        if (alias != null) {
+    selectedAlias?.let { alias ->
+        val revision = rememberSaveable(bookKey, characterId, alias) { state.revision }
+        var value by rememberSaveable(bookKey, characterId, alias) { mutableStateOf(alias) }
+        var wordType by rememberSaveable(bookKey, characterId, alias) { mutableStateOf<String?>(null) }
+        AppModalBottomSheet(show = true, modifier = Modifier.testTag("alias-sheet"),
+            onDismissRequest = { selectedAlias = null }, title = "别名 · $alias") {
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                AppTextField(value = aliasEditDraft, onValueChange = { aliasEditDraft = it }, modifier = Modifier.fillMaxWidth(),
-                    label = "修改别名", singleLine = true)
-                SheetAction("加入裸属类词库") { vm.onIntent(ArchiveIntent.AddWord(alias, false, alias = true)); selectedAlias = null }
-                SheetAction("加入特殊词库") { vm.onIntent(ArchiveIntent.AddWord(alias, true, alias = true)); selectedAlias = null }
+                NameWordField(value, { value = it }, wordType, { wordType = it })
                 SheetAction("释放为独立角色") { vm.onIntent(ArchiveIntent.ReleaseAlias(alias)); selectedAlias = null }
                 SheetAction("删除别名", destructive = true) { vm.onIntent(ArchiveIntent.RemoveAlias(alias)); selectedAlias = null }
             }
-            SheetSaveRow("保存别名修改", "alias-save") { vm.onIntent(ArchiveIntent.SaveAlias(alias, aliasEditDraft)); selectedAlias = null }
+            val valid = if (wordType == null) value.isNotBlank() else RoleWords.key(value).isNotBlank()
+            SheetSaveRow(if (valid) wordSaveHint(wordType, "保存别名修改") else "请输入别名", "alias-save", enabled = valid) {
+                selectedAlias = null
+                vm.onIntent(ArchiveIntent.SaveAlias(AliasEdit(alias, revision), value.trim(), wordType))
+            }
         }
     }
 
@@ -1025,6 +983,61 @@ fun CharacterDetailRouteScreen(
         repo = voicePool,
         onDismiss = { voiceRequest = null },
     )
+}
+
+@Composable
+internal fun DetailHeader(
+    actor: RaCharacter, portraitPath: String, number: String, bodyForm: String, lockedFields: ImmutableSet<String>,
+    onPortrait: () -> Unit, onEdit: () -> Unit,
+) {
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).fillMaxHeight().testTag("detail-portrait-column").padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // 先由右列文字确定高度，再裁切图片。图片的固有尺寸不能参加 Row 的高度计算。
+                Box(
+                    modifier = Modifier.fillMaxWidth().weight(1f).testTag("detail-photo")
+                        .clip(RoundedCornerShape(12.dp)).background(LegadoTheme.colorScheme.surfaceContainerHighest)
+                        .clickable(onClick = onPortrait),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (portraitPath.isNotBlank()) {
+                        AsyncImage(portraitPath, contentDescription = "人物大头照",
+                            modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                    } else {
+                        AppText(actor.displayName.take(1).ifBlank { "人" }, style = LegadoTheme.typography.headlineLarge)
+                    }
+                }
+                NumberPill(number)
+            }
+            GlassCard(Modifier.weight(2f).fillMaxWidth().testTag("detail-info")) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    val baseFields = listOf(
+                        Triple("name", "主名", actor.displayName),
+                        Triple("roleType", "类型", actor.roleType),
+                        Triple("gender", "性别", actor.gender),
+                        Triple("age", "年龄", actor.ageBand),
+                        Triple("bodyForm", "形态", bodyForm.ifBlank { "人形" }),
+                    )
+                    baseFields.forEachIndexed { index, (key, label, value) ->
+                        BaseInfoRow(
+                            label = label,
+                            value = value,
+                            locked = key in lockedFields,
+                            modifier = Modifier.fillMaxWidth().testTag("base-$key").clickable(onClick = onEdit)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                        if (index < baseFields.lastIndex) DashedInsetDivider()
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1168,7 +1181,7 @@ private fun RoleDecisionSheet(plan: RolePreview, send: (ArchiveIntent) -> Unit) 
     var expanded by remember(plan) { mutableStateOf(false) }
     val cancel = { send(ArchiveIntent.DismissRole) }
     AppModalBottomSheet(show = true, onDismissRequest = cancel,
-        title = if (plan.word == null) "确认基础信息变更" else if (plan.type == "路人") "加入裸称词库" else "加入特殊词库") {
+        title = if (plan.word == null) "确认基础信息变更" else if (plan.type == "路人") "加入裸属类词库" else "加入特殊类词库") {
         Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).testTag("role-impact"),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             plan.edit?.summary?.takeIf { it.isNotEmpty() }?.let { AppText(it) }
@@ -1177,7 +1190,7 @@ private fun RoleDecisionSheet(plan: RolePreview, send: (ArchiveIntent) -> Unit) 
                 AppText("${plan.word} · 规范键 ${RoleWords.key(plan.word)}${if (plan.known) " · 已收录" else ""}")
                 AppText(when {
                     protected -> androidx.compose.ui.res.stringResource(io.legado.app.R.string.role_protected)
-                    plan.alias -> "当前卡只停用这个别名，不改类型。新规则用于后续分析。"
+                    plan.alias != null -> "当前卡停用别名「${plan.alias.original}」，不改类型。新规则用于后续分析。"
                     else -> "默认应用于当前卡和后续新章，不回写旧剧本。"
                 })
             }
@@ -1202,7 +1215,7 @@ private fun RoleDecisionSheet(plan: RolePreview, send: (ArchiveIntent) -> Unit) 
             }
             SheetAction("取消", action = cancel)
         }
-        if (!protected || plan.word != null && plan.edit?.changed.isNullOrEmpty()) {
+        if (!protected || plan.canStoreOnly) {
             val label = if (selected.isEmpty()) androidx.compose.ui.res.stringResource(io.legado.app.R.string.role_store_only)
                 else "确认应用（${selected.size} 张卡）"
             SheetSaveRow(label, "role-save", confirm = true) { send(ArchiveIntent.ApplyRole(plan,selected,redraw)) }

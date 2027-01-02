@@ -68,12 +68,17 @@ internal data class RoleImpact(
         })
     }
 }
+/** 预览以新输入的词查库，当前卡仍按打开编辑窗时的旧别名定位。 */
+internal data class AliasEdit(val original: String, val revision: Long)
+
 internal data class RolePreview(
     val book: String, val actor: String, val type: String, val locked: Boolean,
-    val word: String?, val alias: Boolean, val revision: String, val known: Boolean,
+    val word: String?, val alias: AliasEdit?, val revision: String, val known: Boolean,
     val generation: Long, val rows: ImmutableList<RoleImpact>, val edit: BaseEdit? = null,
 ) {
     val current get() = rows.single { it.id == actor }
+    val canStoreOnly get() = word != null && edit?.changed.isNullOrEmpty() &&
+        (alias == null || alias.original == word)
 }
 
 internal class RoleEdits(
@@ -85,9 +90,10 @@ internal class RoleEdits(
     private val dao = db.characterCardDao
 
     suspend fun preview(book: String, actor: String, type: String, locked: Boolean,
-        raw: String? = null, alias: Boolean = false, edit: BaseEdit? = null): RolePreview = withContext(Dispatchers.IO) {
+        raw: String? = null, alias: AliasEdit? = null, edit: BaseEdit? = null): RolePreview = withContext(Dispatchers.IO) {
         require(type in setOf("核心","路人","特殊") && (raw == null || type != "核心"))
-        require(edit == null || !alias && (raw == null || RoleWords.clean(raw) == edit.values["name"]))
+        require(alias == null || raw != null)
+        require(edit == null || alias == null && (raw == null || RoleWords.clean(raw) == edit.values["name"]))
         val generation = gate.generation()
         val rules = words.snapshot()
         val word = raw?.let(RoleWords::clean)
@@ -108,9 +114,20 @@ internal class RoleEdits(
                 fun matches(value: String) = key != null && next.decide(value,"").hit == key
                 val draft = edit?.takeIf { card.internalId == actor }
                 val name = draft?.values?.get("name") ?: card.displayName
-                val main = key == null || matches(name) && !(alias && card.internalId == actor)
-                if (!main && RaJsonCodec.decode<List<String>>(card.aliasesJson).none(::matches)) return@mapNotNull null
+                val source = alias?.takeIf { card.internalId == actor }
+                val main = key == null || source == null && matches(name)
+                if (source == null && !main && RaJsonCodec.decode<List<String>>(card.aliasesJson).none(::matches)) return@mapNotNull null
                 val doc = requireNotNull(cards.decode(card.cardDocumentJson)) { "${card.cardId} 人物档案无法读取" }
+                if (source != null) {
+                    check(card.cardRevision == source.revision && doc.base.aliases.any { it.value.trim() == source.original }) {
+                        "别名已变化，请重新选择"
+                    }
+                    val newKey = CardAliasProjection.normalize(requireNotNull(word))
+                    require(newKey != CardAliasProjection.normalize(name)) { "别名不能与主名相同" }
+                    require(doc.base.aliases.none { it.value.trim() != source.original && CardAliasProjection.normalize(it.value) == newKey }) {
+                        "别名已存在"
+                    }
+                }
                 val user = fields[card.internalId].orEmpty().sortedBy { it.id }
                 val manual = user.firstOrNull { !it.deleted && it.fieldKey == "roleType" }
                 if (draft != null) {
@@ -123,7 +140,9 @@ internal class RoleEdits(
                 val manualType = explicit ?: manual?.value
                 val proposed = draft?.project(doc) ?: doc
                 val updated = when {
-                    !main -> doc.copy(base = doc.base.copy(aliases = doc.base.aliases.filterNot { matches(it.value) }))
+                    !main -> doc.copy(base = doc.base.copy(aliases = doc.base.aliases.filterNot {
+                        it.value.trim() == source?.original || matches(it.value)
+                    }))
                     draft == null -> doc.classified(next, if (key == null) type else manualType, null)
                     key != null || explicit != null || "name" in draft.changed -> proposed.classified(next, manualType, null)
                     else -> proposed
@@ -148,14 +167,14 @@ internal class RoleEdits(
                 RoleImpact(card,voice,user,updated,main,hidden,conflict,redraw,choices)
             }
         }
-        require(rows.any { it.id == actor && it.nameMatch != alias }) { "当前卡已变化，请重新选择" }
+        require(rows.any { it.id == actor && it.nameMatch == (alias == null) }) { "当前卡已变化，请重新选择" }
         RolePreview(book,actor,type,locked,word,alias,rules.revision,known,generation,rows.toImmutableList(), edit)
     }
 
     suspend fun apply(plan: RolePreview, selected: Set<String>, redraw: Set<String>): Int = withContext(Dispatchers.IO) {
         val chosen = plan.rows.filter { it.id in selected }
         val protected = plan.word != null && plan.current.conflict != null
-        require(!protected || plan.edit?.changed.isNullOrEmpty()) { "存在冲突，未保存基础信息或词库" }
+        require(!protected || plan.canStoreOnly) { "存在冲突，未保存修改或词库" }
         require((protected || plan.actor in selected) && chosen.size == selected.size && chosen.none { it.conflict != null }) {
             "请先解决人工覆盖冲突"
         }

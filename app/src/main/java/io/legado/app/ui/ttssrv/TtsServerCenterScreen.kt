@@ -202,8 +202,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
     var creating by remember { mutableStateOf(false) }
     var savingPlugin by remember { mutableStateOf(false) }
     var showImportPicker by remember { mutableStateOf(false) }
-    var detailTitle by remember { mutableStateOf("") }
-    var detailText by remember { mutableStateOf<String?>(null) }
+    var detail by remember { mutableStateOf<CenterDetail?>(null) }
 
     var showEngineSheet by remember { mutableStateOf(false) }
 
@@ -431,8 +430,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
             play(r.path)
             context.toastOnUi("播放中")
         } else {
-            detailTitle = "试听失败（诊断报告）"
-            detailText = r.message
+            detail = CenterDetail("试听失败（诊断报告）", r.message, diagnostic = true)
         }
     }
 
@@ -762,8 +760,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
         pickerLocale = null
         pickerBusy = false
         if (pickerLocales.isEmpty()) {
-            detailTitle = "读取语言列表失败"
-            detailText = "插件「${t.pluginName}」未返回语言列表（检查插件是否启用 / 是否被沙箱拦截）。"
+            detail = CenterDetail("读取语言列表失败", "插件「${t.pluginName}」未返回语言列表（检查插件是否启用 / 是否被沙箱拦截）。", diagnostic = true)
         }
     }
 
@@ -815,8 +812,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
     val secondaryActions: List<ActionItem> = if (selectedTab == 0) {
         buildList {
             add(ActionItem("导出所选") { scope.launch {
-                detailTitle = "导出完成（所选插件）"
-                detailText = repo.exportPluginsByIds(selPlugins)
+                detail = CenterDetail("导出完成（所选插件）", repo.exportPluginsByIds(selPlugins))
             } })
             for (enable in listOf(true, false)) {
                 val action = if (enable) "启用" else "停用"
@@ -849,8 +845,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
             val poolName = tree.pools["p$poolId"]?.name
             if (roots.isNotEmpty() && roots.all { it in tree.pools }) {
                 add(ActionItem("导出分组") { scope.launch {
-                    detailTitle = "导出完成（分组）"
-                    detailText = repo.exportGroups(roots.map { tree.pools.getValue(it).groupId }.toSet())
+                    detail = CenterDetail("导出完成（分组）", repo.exportGroups(roots.map { tree.pools.getValue(it).groupId }.toSet()))
                 } })
             }
             if (group != null) add(ActionItem("重置池类型") { scope.launch {
@@ -922,8 +917,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                     onClick = {
                         dismiss()
                         scope.launch {
-                            detailTitle = "导出完成（所有音色插件）"
-                            detailText = repo.exportPlugins()
+                            detail = CenterDetail("导出完成（所有音色插件）", repo.exportPlugins())
                         }
                     },
                 )
@@ -940,8 +934,7 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
                     onClick = {
                         dismiss()
                         scope.launch {
-                            detailTitle = "导出完成（所有配置列表）"
-                            detailText = repo.exportVoices()
+                            detail = CenterDetail("导出完成（所有配置列表）", repo.exportVoices())
                         }
                     },
                 )
@@ -2401,12 +2394,18 @@ fun TtsServerCenterScreen(app: Application, onBack: () -> Unit) {
 
     // ---------------- 详情/结果 ----------------
     LogDetailSheet(
-        show = detailText != null,
-        title = detailTitle,
-        content = detailText.orEmpty(),
-        onDismissRequest = { detailText = null },
+        show = detail != null,
+        title = detail?.title.orEmpty(),
+        content = detail?.text.orEmpty(),
+        onDismissRequest = { detail = null },
+        onCopy = detail?.takeIf { it.diagnostic }?.let { report ->
+            { context.sendToClip(report.text); context.toastOnUi("诊断已复制") }
+        },
     )
 }
+
+@androidx.compose.runtime.Immutable
+private data class CenterDetail(val title: String, val text: String, val diagnostic: Boolean = false)
 
 /**
  * 层级行（组 / 二级分类 / 声线）：原版箭头（KeyboardArrowDown 旋转）、独立展开与点选
@@ -2444,7 +2443,7 @@ private fun LevelRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(start = 16.dp, end = if (arrowExpanded == null) 16.dp else 6.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (selActive) {
@@ -2472,7 +2471,7 @@ private fun LevelRow(
                 }
             }
             trailing?.invoke()
-            if (arrowExpanded != null) IconButton(onClick = onExpand) {
+            if (arrowExpanded != null) IconButton(onClick = onExpand, modifier = Modifier.size(36.dp)) {
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowDown,
                     contentDescription = if (arrowExpanded) "收起分组" else "展开分组",
@@ -2560,7 +2559,7 @@ private fun BankTag(active: Boolean, onClick: () -> Unit) {
     }
     Box(
         modifier = Modifier
-            .padding(end = 8.dp)
+            .padding(end = 4.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(bg)
             .clickable(onClick = onClick)

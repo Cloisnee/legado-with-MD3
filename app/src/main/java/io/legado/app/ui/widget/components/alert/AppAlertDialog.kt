@@ -42,9 +42,11 @@ fun AppAlertDialog(
     /** 确定按钮是否可点：表单类弹窗里输入还不合法时置 false，而不是点了才弹一句提示。 */
     confirmEnabled: Boolean = true,
     dismissText: String = "取消",
+    // 需要固定标题和操作区的居中对话框不随手机端 Miuix 的底部布局走。
+    centered: Boolean = false,
     onDismiss: (() -> Unit)? = null,
 ) {
-    if (ThemeResolver.isMiuixEngine(composeEngine)) {
+    if (!centered && ThemeResolver.isMiuixEngine(composeEngine)) {
         WindowDialog(
             show = show,
             modifier = modifier,
